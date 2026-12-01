@@ -12,7 +12,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, NamedTuple
-from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qs, quote, urlencode, urlparse, urlunparse
 
 AGENT = "openai_agents"
 DEFAULT_TIMEOUT_SECONDS = 590.0
@@ -123,10 +123,15 @@ def poll_interval_seconds() -> float:
 def post_url(base: str | None = None) -> str:
     """The authorize URL for the POST: Mezmo holds one without response_type=poll open.
 
-    The URL's own query text is kept as written; only response_type is replaced.
+    The URL's own query text is kept as written, but for text a request line cannot carry, such as
+    a space or é, which is percent-encoded as UTF-8. Only response_type is replaced.
     """
     parsed = urlparse(base or authorize_url())
-    kept = [part for part in parsed.query.split("&") if part and part.split("=", 1)[0] != "response_type"]
+    kept = [
+        "".join(character if "!" <= character <= "~" else quote(character) for character in part)
+        for part in parsed.query.split("&")
+        if part and part.split("=", 1)[0] != "response_type"
+    ]
     return urlunparse(parsed._replace(query="&".join([*kept, "response_type=poll"])))
 
 
