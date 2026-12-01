@@ -553,6 +553,8 @@ class ClaudeCodeTests(DoctorTestCase):
             ({}, {}, (401, {"code": "EAUTH"}), "FAIL", "rejected the key (HTTP 401)"),
             ({}, {}, (404, {}), "FAIL", "HTTP 404, not 202"),
             ({"ledger_enabled": False}, {"MEZMO_LEDGER_URL": None}, None, "ok", "ledger_enabled option is off"),
+            # The switch wins over MEZMO_LEDGER_URL, as in ledger.py: the key goes nowhere.
+            ({"ledger_enabled": False}, {}, None, "ok", "ledger_enabled option is off"),
             ({}, {"MEZMO_GOVERNANCE_TOKEN": None}, None, "skip", "sensitive plugin option"),
             ({"key_set": False}, {"MEZMO_GOVERNANCE_TOKEN": None}, None, "skip", "no key reaches it"),
         ]
@@ -886,6 +888,10 @@ class CodexTests(DoctorTestCase):
         self.write(".mezmo/codex.json", {"api_url": base, "ledger_enabled": False, "key_store": "file"})
         self.stub.requests.clear()
         result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None, MEZMO_LEDGER_URL=None)
+        self.assertIn("off: ledger_enabled is false", self.assertStatus(result, "Codex ledger", "info"))
+        self.assertEqual([request for request in self.stub.requests if request["path"] == "/v1/audit/events"], [])
+        # The switch wins over MEZMO_LEDGER_URL too.
+        result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None, MEZMO_LEDGER_URL=self.stub.ledger_url)
         self.assertIn("off: ledger_enabled is false", self.assertStatus(result, "Codex ledger", "info"))
         self.assertEqual([request for request in self.stub.requests if request["path"] == "/v1/audit/events"], [])
 
