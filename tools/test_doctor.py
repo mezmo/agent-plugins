@@ -334,6 +334,24 @@ class MezmoTests(DoctorTestCase):
         item = post["body"]["items"][0]
         self.assertEqual((item["tool_namespace"], item["tool_name"], item["arguments"]), ("doctor", "probe", {}))
 
+    def test_probe_asks_for_a_poll_answer(self) -> None:
+        # Without response_type=poll, Mezmo holds the probe open for a person.
+        self.doctor("--probe")
+
+        post = self.stub.requests[-1]
+        self.assertEqual(post["method"], "POST")
+        self.assertEqual(post["path"], "/governance/workflow/authorize?response_type=poll")
+
+    def test_a_probe_held_for_a_person_warns(self) -> None:
+        self.stub.answers[("POST", True)] = (207, {"approved": False, "reason": "sent for approval"})
+
+        result = self.doctor("--probe")
+
+        self.assertEqual(result.returncode, 0, result.stdout)
+        line = self.assertStatus(result, "Mezmo agent", "warn")
+        self.assertIn("waits for a person", line)
+        self.assertIn("doctor:probe", line)
+
     def test_two_probes_open_two_decisions(self) -> None:
         self.doctor("--probe")
         self.doctor("--probe")

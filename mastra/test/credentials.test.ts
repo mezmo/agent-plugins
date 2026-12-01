@@ -104,7 +104,7 @@ test("https and plain http to this machine keep working", async () => {
         approved: true,
         reason: null,
       });
-      assert.deepEqual(calls, [url]);
+      assert.deepEqual(calls, [`${url}?response_type=poll`]);
     });
   }
 });

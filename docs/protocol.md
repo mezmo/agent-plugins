@@ -13,7 +13,7 @@ https://api.mezmo.com/governance/workflow/authorize
 
 | Method | URL | When |
 | --- | --- | --- |
-| `POST` | `$MEZMO_GOVERNANCE_URL` | Before the tool runs |
+| `POST` | `$MEZMO_GOVERNANCE_URL`, its query's `response_type` set to `poll` | Before the tool runs |
 | `GET` | `$MEZMO_GOVERNANCE_URL?decision_id=<id>` | After HTTP 207, HTTP 409, or a client timeout |
 
 Post-tool hooks only append a local JSONL file. They do not call the
@@ -175,9 +175,14 @@ says whether it's final:
 Plugins also accept an older poll body, `{ "status": "pending" | "approved" | "denied", "reason": ... }`.
 
 The `POST` takes an optional `?response_type=poll|sync` query parameter.
-`poll`, the default, answers 207 at once as above. `sync` holds the `POST` open
-until a person decides or a server timeout passes, then answers 200, or 207 if
-still pending. Plugins send no `response_type`, so they get `poll`.
+`poll` answers 207 at once as above. `sync`, the default since service 9.4.2,
+holds the `POST` open until a person decides or a server timeout passes, then
+answers 200, or 207 if still pending. A client that disconnects while `sync`
+waits orphans the workflow: it can no longer be approved. Every plugin sends
+`response_type=poll`, so it learns at once that a person must decide (Claude
+Code then shows its waiting band), and a hook that reaches its own deadline
+leaves no orphaned workflow. A query string already in `$MEZMO_GOVERNANCE_URL`
+stays; its own `response_type` gives way to `poll`.
 
 ## Client wait strategy
 

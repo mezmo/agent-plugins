@@ -46,7 +46,7 @@ test("2.x plugin options win over the environment", async () => {
     await hooks["execute.after"]({ ...BASE, input: { command: "ls" }, status: "completed", result: {} });
     assert.equal((await auditLines(optionsAudit)).length, 1);
   });
-  assert.equal(sent[0].url, OPTIONS_URL);
+  assert.equal(sent[0].url, `${OPTIONS_URL}?response_type=poll`);
   assert.equal(sent[0].authorization, "Token from-options");
 });
 

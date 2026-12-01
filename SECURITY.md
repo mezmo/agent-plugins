@@ -17,7 +17,8 @@ Known limits, not vulnerabilities:
   VS Code Local, a hook that crashes blocks the call only with the
   `|| exit 2` guard that the example configs carry.
 - The Claude Code plugin governs only Bash and MCP tool calls; Read, Edit,
-  Write and the other built-in tools run without a check. It lets every call run until it has a key. Set
+  Write and the other built-in tools run without a check, though its ledger
+  still records them. It lets every call run until it has a key. Set
   `MEZMO_GOVERNANCE_REQUIRED=1` to make it deny instead. A crash or timeout
   blocks the call only on Claude Code 2.1.295 and later; Zed's cached adapter
   can bundle an older CLI.
@@ -51,14 +52,24 @@ session and tool call ids. [What leaves your machine](README.md#what-leaves-your
 has the details and these exceptions:
 
 - Antigravity's `toolAction` and `toolSummary` notes.
-- Claude Code's and Codex's ledger, which is off by default. When turned on,
-  it sends each recorded call's arguments and result to Mezmo's ledger
-  service, and keeps records it couldn't send in a local retry file. Claude
-  Code records Bash and MCP calls. Codex records every tool it runs a hook
-  for (matcher `.*`), such as `apply_patch` and `update_plan`. Without
-  `MEZMO_LEDGER_KEY`, the governance token is sent to `MEZMO_LEDGER_URL`,
-  whatever host that is. See [claude-code/README.md](claude-code/README.md#ledger)
-  and [codex/README.md](codex/README.md#ledger).
+- Claude Code's and Codex's ledger, which is on whenever the plugin has a
+  key, with governance on or off. Turn it off with Claude Code's
+  `ledger_enabled` plugin option, or with
+  `./mezmo-governance setup codex --no-ledger`. Neither switch applies
+  while `MEZMO_LEDGER_URL` is set: unset it too. With it set, Claude Code
+  sends even without a key, with no `Authorization` header. Each ledger
+  sends Mezmo's ledger service a record when each tool call is requested
+  and one when it ends, and keeps records it couldn't send in a local retry
+  file. Claude Code records every tool call but the desktop app's own
+  `ccd_*` servers: Bash and MCP calls with their arguments and result, and
+  the other built-in tools with only their file path, search path, URL host
+  or description and whether they worked. Codex records every tool it runs
+  a hook for (matcher `.*`), such as `apply_patch` and `update_plan`, with
+  its arguments and result. In an investigation, both also send what the
+  agent writes between calls. Without `MEZMO_LEDGER_KEY`, the governance
+  token is sent to `MEZMO_LEDGER_URL`, whatever host that is. See
+  [claude-code/README.md](claude-code/README.md#ledger) and
+  [codex/README.md](codex/README.md#ledger).
 - Claude Code's opt-in telemetry and once-per-session ingestion key check.
 - The LangChain middleware's OpenTelemetry span and optional
   `tool_call_intent`.

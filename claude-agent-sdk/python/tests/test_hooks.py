@@ -102,7 +102,7 @@ class PreToolUseTests(unittest.IsolatedAsyncioTestCase):
         output = await create_pre_tool_use(http=http)(pre_event(), "toolu_01", {"signal": None})
         self.assertEqual(output, {})
         method, url, payload, _ = http.calls[0]
-        self.assertEqual((method, url), ("POST", ENV["MEZMO_GOVERNANCE_URL"]))
+        self.assertEqual((method, url), ("POST", ENV["MEZMO_GOVERNANCE_URL"] + "?response_type=poll"))
         assert payload is not None
         self.assertEqual(payload["request_id"], "claude_agent_sdk:sess-1:toolu_01#" + NOTE_DIGEST)
         self.assertEqual(payload["scope"], {"kind": "single", "session_id": "sess-1"})
