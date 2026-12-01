@@ -23,7 +23,8 @@ call's start and result to the Mezmo ledger service, at the Mezmo API URL plus
 unless its `ledger_enabled` option is off, and Codex unless
 `./mezmo-governance setup codex --no-ledger` saved `ledger_enabled` false.
 Codex takes the API URL from setup, else the host of `MEZMO_GOVERNANCE_URL`,
-else `https://api.mezmo.com`; `MEZMO_LEDGER_URL` overrides it in both. The
+else `https://api.mezmo.com`; `MEZMO_LEDGER_URL` overrides it in both, but
+not the off switch, and neither sends without a key. The
 ledger is a separate hook that never blocks a call; for a call governance
 refuses, the governance hook sends the one ledger record itself. Without
 `MEZMO_LEDGER_KEY` the governance key is sent to the ledger (see

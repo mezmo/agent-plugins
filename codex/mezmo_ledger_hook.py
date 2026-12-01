@@ -249,8 +249,8 @@ SPOOL_LOCK = threading.Lock()
 
 
 class LedgerConfig(NamedTuple):
-    # The Mezmo access key as configured, or None to send no Authorization header.
-    key: Optional[str]
+    # The Mezmo access key as configured. Without one nothing is sent.
+    key: str
     url: str
 
 

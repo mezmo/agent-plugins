@@ -316,7 +316,7 @@ def ledger_report(
         report["waiting"] = 0
     report["retry_file"] = str(spool)
     url = _first(sources, (LEDGER_URL_ENV,))
-    if url is None and options is not None and not options.get("ledger_enabled", True):
+    if options is not None and not options.get("ledger_enabled", True):
         report.update(why="the plugin's ledger_enabled option is off", switched_off=True)
         return report
     found = _first(sources, (LEDGER_KEY_ENV,)) or _first(sources, KEY_ENVS)
@@ -324,7 +324,7 @@ def ledger_report(
         report.update(source=found[0], key=mc.mask(found[1]), readable_key=found[1])
     elif options and options.get("key_set"):
         report.update(source="plugin options", key=OPTION_KEY)
-    elif url is None:
+    else:
         report["why"] = "no service account token is configured"
         return report
     report.update(on=True, url=url[1] if url else ledger_url(_option_api_url(options)))

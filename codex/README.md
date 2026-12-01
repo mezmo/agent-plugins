@@ -156,7 +156,7 @@ process it starts, the agent's tool calls included, so prefer setup.
 | --- | --- |
 | `MEZMO_GOVERNANCE_URL` | The governance URL. The ledger URL then follows its host, unless `MEZMO_LEDGER_URL` is set |
 | `MEZMO_GOVERNANCE_TOKEN` | The key |
-| `MEZMO_LEDGER_URL` | The ledger URL, even with `ledger_enabled` false |
+| `MEZMO_LEDGER_URL` | The ledger URL. `ledger_enabled` false still turns the ledger off |
 | `MEZMO_LEDGER_KEY` | The ledger's key, which is otherwise the governance key |
 
 ```bash

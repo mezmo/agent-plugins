@@ -105,14 +105,14 @@ def governance_url() -> Setting:
 def ledger_url() -> Setting:
     """MEZMO_LEDGER_URL, else the ledger beside the governance URL; None when codex.json turns it off.
 
-    A MEZMO_GOVERNANCE_URL from the environment moves the ledger with it, so a dev URL and key
-    never send to the production ledger.
+    The codex.json switch wins over MEZMO_LEDGER_URL. A MEZMO_GOVERNANCE_URL from the environment
+    moves the ledger with it, so a dev URL and key never send to the production ledger.
     """
+    if not ledger_enabled():
+        return Setting(None, "codex.json ledger_enabled false")
     configured = _env("MEZMO_LEDGER_URL")
     if configured:
         return Setting(configured, "env MEZMO_LEDGER_URL")
-    if not ledger_enabled():
-        return Setting(None, "codex.json ledger_enabled false")
     governance = governance_url()
     base = governance.value or ""
     if base.endswith(GOVERNANCE_PATH):

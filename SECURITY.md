@@ -55,9 +55,8 @@ has the details and these exceptions:
 - Claude Code's and Codex's ledger, which is on whenever the plugin has a
   key, with governance on or off. Turn it off with Claude Code's
   `ledger_enabled` plugin option, or with
-  `./mezmo-governance setup codex --no-ledger`. Neither switch applies
-  while `MEZMO_LEDGER_URL` is set: unset it too. With it set, Claude Code
-  sends even without a key, with no `Authorization` header. Each ledger
+  `./mezmo-governance setup codex --no-ledger`. Either switch wins over
+  `MEZMO_LEDGER_URL`, and neither plugin sends without a key. Each ledger
   sends Mezmo's ledger service a record when each tool call is requested
   and one when it ends, and keeps records it couldn't send in a local retry
   file. Claude Code records every tool call but the desktop app's own

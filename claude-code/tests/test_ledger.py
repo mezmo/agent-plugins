@@ -37,6 +37,8 @@ import ledger_hook  # noqa: E402
 # Never reached: run_hook and run_governance pass a fake, and the guard in LedgerTestCase.setUp
 # stops a real request to it. `.invalid` never resolves, so this names no real host or port.
 LEDGER_URL = "https://audit.ledger.invalid/v1/events"
+# Without a key the ledger sends nothing, so each test starts with one.
+LEDGER_KEY = "sts_ledger_test"
 REAL_POST_LEDGER = ledger.post_ledger_events
 AUTHORIZE_URL = "https://api.example.test/governance/workflow/authorize"
 GOVERNANCE = {
@@ -300,6 +302,7 @@ class LedgerTestCase(unittest.TestCase):
             "MEZMO_GOVERNANCE_AUDIT_LOG": str(self.audit_log),
             "MEZMO_GOVERNANCE_STATE_DIR": str(self.state_dir),
             "MEZMO_LEDGER_SPOOL": str(self.spool),
+            "MEZMO_LEDGER_KEY": LEDGER_KEY,
             "MEZMO_LEDGER_URL": LEDGER_URL,
         }
         environment = patch.dict(os.environ, self.env, clear=True)
@@ -1506,6 +1509,7 @@ class PersonEmailTests(LedgerTestCase):
 
 class SettingsTests(LedgerTestCase):
     def test_sending_is_off_without_a_url_and_a_key_or_when_switched_off(self) -> None:
+        del os.environ["MEZMO_LEDGER_KEY"]
         cases = [
             {"MEZMO_LEDGER_URL": "  "},
             {"MEZMO_LEDGER_URL": "", "CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY": "off"},
@@ -1548,13 +1552,23 @@ class SettingsTests(LedgerTestCase):
         (request,) = recorder.requests
         return request["headers"].get("Authorization")
 
-    def test_no_authorization_without_a_ledger_key_or_governance(self) -> None:
-        for name in ("PreToolUse", "PostToolUse", "PermissionDenied"):
-            with self.subTest(name=name):
-                self.assertIsNone(self.sent_authorization(name))
-        self.assertIsNone(ledger.load_ledger_config().key)
+    def test_nothing_is_sent_without_a_key_even_to_mezmo_ledger_url(self) -> None:
+        del os.environ["MEZMO_LEDGER_KEY"]
+        recorder = Recorder()
+        os.environ["MEZMO_LEDGER_URL"] = serve(self, recorder)
+        # No key at all, and the placeholder /mezmo:remove leaves, which is no key.
+        for values in ({}, {"CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY": "off"}):
+            with patch.dict(os.environ, values):
+                self.assertIsNone(ledger.load_ledger_config())
+                for name in ("PreToolUse", "PostToolUse", "PermissionDenied"):
+                    with self.subTest(values=values, name=name), patch.object(sys, "stderr", StringIO()) as stderr:
+                        self.assertIsNone(ledger_hook.handle(hook_input(name)))
+                        self.assertEqual(stderr.getvalue(), "")
+        self.assertEqual(recorder.requests, [])
+        self.assertFalse(self.spool.exists())
 
     def test_the_governance_key_is_sent_without_a_ledger_key(self) -> None:
+        del os.environ["MEZMO_LEDGER_KEY"]
         cases = [
             ({"MEZMO_GOVERNANCE_ACCESS_KEY": "sts_env"}, "Token sts_env"),
             ({"MEZMO_GOVERNANCE_TOKEN": "Bearer sts_token"}, "Bearer sts_token"),
@@ -1562,8 +1576,6 @@ class SettingsTests(LedgerTestCase):
             # The ledger has its own switch: governance's leaves it on.
             ({"CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY": "sts_option", "CLAUDE_PLUGIN_OPTION_GOVERNANCE_ENABLED": "false"},
              "Token sts_option"),
-            # The placeholder /mezmo:remove leaves is no key.
-            ({"CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY": "off"}, None),
         ]
         for values, header in cases:
             with self.subTest(values=values), patch.dict(os.environ, values):
@@ -1587,6 +1599,7 @@ class SettingsTests(LedgerTestCase):
         self.assertFalse(self.audit_log.exists())
 
     def test_the_key_is_sent_as_a_token_unless_it_names_its_scheme(self) -> None:
+        del os.environ["MEZMO_LEDGER_KEY"]
         cases = [("abc", "Token abc"), ("Token abc", "Token abc"), ("Bearer abc", "Bearer abc"), ("bearer abc", "bearer abc")]
         for key, header in cases:
             for setting in ("MEZMO_GOVERNANCE_ACCESS_KEY", "MEZMO_LEDGER_KEY"):
@@ -1595,10 +1608,11 @@ class SettingsTests(LedgerTestCase):
                     self.assertEqual(self.sent_authorization(), header)
 
     def test_an_unsafe_url_or_key_turns_sending_off(self) -> None:
+        del os.environ["MEZMO_LEDGER_KEY"]
         cases = [
-            ({"MEZMO_LEDGER_URL": "http://audit.example.test/v1/events"}, "MEZMO_LEDGER_URL", "audit.example.test"),
-            ({"MEZMO_LEDGER_URL": "https://user:pw@audit.example.test/v1/events"}, "MEZMO_LEDGER_URL", "pw@"),
-            ({"MEZMO_LEDGER_URL": "ftp://127.0.0.1/v1/events"}, "MEZMO_LEDGER_URL", "ftp"),
+            ({"MEZMO_LEDGER_URL": "http://audit.example.test/v1/events", "MEZMO_LEDGER_KEY": "k"}, "MEZMO_LEDGER_URL", "audit.example.test"),
+            ({"MEZMO_LEDGER_URL": "https://user:pw@audit.example.test/v1/events", "MEZMO_LEDGER_KEY": "k"}, "MEZMO_LEDGER_URL", "pw@"),
+            ({"MEZMO_LEDGER_URL": "ftp://127.0.0.1/v1/events", "MEZMO_LEDGER_KEY": "k"}, "MEZMO_LEDGER_URL", "ftp"),
             ({"MEZMO_LEDGER_KEY": "bad\nkey"}, "MEZMO_LEDGER_KEY", "bad"),
             ({"MEZMO_GOVERNANCE_ACCESS_KEY": "bad\nkey"}, "MEZMO_GOVERNANCE_ACCESS_KEY", "bad"),
             ({"MEZMO_GOVERNANCE_TOKEN": "bad\x7fkey"}, "MEZMO_GOVERNANCE_TOKEN", "bad"),
@@ -1620,10 +1634,11 @@ class SettingsTests(LedgerTestCase):
 
     def test_https_and_loopback_http_are_allowed(self) -> None:
         for url in ("https://audit.example.test/v1/events", "http://localhost:65530/v1/events", "http://[::1]:65530/v1/events"):
-            with self.subTest(url=url), patch.dict(os.environ, {"MEZMO_LEDGER_URL": url}):
-                self.assertEqual(ledger.load_ledger_config(), ledger.LedgerConfig(None, url))
+            with self.subTest(url=url), patch.dict(os.environ, {"MEZMO_LEDGER_URL": url, "MEZMO_LEDGER_KEY": "k"}):
+                self.assertEqual(ledger.load_ledger_config(), ledger.LedgerConfig("k", url))
 
     def test_the_url_and_key_come_from_the_environment_then_the_plugin_options_then_the_default(self) -> None:
+        del os.environ["MEZMO_LEDGER_KEY"]
         del os.environ["MEZMO_LEDGER_URL"]
         option_url = "https://api.example.test/"
         cases = [
@@ -1641,9 +1656,10 @@ class SettingsTests(LedgerTestCase):
             ({"MEZMO_GOVERNANCE_TOKEN": "t", "CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY": "o"},
              ledger.LedgerConfig("t", "https://api.mezmo.com/v1/audit/events")),
             ({"CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY": "o"}, ledger.LedgerConfig("o", "https://api.mezmo.com/v1/audit/events")),
-            # The switch turns off only the plugin's own ledger: a MEZMO_LEDGER_URL from settings still applies.
+            # The switch wins over MEZMO_LEDGER_URL, and no key means nothing is sent.
             ({"MEZMO_LEDGER_URL": LEDGER_URL, "CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY": "o",
-              "CLAUDE_PLUGIN_OPTION_LEDGER_ENABLED": "false"}, ledger.LedgerConfig("o", LEDGER_URL)),
+              "CLAUDE_PLUGIN_OPTION_LEDGER_ENABLED": "false"}, None),
+            ({"MEZMO_LEDGER_URL": LEDGER_URL}, None),
             ({"CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY": "o", "CLAUDE_PLUGIN_OPTION_LEDGER_ENABLED": "false"}, None),
             ({"CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY": "o", "CLAUDE_PLUGIN_OPTION_LEDGER_ENABLED": "true"},
              ledger.LedgerConfig("o", "https://api.mezmo.com/v1/audit/events")),
@@ -2293,6 +2309,7 @@ class RefusedTests(LedgerTestCase):
         self.assertIn("HTTP 400", self.stderr)
 
     def test_refused_is_a_no_op_when_unconfigured(self) -> None:
+        del os.environ["MEZMO_LEDGER_KEY"]
         for values in (
             {"MEZMO_LEDGER_URL": " "},
             {"MEZMO_LEDGER_URL": " ", "MEZMO_GOVERNANCE_ACCESS_KEY": "sts_env", "CLAUDE_PLUGIN_OPTION_LEDGER_ENABLED": "false"},
@@ -2545,6 +2562,7 @@ class EndToEndTests(unittest.TestCase):
             "HOME": str(self.dir),
             "MEZMO_GOVERNANCE_AUDIT_LOG": str(self.dir / "audit.jsonl"),
             "MEZMO_GOVERNANCE_STATE_DIR": str(self.dir / "sessions"),
+            "MEZMO_LEDGER_KEY": LEDGER_KEY,
             "MEZMO_LEDGER_SPOOL": str(self.spool),
             "MEZMO_LEDGER_URL": url,
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -2604,6 +2622,7 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(json.loads(line)["event"]["event"], "agent.tool_call.started")
 
     def test_a_governance_deny_reaches_the_ledger_as_not_run(self) -> None:
+        del self.env["MEZMO_LEDGER_KEY"]
         self.env.update({"MEZMO_GOVERNANCE_TOKEN": "local-test", "MEZMO_GOVERNANCE_URL": serve_governance_deny(self)})
         result = self.run_hook(hook_input("PreToolUse"), script="governance_hook.py")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -2623,7 +2642,7 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(started["extra"]["call_id"], not_run["extra"]["call_id"])
 
     def test_unset_settings_exit_at_once_without_a_request(self) -> None:
-        for name in ("MEZMO_LEDGER_SPOOL", "MEZMO_LEDGER_URL"):
+        for name in ("MEZMO_LEDGER_KEY", "MEZMO_LEDGER_SPOOL", "MEZMO_LEDGER_URL"):
             del self.env[name]
         for name in ("PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionDenied"):
             with self.subTest(name=name):
@@ -2815,25 +2834,23 @@ class StepTests(LedgerTestCase):
         self.joined()
         self.append(assistant(text("before the pause")))
         self.assertEqual(self.texts(self.call("Stop")), ["before the pause"])
-        url = os.environ.pop("MEZMO_LEDGER_URL")
-        self.env_update({"CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY": "o", "CLAUDE_PLUGIN_OPTION_LEDGER_ENABLED": "false"})
+        self.env_update({"CLAUDE_PLUGIN_OPTION_LEDGER_ENABLED": "false"})
         self.assertIsNone(ledger.load_ledger_config())
         self.append(assistant(text("written while the ledger was off")))
         self.assertEqual(self.steps(self.call("Stop")), [])
-        self.env_update({"MEZMO_LEDGER_URL": url})
+        self.env_update({"CLAUDE_PLUGIN_OPTION_LEDGER_ENABLED": "true"})
         self.append(assistant(text("after it came back")))
         self.assertEqual(self.texts(self.call("Stop")), ["after it came back"])
 
     def test_a_launched_session_never_sends_what_it_wrote_before_the_ledger_came_on(self) -> None:
-        url = os.environ.pop("MEZMO_LEDGER_URL")
-        self.env_update({"CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY": "o", "CLAUDE_PLUGIN_OPTION_LEDGER_ENABLED": "false"})
+        self.env_update({"CLAUDE_PLUGIN_OPTION_LEDGER_ENABLED": "false"})
         environment = launched(INCIDENT_KEY)
         os.environ.update(environment)
         launched_at = time.time() - 60
         os.utime(ledger.launches_dir() / environment["MEZMO_LEDGER_LAUNCHED"], (launched_at, launched_at))
         self.append(assistant(text("written while the ledger was off"), when=at(-30)))
         self.assertEqual(self.steps(self.call("Stop")), [])
-        self.env_update({"MEZMO_LEDGER_URL": url})
+        self.env_update({"CLAUDE_PLUGIN_OPTION_LEDGER_ENABLED": "true"})
         self.append(assistant(text("after it came on")))
         self.assertEqual(self.texts(self.call("Stop")), ["after it came on"])
 

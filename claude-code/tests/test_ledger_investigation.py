@@ -167,6 +167,7 @@ class LaunchTests(unittest.TestCase):
             "HOME": str(self.dir),
             "MEZMO_GOVERNANCE_AUDIT_LOG": str(self.dir / "audit.jsonl"),
             "MEZMO_GOVERNANCE_STATE_DIR": str(self.dir / "sessions"),
+            "MEZMO_LEDGER_KEY": "sts_ledger_test",
             "MEZMO_LEDGER_SPOOL": str(self.spool),
             "MEZMO_LEDGER_URL": serve(self, self.recorder),
             "NO_PROXY": "*",
@@ -265,7 +266,9 @@ class LaunchTests(unittest.TestCase):
             ("no command", ["launch", "--incident-key", INCIDENT_KEY], {}, 2),
             ("an empty command", ["launch", "--incident-key", INCIDENT_KEY, "--"], {}, 2),
             ("no key argument", ["launch", *self.touch()], {}, 2),
-            ("no URL and no key", ["launch", "--incident-key", INCIDENT_KEY, *self.touch()], {"MEZMO_LEDGER_URL": ""}, 2),
+            ("no URL and no key", ["launch", "--incident-key", INCIDENT_KEY, *self.touch()],
+             {"MEZMO_LEDGER_KEY": "", "MEZMO_LEDGER_URL": ""}, 2),
+            ("a URL and no key", ["launch", "--incident-key", INCIDENT_KEY, *self.touch()], {"MEZMO_LEDGER_KEY": ""}, 2),
             ("a command that does not exist", ["launch", "--incident-key", INCIDENT_KEY, *missing], {}, 127),
             ("an abbreviated key argument", ["join", "--incident", INCIDENT_KEY], {}, 2),
         ):

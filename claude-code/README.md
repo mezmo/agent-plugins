@@ -351,14 +351,14 @@ Environment variables win over the plugin options, which win over the defaults:
 
 | Variable | Purpose |
 | --- | --- |
-| `MEZMO_LEDGER_URL` | Ledger events URL. Defaults to the API URL plus `/v1/audit/events`. When set, the ledger is on even with `ledger_enabled` off, as from managed settings |
+| `MEZMO_LEDGER_URL` | Ledger events URL. Defaults to the API URL plus `/v1/audit/events`. The `ledger_enabled` option still turns the ledger off |
 | `MEZMO_LEDGER_KEY` | Mezmo service key. Defaults to the governance key: `MEZMO_GOVERNANCE_ACCESS_KEY`, `MEZMO_GOVERNANCE_TOKEN`, then the plugin option |
 | `MEZMO_LEDGER_INCIDENT_KEY` | Incident the session is working on, such as `pagerduty:<incident id>`. Joined only by the first session the [launcher](#investigations) starts |
 | `MEZMO_LEDGER_SPOOL` | Retry file. Defaults to `~/.mezmo/ledger-spool.jsonl` |
 
 The key is sent as `Authorization: Token <key>`, or as given when it starts with `Token ` or
-`Bearer `. Setting `MEZMO_LEDGER_KEY` doesn't turn governance on. A `MEZMO_LEDGER_URL` with no key
-sends no `Authorization` header. The URL must use `https`, or `http` to this machine only.
+`Bearer `. Setting `MEZMO_LEDGER_KEY` doesn't turn governance on. Without a key nothing is sent,
+even with `MEZMO_LEDGER_URL` set. The URL must use `https`, or `http` to this machine only.
 
 The ledger never blocks a tool call or changes a governance decision, because its hook always
 exits successfully. If the ledger is slow or unreachable, the ledger hook stops waiting after 3
