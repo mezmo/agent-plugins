@@ -149,11 +149,14 @@ class PrecedenceTests(SettingsCase):
         self.assertEqual((config.url, config.key), (API + "/v1/audit/events", KEY))
         self.assertTrue(ledger.governance_configured())
 
-    def test_ledger_enabled_false_turns_off_only_the_derived_ledger_url(self) -> None:
+    def test_ledger_enabled_false_wins_over_mezmo_ledger_url(self) -> None:
         self.save(api_url=API, ledger_enabled=False, key_store="file")
+        self.save_key_file()
         self.assertIsNone(mezmo_settings.ledger_url().value)
         os.environ["MEZMO_LEDGER_URL"] = "https://ledger.example.test/v1/audit/events"
-        self.assertEqual(mezmo_settings.ledger_url().value, "https://ledger.example.test/v1/audit/events")
+        self.assertIsNone(mezmo_settings.ledger_url().value)
+        self.assertIsNone(ledger.load_ledger_config())
+        self.assertFalse(ledger.ledger_configured())
 
     def test_a_codex_json_that_cannot_be_read_still_counts_as_configured(self) -> None:
         # Only a missing file means never set up; a broken one must keep governance failing closed.

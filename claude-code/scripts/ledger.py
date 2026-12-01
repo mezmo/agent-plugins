@@ -225,8 +225,8 @@ SPOOL_LOCK = threading.Lock()
 
 
 class LedgerConfig(NamedTuple):
-    # The Mezmo access key as configured, or None to send no Authorization header.
-    key: Optional[str]
+    # The Mezmo access key as configured. Without one nothing is sent.
+    key: str
     url: str
 
 
@@ -247,21 +247,20 @@ def load_ledger_config() -> Optional[LedgerConfig]:
 
     The URL is MEZMO_LEDGER_URL, else the API URL plus LEDGER_PATH. The key is MEZMO_LEDGER_KEY,
     else the governance key from the environment, else the one in the plugin options. Off when the
-    ledger_enabled option is off and MEZMO_LEDGER_URL is not set, or with no key and no
-    MEZMO_LEDGER_URL. A MEZMO_LEDGER_URL with no key sends no Authorization header.
+    ledger_enabled option is off, even with MEZMO_LEDGER_URL set, or with no key.
     """
+    if (_setting(LEDGER_ENABLED_OPTION) or "").lower() in FALSE_VALUES:
+        return None
     url = _setting(LEDGER_URL_ENV)
     url_setting = LEDGER_URL_ENV if url is not None else API_URL_OPTION
-    if url is None and (_setting(LEDGER_ENABLED_OPTION) or "").lower() in FALSE_VALUES:
-        return None
     key = _setting(LEDGER_KEY_ENV)
     key_setting = LEDGER_KEY_ENV
     if key is None:
         key_setting = next((name for name in KEY_ENVS if _setting(name) is not None), KEY_OPTION)
         key = _setting(*KEY_ENVS) or option_key()
+    if key is None:
+        return None
     if url is None:
-        if key is None:
-            return None
         url = api_url() + LEDGER_PATH
     # The messages name the setting, never its value.
     try:
@@ -273,7 +272,7 @@ def load_ledger_config() -> Optional[LedgerConfig]:
             file=sys.stderr,
         )
         return None
-    if key is not None and not (key.isascii() and key.isprintable()):
+    if not (key.isascii() and key.isprintable()):
         print(
             f"Mezmo ledger sending is off: {key_setting} holds a character an HTTP header cannot carry",
             file=sys.stderr,

@@ -525,7 +525,9 @@ class CliTest(CliCase):
             # The ledger has its own switch: governance's leaves it on.
             (FakeClaude(key_set=True, enabled=False), {}, True, PROD_LEDGER_URL),
             (FakeClaude(key_set=True, ledger_enabled=False), {}, False, None),
-            (FakeClaude(key_set=True, ledger_enabled=False), {"MEZMO_LEDGER_URL": OTHER_LEDGER_URL}, True, OTHER_LEDGER_URL),
+            # The switch wins over MEZMO_LEDGER_URL, and no key means nothing is sent.
+            (FakeClaude(key_set=True, ledger_enabled=False), {"MEZMO_LEDGER_URL": OTHER_LEDGER_URL}, False, None),
+            (FakeClaude(), {"MEZMO_LEDGER_URL": OTHER_LEDGER_URL}, False, None),
             (FakeClaude(), {}, False, None),
             (FakeClaude(), {"MEZMO_GOVERNANCE_TOKEN": KEY}, True, PROD_LEDGER_URL),
         ]
