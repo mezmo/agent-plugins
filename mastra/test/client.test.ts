@@ -117,6 +117,7 @@ test("the POST asks for a poll answer and keeps the URL's own query", async () =
     [`${URL}?a=1&response_type=sync&b=2`, `${URL}?a=1&b=2&response_type=poll`],
     // Text a request line cannot carry is percent-encoded as UTF-8.
     [`${URL}?tenant=Montr\u00e9al`, `${URL}?tenant=Montr%C3%A9al&response_type=poll`],
+    [`${URL}?response%5Ftype=sync&a=1`, `${URL}?a=1&response_type=poll`],
     [`${URL}?response_type=sync`, `${URL}?response_type=poll`],
   ]) {
     await withEnv({ ...ENV, MEZMO_GOVERNANCE_URL: configured }, async () => {

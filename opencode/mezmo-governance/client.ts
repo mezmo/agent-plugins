@@ -140,12 +140,23 @@ export function auditLogPath(): string {
 }
 
 // Mezmo holds a POST without response_type=poll open until a person decides.
-// The URL's own query text is kept as written; only response_type is replaced.
+// The URL's own query text is kept as written (URL has already percent-encoded what a request
+// line cannot carry). Only response_type, however encoded, is replaced.
 export function postUrl(base = authorizeUrl()): string {
   const url = new URL(base);
-  const kept = url.search.slice(1).split("&").filter((part) => part && part.split("=")[0] !== "response_type");
+  const kept = url.search.slice(1).split("&").filter((part) => part && queryName(part) !== "response_type");
   url.search = [...kept, "response_type=poll"].join("&");
   return url.toString();
+}
+
+// A query part's name, decoded; a name that isn't valid percent-encoding stays as written.
+function queryName(part: string): string {
+  const name = part.split("=")[0];
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    return name;
+  }
 }
 
 export function statusUrl(decisionId: string, base = authorizeUrl()): string {
