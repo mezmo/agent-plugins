@@ -484,6 +484,14 @@ def check_mezmo(report: Report, ready: bool, probe: bool) -> None:
     except Exception as error:  # noqa: BLE001
         report.line("FAIL", "Mezmo agent", f"no answer: {hook.error_detail(str(error))}", network)
         return
+    if status == 207 and body.get("approved") is not False:
+        report.line(
+            "FAIL",
+            "Mezmo agent",
+            hook.http_failure(status, body, " without approved: false, which is not how Mezmo answers"),
+            "check that MEZMO_GOVERNANCE_URL reaches Mezmo Governance, not a proxy or another server",
+        )
+        return
     if status == 207:
         report.line(
             "warn",
