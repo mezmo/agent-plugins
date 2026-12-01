@@ -64,6 +64,8 @@ class ClientTests(unittest.TestCase):
             # The URL's own query text is kept byte for byte.
             (f"{url}?a=%7E&b=%20&c&d=1&e=2&d=3&f=x+y", f"{url}?a=%7E&b=%20&c&d=1&e=2&d=3&f=x+y&response_type=poll"),
             (f"{url}?a=1&response_type=sync&b=2", f"{url}?a=1&b=2&response_type=poll"),
+            # Text a request line cannot carry is percent-encoded as UTF-8.
+            (f"{url}?tenant=Montr\u00e9al", f"{url}?tenant=Montr%C3%A9al&response_type=poll"),
             (f"{url}?response_type=sync", f"{url}?response_type=poll"),
         ):
             calls: list[tuple[str, str]] = []

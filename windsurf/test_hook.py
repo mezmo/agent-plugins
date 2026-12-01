@@ -203,6 +203,8 @@ class WindsurfGovernanceHookTests(unittest.TestCase):
             # The URL's own query text is kept byte for byte.
             (f"{AUTHORIZE_URL}?a=%7E&b=%20&c&d=1&e=2&d=3&f=x+y", f"{AUTHORIZE_URL}?a=%7E&b=%20&c&d=1&e=2&d=3&f=x+y&response_type=poll"),
             (f"{AUTHORIZE_URL}?a=1&response_type=sync&b=2", f"{AUTHORIZE_URL}?a=1&b=2&response_type=poll"),
+            # Text a request line cannot carry is percent-encoded as UTF-8.
+            (f"{AUTHORIZE_URL}?tenant=Montr\u00e9al", f"{AUTHORIZE_URL}?tenant=Montr%C3%A9al&response_type=poll"),
             (f"{AUTHORIZE_URL}?response_type=sync", f"{AUTHORIZE_URL}?response_type=poll"),
         ):
             with self.subTest(configured=configured), patch.dict(
