@@ -1927,7 +1927,9 @@ class LedgerBesideTheHookTests(unittest.TestCase):
 
         self.assert_deny_unchanged(result)
         self.assertEqual(result.stderr, b"")
-        self.assertEqual(sorted(path.name for path in self.hooks.iterdir()), [HOOK_PATH.name, SETTINGS_PATH.name])
+        # The hook's own import of mezmo_settings may leave a __pycache__ folder.
+        left = sorted(path.name for path in self.hooks.iterdir() if path.name != "__pycache__")
+        self.assertEqual(left, [HOOK_PATH.name, SETTINGS_PATH.name])
 
     def test_a_ledger_that_raises_or_exits_cannot_change_the_exit_code(self) -> None:
         for body in ('raise RuntimeError("boom")', "raise KeyboardInterrupt()", "raise SystemExit(7)", "sys.exit(7)"):
