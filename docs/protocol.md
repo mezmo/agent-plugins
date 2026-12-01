@@ -13,7 +13,7 @@ https://api.mezmo.com/governance/workflow/authorize
 
 | Method | URL | When |
 | --- | --- | --- |
-| `POST` | `$MEZMO_GOVERNANCE_URL?response_type=poll` | Before the tool runs |
+| `POST` | `$MEZMO_GOVERNANCE_URL`, its query's `response_type` set to `poll` | Before the tool runs |
 | `GET` | `$MEZMO_GOVERNANCE_URL?decision_id=<id>` | After HTTP 207, HTTP 409, or a client timeout |
 
 Post-tool hooks only append a local JSONL file. They do not call the
