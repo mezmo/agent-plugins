@@ -182,6 +182,7 @@ class GeminiCliGovernanceHookTests(unittest.TestCase):
             (f"{AUTHORIZE_URL}?a=1&response_type=sync&b=2", f"{AUTHORIZE_URL}?a=1&b=2&response_type=poll"),
             # Text a request line cannot carry is percent-encoded as UTF-8.
             (f"{AUTHORIZE_URL}?tenant=Montr\u00e9al", f"{AUTHORIZE_URL}?tenant=Montr%C3%A9al&response_type=poll"),
+            (f"{AUTHORIZE_URL}?response%5Ftype=sync&a=1", f"{AUTHORIZE_URL}?a=1&response_type=poll"),
             (f"{AUTHORIZE_URL}?response_type=sync", f"{AUTHORIZE_URL}?response_type=poll"),
         ):
             with self.subTest(configured=configured), patch.dict(

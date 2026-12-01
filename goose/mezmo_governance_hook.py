@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs, quote, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse, urlunparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 AGENT = "goose"
@@ -99,13 +99,13 @@ def post_url(base: str | None = None) -> str:
     """The authorize URL for the POST: Mezmo holds one without response_type=poll open.
 
     The URL's own query text is kept as written, but for text a request line cannot carry, such as
-    a space or é, which is percent-encoded as UTF-8. Only response_type is replaced.
+    a space or é, which is percent-encoded as UTF-8. Only response_type, however encoded, is replaced.
     """
     parsed = urlparse(base or authorize_url())
     kept = [
         "".join(character if "!" <= character <= "~" else quote(character) for character in part)
         for part in parsed.query.split("&")
-        if part and part.split("=", 1)[0] != "response_type"
+        if part and unquote(part.split("=", 1)[0]) != "response_type"
     ]
     return urlunparse(parsed._replace(query="&".join([*kept, "response_type=poll"])))
 

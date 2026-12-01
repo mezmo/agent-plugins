@@ -66,6 +66,7 @@ class ClientTests(unittest.TestCase):
             (f"{url}?a=1&response_type=sync&b=2", f"{url}?a=1&b=2&response_type=poll"),
             # Text a request line cannot carry is percent-encoded as UTF-8.
             (f"{url}?tenant=Montr\u00e9al", f"{url}?tenant=Montr%C3%A9al&response_type=poll"),
+            (f"{url}?response%5Ftype=sync&a=1", f"{url}?a=1&response_type=poll"),
             (f"{url}?response_type=sync", f"{url}?response_type=poll"),
         ):
             calls: list[tuple[str, str]] = []
