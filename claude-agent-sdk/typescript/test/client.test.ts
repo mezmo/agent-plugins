@@ -112,6 +112,9 @@ test("the POST asks for a poll answer and keeps the URL's own query", async () =
   for (const [configured, sent] of [
     [URL, `${URL}?response_type=poll`],
     [`${URL}?region=us`, `${URL}?region=us&response_type=poll`],
+    // The URL's own query text is kept byte for byte.
+    [`${URL}?a=%7E&b=%20&c&d=1&e=2&d=3&f=x+y`, `${URL}?a=%7E&b=%20&c&d=1&e=2&d=3&f=x+y&response_type=poll`],
+    [`${URL}?a=1&response_type=sync&b=2`, `${URL}?a=1&b=2&response_type=poll`],
     [`${URL}?response_type=sync`, `${URL}?response_type=poll`],
   ]) {
     await withEnv({ ...ENV, MEZMO_GOVERNANCE_URL: configured }, async () => {

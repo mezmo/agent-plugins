@@ -140,9 +140,11 @@ export function auditLogPath(): string {
 }
 
 // Mezmo holds a POST without response_type=poll open until a person decides.
+// The URL's own query text is kept as written; only response_type is replaced.
 export function postUrl(base = authorizeUrl()): string {
   const url = new URL(base);
-  url.searchParams.set("response_type", "poll");
+  const kept = url.search.slice(1).split("&").filter((part) => part && part.split("=")[0] !== "response_type");
+  url.search = [...kept, "response_type=poll"].join("&");
   return url.toString();
 }
 

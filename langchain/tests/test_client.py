@@ -142,6 +142,9 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         for configured, sent in (
             (url, f"{url}?response_type=poll"),
             (f"{url}?region=us", f"{url}?region=us&response_type=poll"),
+            # The URL's own query text is kept byte for byte.
+            (f"{url}?a=%7E&b=%20&c&d=1&e=2&d=3&f=x+y", f"{url}?a=%7E&b=%20&c&d=1&e=2&d=3&f=x+y&response_type=poll"),
+            (f"{url}?a=1&response_type=sync&b=2", f"{url}?a=1&b=2&response_type=poll"),
             (f"{url}?response_type=sync", f"{url}?response_type=poll"),
         ):
             with self.subTest(configured=configured), patch.dict(
