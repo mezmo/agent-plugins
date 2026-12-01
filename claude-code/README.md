@@ -296,7 +296,7 @@ app's own servers (`ccd_*`) aren't recorded.
 
 Bash and MCP calls are recorded with their arguments and result. For the built-in tools governance
 leaves alone, only what a call is about leaves the machine: the tool, its file path, search path,
-URL host or description, and whether it worked. Nothing else they're given or return is sent: not a
+URL host, description or subagent type, and whether it worked. Nothing else they're given or return is sent: not a
 file's contents, a Grep pattern, a search query, a subagent's prompt or answer, or an error or an
 auto-mode denial's reason, which can quote any of those. Such a call is titled by its subject, such as `Read /etc/hosts`, and one
 that changes files is recorded as a write.

@@ -142,7 +142,7 @@ Before saving, tell the user what changes:
 - A call the policy sends to a person waits for their decision, up to about 10 minutes, and is blocked if nobody decides.
 - If Mezmo Governance can't be reached, calls are blocked.
 - Mezmo Governance rejects argument names that aren't plain identifiers, such as `max-results`, so an MCP tool with one is blocked until the service accepts it.
-- The Mezmo ledger records each tool call under the token's account: Bash and MCP calls with their arguments and output, other built-in tools (Read, Edit, Grep, WebFetch...) with only their path, URL host or description and whether they worked. The plugin's `ledger_enabled` option turns it off (`/plugin configure mezmo@mezmo`).
+- The Mezmo ledger records each tool call under the token's account: Bash and MCP calls with their arguments and output, other built-in tools (Read, Edit, Grep, WebFetch...) with only their path, URL host, description or subagent type and whether they worked. The plugin's `ledger_enabled` option turns it off (`/plugin configure mezmo@mezmo`).
 - Just me: the plugin's `mezmo` MCP server connects to Mezmo MCP with the same token, which stays a sensitive option. Setup removes a user-scope server called `mezmo` that an earlier setup added, since the plugin brings its own. Some of the server's tools change pipelines; see [Mezmo MCP](#5-mezmo-mcp).
 
 ### Just me
