@@ -621,7 +621,8 @@ def claude_ledger(report: Report, plugin: str, settings: dict) -> bool:
 
     options = claude_options(plugin)
     url = value("MEZMO_LEDGER_URL")
-    if not url and options is not None and not options["ledger_enabled"]:
+    # As in ledger.py, the switch wins over MEZMO_LEDGER_URL.
+    if options is not None and not options["ledger_enabled"]:
         report.line("ok", "Claude Code ledger", "off: the plugin's ledger_enabled option is off")
         return False
     url = url or ((options or {}).get("api_url") or DEFAULT_API_URL).rstrip("/") + LEDGER_PATH
