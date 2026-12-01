@@ -61,10 +61,10 @@ has the details and these exceptions:
   and one when it ends, and keeps records it couldn't send in a local retry
   file. Claude Code records every tool call but the desktop app's own
   `ccd_*` servers: Bash and MCP calls with their arguments and result, and
-  the other built-in tools with only their file path, search path, URL host
-  or description and whether they worked. Codex records every tool it runs
-  a hook for (matcher `.*`), such as `apply_patch` and `update_plan`, with
-  its arguments and result. In an investigation, both also send what the
+  the other built-in tools with only their file path, search path, URL
+  host, description or subagent type and whether they worked. Codex
+  records every tool it runs a hook for (matcher `.*`), such as
+  `apply_patch` and `update_plan`, with its arguments and result. In an investigation, both also send what the
   agent writes between calls. Without `MEZMO_LEDGER_KEY`, the governance
   token is sent to `MEZMO_LEDGER_URL`, whatever host that is. See
   [claude-code/README.md](claude-code/README.md#ledger) and
