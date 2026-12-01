@@ -151,7 +151,7 @@ class AdapterContractTests(unittest.TestCase):
         output = hook.handle_event(hook_event("PreToolUse"), http=http)
         self.assertIsNone(output)
         self.assertEqual(http.calls[0][0], "POST")
-        self.assertEqual(http.calls[0][1], AUTHORIZE_URL)
+        self.assertEqual(http.calls[0][1], f"{AUTHORIZE_URL}?response_type=poll")
         self.assertEqual(http.calls[0][2]["items"][0]["arguments"], hook_event("PreToolUse")["tool_input"])
 
     def test_maps_a_denial_to_a_valid_pre_tool_hook_decision(self) -> None:
@@ -229,6 +229,20 @@ class AdapterContractTests(unittest.TestCase):
 @patch.dict(os.environ, environment(**ENV), clear=True)
 class ServiceProtocolTests(unittest.TestCase):
     """The service answers 207 while a person decides, with {approved, reason} on both calls."""
+
+    def test_the_post_asks_for_a_poll_answer(self) -> None:
+        # Without response_type=poll, Mezmo holds the POST open for a person.
+        for configured, sent in (
+            (AUTHORIZE_URL, f"{AUTHORIZE_URL}?response_type=poll"),
+            (f"{AUTHORIZE_URL}?region=us", f"{AUTHORIZE_URL}?region=us&response_type=poll"),
+            (f"{AUTHORIZE_URL}?response_type=sync", f"{AUTHORIZE_URL}?response_type=poll"),
+        ):
+            with self.subTest(configured=configured), patch.dict(
+                os.environ, {**ENV, "MEZMO_GOVERNANCE_URL": configured}
+            ):
+                http = FakeHttp([(200, {"approved": True})])
+                hook.authorize({"decision_id": "decision-1"}, http=http)
+                self.assertEqual((http.calls[0][0], http.calls[0][1]), ("POST", sent))
 
     def test_pending_post_with_approved_false_is_not_a_denial(self) -> None:
         clock = FakeClock()
@@ -366,7 +380,7 @@ class ConfigurationTests(unittest.TestCase):
         with patch.dict(os.environ, environment(CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY="sts_opt"), clear=True):
             self.assertIsNone(hook.handle_event(hook_event("PreToolUse"), http=http))
             self.assertEqual(hook.authorization_header(key=hook.required_config().access_key), "Token sts_opt")
-        self.assertEqual(http.calls[0][1], "https://api.mezmo.com/governance/workflow/authorize")
+        self.assertEqual(http.calls[0][1], "https://api.mezmo.com/governance/workflow/authorize?response_type=poll")
 
     def test_the_authorize_url_is_derived_from_the_api_url_option(self) -> None:
         for api_url in ("https://api.example.test", "https://api.example.test/", " https://api.example.test "):

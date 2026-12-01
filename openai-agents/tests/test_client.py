@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import os
 import re
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -13,6 +16,7 @@ if str(ROOT) not in sys.path:
 
 from mezmo_governance_openai_agents.client import (  # noqa: E402
     approval_payload,
+    authorize,
     call_digest,
     call_identity,
     split_tool_name,
@@ -50,6 +54,25 @@ class ClientTests(unittest.TestCase):
         )
         self.assertEqual(payload["items"][0]["tool_namespace"], "openai_agents")
         self.assertEqual(split_tool_name("mcp__fs__read"), ("fs", "read"))
+
+    def test_the_post_asks_for_a_poll_answer(self) -> None:
+        # Without response_type=poll, Mezmo holds the POST open for a person.
+        url = "https://api.example.test/governance/workflow/authorize"
+        for configured, sent in (
+            (url, f"{url}?response_type=poll"),
+            (f"{url}?region=us", f"{url}?region=us&response_type=poll"),
+            (f"{url}?response_type=sync", f"{url}?response_type=poll"),
+        ):
+            calls: list[tuple[str, str]] = []
+
+            async def http(method, posted, payload, timeout):
+                calls.append((method, posted))
+                return 200, {"approved": True}
+
+            env = {"MEZMO_GOVERNANCE_URL": configured, "MEZMO_GOVERNANCE_TOKEN": "sts_test"}
+            with self.subTest(configured=configured), patch.dict(os.environ, env):
+                asyncio.run(authorize({"decision_id": "decision-1"}, http=http))
+                self.assertEqual(calls[0], ("POST", sent))
 
 
 class DriftTests(unittest.TestCase):

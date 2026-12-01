@@ -106,9 +106,33 @@ test(
       });
       const decision = await authorize(payload, { fetchImpl });
       assert.equal(decision.approved, true);
-      assert.equal(calls[0], `POST ${URL}`);
+      assert.equal(calls[0], `POST ${URL}?response_type=poll`);
     }),
 );
+
+test("the POST asks for a poll answer and keeps the URL's own query", async () => {
+  // Without response_type=poll, Mezmo holds the POST open for a person.
+  for (const [configured, sent] of [
+    [URL, `${URL}?response_type=poll`],
+    [`${URL}?region=us`, `${URL}?region=us&response_type=poll`],
+    [`${URL}?response_type=sync`, `${URL}?response_type=poll`],
+  ]) {
+    await withEnv({ ...ENV, MEZMO_GOVERNANCE_URL: configured }, async () => {
+      const calls: string[] = [];
+      const fetchImpl = async (input: string, init?: { method?: string }) => {
+        calls.push(`${init?.method ?? "GET"} ${input}`);
+        return {
+          status: 200,
+          async text() {
+            return JSON.stringify({ approved: true });
+          },
+        };
+      };
+      await authorize({ decision_id: "decision-1" }, { fetchImpl });
+      assert.equal(calls[0], `POST ${sent}`);
+    });
+  }
+});
 
 test(
   "polls after timeout then allows",
@@ -255,7 +279,7 @@ test(
       assert.equal(decision.reason, "looked it over");
       const pollUrl = `${URL}?decision_id=${payload.decision_id}`;
       assert.deepEqual(calls, [
-        ["POST", URL],
+        ["POST", `${URL}?response_type=poll`],
         ["GET", pollUrl],
         ["GET", pollUrl],
       ]);
@@ -298,7 +322,7 @@ test(
       assert.equal(decision.reason, "looked it over");
       const pollUrl = `${URL}?decision_id=${payload.decision_id}`;
       assert.deepEqual(calls, [
-        ["POST", URL],
+        ["POST", `${URL}?response_type=poll`],
         ["GET", pollUrl],
         ["GET", pollUrl],
       ]);

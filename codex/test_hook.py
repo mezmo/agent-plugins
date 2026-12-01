@@ -156,6 +156,20 @@ class CodexGovernanceHookTests(unittest.TestCase):
         self.assertEqual(payload["items"][0]["tool_namespace"], "kubernetes_demo")
         self.assertEqual(payload["items"][0]["tool_name"], "pods_delete")
 
+    def test_the_post_asks_for_a_poll_answer(self) -> None:
+        # Without response_type=poll, Mezmo holds the POST open for a person.
+        for configured, sent in (
+            (AUTHORIZE_URL, f"{AUTHORIZE_URL}?response_type=poll"),
+            (f"{AUTHORIZE_URL}?region=us", f"{AUTHORIZE_URL}?region=us&response_type=poll"),
+            (f"{AUTHORIZE_URL}?response_type=sync", f"{AUTHORIZE_URL}?response_type=poll"),
+        ):
+            with self.subTest(configured=configured), patch.dict(
+                os.environ, {**ENV, "MEZMO_GOVERNANCE_URL": configured}
+            ):
+                http = FakeHttp([(200, {"approved": True})])
+                hook.authorize({"decision_id": "decision-1"}, http=http)
+                self.assertEqual((http.calls[0][0], http.calls[0][1]), ("POST", sent))
+
     @patch.dict(os.environ, ENV)
     def test_allows_an_approved_call_without_rewriting_it(self) -> None:
         http = FakeHttp([(200, {"approved": True})])
@@ -164,7 +178,7 @@ class CodexGovernanceHookTests(unittest.TestCase):
 
         self.assertIsNone(output)
         self.assertEqual(http.calls[0][0], "POST")
-        self.assertEqual(http.calls[0][1], AUTHORIZE_URL)
+        self.assertEqual(http.calls[0][1], f"{AUTHORIZE_URL}?response_type=poll")
         self.assertEqual(
             http.calls[0][2]["items"][0]["arguments"],
             hook_event("PreToolUse")["tool_input"],
@@ -246,7 +260,7 @@ class CodexGovernanceHookTests(unittest.TestCase):
         poll_url = f"{AUTHORIZE_URL}?decision_id={http.calls[0][2]['decision_id']}"
         self.assertEqual(
             [(method, url) for method, url, _, _ in http.calls],
-            [("POST", AUTHORIZE_URL), ("GET", poll_url), ("GET", poll_url)],
+            [("POST", f"{AUTHORIZE_URL}?response_type=poll"), ("GET", poll_url), ("GET", poll_url)],
         )
         self.assertEqual(clock.now, 1.0)
 
@@ -274,7 +288,7 @@ class CodexGovernanceHookTests(unittest.TestCase):
         poll_url = f"{AUTHORIZE_URL}?decision_id={http.calls[0][2]['decision_id']}"
         self.assertEqual(
             [(method, url) for method, url, _, _ in http.calls],
-            [("POST", AUTHORIZE_URL), ("GET", poll_url), ("GET", poll_url)],
+            [("POST", f"{AUTHORIZE_URL}?response_type=poll"), ("GET", poll_url), ("GET", poll_url)],
         )
         self.assertEqual(clock.now, 1.0)
 
@@ -919,6 +933,7 @@ SHARED_DEFINITIONS = (
     "call_digest",
     "MAX_REQUEST_ID_CHARACTERS",
     "bounded_request_id",
+    "post_url",
     "status_url",
     "positive_seconds",
     "timeout_seconds",

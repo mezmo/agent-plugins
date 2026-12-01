@@ -472,7 +472,7 @@ def check_mezmo(report: Report, ready: bool, probe: bool) -> None:
         )
         return
     try:
-        status, body = hook.http_json("POST", hook.authorize_url(), probe_payload(), REQUEST_SECONDS)
+        status, body = hook.http_json("POST", hook.post_url(), probe_payload(), REQUEST_SECONDS)
     except TimeoutError:
         report.line(
             "warn",
@@ -483,6 +483,14 @@ def check_mezmo(report: Report, ready: bool, probe: bool) -> None:
         return
     except Exception as error:  # noqa: BLE001
         report.line("FAIL", "Mezmo agent", f"no answer: {hook.error_detail(str(error))}", network)
+        return
+    if status == 207:
+        report.line(
+            "warn",
+            "Mezmo agent",
+            "the test call doctor:probe waits for a person; Mezmo found the agent and its policy",
+            "decide or ignore the doctor:probe call in Mezmo",
+        )
         return
     approved = body.get("approved")
     if status == 200 and isinstance(approved, bool):

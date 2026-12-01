@@ -172,6 +172,20 @@ class GeminiCliGovernanceHookTests(unittest.TestCase):
         self.assertEqual(payload["scope"]["session_id"], "session-1")
         self.assertEqual(payload["items"][0]["tool_namespace"], "kubernetes_demo")
 
+    def test_the_post_asks_for_a_poll_answer(self) -> None:
+        # Without response_type=poll, Mezmo holds the POST open for a person.
+        for configured, sent in (
+            (AUTHORIZE_URL, f"{AUTHORIZE_URL}?response_type=poll"),
+            (f"{AUTHORIZE_URL}?region=us", f"{AUTHORIZE_URL}?region=us&response_type=poll"),
+            (f"{AUTHORIZE_URL}?response_type=sync", f"{AUTHORIZE_URL}?response_type=poll"),
+        ):
+            with self.subTest(configured=configured), patch.dict(
+                os.environ, {**ENV, "MEZMO_GOVERNANCE_URL": configured}
+            ):
+                http = FakeHttp([(200, {"approved": True})])
+                hook.authorize({"decision_id": "decision-1"}, http=http)
+                self.assertEqual((http.calls[0][0], http.calls[0][1]), ("POST", sent))
+
     @patch.dict(os.environ, ENV)
     def test_allows_an_approved_call_without_output(self) -> None:
         http = FakeHttp([(200, {"approved": True})])
