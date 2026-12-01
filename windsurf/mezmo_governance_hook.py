@@ -93,6 +93,14 @@ def authorize_url() -> str:
     )
 
 
+def post_url(base: str | None = None) -> str:
+    """The authorize URL for the POST: Mezmo holds one without response_type=poll open."""
+    parsed = urlparse(base or authorize_url())
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    query["response_type"] = ["poll"]
+    return urlunparse(parsed._replace(query=urlencode(query, doseq=True)))
+
+
 def status_url(decision_id: str, base: str | None = None) -> str:
     parsed = urlparse(base or authorize_url())
     query = parse_qs(parsed.query, keep_blank_values=True)
@@ -895,7 +903,7 @@ def authorize(
 ) -> Decision:
     budget = timeout_seconds()
     deadline = clock() + budget
-    url = authorize_url()
+    url = post_url()
     stop_watchdog = deadline_watchdog(budget)
     try:
         leftover = remaining_seconds(deadline, clock)

@@ -120,6 +120,14 @@ def poll_interval_seconds() -> float:
     )
 
 
+def post_url(base: str | None = None) -> str:
+    """The authorize URL for the POST: Mezmo holds one without response_type=poll open."""
+    parsed = urlparse(base or authorize_url())
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    query["response_type"] = ["poll"]
+    return urlunparse(parsed._replace(query=urlencode(query, doseq=True)))
+
+
 def status_url(decision_id: str, base: str | None = None) -> str:
     parsed = urlparse(base or authorize_url())
     query = parse_qs(parsed.query, keep_blank_values=True)
@@ -374,7 +382,7 @@ async def authorize(
     deadline = clock() + timeout_seconds()
     leftover = remaining_seconds(deadline, clock)
     try:
-        status, body = await http_fn("POST", base_url, payload, leftover)
+        status, body = await http_fn("POST", post_url(base_url), payload, leftover)
     except TimeoutError:
         return await poll_decision(
             str(payload["decision_id"]),

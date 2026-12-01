@@ -136,6 +136,21 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(payload["items"][0]["tool_call_intent"], "say hi")
 
+    async def test_the_post_asks_for_a_poll_answer(self) -> None:
+        # Without response_type=poll, Mezmo holds the POST open for a person.
+        url = "https://api.example.test/governance/workflow/authorize"
+        for configured, sent in (
+            (url, f"{url}?response_type=poll"),
+            (f"{url}?region=us", f"{url}?region=us&response_type=poll"),
+            (f"{url}?response_type=sync", f"{url}?response_type=poll"),
+        ):
+            with self.subTest(configured=configured), patch.dict(
+                os.environ, {**ENV, "MEZMO_GOVERNANCE_URL": configured}
+            ):
+                http = FakeHttp([(200, {"approved": True})])
+                await authorize({"decision_id": "decision-1"}, http=http)
+                self.assertEqual((http.calls[0][0], http.calls[0][1]), ("POST", sent))
+
     @patch.dict(os.environ, ENV)
     async def test_allows(self) -> None:
         http = FakeHttp([(200, {"approved": True})])
@@ -247,7 +262,7 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         poll_url = f"{ENV['MEZMO_GOVERNANCE_URL']}?decision_id={payload['decision_id']}"
         self.assertEqual(
             [(method, url) for method, url, _, _ in http.calls],
-            [("POST", ENV["MEZMO_GOVERNANCE_URL"]), ("GET", poll_url), ("GET", poll_url)],
+            [("POST", ENV["MEZMO_GOVERNANCE_URL"] + "?response_type=poll"), ("GET", poll_url), ("GET", poll_url)],
         )
         self.assertEqual(clock.now, 1.0)
 
@@ -275,7 +290,7 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         poll_url = f"{ENV['MEZMO_GOVERNANCE_URL']}?decision_id={payload['decision_id']}"
         self.assertEqual(
             [(method, url) for method, url, _, _ in http.calls],
-            [("POST", ENV["MEZMO_GOVERNANCE_URL"]), ("GET", poll_url), ("GET", poll_url)],
+            [("POST", ENV["MEZMO_GOVERNANCE_URL"] + "?response_type=poll"), ("GET", poll_url), ("GET", poll_url)],
         )
         self.assertEqual(clock.now, 1.0)
 

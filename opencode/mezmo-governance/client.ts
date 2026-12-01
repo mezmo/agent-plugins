@@ -139,6 +139,13 @@ export function auditLogPath(): string {
   );
 }
 
+// Mezmo holds a POST without response_type=poll open until a person decides.
+export function postUrl(base = authorizeUrl()): string {
+  const url = new URL(base);
+  url.searchParams.set("response_type", "poll");
+  return url.toString();
+}
+
 export function statusUrl(decisionId: string, base = authorizeUrl()): string {
   const url = new URL(base);
   url.searchParams.set("decision_id", decisionId);
@@ -962,7 +969,7 @@ export async function authorize(
   try {
     ({ status, body } = await httpJson(
       "POST",
-      authorizeUrl(),
+      postUrl(),
       payload,
       leftover,
       fetchImpl,
