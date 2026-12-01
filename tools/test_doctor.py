@@ -51,7 +51,8 @@ class Handler(BaseHTTPRequestHandler):
         kind = "LEDGER" if self.path.startswith("/v1/audit/events") else self.command
         answer = self.server.answers.get((kind, auth is not None), (500, {}))
         status, payload = answer(request) if callable(answer) else answer
-        data = json.dumps(payload).encode()
+        # Bytes go out as they are, for a body that is empty or not JSON.
+        data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
@@ -351,6 +352,17 @@ class MezmoTests(DoctorTestCase):
         line = self.assertStatus(result, "Mezmo agent", "warn")
         self.assertIn("waits for a person", line)
         self.assertIn("doctor:probe", line)
+
+    def test_a_207_without_the_waiting_answer_fails(self) -> None:
+        # Mezmo's 207 says approved: false; an empty or other body is not Mezmo's answer.
+        for body in (b"", {}, {"approved": True}, b"<html>proxy</html>"):
+            with self.subTest(body=body):
+                self.stub.answers[("POST", True)] = (207, body)
+                result = self.doctor("--probe")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                line = self.assertStatus(result, "Mezmo agent", "FAIL")
+                # A body that isn't JSON fails in the hook's own parser, before the status is read.
+                self.assertIn("invalid JSON" if body == b"<html>proxy</html>" else "HTTP 207", line)
 
     def test_two_probes_open_two_decisions(self) -> None:
         self.doctor("--probe")
