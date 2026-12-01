@@ -55,17 +55,19 @@ has the details and these exceptions:
 - Claude Code's and Codex's ledger, which is on whenever the plugin has a
   key, with governance on or off. Turn it off with Claude Code's
   `ledger_enabled` plugin option, or with
-  `./mezmo-governance setup codex --no-ledger`. It sends Mezmo's ledger
-  service a record when each tool call is requested and one when it ends,
-  and keeps records it couldn't send in a local retry file. Claude Code
-  records every tool call but the desktop app's own `ccd_*` servers: Bash
-  and MCP calls with their arguments and result, and the other built-in
-  tools with only their file path, search path, URL host or description and
-  whether they worked. Codex records every tool it runs a hook for (matcher
-  `.*`), such as `apply_patch` and `update_plan`, with its arguments and
-  result. In an investigation, both also send what the agent writes between
-  calls. Without `MEZMO_LEDGER_KEY`, the governance token is sent to
-  `MEZMO_LEDGER_URL`, whatever host that is. See
+  `./mezmo-governance setup codex --no-ledger`. Neither switch applies
+  while `MEZMO_LEDGER_URL` is set: unset it too. With it set, Claude Code
+  sends even without a key, with no `Authorization` header. Each ledger
+  sends Mezmo's ledger service a record when each tool call is requested
+  and one when it ends, and keeps records it couldn't send in a local retry
+  file. Claude Code records every tool call but the desktop app's own
+  `ccd_*` servers: Bash and MCP calls with their arguments and result, and
+  the other built-in tools with only their file path, search path, URL host
+  or description and whether they worked. Codex records every tool it runs
+  a hook for (matcher `.*`), such as `apply_patch` and `update_plan`, with
+  its arguments and result. In an investigation, both also send what the
+  agent writes between calls. Without `MEZMO_LEDGER_KEY`, the governance
+  token is sent to `MEZMO_LEDGER_URL`, whatever host that is. See
   [claude-code/README.md](claude-code/README.md#ledger) and
   [codex/README.md](codex/README.md#ledger).
 - Claude Code's opt-in telemetry and once-per-session ingestion key check.
