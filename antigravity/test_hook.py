@@ -227,6 +227,9 @@ class AntigravityGovernanceHookTests(unittest.TestCase):
         for configured, sent in (
             (AUTHORIZE_URL, f"{AUTHORIZE_URL}?response_type=poll"),
             (f"{AUTHORIZE_URL}?region=us", f"{AUTHORIZE_URL}?region=us&response_type=poll"),
+            # The URL's own query text is kept byte for byte.
+            (f"{AUTHORIZE_URL}?a=%7E&b=%20&c&d=1&e=2&d=3&f=x+y", f"{AUTHORIZE_URL}?a=%7E&b=%20&c&d=1&e=2&d=3&f=x+y&response_type=poll"),
+            (f"{AUTHORIZE_URL}?a=1&response_type=sync&b=2", f"{AUTHORIZE_URL}?a=1&b=2&response_type=poll"),
             (f"{AUTHORIZE_URL}?response_type=sync", f"{AUTHORIZE_URL}?response_type=poll"),
         ):
             with self.subTest(configured=configured), patch.dict(

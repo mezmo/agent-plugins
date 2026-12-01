@@ -183,7 +183,8 @@ waits orphans the workflow: it can no longer be approved. Every plugin sends
 `response_type=poll`, so it learns at once that a person must decide (Claude
 Code then shows its waiting band), and a hook that reaches its own deadline
 leaves no orphaned workflow. A query string already in `$MEZMO_GOVERNANCE_URL`
-stays; its own `response_type` gives way to `poll`.
+stays byte for byte; its own `response_type` is dropped and
+`response_type=poll` goes last.
 
 ## Client wait strategy
 
