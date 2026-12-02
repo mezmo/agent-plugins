@@ -54,9 +54,9 @@
   "mcpServers": {
     "mezmo": {
       "type": "http",
-      "url": "${user_config.mcp_url}",
+      "url": "${MEZMO_MCP_URL:-${user_config.mcp_url}}",
       "headers": {
-        "Authorization": "Bearer ${user_config.governance_access_key}"
+        "Authorization": "Bearer ${MEZMO_MCP_KEY:-${user_config.governance_access_key}}"
       }
     }
   }

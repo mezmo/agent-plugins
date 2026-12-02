@@ -131,6 +131,34 @@ class SetupNoticeTests(unittest.TestCase):
         self.write_claude_json({"mcpServers": {"mezmo": {"type": "http"}}})
         self.assertIsNone(self.run_hook(env_key))
 
+    def test_a_mezmo_server_for_another_environment_is_not_a_duplicate(self) -> None:
+        dev = {**self.keyed(), "CLAUDE_PLUGIN_OPTION_MCP_URL": "https://mcp.example-dev.test/mcp"}
+        self.write_claude_json({"mcpServers": {"mezmo": {"type": "http", "url": "https://mcp.example-int.test/mcp"}}})
+        self.assertIsNone(self.run_hook(dev))
+        # The same host as the plugin's server is still a duplicate.
+        self.write_claude_json({"mcpServers": {"mezmo": {"type": "http", "url": "https://mcp.example-dev.test/mcp"}}})
+        self.assert_says(self.run_hook(dev), OLD_SERVER.format(scope="user"))
+        # With no MCP URL set, the plugin's server is production's.
+        self.write_claude_json({"mcpServers": {"mezmo": {"type": "http", "url": "https://mcp.mezmo.com/mcp"}}})
+        self.assert_says(self.run_hook(self.keyed()), OLD_SERVER.format(scope="user"))
+
+    def test_mezmo_mcp_url_overrides_the_option(self) -> None:
+        self.write_claude_json({"mcpServers": {"mezmo": {"type": "http", "url": "https://mcp.example-int.test/mcp"}}})
+        options = {**self.keyed(), "CLAUDE_PLUGIN_OPTION_MCP_URL": "https://mcp.example-dev.test/mcp"}
+        # The directory points the plugin's server at int, so the user's int server duplicates it.
+        self.assert_says(self.run_hook({**options, "MEZMO_MCP_URL": "https://mcp.example-int.test/mcp"}),
+                         OLD_SERVER.format(scope="user"))
+        # And production's MCP URL beside another API is named, whichever sets it.
+        other = {**self.keyed(), "CLAUDE_PLUGIN_OPTION_API_URL": "https://api.example.test/",
+                 "CLAUDE_PLUGIN_OPTION_MCP_URL": "https://mcp.example.test/mcp", "MEZMO_MCP_URL": "https://mcp.mezmo.com/mcp"}
+        self.write_claude_json({})
+        self.assertIsNotNone(self.run_hook(other))
+
+    def test_an_mcp_key_from_the_environment_connects_without_a_plugin_key(self) -> None:
+        settings_key = {"MEZMO_GOVERNANCE_ACCESS_KEY": KEY}
+        self.assert_says(self.run_hook(settings_key), NO_PLUGIN_KEY)
+        self.assertIsNone(self.run_hook({**settings_key, "MEZMO_MCP_KEY": KEY}))
+
     def test_mcp_turned_off_says_nothing_about_it(self) -> None:
         self.write_claude_json({"mcpServers": {"mezmo": {}}})
         self.assertIsNone(self.run_hook({**self.keyed(), "CLAUDE_PLUGIN_OPTION_MCP_URL": "off"}))
@@ -151,8 +179,8 @@ class ManifestTests(unittest.TestCase):
         manifest = json.loads((SCRIPT.parent.parent / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["mcpServers"], {"mezmo": {
             "type": "http",
-            "url": "${user_config.mcp_url}",
-            "headers": {"Authorization": "Bearer ${user_config.governance_access_key}"},
+            "url": "${MEZMO_MCP_URL:-${user_config.mcp_url}}",
+            "headers": {"Authorization": "Bearer ${MEZMO_MCP_KEY:-${user_config.governance_access_key}}"},
         }})
         options = manifest["userConfig"]
         self.assertEqual(options["mcp_url"]["default"], "https://mcp.mezmo.com/mcp")

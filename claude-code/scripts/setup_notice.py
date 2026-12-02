@@ -51,6 +51,10 @@ OTHER_API = (
     "/plugin configure mezmo@mezmo, then /reload-plugins."
 )
 MCP_URL_OPTION = "CLAUDE_PLUGIN_OPTION_MCP_URL"
+# Override the mcp_url option and the key the MCP server connects with, so one directory can use
+# another environment's MCP server. The key is bare: plugin.json adds the Bearer scheme.
+MCP_URL_ENV = "MEZMO_MCP_URL"
+MCP_KEY_ENV = "MEZMO_MCP_KEY"
 PRODUCTION_API_HOST = "api.mezmo.com"
 PRODUCTION_MCP_HOST = "mcp.mezmo.com"
 # Markers of sessions already told, kept this long.
@@ -65,19 +69,39 @@ def _json(path: Path) -> Mapping[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _has_server(scope: Any) -> bool:
+def _host(url: Any) -> Optional[str]:
+    try:
+        return urlparse(url).hostname if isinstance(url, str) and url.strip() else None
+    except ValueError:
+        return None
+
+
+def _has_server(scope: Any, host: Optional[str]) -> bool:
+    """Whether scope has a server called mezmo at the plugin's MCP host, so their tools duplicate."""
     servers = scope.get("mcpServers") if isinstance(scope, dict) else None
-    return isinstance(servers, dict) and SERVER in servers
+    server = servers.get(SERVER) if isinstance(servers, dict) else None
+    if not isinstance(server, dict):
+        return False
+    # A mezmo server pointing at another environment, such as int beside a dev plugin, is the
+    # user's own on purpose. Without a URL to compare, assume it's the old setup's.
+    other = _host(server.get("url"))
+    return other is None or host is None or other == host
+
+
+def mcp_url_of(environ: Mapping[str, str]) -> str:
+    """The MCP URL Claude Code connects the plugin's server to: MEZMO_MCP_URL, else the option."""
+    return (environ.get(MCP_URL_ENV) or "").strip() or (environ.get(MCP_URL_OPTION) or "").strip()
 
 
 def old_server_scope(*, cwd: str, environ: Mapping[str, str]) -> Optional[str]:
-    """"user" or "local" when Claude Code's own config has a server called mezmo, else None."""
+    """"user" or "local" when Claude Code's own config has a mezmo server at the plugin's MCP host, else None."""
     folder = (environ.get("CLAUDE_CONFIG_DIR") or "").strip()
     config = _json(Path(folder).expanduser() / ".claude.json" if folder else Path.home() / ".claude.json")
-    if _has_server(config):
+    host = _host(mcp_url_of(environ)) or PRODUCTION_MCP_HOST
+    if _has_server(config, host):
         return "user"
     projects = config.get("projects")
-    return "local" if _has_server(projects.get(cwd) if isinstance(projects, dict) else None) else None
+    return "local" if _has_server(projects.get(cwd) if isinstance(projects, dict) else None, host) else None
 
 
 def notice(*, cwd: str, environ: Mapping[str, str]) -> Optional[str]:
@@ -88,11 +112,11 @@ def notice(*, cwd: str, environ: Mapping[str, str]) -> Optional[str]:
             enabled = (environ.get(governance_hook.ENABLED_OPTION) or "").strip().lower()
             # Turned off on purpose, as the plugin options allow: say nothing.
             return None if enabled in governance_hook.FALSE_VALUES else NO_KEY
-        mcp_url = (environ.get(MCP_URL_OPTION) or "").strip()
+        mcp_url = mcp_url_of(environ)
         if mcp_url.lower() == "off":
             return None
         scope = old_server_scope(cwd=cwd, environ=environ)
-        if plugin_key is None:
+        if plugin_key is None and not (environ.get(MCP_KEY_ENV) or "").strip():
             # The key is in settings: a mezmo server of the user's own is then the one that works.
             return None if scope else NO_PLUGIN_KEY
         if scope:
