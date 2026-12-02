@@ -190,7 +190,8 @@ for its own task list, panes and sessions (`ccd_turn`, `ccd_session` and the lik
 
 Governance stays off until you give it a key. Until then the hook lets every call through and
 sends nothing to Governance. Register an agent for Claude Code in Mezmo Governance, give it a
-service account with Governance permissions, and attach a policy. Then run
+service account with Governance permissions and `workflow:read`, and attach a policy. Claude
+needs `workflow:read` to read decisions through Mezmo MCP. Then run
 `/mezmo:setup governance` with that service account's token, a standard Mezmo service key (see
 [Connect to Mezmo](../README.md#connect-to-mezmo)). Setup checks the key without recording a
 decision, then saves it as a sensitive plugin option. Claude Code keeps a sensitive option in the

@@ -95,6 +95,11 @@ deny. `--port` sets the port (default 8787).
    lets the agent change its own rules. Use a separate key for
    [`policy apply`](#set-up-rules). An account
    without Governance permissions gets `401 EAUTH` on every call.
+   Give it `workflow:read` too, so the agent can read its own decisions
+   through Mezmo MCP; without it, `list_governance_decision` returns
+   `Insufficient Permissions: workflow:read`. The permission is read-only,
+   but every session with the token can then read the decision history,
+   including how each rule judged each call.
 
    `MEZMO_GOVERNANCE_TOKEN` is the service account's token, a standard Mezmo
    service key, not a key of the agent. Create it under Settings >
