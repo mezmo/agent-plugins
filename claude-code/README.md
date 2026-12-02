@@ -514,6 +514,38 @@ governance, `/mezmo:setup mcp` saves the key with governance and the ledger turn
 removes a user-scope `mezmo` server an earlier release added with `claude mcp add`, since the
 plugin's own duplicates it. Without a key, the server can't connect (Mezmo answers 401), and the
 plugin says how to add one.
+
+### One environment per directory
+
+Plugin options apply everywhere: Claude Code reads them only from your user and managed settings.
+To point one directory at another Mezmo environment, such as an investigation folder for stage,
+set environment variables in that directory's `.claude/settings.local.json`:
+
+```json
+{
+  "env": {
+    "MEZMO_MCP_URL": "https://mcp.example.test/mcp",
+    "MEZMO_GOVERNANCE_URL": "https://api.example.test/governance/workflow/authorize",
+    "MEZMO_LEDGER_URL": "https://api.example.test/v1/audit/events",
+    "MEZMO_GOVERNANCE_ACCESS_KEY": "<that environment's service key>",
+    "MEZMO_MCP_KEY": "<the same key>"
+  }
+}
+```
+
+`MEZMO_MCP_URL` replaces the `mcp_url` option for the plugin's server, and `MEZMO_MCP_KEY` the
+key it connects with. Give `MEZMO_MCP_KEY` the bare key, without `Token ` or `Bearer `: the
+server sends it as `Bearer <key>`. The other variables do the same for governance and the ledger
+(see [Governance](#governance) and [Overrides](#overrides)).
+Everywhere else the plugin options still apply. Each MCP URL keeps its own connection, so `/mcp`
+shows the one in use. Keep the key in `settings.local.json`, which isn't committed.
+
+An interactive session applies a directory's `env` before it connects the plugin's MCP server.
+`claude -p` does not: there `MEZMO_MCP_URL` and `MEZMO_MCP_KEY` reach the hooks but not the MCP
+server, so export them from the shell instead (direnv or similar).
+
+A user-scope `mezmo` server that points at another environment's MCP host isn't called a
+duplicate: only one at the plugin's own MCP host is.
 Some tools change pipelines: they create, update, delete, pause and publish them. Claude Code asks
 before each MCP tool call unless you allow it. With governance on, these calls also go through
 Mezmo Governance under namespace `mezmo`, so a policy can send deletes and publishes to a person.
