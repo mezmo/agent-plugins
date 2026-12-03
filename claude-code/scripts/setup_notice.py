@@ -35,8 +35,26 @@ import governance_hook  # noqa: E402
 
 SERVER = "mezmo"
 NO_KEY = (
-    "Mezmo is installed but has no service key, so Mezmo Governance, the Mezmo ledger and Mezmo MCP are off. "
-    "Run /plugin configure mezmo@mezmo to add it, then /reload-plugins."
+    "Mezmo is installed but not signed in and has no service key, so Mezmo Governance, the Mezmo ledger and "
+    "Mezmo MCP are off. Run /mezmo:login to sign in, or /plugin configure mezmo@mezmo to add a key, then "
+    "/reload-plugins."
+)
+KEY_NEEDED = (
+    "Mezmo has no service key, and {host} doesn't offer a Mezmo sign-in yet, so Mezmo Governance, the Mezmo "
+    "ledger and Mezmo MCP are off. Run /plugin configure mezmo@mezmo to add a key, then /reload-plugins."
+)
+NOT_SIGNED_IN = (
+    "Mezmo isn't signed in to {host} yet. The first time Claude runs a command or a Mezmo tool, your browser "
+    "opens to sign in, and that call waits until you have. To sign in now instead, run /mezmo:login."
+)
+SAVED_SIGNING_IN = (
+    "Mezmo isn't signed in to {host}, so the plugin is opening your browser to sign in. Sign in there, then "
+    "restart Claude Code (or run /reload-plugins) to apply the saved settings: Mezmo MCP then connects with "
+    "the login."
+)
+SIGNED_IN = (
+    "Signed in to Mezmo ({host}). Mezmo Governance and the Mezmo ledger use the login now. Run "
+    "/mcp reconnect all so Mezmo MCP connects with it too."
 )
 OLD_SERVER = (
     "Claude Code has a mezmo MCP server an earlier Mezmo setup added, and the plugin now brings its own, so "
@@ -55,6 +73,7 @@ MCP_URL_OPTION = "CLAUDE_PLUGIN_OPTION_MCP_URL"
 # another environment's MCP server. The key is bare: plugin.json adds the Bearer scheme.
 MCP_URL_ENV = "MEZMO_MCP_URL"
 MCP_KEY_ENV = "MEZMO_MCP_KEY"
+AUTO_LOGIN_ENV = "MEZMO_AUTO_LOGIN"
 PRODUCTION_API_HOST = "api.mezmo.com"
 PRODUCTION_MCP_HOST = "mcp.mezmo.com"
 # Markers of sessions already told, kept this long.
@@ -111,12 +130,16 @@ def notice(*, cwd: str, environ: Mapping[str, str]) -> Optional[str]:
         if governance_hook.load_config() is None and plugin_key is None:
             enabled = (environ.get(governance_hook.ENABLED_OPTION) or "").strip().lower()
             # Turned off on purpose, as the plugin options allow: say nothing.
-            return None if enabled in governance_hook.FALSE_VALUES else NO_KEY
+            if enabled in governance_hook.FALSE_VALUES:
+                return None
+            return not_signed_in(environ)
         mcp_url = mcp_url_of(environ)
         if mcp_url.lower() == "off":
             return None
         scope = old_server_scope(cwd=cwd, environ=environ)
-        if plugin_key is None and not (environ.get(MCP_KEY_ENV) or "").strip():
+        # A /mezmo:login token reaches the MCP server through its headersHelper.
+        signed_in = governance_hook.login_key() is not None
+        if plugin_key is None and not signed_in and not (environ.get(MCP_KEY_ENV) or "").strip():
             # The key is in settings: a mezmo server of the user's own is then the one that works.
             return None if scope else NO_PLUGIN_KEY
         if scope:
@@ -126,6 +149,95 @@ def notice(*, cwd: str, environ: Mapping[str, str]) -> Optional[str]:
         if api and urlparse(api).hostname not in (None, PRODUCTION_API_HOST) and mcp_host == PRODUCTION_MCP_HOST:
             return OTHER_API.format(api=api.rstrip("/"))
         return None
+    except Exception:
+        return None
+
+
+def not_signed_in(environ: Mapping[str, str]) -> str:
+    """What happens next when the plugin has neither a login nor a key. Nothing opens yet: the
+    sign-in waits for the first call that needs Mezmo, so a session that never runs one never sees it."""
+    if (environ.get(AUTO_LOGIN_ENV) or "").strip().lower() in governance_hook.FALSE_VALUES:
+        return NO_KEY
+    import mezmo_oauth
+
+    url = mcp_url_of(environ) or "https://mcp.mezmo.com/mcp"
+    # An environment that doesn't offer a sign-in yet works with a service key, as before.
+    if not mezmo_oauth.offers_login(url):
+        return KEY_NEEDED.format(host=mezmo_oauth.host_of(url))
+    return NOT_SIGNED_IN.format(host=mezmo_oauth.host_of(url))
+
+
+def saved_mcp_url(path: Any) -> Optional[str]:
+    """The MCP URL a settings file saves for the plugin: its env's MEZMO_MCP_URL, else the plugin's option."""
+    data = _json(Path(path)) if isinstance(path, str) and path else {}
+    env = data.get("env")
+    if isinstance(env, dict) and isinstance(env.get(MCP_URL_ENV), str) and env[MCP_URL_ENV].strip():
+        return env[MCP_URL_ENV].strip()
+    configs = data.get("pluginConfigs")
+    # mezmo@<marketplace>, or mezmo@inline for a plugin loaded with --plugin-dir.
+    names = [name for name in configs if name == "mezmo" or name.startswith("mezmo@")] if isinstance(configs, dict) else []
+    for plugin in names:
+        entry = configs.get(plugin)
+        options = entry.get("options") if isinstance(entry, dict) else None
+        value = options.get("mcp_url") if isinstance(options, dict) else None
+        if isinstance(value, str) and value.strip() and value.strip().lower() != "off":
+            return value.strip()
+    return None
+
+
+def on_config_change(event: Mapping[str, Any], environ: Mapping[str, str]) -> Optional[str]:
+    """When a settings file saves a new MCP URL the plugin isn't signed in to, open that sign-in now,
+    so signing in comes right after saving, before the restart that applies the settings. A save
+    that leaves the MCP URL as it is, such as another setting or a permission rule, opens nothing,
+    nor does one in a session that closed a sign-in already. Never raises."""
+    try:
+        url = saved_mcp_url(event.get("file_path"))
+        if url is None or url.lower() == "off" or (environ.get(AUTO_LOGIN_ENV) or "").strip().lower() in governance_hook.FALSE_VALUES:
+            return None
+        if url.rstrip("/") == mcp_url_of(environ).rstrip("/"):
+            return None  # The file was saved for something else: the MCP URL is the one in use.
+        if (governance_hook._setting(governance_hook.ENABLED_OPTION) or "").lower() in governance_hook.FALSE_VALUES:
+            return None
+        if governance_hook._setting(*governance_hook.KEY_ENVS) or governance_hook.option_key():
+            return None  # A service key is configured: nothing to sign in for.
+        import mezmo_oauth
+
+        session = event.get("session_id") if isinstance(event.get("session_id"), str) else None
+        if mezmo_oauth.sign_in_held(url, session):
+            return None  # Closed in this session already: /mezmo:login signs in.
+        if mezmo_oauth.access_token(url) or not mezmo_oauth.start_background_login(url):
+            return None
+        return SAVED_SIGNING_IN.format(host=mezmo_oauth.host_of(url))
+    except Exception:
+        return None
+
+
+def _waiting_path(session_id: Any) -> Optional[Path]:
+    if not isinstance(session_id, str) or not session_id.strip():
+        return None
+    name = hashlib.sha256(session_id.strip().encode("utf-8")).hexdigest()[:16]
+    return governance_hook.state_dir() / "notices" / f"{name}.signing-in"
+
+
+def signed_in_since(event: Mapping[str, Any], environ: Mapping[str, str]) -> Optional[str]:
+    """Once a session that started without a login has one: say so, and how to connect Mezmo MCP,
+    since Claude Code connected it at startup and doesn't retry a refused connection. Never raises."""
+    try:
+        path = _waiting_path(event.get("session_id"))
+        if path is None:
+            return None
+        signed_in = governance_hook.login_key() is not None
+        if event.get("hook_event_name") == "SessionStart":
+            if not signed_in:
+                path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                path.touch()
+            return None
+        if not signed_in or not path.exists():
+            return None
+        path.unlink()
+        import mezmo_oauth
+
+        return SIGNED_IN.format(host=mezmo_oauth.host_of(mcp_url_of(environ) or "https://mcp.mezmo.com/mcp"))
     except Exception:
         return None
 
@@ -159,9 +271,19 @@ def main() -> int:
     except Exception:
         event = {}
     event = event if isinstance(event, dict) else {}
+    if event.get("hook_event_name") == "ConfigChange":
+        saved = on_config_change(event, os.environ)
+        if saved is not None:
+            print(json.dumps({"systemMessage": saved}))
+        return 0
     cwd = event.get("cwd")
+    later = signed_in_since(event, os.environ)
     message = notice(cwd=cwd if isinstance(cwd, str) and cwd else os.getcwd(), environ=os.environ)
-    if message is not None and first_time(event.get("session_id")):
+    if later is not None:
+        message = later
+    elif message is not None and not first_time(event.get("session_id")):
+        message = None
+    if message is not None:
         name = event.get("hook_event_name")
         print(json.dumps({
             "systemMessage": message,

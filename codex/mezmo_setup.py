@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
-"""Set up the Mezmo Codex hooks and the Mezmo MCP: the Mezmo API URL and key, checked, then saved.
+"""Set up the Mezmo Codex hooks and the Mezmo MCP: the Mezmo environment and a login or key, checked,
+then saved.
 
-    python3 mezmo_setup.py            # ask for the URL and key, check both, save them
-    python3 mezmo_setup.py --api-url URL --key-file PATH --delete-key-file   # the same, without asking
-    python3 mezmo_setup.py --keep-key  # the same, with the key setup saved before
-    python3 mezmo_setup.py --status   # what is saved, never the key
-    python3 mezmo_setup.py --remove   # delete the saved key, ~/.mezmo/codex.json and the MCP entry
+    python3 mezmo_setup.py            # ask for the MCP URL, sign in through the browser, check, save
+    python3 mezmo_setup.py --sign-in-again   # the same, replacing a login that works
+    python3 mezmo_setup.py --key      # a service key instead, asked for at a prompt that shows nothing
+    python3 mezmo_setup.py --mcp-url URL --key-file PATH --delete-key-file   # a key, without asking
+    python3 mezmo_setup.py --keep-key  # the key setup saved before
+    python3 mezmo_setup.py --status   # what is saved, never a key or token
+    python3 mezmo_setup.py --remove   # delete the saved key and MCP entry, and turn Mezmo off for Codex
 
-Asked, the key is read with getpass, so it never shows on screen, in shell history or in a command
+The MCP URL names the environment; the API URL is its API host unless --api-url says otherwise.
+Where the environment doesn't offer a browser sign-in yet, setup takes a key, as before. Asked,
+the key is read with getpass, so it never shows on screen, in shell history or in a command
 line. At a terminal, setup asks for whatever the flags leave out; the mezmo-setup skill hands the
 user `~/.mezmo/bin/mezmo-setup` to run that way. --key-file reads the key from a private file
 instead (mezmo_key_file.py create-key-file makes one), for a run with no terminal.
@@ -44,6 +49,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mezmo_key_file  # noqa: E402
+import mezmo_oauth  # noqa: E402
 import mezmo_settings  # noqa: E402
 from mezmo_settings import KEY_FILE, KEYCHAIN, SECRET_TOOL  # noqa: E402
 
@@ -53,12 +59,14 @@ except ImportError:  # pragma: no cover
     tomllib = None  # type: ignore[assignment]
 
 PRODUCTION_MCP_URL = "https://mcp.mezmo.com/mcp"
+# codex.json's key_store when setup signed in rather than saving a key.
+LOGIN = "login"
 # The investigate flow's reads. The server also has pipeline tools that make changes, so only these are on.
 MCP_TOOLS = ("get_ledger_investigation", "list_ledger_entries")
 MCP_MARKER = "# Written by Mezmo setup: run it again to change this table, or with --remove to delete it."
 MCP_HEADER = re.compile(r"""^\s*\[\s*mcp_servers\s*\.\s*(?:mezmo|"mezmo"|'mezmo')\s*(\.[^\]]*)?\]\s*(?:#.*)?$""")
 TABLE_HEADER = re.compile(r"^\s*\[")
-HELPER_FILES = ("mezmo_mcp_headers.py", "mezmo_settings.py")
+HELPER_FILES = ("mezmo_mcp_headers.py", "mezmo_settings.py", "mezmo_oauth.py")
 EXIT_MCP_TAKEN = 4
 REQUEST_SECONDS = 15.0
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
@@ -120,6 +128,16 @@ def check_url(url: str, name: str = "the API URL") -> str:
 def default_mcp_url(api_url: str) -> Optional[str]:
     """Production's MCP URL for the production API; another API has no known MCP URL."""
     return PRODUCTION_MCP_URL if api_url.strip().rstrip("/").lower() == mezmo_settings.DEFAULT_API_URL else None
+
+
+def mcp_url_for(api_url: str) -> Optional[str]:
+    """The MCP URL beside an API URL (mcp.use.dev.mezmo.it beside api.use.dev.mezmo.it), else
+    production's for the production API, else None."""
+    known = default_mcp_url(api_url)
+    if known:
+        return known
+    host = (urlparse(api_url).hostname or "").lower()
+    return f"https://mcp.{host[len('api.'):]}/mcp" if host.startswith("api.") else None
 
 
 def check_key(key: str) -> str:
@@ -462,56 +480,138 @@ class Choices:
     """What setup was told on the command line. All None/False: ask, as before."""
 
     def __init__(self, api_url: Optional[str] = None, mcp_url: Optional[str] = None, key_file: Optional[Path] = None,
-                 keep_key: bool = False, replace_mcp: bool = False) -> None:
+                 keep_key: bool = False, replace_mcp: bool = False, ask_key: bool = False,
+                 sign_in_again: bool = False) -> None:
         self.api_url, self.mcp_url, self.key_file = api_url, mcp_url, key_file
-        self.keep_key, self.replace_mcp = keep_key, replace_mcp
+        self.keep_key, self.replace_mcp, self.ask_key = keep_key, replace_mcp, ask_key
+        self.sign_in_again = sign_in_again
 
     @property
     def asking(self) -> bool:
         return not (self.api_url or self.mcp_url or self.key_file or self.keep_key)
 
 
-def read_inputs(choices: Choices, old: dict, platform: str) -> Tuple[str, Optional[str], str, Optional[str]]:
-    """(api_url, mcp_url, key, the store the key is already in or None).
+def read_inputs(choices: Choices, old: dict, platform: str) -> Tuple[Optional[str], str, Optional[str], Optional[str]]:
+    """(mcp_url or None to skip the MCP, api_url, key, the store the key is already in or None).
 
-    At a terminal it asks for whatever the flags leave out, so with no flags it asks for everything
-    and `--api-url URL` alone asks for the MCP URL and the key. Without one, nothing is asked.
+    The MCP URL is the one thing asked: it names the Mezmo environment, and the API host sits beside
+    it. With no key flag the key is None: setup signs in through the browser instead, where that
+    environment offers it; elsewhere it takes a service key, as before the sign-in. At a terminal it
+    asks for the MCP URL unless --mcp-url or --api-url gives the environment; without one, nothing
+    is asked. A setup run again keeps the environment, and the API URL, it saved before.
     """
-    default = old.get("api_url") if isinstance(old.get("api_url"), str) else mezmo_settings.DEFAULT_API_URL
-    ask = interactive()
-    if choices.api_url:
-        api_url = check_url(choices.api_url)
-    elif ask:
-        api_url = check_url(input(f"Mezmo API URL [{default}]: ") or default)
+    saved = old.get("mcp_url") if isinstance(old.get("mcp_url"), str) else None
+    saved_api = old.get("api_url") if isinstance(old.get("api_url"), str) else None
+    default = saved or (mcp_url_for(saved_api) if saved_api else PRODUCTION_MCP_URL)
+    mcp_url: Optional[str]
+    if choices.mcp_url:
+        mcp_url = choices.mcp_url
+    elif choices.api_url:
+        mcp_url = mcp_url_for(choices.api_url)  # None: no MCP is known for that API, as before
+    elif choices.asking and interactive():
+        prompt = f"Mezmo MCP URL [{default}]: " if default else "Mezmo MCP URL (blank to skip the MCP): "
+        mcp_url = input(prompt).strip() or default
     else:
-        api_url = check_url(default)
-    mcp_url = choices.mcp_url or default_mcp_url(api_url)
-    if mcp_url is None and ask:
-        mcp_url = input("Mezmo MCP URL (blank to skip the MCP): ").strip() or None
+        mcp_url = default
     if mcp_url is not None:
         mcp_url = check_url(mcp_url, "the MCP URL")
+    if choices.api_url:
+        api_url = check_url(choices.api_url)
+    elif saved_api and mcp_url == default:
+        api_url = check_url(saved_api)  # the same environment as before: its saved API URL stays
+    else:
+        derived = api_url_for(mcp_url) if mcp_url else None
+        if derived is None:
+            raise SetupError(
+                "the API URL can't be worked out: "
+                + (f"{urlparse(mcp_url).hostname} isn't a Mezmo MCP host" if mcp_url else "there's no MCP URL")
+                + "; give --api-url"
+            )
+        api_url = derived
     if choices.keep_key:
         key, store = saved_key(platform)
         if key is None:
             raise SetupError("no Mezmo key is saved yet, so there is none to keep; give a key file instead")
-        return api_url, mcp_url, check_key(key), store
+        return mcp_url, api_url, check_key(key), store
     if choices.key_file is not None:
         try:
             key = mezmo_key_file.read_key_file(choices.key_file)
         except ValueError as error:
             raise SetupError(str(error).rstrip(".")) from error
-        return api_url, mcp_url, check_key(key), None
-    if not ask:
-        raise SetupError("no key to save: run this in a terminal to be asked for it, or give --key-file or --keep-key")
-    return api_url, mcp_url, check_key(getpass.getpass("Mezmo key (not shown): ")), None
+        return mcp_url, api_url, check_key(key), None
+    if choices.ask_key:
+        if not interactive():
+            raise SetupError("--key asks for the key at a terminal: run this in one, or give --key-file")
+        return mcp_url, api_url, check_key(getpass.getpass("Mezmo key (not shown): ")), None
+    why = no_sign_in_reason(mcp_url, api_url)
+    if why:
+        # Here setup takes a key, as it did before the sign-in.
+        if choices.sign_in_again or not interactive():
+            raise SetupError(f"{why}: run setup with --key, or give --key-file")
+        print(f"{why}, so setup uses a Mezmo service key")
+        return mcp_url, api_url, check_key(getpass.getpass("Mezmo key (not shown): ")), None
+    return mcp_url, api_url, None, None
+
+
+def no_sign_in_reason(mcp_url: Optional[str], api_url: str) -> Optional[str]:
+    """Why setup can't sign in for this environment, or None when it can."""
+    if not mcp_url:
+        return "with no MCP URL there's no Mezmo environment to sign in to"
+    host = mezmo_oauth.host_of(mcp_url)
+    if not mezmo_oauth.serves(mcp_url, api_url):
+        return f"the {host} login is sent only to its own API host, not to {urlparse(api_url).hostname}"
+    state = mezmo_oauth.offers_state(mcp_url)
+    if state == "down":
+        return f"{host} couldn't be reached to check for a Mezmo sign-in; check the network or VPN and try again"
+    if state != "yes":
+        return f"{host} doesn't offer a Mezmo sign-in yet"
+    return None
+
+
+def api_url_for(mcp_url: str) -> Optional[str]:
+    """The API host beside a Mezmo MCP host (api.use.dev.mezmo.it for mcp.use.dev.mezmo.it), or None
+    for a host that isn't an `mcp.` one."""
+    host = (urlparse(mcp_url).hostname or "").lower()
+    return f"https://api.{host[len('mcp.'):]}" if host.startswith("mcp.") else None
+
+
+def sign_in(mcp_url: str, again: bool = False) -> Tuple[str, bool]:
+    """(`Bearer <token>` for mcp_url's environment, whether it's a new login): the login already
+    there, else a new one through the browser, which needs no terminal. `again` always opens the
+    browser, to change who is signed in."""
+    token = None if again else mezmo_oauth.access_token(mcp_url)
+    if token:
+        print(f"ok    signed in to {mezmo_oauth.host_of(mcp_url)}")
+        return f"Bearer {token}", False
+    try:
+        tokens = mezmo_oauth.login(mcp_url)
+    except (mezmo_oauth.LoginError, OSError) as error:
+        raise SetupError(f"signing in to Mezmo failed: {error}") from error
+    if not tokens:
+        raise SetupError("signing in to Mezmo failed: no login came back")
+    print(f"ok    signed in to {mezmo_oauth.host_of(mcp_url)}")
+    return f"Bearer {tokens['access_token']}", True
+
+
+def restore_login(host: str, made: dict, before: Optional[dict]) -> None:
+    """Put back the login there was before setup signed in, the one it replaced or none, unless
+    someone signed out or in since: then theirs is left alone."""
+    try:
+        mezmo_oauth.restore(host, made, before)
+    except (mezmo_oauth.LoginError, OSError) as error:
+        print(f"warn  could not undo the new login: {error}; run {mezmo_oauth.__file__} logout", file=sys.stderr)
 
 
 def setup(ledger: bool = True, send: Optional[Http] = None, platform: str = sys.platform, choices: Optional[Choices] = None) -> int:
     choices = choices or Choices()
     send = send or http
     old = mezmo_settings.read_config()
+    login = new_login = done = False
+    made: Optional[dict] = None
+    before: Optional[dict] = None
+    host = ""
     try:
-        api_url, mcp_url, key, kept = read_inputs(choices, old, platform)
+        mcp_url, api_url, key, kept = read_inputs(choices, old, platform)
         taken = mcp_taken() if mcp_url and not choices.replace_mcp else None
         if taken:
             print(
@@ -519,24 +619,58 @@ def setup(ledger: bool = True, send: Optional[Http] = None, platform: str = sys.
                 " (config.toml is backed up first).", file=sys.stderr,
             )
             return EXIT_MCP_TAKEN
-        check_governance(api_url, key, send)
-        print("ok    governance accepted the key")
+        login = key is None
+        if login:
+            assert mcp_url is not None  # read_inputs asks for a key when there's no MCP URL
+            host = mezmo_oauth.host_of(mcp_url)
+            before = mezmo_oauth.load(host)
+            key, new_login = sign_in(mcp_url, again=choices.sign_in_again)
+            # A new login is saved as soon as the browser hands it back; it's undone below if a
+            # check fails or setup is stopped, so a failed setup changes nothing. A login that was
+            # only reused, or refreshed on the way, is left as it is.
+            made = mezmo_oauth.load(host) if new_login else None
+        try:
+            check_governance(api_url, key, send)
+        except SetupError as error:
+            refused = re.search(r"HTTP (401|403)", str(error))
+            if login and refused:
+                # Not a service key to copy again: the login itself was refused.
+                raise SetupError(
+                    f"governance refused the login (HTTP {refused.group(1)}); run setup again with "
+                    "--sign-in-again to sign in as someone else, or use --key"
+                ) from None
+            raise
+        print("ok    governance accepted the " + ("login" if login else "key"))
         if ledger:
             check_ledger(api_url + mezmo_settings.LEDGER_PATH, key, send)
-            print("ok    the ledger accepted the key")
-        store = kept or store_key(key, platform)
+            print("ok    the ledger accepted the " + ("login" if login else "key"))
+        store = LOGIN if login else kept or store_key(key, platform)
+        # The new settings are committed before the old store's key is deleted, so a failed save
+        # leaves the old setup working.
+        config: dict = {"ledger_enabled": ledger, "key_store": store}
+        if mcp_url:
+            config["mcp_url"] = mcp_url
+        if not mcp_url or api_url != api_url_for(mcp_url):
+            config["api_url"] = api_url  # not the MCP URL's own API host, so it's kept
+        try:
+            private_dir()
+            write_private(mezmo_settings.config_path(), json.dumps(config, indent=2) + "\n")
+        except OSError as error:
+            print(f"FAIL  could not save {mezmo_settings.config_path()}: {error}. The previous settings are unchanged.", file=sys.stderr)
+            return 1
+        done = True
     except (SetupError, OSError, subprocess.SubprocessError) as error:
         print(f"FAIL  {error}. Nothing was saved.", file=sys.stderr)
         return 1
-    # The new settings are committed before the old store's key is deleted, so a failed save leaves the old setup working.
-    config = {"api_url": api_url, "ledger_enabled": ledger, "key_store": store}
-    try:
-        private_dir()
-        write_private(mezmo_settings.config_path(), json.dumps(config, indent=2) + "\n")
-    except OSError as error:
-        print(f"FAIL  could not save {mezmo_settings.config_path()}: {error}. The previous settings are unchanged.", file=sys.stderr)
-        return 1
-    print(("kept the key in " if kept else "saved the key in ") + f"{store_name(store)}, and the settings in {mezmo_settings.config_path()}")
+    finally:
+        # Undone unless the settings were saved: a failed check, a failed save, or setup stopped
+        # (Ctrl-C) part way.
+        if not done and login and new_login and made is not None:
+            restore_login(host, made, before)
+    if store == LOGIN:
+        print(f"saved the settings in {mezmo_settings.config_path()}; the login is kept apart from them")
+    else:
+        print(("kept the key in " if kept else "saved the key in ") + f"{store_name(store)}, and the settings in {mezmo_settings.config_path()}")
     try:
         launcher = mezmo_settings.install_launcher()
     except OSError as error:
@@ -556,7 +690,7 @@ def setup(ledger: bool = True, send: Optional[Http] = None, platform: str = sys.
     code = 0
     mcp_changed = False
     if mcp_url is None:
-        # A table setup wrote for an earlier API URL would get this key for the old environment.
+        # A table setup wrote for an earlier environment would get this key for the old one.
         try:
             removed = edit_mcp(None)
         except (SetupError, OSError) as error:
@@ -564,14 +698,14 @@ def setup(ledger: bool = True, send: Optional[Http] = None, platform: str = sys.
             code = 1
         else:
             if removed:
-                print(f"removed the Mezmo MCP setup wrote for an earlier API URL ({codex_config_path()})")
+                print(f"removed the Mezmo MCP setup wrote for an earlier environment ({codex_config_path()})")
         print("skip  the Mezmo MCP: no MCP URL for this API URL; run setup again with --mcp-url to add it")
     else:
         try:
             install_helper()
-            before = read_codex_config()[1]
+            config_before = read_codex_config()[1]
             backup = edit_mcp(mcp_url, replace=choices.replace_mcp)
-            mcp_changed = read_codex_config()[1] != before
+            mcp_changed = read_codex_config()[1] != config_before
         except (SetupError, OSError) as error:
             print(f"FAIL  the Mezmo MCP was not set up: {error}. Governance and the ledger are saved.", file=sys.stderr)
             code = 1
@@ -588,12 +722,21 @@ def setup(ledger: bool = True, send: Optional[Http] = None, platform: str = sys.
 
 def status(platform: str = sys.platform) -> int:
     config = mezmo_settings.read_config()
-    url = mezmo_settings.api_url()
-    print(f"API URL: {url.value} ({'saved' if url.source == 'codex.json' else 'default, nothing saved'})")
+    if mezmo_settings.turned_off():
+        print("Mezmo is off for Codex: setup --remove turned it off. Run setup again to turn it on.")
+    mcp = mezmo_settings.mcp_url()
+    print(f"MCP URL: {mcp.value} ({'saved' if mcp.source == 'codex.json' else mcp.source})")
+    url = mezmo_settings.governance_url()
+    base = url.value[: -len(mezmo_settings.GOVERNANCE_PATH)] if url.value.endswith(mezmo_settings.GOVERNANCE_PATH) else url.value
+    print(f"API URL: {base} ({'saved' if url.source.startswith('codex.json') else url.source})")
     print(f"ledger: {'on' if mezmo_settings.ledger_enabled() else 'off'}")
+    signed_in = bool(mezmo_settings.login_key().value)
+    print(f"login: {'signed in to ' + mezmo_oauth.host_of(mcp.value) if signed_in else 'not signed in'}")
     key, store = saved_key(platform)
     named = config.get("key_store")
-    if key:
+    if named == LOGIN and not key:
+        print("key: none; the login is used")
+    elif key:
         print(f"key: saved in {store_name(store)}")
     elif named in (mezmo_settings.KEYCHAIN, mezmo_settings.SECRET_TOOL):
         # Inside Codex's sandbox the Keychain answers "not found" for a key it holds, so a missing key
@@ -602,7 +745,7 @@ def status(platform: str = sys.platform) -> int:
     else:
         print("key: none saved")
     print(f"Codex MCP: {mcp_status()}")
-    return 0 if config or key else 1
+    return 0 if config or key or signed_in else 1
 
 
 def remove() -> int:
@@ -616,10 +759,16 @@ def remove() -> int:
         print(f"FAIL  could not delete the key from {store_name(name)}: {error}. Nothing else was removed.", file=sys.stderr)
         return 1
     print(f"deleted the key from {store_name(name)}" if found else f"no key was in {store_name(name)}")
+    # codex.json stays, saying Mezmo is off: the Mezmo login is shared with Claude Code, so
+    # remove leaves it, and without this the hooks would go on using it.
     path = mezmo_settings.config_path()
-    if os.path.lexists(path):
-        path.unlink()
-        print(f"deleted {path}")
+    try:
+        private_dir()  # ~/.mezmo may not exist yet, as before any setup
+        write_private(path, json.dumps({"enabled": False}, indent=2) + "\n")
+    except OSError as error:
+        print(f"FAIL  could not save {path}: {error}", file=sys.stderr)
+        return 1
+    print(f"turned Mezmo off for Codex in {path}; run setup again to turn it on")
     try:
         backup = edit_mcp(None)
     except SetupError as error:
@@ -635,16 +784,20 @@ def remove() -> int:
 
 def main(argv: Optional[list] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
-    parser.add_argument("--remove", action="store_true", help="delete the saved key and settings, and the MCP entry setup wrote")
+    parser.add_argument("--remove", action="store_true", help="delete the saved key and the MCP entry setup wrote, and turn Mezmo off for Codex")
     parser.add_argument("--status", action="store_true", help="show what is saved, never the key")
     parser.add_argument("--no-ledger", action="store_true", help="save the ledger as off and skip its check")
-    parser.add_argument("--api-url", help="the Mezmo API URL (default: the saved one, else production); asks nothing")
-    parser.add_argument("--mcp-url", help="the Mezmo MCP URL (default: production's for the production API)")
+    parser.add_argument("--mcp-url", help="the Mezmo MCP URL, which names the environment (default: the saved one, else production)")
+    parser.add_argument("--api-url", help="the Mezmo API URL, only when it isn't the MCP URL's API host")
     key = parser.add_mutually_exclusive_group()
     key.add_argument("--key-file", type=Path, help="read the key from this private 0600 file; asks nothing")
     key.add_argument("--keep-key", action="store_true", help="use the key setup saved before; asks nothing")
+    key.add_argument("--key", dest="ask_key", action="store_true",
+                     help="use a service key instead of signing in, asked for at a prompt that shows nothing")
     parser.add_argument("--delete-key-file", action="store_true", help="delete --key-file afterwards, on failure too")
     parser.add_argument("--replace-mcp", action="store_true", help="replace an [mcp_servers.mezmo] setup did not write")
+    parser.add_argument("--sign-in-again", action="store_true",
+                        help="open the browser to sign in even when signed in, as when signed in as the wrong person")
     args = parser.parse_args(argv)
     try:
         if args.delete_key_file and not args.key_file:
@@ -653,7 +806,10 @@ def main(argv: Optional[list] = None) -> int:
             return remove()
         if args.status:
             return status()
-        choices = Choices(args.api_url, args.mcp_url, args.key_file, args.keep_key, args.replace_mcp)
+        if args.sign_in_again and (args.key_file or args.keep_key or args.ask_key):
+            parser.error("--sign-in-again signs in through the browser, so it can't be used with a key")
+        choices = Choices(args.api_url, args.mcp_url, args.key_file, args.keep_key, args.replace_mcp, args.ask_key,
+                          args.sign_in_again)
         return setup(ledger=not args.no_ledger, choices=choices)
     except (EOFError, KeyboardInterrupt):
         print("\nstopped; nothing was saved", file=sys.stderr)

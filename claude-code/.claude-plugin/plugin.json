@@ -57,7 +57,8 @@
       "url": "${MEZMO_MCP_URL:-${user_config.mcp_url}}",
       "headers": {
         "Authorization": "Bearer ${MEZMO_MCP_KEY:-${user_config.governance_access_key}}"
-      }
+      },
+      "headersHelper": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_oauth.py\" headers"
     }
   }
 }

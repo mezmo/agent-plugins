@@ -21,16 +21,18 @@ working.
    /plugin install mezmo@mezmo
    ```
 
-   The options dialog asks for the **Mezmo service key** (the token of the service account
-   registered for Claude Code in Mezmo Governance), the **Mezmo API URL** (empty means
-   `https://api.mezmo.com`) and the **Mezmo MCP URL** (production's by default). That's all:
+   The options dialog asks for the **Mezmo MCP URL** (production's by default). Leave the
+   **Mezmo service key** empty to [sign in](#sign-in-instead-of-a-key) instead: the plugin opens
+   your browser to sign in when you save, or the first time Claude needs Mezmo. Or give the key
+   (the token of the service account registered for Claude Code in Mezmo Governance), with the
+   **Mezmo API URL** (empty means production). That's all:
    in the same session, every Bash and MCP tool call is checked by Mezmo Governance, every tool
    call is recorded in the [ledger](#ledger), and the plugin's [Mezmo MCP](#mezmo-mcp) server connects with the
    same key, so Claude can read the ledger. No restart and no `/mezmo:setup`.
 
    If something's missing, the plugin says so on your next message (once per session, and at the
-   start of later sessions): no key, with how to add it (`/plugin configure mezmo@mezmo`, then
-   `/reload-plugins`), or a `mezmo` MCP server an earlier setup added, which duplicates the
+   start of later sessions): with neither a login nor a key, that the first command will sign in,
+   or a `mezmo` MCP server an earlier setup added, which duplicates the
    plugin's tools, with how to remove it. It reads only local config, and says nothing when the
    `governance_enabled` option is off and no key is set. The shell's `claude plugin install` never
    prompts, so after it run `/plugin configure mezmo@mezmo`.
@@ -43,6 +45,85 @@ working.
 4. **Investigate**: ask Claude to investigate an incident. It joins the incident's
    [investigation](#investigations) and reads the ledger first, so it sees what other agents and
    people already did. `/mezmo:investigate <incident>` does the same by name.
+
+## Sign in instead of a key
+
+The sign-in needs a Mezmo environment that offers it, and they're getting it one at a time. The
+plugin asks the MCP server: one that offers a sign-in answers a request with no token with its
+OAuth metadata. Where one doesn't, nothing changes: the plugin asks for a service key, as it did
+before, and never opens a browser. It asks again within an hour, so an environment that gains the
+sign-in gets it without a plugin update.
+
+Where it's offered, the plugin signs in to Mezmo through the browser, and does it on its own:
+
+1. Set the Mezmo MCP URL and save: `/plugin configure mezmo@mezmo`, or `MEZMO_MCP_URL` in a
+   directory's `.claude/settings.local.json` for [one directory](#one-environment-per-directory).
+2. The plugin opens your browser to that environment's sign-in as soon as the setting is saved.
+   Sign in there.
+3. Restart Claude Code, or run `/reload-plugins`, as Claude Code asks after saving plugin
+   settings. Governance, the ledger and Mezmo MCP all use the login from then on.
+
+Nothing opens until Mezmo is needed. A plugin with neither a login nor a service key says so when
+a session starts, and signs in the first time Claude runs a command or an MCP tool: your browser
+opens, and that call waits, up to five minutes, until you've signed in, then is checked by
+governance and runs. A session that only chats or reads files never asks. Sign in once per Mezmo
+environment on a machine: the token is refreshed quietly after that, so later sessions never open
+the browser. If you close the sign-in, that call runs ungoverned, as with no key, and the browser
+doesn't reopen in that session, only in the next; `/mezmo:login` signs in at any time. Once
+signed in mid-session, `/mcp reconnect all` connects Mezmo MCP, which Claude Code connected at
+startup.
+
+With a login, governance, the ledger and the plugin's Mezmo MCP server send its token instead of
+a service key, so a governance decision and a ledger entry name the person who signed in, as
+`verified`.
+
+`/mezmo:login status` and `/mezmo:login logout` check and undo the login. Set
+`MEZMO_AUTO_LOGIN=0` to turn the automatic sign-in off, as on a machine with no browser, and use a
+service key there instead.
+
+### When the login needs attention
+
+| What happened | What to do |
+| --- | --- |
+| You signed in as the wrong person, or to the wrong account | `/mezmo:login logout`, then `/mezmo:login`, and pick the right one in the browser |
+| You signed out (`/mezmo:login logout`), or the login was removed | `/mezmo:login`. Until then the plugin works as if it had no login: with a service key it uses the key, with none governance and the ledger are off |
+| Mezmo rejected the login (HTTP 401) | `/mezmo:login`. The plugin removes a rejected login, so calls aren't all denied with it, and doesn't sign in again on its own in that session |
+| A call is blocked because the sign-in is still open in the browser | Finish signing in, then try again. A call never waits more than five minutes, and never runs unchecked meanwhile |
+| Calls are blocked because the login couldn't be refreshed | Usually brief: try again. If it keeps happening, `/mezmo:login` |
+| Every command is denied with the login, `/mezmo:login` too, as for a person no agent is registered for (`ENOAGENT`) | Sign out in a terminal, outside Claude Code: `python3 ~/.claude/plugins/cache/mezmo/mezmo/<version>/scripts/mezmo_oauth.py logout --mcp-url <MCP URL>`, with the version `/plugin` shows. Then sign in as the right person, or have an administrator register the agent |
+| The browser tab closed before you finished, or no tab opened | `/mezmo:login`. A closed sign-in isn't reopened in the same session; the next session opens it again |
+| The login expired: the hooks couldn't refresh it, say after a long time away | `/mezmo:login`. A login is refreshed while you work, but a refresh the authorization server refuses ends it |
+| Mezmo MCP still answers 401 after you signed in | `/mcp reconnect all`, or `/reload-plugins`, so the MCP server reconnects with the login |
+| Governance blocks every call with `ENOAGENT` | The login works, but no Mezmo Governance agent is bound to it. An administrator binds the login's service account to an agent |
+| You're not sure which login is in use | `/mezmo:login status`: the environment, and how long its token is good for |
+
+The startup notice names `/mezmo:login` whenever the plugin has neither a login nor a key.
+
+The login is OAuth, discovered from the MCP URL: the MCP server names its authorization server
+(RFC 9728), the plugin registers a public client there (RFC 7591), and the browser signs you in
+with PKCE through a callback on this machine. Each MCP host keeps its own login, so a directory
+pointed at another environment (see [One environment per directory](#one-environment-per-directory))
+uses that environment's. Tokens are kept in the macOS Keychain, else in `~/.mezmo/oauth/`,
+readable only by you, and refreshed before they expire. The hooks run the same code, and the MCP
+server gets the token through a `headersHelper`.
+
+| Key the hooks send | When |
+| --- | --- |
+| `MEZMO_GOVERNANCE_ACCESS_KEY` or `MEZMO_GOVERNANCE_TOKEN` | Set in the environment |
+| The `/mezmo:login` token | Signed in for this session's MCP URL |
+| The service key in the plugin options | Otherwise |
+
+The login goes to the MCP URL's own API host: `api.use.dev.mezmo.it` for `mcp.use.dev.mezmo.it`.
+It's never sent anywhere else: where the `api_url` option, `MEZMO_GOVERNANCE_URL` or
+`MEZMO_LEDGER_URL` points at another host, or Mezmo MCP is `off`, the hooks use a service key
+instead. A service key keeps going where it always did, to the `api_url` option or production; the
+MCP URL doesn't move it. `MEZMO_MCP_KEY` wins over the login for the MCP server, as environment
+keys do for the hooks.
+
+A login that's kept but can't be used right now, because a refresh failed for a reason that may
+pass or the Keychain can't be read, blocks governed calls, as a configured key that fails does,
+rather than letting them run unchecked. A login the authorization server refuses for good is
+removed, as if signed out.
 
 ## Fail behavior
 
@@ -594,7 +675,7 @@ Governance also needs the plugin installed on each machine. Add `extraKnownMarke
 
 | Problem | Fix |
 | --- | --- |
-| Tool calls blocked with `HTTP 401` | Mezmo Governance rejected the service account token. Run `/mezmo:setup governance` again |
+| Tool calls blocked with `HTTP 401` | Mezmo Governance rejected the key or login. Signed in: `/mezmo:login`. With a service key: run `/mezmo:setup governance` again |
 | Blocked with `ENOAGENT`, `EAGENTINACTIVE` or `EPOLICYUNASSIGNED` | The key works, but no active agent with a policy is linked to it |
 | Blocked with `approval still pending` | Nobody decided in time. Approve the call in Mezmo, and Claude's retry goes through |
 | Every call blocked, and governance isn't set up | Your organization set `MEZMO_GOVERNANCE_REQUIRED=1`. Ask them for the service account token |

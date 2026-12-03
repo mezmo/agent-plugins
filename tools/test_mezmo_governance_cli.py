@@ -48,6 +48,9 @@ FAKE_CLI = r'''
 import json, os, shutil, sys
 from pathlib import Path
 
+# A hook these tests run must never open a real Mezmo sign-in.
+os.environ["MEZMO_AUTO_LOGIN"] = "0"
+
 args = sys.argv[1:]
 name = Path(sys.argv[0]).name
 if args == ["--version"]:
@@ -836,7 +839,7 @@ class InstallTests(CliTestCase):
             (self.tmp / folder / "hooks").mkdir(parents=True, exist_ok=True)
             shutil.copy2(REPO / adapter / "mezmo_governance_hook.py", self.tmp / folder / "hooks")
         for name in ("mezmo_ledger_hook.py", "ledger_investigation.py", "mezmo_settings.py", "mezmo_setup.py", "mezmo_key_file.py",
-                     "mezmo_mcp_headers.py"):
+                     "mezmo_mcp_headers.py", "mezmo_oauth.py"):
             shutil.copy2(REPO / "codex" / name, self.tmp / "codex/hooks")
         before = self.files()
         result = self.cli("install", "gemini-cli", "codex", "pi", "droid", "windsurf", "antigravity")
@@ -1117,11 +1120,22 @@ class CommandTests(CliTestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("deleted the key from", result.stdout)
         self.assertFalse((mezmo / "codex-key").exists())
-        # A check that fails saves nothing; the key comes from getpass, which reads stdin without a terminal.
-        result = self.cli("setup", "codex", stdin="http://api.example.test\n" + CANARY + "\n")
+        # What --remove leaves: a codex.json that turns Mezmo off for Codex.
+        self.assertEqual(json.loads((mezmo / "codex.json").read_text()), {"enabled": False})
+        # A setup that fails saves nothing: --key without a terminal, and a sign-in to an environment
+        # with no Mezmo login.
+        result = self.cli("setup", "codex", "--key", stdin=CANARY + "\n")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("Nothing was saved", result.stderr)
-        self.assertEqual(sorted(path.name for path in mezmo.iterdir()), [])
+        result = self.cli("setup", "codex", MEZMO_MCP_URL="https://mcp.example.invalid/mcp")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Nothing was saved", result.stderr)
+        # Nothing but the turned-off codex.json, and at most the kept answer to whether the
+        # server offers a sign-in, which holds no login.
+        self.assertEqual(sorted(path.name for path in mezmo.iterdir() if path.name != "oauth"), ["codex.json"])
+        if (mezmo / "oauth").exists():
+            self.assertEqual([path.suffix for path in (mezmo / "oauth").iterdir() if path.is_file()], [".offers"])
+        self.assertEqual(json.loads((mezmo / "codex.json").read_text()), {"enabled": False})
 
     def test_mock_prints_the_export_lines(self) -> None:
         process = subprocess.Popen(

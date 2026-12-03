@@ -62,6 +62,7 @@ from governance_hook import (
     call_identity,
     governed,
     load_config as load_governance_config,
+    login_config,
     normalize_tool_call,
     option_key,
     refuse_exposed_token,
@@ -228,6 +229,9 @@ class LedgerConfig(NamedTuple):
     # The Mezmo access key as configured. Without one nothing is sent.
     key: str
     url: str
+    # What retries are kept under. A login's token changes at every refresh, so a login has a name
+    # that doesn't, and records spooled under it are still sent after the next refresh.
+    key_id: Optional[str] = None
 
 
 class LedgerSendResult(NamedTuple):
@@ -246,7 +250,8 @@ def load_ledger_config() -> Optional[LedgerConfig]:
     """The ledger settings, or None when sending is off or the settings aren't safe to use.
 
     The URL is MEZMO_LEDGER_URL, else the API URL plus LEDGER_PATH. The key is MEZMO_LEDGER_KEY,
-    else the governance key from the environment, else the one in the plugin options. Off when the
+    else the governance key from the environment, else the /mezmo:login token, else the key in
+    the plugin options. Off when the
     ledger_enabled option is off, even with MEZMO_LEDGER_URL set, or with no key.
     """
     if (_setting(LEDGER_ENABLED_OPTION) or "").lower() in FALSE_VALUES:
@@ -255,9 +260,19 @@ def load_ledger_config() -> Optional[LedgerConfig]:
     url_setting = LEDGER_URL_ENV if url is not None else API_URL_OPTION
     key = _setting(LEDGER_KEY_ENV)
     key_setting = LEDGER_KEY_ENV
+    key_id = None
     if key is None:
         key_setting = next((name for name in KEY_ENVS if _setting(name) is not None), KEY_OPTION)
-        key = _setting(*KEY_ENVS) or option_key()
+        key = _setting(*KEY_ENVS)
+    if key is None:
+        # The login goes only to its own environment's ledger (login_config).
+        login = login_config(LEDGER_URL_ENV, LEDGER_PATH)
+        if login is not None:
+            url, key = login
+            key_setting, url_setting = "the Mezmo login", LEDGER_URL_ENV if _setting(LEDGER_URL_ENV) else "the MCP URL"
+            key_id = _login_id(key)
+        else:
+            key = option_key()
     if key is None:
         return None
     if url is None:
@@ -278,7 +293,17 @@ def load_ledger_config() -> Optional[LedgerConfig]:
             file=sys.stderr,
         )
         return None
-    return LedgerConfig(key, url)
+    return LedgerConfig(key, url, key_id)
+
+
+def _login_id(key: str) -> Optional[str]:
+    """The login's retry name, only if it's the login this `Bearer <token>` came from."""
+    try:
+        import mezmo_oauth
+
+        return mezmo_oauth.login_id(mezmo_oauth.mcp_url(), key[len("Bearer "):])
+    except Exception:
+        return None
 
 
 def ledger_spool_path() -> Path:
@@ -1505,7 +1530,7 @@ def _spool_ledger_events(*, config: LedgerConfig, events: Sequence[Mapping[str, 
         return
     path = ledger_spool_path()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    key_id = key_fingerprint(config.key)
+    key_id = config.key_id or key_fingerprint(config.key)
     text = "".join(
         json.dumps({"event": event, "key_id": key_id, "url": config.url}, separators=(",", ":")) + "\n" for event in events
     )
@@ -1664,7 +1689,7 @@ def drain_ledger_spool(*, config: LedgerConfig, ledger_http: LedgerHttp) -> None
             taken: List[Tuple[str, Dict[str, Any]]] = []
             finished: List[str] = []
             other_url = 0
-            key_id = key_fingerprint(config.key)
+            key_id = config.key_id or key_fingerprint(config.key)
             for line in lines:
                 try:
                     line.encode("utf-8")  # a line with a bad byte is bad

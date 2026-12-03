@@ -42,9 +42,9 @@ LEDGER_FILE = "mezmo_ledger_hook.py"
 # Codex's investigation CLI: the agent runs it by hand, so it is copied beside LEDGER_FILE, which it imports, and
 # never registered as a handler.
 INVESTIGATION_FILE = "ledger_investigation.py"
-# Codex's setup command, the settings loader both hooks and setup import, and the key-file and MCP header
-# helpers setup uses, copied beside the hooks.
-SETUP_FILES = ("mezmo_settings.py", "mezmo_setup.py", "mezmo_key_file.py", "mezmo_mcp_headers.py")
+# Codex's setup command, the settings loader both hooks and setup import, the key-file and MCP header
+# helpers setup uses, and the Mezmo login they all read, copied beside the hooks.
+SETUP_FILES = ("mezmo_settings.py", "mezmo_setup.py", "mezmo_key_file.py", "mezmo_mcp_headers.py", "mezmo_oauth.py")
 # The mock denies each agent's shell tool and approves the rest.
 SHELL_TOOLS = list(dict.fromkeys(agent.shell for agent in doctor.AGENTS))
 SMOKE_KEY = "smoke-test"
@@ -74,9 +74,11 @@ Commands:
   install <agent...>|--all add the Mezmo hook to each agent's user config; --dry-run shows the changes only
   uninstall <agent...>|--all
                            remove only what install added; --dry-run shows the changes only
-  setup codex              ask for the Mezmo API URL and key, check both, and save them for the Codex
-                           hooks (key in the OS key store); --remove deletes them; --no-ledger saves
-                           the ledger as off
+  setup codex              ask for the Mezmo MCP URL, sign in through the browser, check the login,
+                           and save the settings for the Codex hooks; --key uses a service key
+                           instead (kept in the OS key store); --sign-in-again replaces the login;
+                           --remove deletes the key and turns Mezmo off for Codex; --no-ledger
+                           saves the ledger as off
   doctor [agent...]        check the settings, Mezmo and each agent; --probe sends Mezmo one test call
   mock [--deny PATTERN...] start a local stand-in for Mezmo and print the two export lines
   smoke [agent...] [--live]
@@ -1619,7 +1621,7 @@ FLAGS = {
     "install": {"--all", "--dry-run"},
     "uninstall": {"--all", "--dry-run"},
     "doctor": {"--probe"},
-    "setup": {"--remove", "--no-ledger"},
+    "setup": {"--remove", "--no-ledger", "--key", "--sign-in-again"},
     "smoke": {"--live"},
 }
 

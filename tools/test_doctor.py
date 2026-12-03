@@ -16,6 +16,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Union
 
+# A hook these tests run must never open a real Mezmo sign-in.
+os.environ["MEZMO_AUTO_LOGIN"] = "0"
+
 DOCTOR = Path(__file__).resolve().with_name("doctor.py")
 REPO = DOCTOR.parent.parent
 # The shape of what ledger_investigation.py launch sets MEZMO_LEDGER_LAUNCHED to: the name of its one-time claim.

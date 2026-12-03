@@ -97,9 +97,9 @@ FALSE_VALUES = ("0", "false", "no", "off")
 ERROR_HINTS = {
     # A session that outlives a reinstall of the plugin keeps sending a key that's gone, so name both fixes.
     401: (
-        "Mezmo rejected the governance access key. If the plugin was just reinstalled or its settings "
-        "changed, run /reload-plugins or start a new session. Otherwise run /mezmo:setup governance "
-        "with a current key"
+        "Mezmo rejected the governance access key or login. If you sign in, run /mezmo:login. If the "
+        "plugin was just reinstalled or its settings changed, run /reload-plugins or start a new "
+        "session. Otherwise run /mezmo:setup governance with a current key"
     ),
     402: "the Mezmo plan doesn't include governance",
     "ENOAGENT": "no agent is registered for this access key",
@@ -123,6 +123,8 @@ class ApprovalExpired(HookContractError):
 class Config(NamedTuple):
     url: str
     access_key: str
+    # "login" when access_key is the Mezmo login's token, else "key".
+    source: str = "key"
 
 
 class NormalizedToolCall(NamedTuple):
@@ -150,25 +152,101 @@ def _setting(*names: str) -> Optional[str]:
     return None
 
 
-def load_config() -> Optional[Config]:
+# The settings one governance check uses from start to finish: its URL and key are read once, so a
+# refresh that fails part way can't pair one environment's URL with another's key.
+_pinned: Optional[Config] = None
+
+
+def load_config(strict: bool = True, lasting: bool = False) -> Optional[Config]:
     """The governance settings, or None when no access key is configured.
 
-    An environment key (managed or user settings) wins. A plugin-option key counts only while
-    the plugin's governance switch is on and the key isn't the placeholder remove leaves.
+    An environment key (managed or user settings) wins, then the /mezmo:login token for this
+    environment, then the key in the plugin options. The login and the option count only while the
+    plugin's governance switch is on, and the option only when it isn't the placeholder remove
+    leaves.
+
+    The login goes only to its own environment's API (see login_config). With `strict`, a login
+    that's kept but can't be used now raises mezmo_oauth.LoginUnavailable, unless the options hold
+    a key to use instead, so governance denies rather than letting calls through unchecked. With
+    `lasting`, a login token is refreshed first unless it's good for the whole governance wait.
     """
+    if _pinned is not None:
+        return _pinned
     key = _setting(*KEY_ENVS)
-    if key is None:
-        if (_setting(ENABLED_OPTION) or "").lower() in FALSE_VALUES:
+    if key is not None:
+        return Config(_setting(URL_ENV) or api_url() + GOVERNANCE_PATH, key)
+    if (_setting(ENABLED_OPTION) or "").lower() in FALSE_VALUES:
+        return None
+    fallback = option_key()
+    login = login_config(URL_ENV, GOVERNANCE_PATH, strict=strict and fallback is None, lasting=lasting)
+    if login is not None:
+        return Config(login[0], login[1], "login")
+    if fallback is None:
+        return None
+    return Config(_setting(URL_ENV) or api_url() + GOVERNANCE_PATH, fallback)
+
+
+def login_config(url_env: str, path: str, strict: bool = False, lasting: bool = False) -> Optional[Tuple[str, str]]:
+    """(URL, `Bearer <token>`) to send with the Mezmo login, or None.
+
+    The URL is `url_env`'s, else the plugin's API URL option, else the MCP URL's own API host
+    (api.use.dev.mezmo.it beside mcp.use.dev.mezmo.it), plus `path`. The login is used only when
+    that URL is its own environment's API host, so a token is never sent to another environment;
+    with Mezmo MCP off (`off`) there's no login at all. `strict` as in load_config.
+    """
+    import mezmo_oauth
+
+    found = login_destination(url_env, path)
+    if found is None:
+        return None
+    mcp, url = found
+    try:
+        least = timeout_seconds() + mezmo_oauth.REFRESH_MARGIN_SECONDS if lasting else mezmo_oauth.REFRESH_MARGIN_SECONDS
+        token = mezmo_oauth.access_token(mcp, strict=strict, min_seconds=least)
+    except mezmo_oauth.LoginUnavailable:
+        raise
+    except Exception:
+        return None
+    return (url, f"Bearer {token}") if token else None
+
+
+def login_destination(url_env: str, path: str) -> Optional[Tuple[str, str]]:
+    """(MCP URL, URL) when a Mezmo login may be sent to `url_env`'s URL, else the API URL option's,
+    else the MCP URL's own API host, plus `path`: only when that is the login's own environment."""
+    try:
+        import mezmo_oauth
+
+        mcp = mezmo_oauth.mcp_url()
+        api_host = mezmo_oauth.api_host_for(mcp) if mcp else None
+        if not api_host:
             return None
-        key = option_key()
-        if key is None:
-            return None
-    return Config(_setting(URL_ENV) or api_url() + GOVERNANCE_PATH, key)
+        url = _setting(url_env) or (_setting(API_URL_OPTION) or f"https://{api_host}").rstrip("/") + path
+        return (mcp, url) if mezmo_oauth.serves(mcp, url) else None
+    except Exception:
+        return None
+
+
+def login_key() -> Optional[str]:
+    """`Bearer <token>` from /mezmo:login for the MCP URL's environment, or None when not signed in.
+    For telling whether the plugin is signed in; what to send where is login_config's."""
+    try:
+        import mezmo_oauth
+
+        token = mezmo_oauth.access_token()
+    except Exception:
+        return None
+    return f"Bearer {token}" if token else None
 
 
 def api_url() -> str:
-    """The Mezmo API URL from the plugin options, else production, with no trailing slash."""
-    return (_setting(API_URL_OPTION) or DEFAULT_API_URL).rstrip("/")
+    """The Mezmo API URL for a key: the plugin option, else production, with no trailing slash.
+
+    Only the login takes its API host from the MCP URL (login_config). A service key keeps going
+    where it did before the login existed, so pointing MCP at another environment never sends a
+    key there by itself.
+    """
+    configured = _setting(API_URL_OPTION)
+    return configured.rstrip("/") if configured else DEFAULT_API_URL
 
 
 def option_key() -> Optional[str]:
@@ -1081,7 +1159,7 @@ def update_session_state(
                 counts.setdefault(name, 0)
             state.setdefault("pending", {})
             change(state)
-            config = load_config()
+            config = load_config(strict=False)
             state["host"] = urlparse(config.url).hostname if config else None
             state["updated"] = datetime.now(timezone.utc).isoformat()
             temporary = path.with_name(path.name + ".tmp")
@@ -1240,6 +1318,116 @@ def handle_permission_denied(event: Mapping[str, Any]) -> None:
     update_session_state(event, count)
 
 
+SIGNED_IN = (
+    "Signed in to Mezmo. Mezmo Governance and the Mezmo ledger use the login from here on. Run "
+    "/mcp reconnect all so Mezmo MCP connects with it too."
+)
+AUTO_LOGIN_ENV = "MEZMO_AUTO_LOGIN"
+
+
+def _shorten_governance_wait(spent: float) -> None:
+    """Take the time this call waited for the sign-in out of its governance wait, so the two
+    together stay inside the hook's own timeout and the call is never let through unanswered."""
+    if spent > 0:
+        os.environ["MEZMO_GOVERNANCE_TIMEOUT_SECONDS"] = str(max(timeout_seconds() - spent, 1.0))
+
+
+def sign_in_first(event: Mapping[str, Any]) -> bool:
+    """With neither a key nor a login: open the Mezmo sign-in and hold this call until it's done.
+
+    The first call governance would check is when Mezmo is first needed, so this is where the plugin
+    signs in, once per environment on this machine; the token is refreshed quietly after that. True
+    when this call signed in. Off when the governance switch is off, or with MEZMO_AUTO_LOGIN=0.
+    Raises mezmo_oauth.SignInPending when the sign-in is still open as the wait ends, so the call
+    is denied rather than run unchecked.
+    """
+    if (_setting(ENABLED_OPTION) or "").lower() in FALSE_VALUES:
+        return False
+    if (_setting(AUTO_LOGIN_ENV) or "").lower() in FALSE_VALUES:
+        return False
+    if _signs_in_itself(event):
+        return False
+    found = login_destination(URL_ENV, GOVERNANCE_PATH)
+    if found is None:
+        return False  # A login here wouldn't be sent to this governance URL, so don't ask for one.
+    started = time.monotonic()
+    try:
+        import mezmo_oauth
+
+        session = event.get("session_id") if isinstance(event.get("session_id"), str) else None
+        if not mezmo_oauth.sign_in_when_needed(found[0], session):
+            return False
+    except Exception as error:
+        if type(error).__name__ == "SignInPending":
+            raise
+        return False
+    finally:
+        _shorten_governance_wait(time.monotonic() - started)
+    _forget_waiting_notice(event)
+    return True
+
+
+REJECTED_LOGIN_REMOVED = (
+    "Mezmo rejected the login, so the plugin removed it. Run /mezmo:login to sign in again"
+)
+
+
+def _drop_rejected_login(sent: str, event: Mapping[str, Any]) -> bool:
+    """After a 401, remove the login whose token was sent (`Bearer <token>`), so /mezmo:login and
+    other calls aren't all denied with it. A login stored since then is left alone. This session
+    then doesn't sign in on its own again, which would only be rejected again in a loop; /mezmo:login
+    still does. True when it removed the login."""
+    try:
+        import mezmo_oauth
+
+        url = mezmo_oauth.mcp_url()
+        if not mezmo_oauth.forget_rejected(url, sent[len("Bearer "):]):
+            return False
+        session = event.get("session_id") if isinstance(event.get("session_id"), str) else None
+        mezmo_oauth.hold_sign_in(url, session)
+        return True
+    except Exception:
+        return False
+
+
+def _with_reason(output: Optional[Dict[str, Any]], note: str) -> Optional[Dict[str, Any]]:
+    specific = (output or {}).get("hookSpecificOutput")
+    if not isinstance(specific, dict) or not isinstance(specific.get("permissionDecisionReason"), str):
+        return output
+    reason = f"{specific['permissionDecisionReason'].rstrip('.')}. {note}"
+    return {**output, "hookSpecificOutput": {**specific, "permissionDecisionReason": reason}}
+
+
+def _signs_in_itself(event: Mapping[str, Any]) -> bool:
+    """Whether the call is exactly the plugin's own sign-in command, as /mezmo:login runs it: it
+    opens the browser itself, so the hook mustn't hold it waiting on another. Nothing else counts,
+    not even a command that only mentions it."""
+    tool_input = event.get("tool_input")
+    command = tool_input.get("command") if isinstance(tool_input, dict) else None
+    return isinstance(command, str) and own_sign_in_command(command, Path(__file__).resolve().parent / "mezmo_oauth.py")
+
+
+def own_sign_in_command(command: str, script: Path) -> bool:
+    """`python3 "<script>" login|logout|status [--mcp-url URL]`, and nothing more."""
+    pattern = (
+        r'python3? "?(?:' + re.escape(str(script)) + r'|\$\{CLAUDE_PLUGIN_ROOT\}/scripts/mezmo_oauth\.py)"?'
+        r" (?:login|logout|status)(?: --mcp-url https?://[A-Za-z0-9.:/_-]+)?"
+    )
+    return re.fullmatch(pattern, command.strip()) is not None
+
+
+def _forget_waiting_notice(event: Mapping[str, Any]) -> None:
+    """This call already said the session is signed in, so the next prompt needn't."""
+    session = event.get("session_id")
+    if not isinstance(session, str) or not session.strip():
+        return
+    name = hashlib.sha256(session.strip().encode("utf-8")).hexdigest()[:16]
+    try:
+        (state_dir() / "notices" / f"{name}.signing-in").unlink()
+    except OSError:
+        pass
+
+
 def governed(event: Mapping[str, Any]) -> bool:
     """Whether Mezmo Governance decides this call. A call without a usable tool name counts, so it gets denied."""
     name = event.get("tool_name")
@@ -1260,14 +1448,42 @@ def handle_event(
     event_name = event.get("hook_event_name")
     if event_name in {"PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionDenied"} and not governed(event):
         return None
-    configured = load_config() is not None
     if event_name == "PreToolUse":
-        if not configured and not governance_required():
-            return None
         try:
-            return handle_pre_tool_use(event, http, clock, sleep)
+            config = load_config(lasting=True)
+            signed_in_now = config is None and sign_in_first(event)
+            if signed_in_now:
+                config = load_config(lasting=True)
         except Exception as error:
-            return deny_output(f"Mezmo Governance could not authorize this exact tool call, so Claude Code blocked it: {error}")
+            # A login that's kept but can't be used, or a sign-in still open in the browser: like a
+            # configured key that fails, the call is denied, never run unchecked.
+            return deny_output(f"Mezmo Governance blocked this tool call: {error}")
+        if config is None and not governance_required():
+            return None
+        statuses: List[int] = []
+        # The login token this call sends, read now: a 401 removes only that token, never one a
+        # sign-in or refresh in another session stored while the request was out.
+        sent_login = config.access_key if config is not None and config.source == "login" else None
+
+        def watched(method: str, url: str, payload: Optional[Mapping[str, Any]], timeout: float) -> Tuple[int, Dict[str, Any]]:
+            status, body = http(method, url, payload, timeout)
+            statuses.append(status)
+            return status, body
+
+        global _pinned
+        _pinned = config  # every request of this check uses this one URL and key
+        try:
+            output = handle_pre_tool_use(event, watched, clock, sleep)
+        except Exception as error:
+            output = deny_output(f"Mezmo Governance could not authorize this exact tool call, so Claude Code blocked it: {error}")
+        finally:
+            _pinned = None
+        if 401 in statuses and sent_login and _drop_rejected_login(sent_login, event):
+            output = _with_reason(output, REJECTED_LOGIN_REMOVED)
+        if signed_in_now:
+            output = {**(output or {}), "systemMessage": SIGNED_IN}
+        return output
+    configured = load_config(strict=False) is not None
     if event_name in {"PostToolUse", "PostToolUseFailure"}:
         if not configured:
             return None

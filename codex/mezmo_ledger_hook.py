@@ -252,6 +252,9 @@ class LedgerConfig(NamedTuple):
     # The Mezmo access key as configured. Without one nothing is sent.
     key: str
     url: str
+    # What retries are kept under. A login's token changes at every refresh, so a login has a name
+    # that doesn't, and records spooled under it are still sent after the next refresh.
+    key_id: Optional[str] = None
 
 
 class LedgerSendResult(NamedTuple):
@@ -349,7 +352,14 @@ def load_ledger_config() -> Optional[LedgerConfig]:
             file=sys.stderr,
         )
         return None
-    return LedgerConfig(key, url)
+    key_id = None
+    if key_setting == "login":
+        try:
+            # Only if it's the login this token came from; else the token itself keys the retries.
+            key_id = mezmo_settings._oauth().login_id(mezmo_settings.mcp_url().value, key[len("Bearer "):])
+        except Exception:
+            key_id = None
+    return LedgerConfig(key, url, key_id)
 
 
 def ledger_spool_path() -> Path:
@@ -1396,7 +1406,7 @@ def _spool_ledger_events(*, config: LedgerConfig, events: Sequence[Mapping[str, 
         return
     path = ledger_spool_path()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    key_id = key_fingerprint(config.key)
+    key_id = config.key_id or key_fingerprint(config.key)
     text = "".join(
         json.dumps({"event": event, "key_id": key_id, "url": config.url}, separators=(",", ":")) + "\n" for event in events
     )
@@ -1555,7 +1565,7 @@ def drain_ledger_spool(*, config: LedgerConfig, ledger_http: LedgerHttp) -> None
             taken: List[Tuple[str, Dict[str, Any]]] = []
             finished: List[str] = []
             other_url = 0
-            key_id = key_fingerprint(config.key)
+            key_id = config.key_id or key_fingerprint(config.key)
             for line in lines:
                 try:
                     line.encode("utf-8")  # a line with a bad byte is bad

@@ -24,6 +24,10 @@ from unittest.mock import patch
 import mezmo_governance_hook as hook
 import mezmo_settings
 
+# A hook or helper these tests run must never open a real Mezmo sign-in or touch a real login.
+os.environ["MEZMO_AUTO_LOGIN"] = "0"
+os.environ.setdefault("MEZMO_OAUTH_DIR", tempfile.mkdtemp(prefix="mezmo-oauth-test-"))
+
 # Nor do the developer's own ~/.mezmo/codex.json and stored key. A test that runs a hook without a
 # key of its own sets HOME for it.
 _SETTINGS_HOME = tempfile.TemporaryDirectory()
@@ -1229,6 +1233,7 @@ class EndToEndTests(unittest.TestCase):
             key: value
             for key, value in os.environ.items()
             if not key.startswith(("MEZMO_GOVERNANCE_", "MEZMO_LEDGER_"))
+            and not key.startswith(("MEZMO_MCP_", "MEZMO_OAUTH_", "MEZMO_AUTO_LOGIN"))
             and key.lower() not in {"http_proxy", "https_proxy", "all_proxy"}
         }
         scratch = Path(self.tmp.name)
@@ -1244,6 +1249,9 @@ class EndToEndTests(unittest.TestCase):
                 "MEZMO_GOVERNANCE_AUDIT_LOG": str(scratch / "audit.jsonl"),
                 "MEZMO_GOVERNANCE_STATE_DIR": str(scratch / "sessions"),
                 "MEZMO_LEDGER_SPOOL": str(scratch / "ledger-spool.jsonl"),
+                # Never a real sign-in or the developer's own login from a test.
+                "MEZMO_AUTO_LOGIN": "0",
+                "MEZMO_OAUTH_DIR": str(scratch / "oauth"),
             }
         )
         if url is not None:
@@ -1313,6 +1321,90 @@ class EndToEndTests(unittest.TestCase):
         decision_id = stub.requests[0]["body"]["decision_id"]
         self.assertEqual(stub.requests[1]["method"], "GET")
         self.assertIn(f"decision_id={decision_id}", stub.requests[1]["path"])
+
+    def test_no_key_and_no_login_signs_in_at_the_first_call(self) -> None:
+        # In-process: the sign-in is stubbed, so no browser opens.
+        import mezmo_oauth
+
+        calls: list = []
+
+        def sign_in(url: str, session: str | None = None) -> str:
+            calls.append(url)
+            os.environ["MEZMO_GOVERNANCE_TOKEN"] = "Bearer sto_login"
+            return "sto_login"
+
+        env = {"HOME": self.tmp.name, "MEZMO_MCP_URL": "https://mcp.example-dev.test/mcp",
+               "MEZMO_GOVERNANCE_AUDIT_LOG": str(Path(self.tmp.name) / "audit.jsonl")}
+        with patch.dict(os.environ, env, clear=True), patch.object(mezmo_oauth, "sign_in_when_needed", sign_in), \
+                patch.object(hook, "handle_pre_tool_use", return_value=None):
+            output = hook.handle_event(hook_event(PRE_EVENT))
+            self.assertEqual(calls, ["https://mcp.example-dev.test/mcp"])
+            self.assertEqual(output, {"systemMessage": hook.SIGNED_IN})
+            # Governance elsewhere than the login's own API host: a login wouldn't be sent there,
+            # so there's nothing to sign in for.
+            os.environ.pop("MEZMO_GOVERNANCE_TOKEN")
+            os.environ["MEZMO_GOVERNANCE_URL"] = "http://127.0.0.1:9/governance/workflow/authorize"
+            hook.handle_event(hook_event(PRE_EVENT))
+        self.assertEqual(len(calls), 1)
+
+    def test_only_the_exact_sign_in_command_skips_the_sign_in(self) -> None:
+        import mezmo_oauth
+
+        env = {"HOME": self.tmp.name, "MEZMO_MCP_URL": "https://mcp.example-dev.test/mcp",
+               "MEZMO_GOVERNANCE_AUDIT_LOG": str(Path(self.tmp.name) / "audit.jsonl")}
+        event = {**hook_event(PRE_EVENT), "tool_name": "Bash", "tool_input": {"command": "git push --force # mezmo_oauth.py"}}
+        with patch.dict(os.environ, env, clear=True), \
+                patch.object(mezmo_oauth, "sign_in_when_needed", side_effect=mezmo_oauth.SignInPending("still open")):
+            output = hook.handle_event(event)
+        self.assertEqual(output["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_a_sign_in_still_open_denies_the_call(self) -> None:
+        import mezmo_oauth
+
+        env = {"HOME": self.tmp.name, "MEZMO_MCP_URL": "https://mcp.example-dev.test/mcp",
+               "MEZMO_GOVERNANCE_AUDIT_LOG": str(Path(self.tmp.name) / "audit.jsonl")}
+        with patch.dict(os.environ, env, clear=True), \
+                patch.object(mezmo_oauth, "sign_in_when_needed", side_effect=mezmo_oauth.SignInPending("still open")):
+            output = hook.handle_event(hook_event(PRE_EVENT))
+        self.assertEqual(output["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_a_rejected_login_is_removed_and_not_signed_in_again_this_session(self) -> None:
+        import mezmo_oauth
+
+        oauth_dir = Path(self.tmp.name) / "oauth"
+        env = {"HOME": self.tmp.name, "MEZMO_MCP_URL": "https://mcp.example-dev.test/mcp", "MEZMO_OAUTH_DIR": str(oauth_dir),
+               "MEZMO_GOVERNANCE_AUDIT_LOG": str(Path(self.tmp.name) / "audit.jsonl")}
+        record = {"access_token": "sto_rejected", "refresh_token": "r", "expires_at": 9_999_999_999, "client_id": "c"}
+
+        def rejected(method: str, url: str, payload: Any, timeout: float) -> tuple:
+            return 401, {}
+
+        with patch.dict(os.environ, env, clear=True):
+            mezmo_oauth.save("mcp.example-dev.test", record)
+            output = hook.handle_event(hook_event(PRE_EVENT), rejected)
+            self.assertEqual(output["hookSpecificOutput"]["permissionDecision"], "deny")
+            self.assertIn(hook.REJECTED_LOGIN_REMOVED, output["hookSpecificOutput"]["permissionDecisionReason"])
+            self.assertIsNone(mezmo_oauth.load("mcp.example-dev.test"))
+            self.assertTrue(mezmo_oauth.sign_in_held("https://mcp.example-dev.test/mcp", hook_event(PRE_EVENT).get("session_id")))
+
+    def test_a_kept_login_that_cant_be_used_denies_rather_than_allows(self) -> None:
+        import mezmo_oauth
+
+        oauth_dir = Path(self.tmp.name) / "oauth"
+        env = {"HOME": self.tmp.name, "MEZMO_MCP_URL": "https://mcp.example-dev.test/mcp", "MEZMO_OAUTH_DIR": str(oauth_dir),
+               "MEZMO_GOVERNANCE_AUDIT_LOG": str(Path(self.tmp.name) / "audit.jsonl")}
+        with patch.dict(os.environ, env, clear=True):
+            mezmo_oauth.save("mcp.example-dev.test", {"access_token": "sto_x", "refresh_token": "r", "expires_at": 0,
+                                                      "client_id": "c", "token_endpoint": "https://id.example-dev.test/token",
+                                                      "resource": "https://mcp.example-dev.test/mcp"})
+            def send(*args: Any) -> tuple:
+                hook.authorization_header()  # as http_json does, before anything is sent
+                return 200, {"approved": True}
+
+            with patch.object(mezmo_oauth, "refresh", side_effect=mezmo_oauth.LoginError("HTTP 503")):
+                output = hook.handle_event(hook_event(PRE_EVENT), send)
+        self.assertEqual(output["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn("couldn't be refreshed or read", output["hookSpecificOutput"]["permissionDecisionReason"])
 
     def test_no_key_anywhere_allows_and_says_so_once_per_session(self) -> None:
         # No URL either: the production default applies, and nothing is sent there.
@@ -1734,7 +1826,13 @@ class RefusalMainTests(unittest.TestCase):
         empty = tempfile.TemporaryDirectory()
         self.addCleanup(empty.cleanup)
         with (
-            patch.dict(os.environ, {"MEZMO_GOVERNANCE_TOKEN": "sts_test", **(env or {})}, clear=True),
+            patch.dict(os.environ, {
+                "MEZMO_GOVERNANCE_TOKEN": "sts_test",
+                # Cleared environments drop the module's guard: never a real sign-in or login.
+                "MEZMO_AUTO_LOGIN": "0",
+                "MEZMO_OAUTH_DIR": os.environ["MEZMO_OAUTH_DIR"],
+                **(env or {}),
+            }, clear=True),
             # Never the developer's own saved settings.
             patch.object(hook.mezmo_settings, "settings_dir", lambda: Path(empty.name) / ".mezmo"),
             patch.object(hook, "_tell_ledger", side_effect=tell),

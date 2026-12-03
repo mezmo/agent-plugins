@@ -6,13 +6,19 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any, Dict, Optional
+from unittest.mock import patch
+
+# A hook or helper these tests run must never open a real Mezmo sign-in or touch a real login.
+os.environ["MEZMO_AUTO_LOGIN"] = "0"
+os.environ.setdefault("MEZMO_OAUTH_DIR", tempfile.mkdtemp(prefix="mezmo-oauth-test-"))
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "setup_notice.py"
 HOOKS = Path(__file__).resolve().parent.parent / "hooks" / "hooks.json"
 KEY = "sts_notice-test"
 NO_KEY = (
-    "Mezmo is installed but has no service key, so Mezmo Governance, the Mezmo ledger and Mezmo MCP are off. "
-    "Run /plugin configure mezmo@mezmo to add it, then /reload-plugins."
+    "Mezmo is installed but not signed in and has no service key, so Mezmo Governance, the Mezmo ledger and "
+    "Mezmo MCP are off. Run /mezmo:login to sign in, or /plugin configure mezmo@mezmo to add a key, then "
+    "/reload-plugins."
 )
 NO_PLUGIN_KEY = (
     "Mezmo's key comes from your settings, not the plugin's options, so the plugin's Mezmo MCP server can't "
@@ -42,6 +48,9 @@ class SetupNoticeTests(unittest.TestCase):
             "CLAUDE_CONFIG_DIR": str(self.config_dir),
             "HOME": str(self.dir / "home"),
             "MEZMO_GOVERNANCE_STATE_DIR": str(self.dir / "state"),
+            "MEZMO_OAUTH_DIR": str(self.dir / "oauth"),
+            # Never a real sign-in from a test. SigningInTests checks it with the launch stubbed.
+            "MEZMO_AUTO_LOGIN": "0",
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             **(options or {}),
         }
@@ -159,6 +168,19 @@ class SetupNoticeTests(unittest.TestCase):
         self.assert_says(self.run_hook(settings_key), NO_PLUGIN_KEY)
         self.assertIsNone(self.run_hook({**settings_key, "MEZMO_MCP_KEY": KEY}))
 
+    def test_a_login_connects_mcp_without_a_plugin_key(self) -> None:
+        settings_key = {"MEZMO_GOVERNANCE_ACCESS_KEY": KEY, "MEZMO_MCP_URL": "https://mcp.example-dev.test/mcp"}
+        self.assert_says(self.run_hook(settings_key), NO_PLUGIN_KEY)
+        folder = self.dir / "oauth"
+        folder.mkdir()
+        (folder / "mcp.example-dev.test.json").write_text(json.dumps({
+            "access_token": "sto_1", "expires_at": 4102444800, "token_endpoint": "https://id.example-dev.test/token",
+            "client_id": "c", "resource": "https://mcp.example-dev.test/mcp",
+        }))
+        self.assertIsNone(self.run_hook(settings_key))
+        # Signed in and nothing else set: governance, the ledger and MCP all have what they need.
+        self.assertIsNone(self.run_hook({"MEZMO_MCP_URL": "https://mcp.example-dev.test/mcp"}))
+
     def test_mcp_turned_off_says_nothing_about_it(self) -> None:
         self.write_claude_json({"mcpServers": {"mezmo": {}}})
         self.assertIsNone(self.run_hook({**self.keyed(), "CLAUDE_PLUGIN_OPTION_MCP_URL": "off"}))
@@ -181,6 +203,8 @@ class ManifestTests(unittest.TestCase):
             "type": "http",
             "url": "${MEZMO_MCP_URL:-${user_config.mcp_url}}",
             "headers": {"Authorization": "Bearer ${MEZMO_MCP_KEY:-${user_config.governance_access_key}}"},
+            # A /mezmo:login token, when there is one, takes the header's place.
+            "headersHelper": 'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_oauth.py" headers',
         }})
         options = manifest["userConfig"]
         self.assertEqual(options["mcp_url"]["default"], "https://mcp.mezmo.com/mcp")
@@ -188,6 +212,142 @@ class ManifestTests(unittest.TestCase):
         self.assertTrue(options["governance_access_key"]["sensitive"])
         # The install dialog says what the key turns on.
         self.assertIn("Mezmo MCP", options["governance_access_key"]["description"])
+
+
+class NotSignedInTests(unittest.TestCase):
+    """With neither a login nor a key, session start says what comes next and opens nothing."""
+
+    def test_it_says_the_first_call_will_sign_in(self) -> None:
+        sys.path.insert(0, str(SCRIPT.parent))
+        import mezmo_oauth
+        import setup_notice
+
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        env = {"MEZMO_OAUTH_DIR": scratch.name, "MEZMO_MCP_URL": "https://mcp.example-dev.test/mcp"}
+        with patch.object(mezmo_oauth.subprocess, "Popen", side_effect=AssertionError("opened")), \
+                patch.object(mezmo_oauth, "offers_login", return_value=True), \
+                patch.dict(os.environ, env, clear=True):
+            self.assertEqual(
+                setup_notice.notice(cwd="/tmp", environ=os.environ),
+                setup_notice.NOT_SIGNED_IN.format(host="mcp.example-dev.test"),
+            )
+            with patch.dict(os.environ, {"MEZMO_AUTO_LOGIN": "0"}):
+                self.assertEqual(setup_notice.notice(cwd="/tmp", environ=os.environ), setup_notice.NO_KEY)
+
+    def test_where_no_sign_in_is_offered_yet_it_asks_for_a_key_as_before(self) -> None:
+        sys.path.insert(0, str(SCRIPT.parent))
+        import mezmo_oauth
+        import setup_notice
+
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        env = {"MEZMO_OAUTH_DIR": scratch.name, "MEZMO_MCP_URL": "https://mcp.example-prod.test/mcp"}
+        with patch.object(mezmo_oauth.subprocess, "Popen", side_effect=AssertionError("opened")), \
+                patch.object(mezmo_oauth, "offers_login", return_value=False), \
+                patch.dict(os.environ, env, clear=True):
+            self.assertEqual(
+                setup_notice.notice(cwd="/tmp", environ=os.environ),
+                setup_notice.KEY_NEEDED.format(host="mcp.example-prod.test"),
+            )
+
+
+class SavedSettingsTests(unittest.TestCase):
+    """Saving an MCP URL opens its sign-in at once, before the restart that applies it."""
+
+    def setUp(self) -> None:
+        sys.path.insert(0, str(SCRIPT.parent))
+        import mezmo_oauth
+        import setup_notice
+
+        self.notice, self.oauth = setup_notice, mezmo_oauth
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.dir = Path(scratch.name)
+        self.launched: list = []
+        offers = patch.object(mezmo_oauth, "offers_login", return_value=True)
+        offers.start()
+        self.addCleanup(offers.stop)
+
+    def save(self, data: Any) -> str:
+        path = self.dir / "settings.json"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return str(path)
+
+    def changed(self, path: str, **extra: str) -> Any:
+        env = {"MEZMO_OAUTH_DIR": str(self.dir / "oauth"), "MEZMO_GOVERNANCE_STATE_DIR": str(self.dir / "state"), **extra}
+        launch = patch.object(self.oauth.subprocess, "Popen", side_effect=lambda args, **kw: self.launched.append(args))
+        with launch, patch.dict(os.environ, env, clear=True):
+            return self.notice.on_config_change({"hook_event_name": "ConfigChange", "file_path": path}, os.environ)
+
+    def test_a_saved_mcp_url_opens_its_sign_in_every_time(self) -> None:
+        dev = "https://mcp.example-dev.test/mcp"
+        path = self.save({"pluginConfigs": {"mezmo@mezmo": {"options": {"mcp_url": dev}}}})
+        self.assertEqual(self.changed(path), self.notice.SAVED_SIGNING_IN.format(host="mcp.example-dev.test"))
+        # Saving is asking: no hour's wait, unlike the sign-in the plugin opens on its own.
+        self.assertIsNotNone(self.changed(path))
+        self.assertEqual([args[-1] for args in self.launched], [dev, dev])
+        # A folder's MEZMO_MCP_URL counts too.
+        folder = self.save({"env": {"MEZMO_MCP_URL": "https://mcp.example-int.test/mcp"}})
+        self.assertEqual(self.changed(folder), self.notice.SAVED_SIGNING_IN.format(host="mcp.example-int.test"))
+
+    def test_nothing_opens_with_a_key_without_a_url_or_when_switched_off(self) -> None:
+        path = self.save({"pluginConfigs": {"mezmo@mezmo": {"options": {"mcp_url": "https://mcp.example-dev.test/mcp"}}}})
+        self.assertIsNone(self.changed(path, CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY="a-key"))
+        self.assertIsNone(self.changed(path, MEZMO_AUTO_LOGIN="0"))
+        self.assertIsNone(self.changed(self.save({"env": {"OTHER": "1"}})))
+        self.assertIsNone(self.changed(path, CLAUDE_PLUGIN_OPTION_GOVERNANCE_ENABLED="false"))
+        self.assertIsNone(self.changed(self.save({"env": {"MEZMO_MCP_URL": "off"}})))
+        self.assertEqual(self.launched, [])
+
+    def test_a_save_that_leaves_the_mcp_url_as_it_is_opens_nothing(self) -> None:
+        # Such as another setting, or "always allow" writing a permission rule to the same file.
+        dev = "https://mcp.example-dev.test/mcp"
+        path = self.save({"env": {"MEZMO_MCP_URL": dev}, "permissions": {"allow": ["Bash(ls:*)"]}})
+        self.assertIsNone(self.changed(path, MEZMO_MCP_URL=dev))
+        self.assertEqual(self.launched, [])
+
+    def test_a_session_that_closed_a_sign_in_isnt_asked_again_on_save(self) -> None:
+        dev = "https://mcp.example-dev.test/mcp"
+        path = self.save({"pluginConfigs": {"mezmo@mezmo": {"options": {"mcp_url": dev}}}})
+        with patch.dict(os.environ, {"MEZMO_OAUTH_DIR": str(self.dir / "oauth")}):
+            self.oauth.hold_sign_in(dev, "s-1")
+        env = {"MEZMO_OAUTH_DIR": str(self.dir / "oauth"), "MEZMO_GOVERNANCE_STATE_DIR": str(self.dir / "state")}
+        launch = patch.object(self.oauth.subprocess, "Popen", side_effect=lambda args, **kw: self.launched.append(args))
+        with launch, patch.dict(os.environ, env, clear=True):
+            event = {"hook_event_name": "ConfigChange", "file_path": path, "session_id": "s-1"}
+            self.assertIsNone(self.notice.on_config_change(event, os.environ))
+        self.assertEqual(self.launched, [])
+
+
+class SignedInSinceTests(unittest.TestCase):
+    """A session that started without a login hears once that it has one, and how to connect MCP."""
+
+    def test_the_first_prompt_after_signing_in_says_to_reconnect_mcp(self) -> None:
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        folder = Path(scratch.name)
+        env = {
+            "CLAUDE_CONFIG_DIR": str(folder / "config"), "HOME": str(folder / "home"),
+            "MEZMO_GOVERNANCE_STATE_DIR": str(folder / "state"), "MEZMO_OAUTH_DIR": str(folder / "oauth"),
+            "MEZMO_AUTO_LOGIN": "0", "MEZMO_MCP_URL": "https://mcp.example-dev.test/mcp",
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        }
+
+        def hook(event: str) -> Any:
+            line = json.dumps({"hook_event_name": event, "session_id": "s-1", "cwd": str(folder)})
+            result = subprocess.run([sys.executable, str(SCRIPT)], input=line, capture_output=True, env=env, text=True, timeout=30, check=True)
+            return json.loads(result.stdout)["systemMessage"] if result.stdout.strip() else None
+
+        self.assertIn("not signed in", hook("SessionStart"))
+        self.assertIsNone(hook("UserPromptSubmit"))
+        (folder / "oauth").mkdir()
+        (folder / "oauth" / "mcp.example-dev.test.json").write_text(json.dumps({
+            "access_token": "sto_1", "expires_at": 4102444800, "token_endpoint": "https://id.example-dev.test/token",
+            "client_id": "c", "resource": "https://mcp.example-dev.test/mcp",
+        }))
+        self.assertIn("/mcp reconnect all", hook("UserPromptSubmit"))
+        self.assertIsNone(hook("UserPromptSubmit"))
 
 
 if __name__ == "__main__":

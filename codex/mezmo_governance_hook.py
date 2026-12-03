@@ -125,6 +125,11 @@ def status_url(decision_id: str, base: str | None = None) -> str:
 
 def authorization_header() -> str:
     key = mezmo_settings.governance_key().value
+    if not key and mezmo_settings.uses_login() and mezmo_settings.login_kept():
+        raise HookContractError(
+            "the Mezmo login couldn't be refreshed or read just now, so the call is blocked rather than"
+            " run unchecked. Try again; if it keeps failing, run ~/.mezmo/bin/mezmo-setup --sign-in-again"
+        )
     if not key:
         raise HookContractError(
             "no Mezmo key could be read from where setup saved it: run ~/.mezmo/bin/mezmo-setup"
@@ -1014,9 +1019,13 @@ def handle_post_tool_use(event: Mapping[str, Any]) -> None:
 
 
 GOVERNANCE_OFF = (
-    "Mezmo Governance is off until you set up Mezmo: no Mezmo key is configured, so Codex runs tool calls"
-    " without asking Mezmo or recording them. Ask Codex to set up Mezmo, or run ~/.mezmo/bin/mezmo-setup"
-    " in a terminal."
+    "Mezmo Governance is off until you set up Mezmo: Codex isn't signed in to Mezmo and no Mezmo key is"
+    " configured, so it runs tool calls without asking Mezmo or recording them. Run ~/.mezmo/bin/mezmo-setup"
+    " in a terminal to sign in, or ask Codex to set up Mezmo."
+)
+SIGNED_IN = (
+    "Signed in to Mezmo. Mezmo Governance and the Mezmo ledger use the login from here on; start a new Codex"
+    " session so the Mezmo MCP does too."
 )
 GOVERNANCE_REQUIRED = (
     "Mezmo Governance is required (MEZMO_GOVERNANCE_REQUIRED=1) but no Mezmo key is configured: run"
@@ -1051,6 +1060,79 @@ def unconfigured_output(event: Mapping[str, Any]) -> dict[str, Any] | None:
         pass
     # Codex shows a hook's systemMessage as a warning and runs the tool.
     return {"systemMessage": GOVERNANCE_OFF}
+
+
+def _shorten_governance_wait(spent: float) -> None:
+    """Take the time this call waited for the sign-in out of its governance wait, so the two
+    together stay inside the hook's own timeout and the call is never let through unanswered."""
+    if spent > 0:
+        os.environ["MEZMO_GOVERNANCE_TIMEOUT_SECONDS"] = str(max(timeout_seconds() - spent, 1.0))
+
+
+def sign_in_first(event: Mapping[str, Any]) -> bool:
+    """With neither a key nor a login: open the Mezmo sign-in and hold this call until it's done.
+
+    The first tool call is when Mezmo is first needed, so this is where Codex signs in, once per
+    environment on this machine; the token is refreshed quietly after that. True when it signed in.
+    Off with MEZMO_AUTO_LOGIN=0, and where a login wouldn't be sent to the governance URL. Raises
+    mezmo_oauth.SignInPending when the sign-in is still open as the wait ends, so the call is
+    denied rather than run unchecked.
+    """
+    if os.environ.get("MEZMO_AUTO_LOGIN", "").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    if not mezmo_settings.uses_login() or not mezmo_settings.serves_governance():
+        return False
+    started = time.monotonic()
+    try:
+        import mezmo_oauth
+
+        url = mezmo_settings.mcp_url().value
+        tool_input = event.get("tool_input")
+        command = tool_input.get("command") if isinstance(tool_input, dict) else None
+        if isinstance(command, str) and re.fullmatch(
+            r'python3? "?' + re.escape(str(Path(__file__).resolve().parent / "mezmo_oauth.py")) + r'"?'
+            r" (?:login|logout|status)(?: --mcp-url https?://[A-Za-z0-9.:/_-]+)?",
+            command.strip(),
+        ):
+            return False  # Exactly the sign-in command: it opens the browser itself; don't hold it.
+        session = event.get("session_id") if isinstance(event.get("session_id"), str) else None
+        return bool(mezmo_oauth.sign_in_when_needed(url, session)) and mezmo_settings.governance_configured()
+    except Exception as error:
+        if type(error).__name__ == "SignInPending":
+            raise
+        return False
+    finally:
+        _shorten_governance_wait(time.monotonic() - started)
+
+
+REJECTED_LOGIN_REMOVED = (
+    "Mezmo rejected the login, so it was removed. Run ~/.mezmo/bin/mezmo-setup to sign in again"
+)
+
+
+def _drop_rejected_login(sent: str, event: Mapping[str, Any]) -> bool:
+    """After a 401, remove the login whose token was sent (`Bearer <token>`), unless it was replaced
+    since, so calls aren't all denied with it. This session doesn't sign in on its own again, which
+    would only be rejected again; setup still does. True when it removed it."""
+    try:
+        import mezmo_oauth
+
+        url = mezmo_settings.mcp_url().value
+        if not mezmo_oauth.forget_rejected(url, sent[len("Bearer "):]):
+            return False
+        session = event.get("session_id") if isinstance(event.get("session_id"), str) else None
+        mezmo_oauth.hold_sign_in(url, session)
+        return True
+    except Exception:
+        return False
+
+
+def _with_reason(output: dict[str, Any] | None, note: str) -> dict[str, Any] | None:
+    specific = (output or {}).get("hookSpecificOutput")
+    if not isinstance(specific, dict) or not isinstance(specific.get("permissionDecisionReason"), str):
+        return output
+    reason = f"{specific['permissionDecisionReason'].rstrip('.')}. {note}"
+    return {**output, "hookSpecificOutput": {**specific, "permissionDecisionReason": reason}}
 
 
 def deny_output(reason: str) -> dict[str, Any]:
@@ -1094,21 +1176,44 @@ def handle_event(
         # Off until configured, as in Claude Code: allow and record nothing, unless it is required.
         if event_name == "PostToolUse":
             return None
-        if mezmo_settings.governance_required():
-            if refusal is not None:
-                refusal.append(("error", GOVERNANCE_REQUIRED))
-            return deny_output(f"Mezmo Governance blocked this tool call: {GOVERNANCE_REQUIRED}")
-        return unconfigured_output(event)
-    if event_name == "PreToolUse":
         try:
-            return handle_pre_tool_use(event, http, clock, sleep, refusal=refusal)
+            signed_in_now = event_name == "PreToolUse" and sign_in_first(event)
+        except Exception as error:
+            # Still open in the browser: deny, never run unchecked.
+            if refusal is not None:
+                refusal.append(("error", str(error)))
+            return deny_output(f"Mezmo Governance blocked this tool call: {error}")
+        if not signed_in_now:
+            if mezmo_settings.governance_required():
+                if refusal is not None:
+                    refusal.append(("error", GOVERNANCE_REQUIRED))
+                return deny_output(f"Mezmo Governance blocked this tool call: {GOVERNANCE_REQUIRED}")
+            return unconfigured_output(event)
+        output = handle_event(event, http, clock, sleep, refusal=refusal)
+        return {**(output or {}), "systemMessage": SIGNED_IN}
+    if event_name == "PreToolUse":
+        statuses: list[int] = []
+        # The login token this call sends, read now: a 401 removes only that token.
+        sent_login = mezmo_settings.governance_key()
+        sent = sent_login.value if sent_login.source == "login" else None
+
+        def watched(method: str, url: str, payload: Any, timeout: float) -> tuple[int, dict[str, Any]]:
+            status, body = http(method, url, payload, timeout)
+            statuses.append(status)
+            return status, body
+
+        try:
+            output = handle_pre_tool_use(event, watched, clock, sleep, refusal=refusal)
         except Exception as error:
             if refusal is not None:
                 refusal.append(("error", str(error)))
-            return deny_output(
+            output = deny_output(
                 "Mezmo Governance could not authorize this exact tool call, so "
                 f"Codex blocked it: {error}"
             )
+        if 401 in statuses and sent and _drop_rejected_login(sent, event):
+            output = _with_reason(output, REJECTED_LOGIN_REMOVED)
+        return output
     if event_name == "PostToolUse":
         try:
             handle_post_tool_use(event)

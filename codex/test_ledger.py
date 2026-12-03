@@ -37,6 +37,10 @@ import mezmo_ledger_hook as ledger
 import mezmo_settings
 from test_hook import top_level_definitions
 
+# A hook or helper these tests run must never open a real Mezmo sign-in or touch a real login.
+os.environ["MEZMO_AUTO_LOGIN"] = "0"
+os.environ.setdefault("MEZMO_OAUTH_DIR", tempfile.mkdtemp(prefix="mezmo-oauth-test-"))
+
 ADAPTER_DIR = Path(__file__).resolve().parent
 HOOK_PATH = ADAPTER_DIR / "mezmo_governance_hook.py"
 LEDGER_PATH = ADAPTER_DIR / "mezmo_ledger_hook.py"

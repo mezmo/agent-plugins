@@ -29,11 +29,17 @@ import mezmo_key_file
 import mezmo_settings
 import mezmo_setup
 
+# A hook or helper these tests run must never open a real Mezmo sign-in or touch a real login.
+os.environ["MEZMO_AUTO_LOGIN"] = "0"
+os.environ.setdefault("MEZMO_OAUTH_DIR", tempfile.mkdtemp(prefix="mezmo-oauth-test-"))
+
 KEY = "canary-key-5d1c8e0a"
 ADAPTER_DIR = Path(__file__).resolve().parent
 REAL_RUN = subprocess.run
 REPO = ADAPTER_DIR.parent
 API = "https://api.example.test"
+# The MCP URL whose API host is API.
+MCP = "https://mcp.example.test/mcp"
 ENV_NAMES = ("MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN", "MEZMO_LEDGER_URL", "MEZMO_LEDGER_KEY")
 
 
@@ -83,6 +89,8 @@ class SettingsCase(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.dir = Path(scratch.name) / ".mezmo"
         for patcher in (
+            # The test hosts offer a sign-in; test_a_server_with_no_sign_in_takes_a_key checks the other case.
+            patch.object(mezmo_setup.mezmo_oauth, "offers_state", return_value="yes"),
             patch.object(mezmo_settings, "settings_dir", lambda: self.dir),
             patch.dict(os.environ),
         ):
@@ -166,6 +174,45 @@ class PrecedenceTests(SettingsCase):
             with self.subTest(broken=broken):
                 mezmo_settings.config_path().write_text(broken, encoding="utf-8")
                 self.assertTrue(mezmo_settings.governance_configured())
+
+    def test_a_service_key_setup_chose_wins_over_a_login(self) -> None:
+        self.save(api_url=API, key_store="file")
+        self.save_key_file()
+        with patch.object(mezmo_settings, "login_key", return_value=mezmo_settings.Setting("Bearer sto_login", "login")):
+            self.assertEqual(mezmo_settings.governance_key(), (KEY, "file"))
+            # Set up to sign in: the login is the key.
+            self.save(key_store="login")
+            self.assertEqual(mezmo_settings.governance_key(), ("Bearer sto_login", "login"))
+
+    def test_a_setup_whose_login_is_gone_counts_as_not_set_up_so_the_next_call_signs_in(self) -> None:
+        self.save(key_store="login")
+        self.assertFalse(mezmo_settings.governance_configured())
+        with patch.object(mezmo_settings, "login_key", return_value=mezmo_settings.Setting("Bearer sto_login", "login")):
+            self.assertTrue(mezmo_settings.governance_configured())
+
+    def test_remove_turns_codex_off_even_with_a_shared_login(self) -> None:
+        self.save(enabled=False)
+        with patch.object(mezmo_settings, "login_key", return_value=mezmo_settings.Setting("Bearer sto_login", "login")):
+            self.assertTrue(mezmo_settings.turned_off())
+            self.assertFalse(mezmo_settings.governance_configured())
+            self.assertIsNone(mezmo_settings.governance_key().value)
+            self.assertIsNone(mezmo_settings.ledger_url().value)
+            self.assertFalse(hook.sign_in_first({"tool_input": {"command": "ls"}}))
+            # A key in the environment still turns governance on, as it always has.
+            os.environ["MEZMO_GOVERNANCE_TOKEN"] = "env-key"
+            self.assertTrue(mezmo_settings.governance_configured())
+
+    def test_the_mcp_server_gets_the_saved_environments_login_whatever_mezmo_mcp_url_says(self) -> None:
+        self.save(mcp_url="https://mcp.mezmo.com/mcp", key_store="login")
+        os.environ["MEZMO_MCP_URL"] = "https://mcp.use.dev.mezmo.it/mcp"
+        tokens = {"mcp.mezmo.com": "sto_prod", "mcp.use.dev.mezmo.it": "sto_dev"}
+        import mezmo_oauth
+
+        with patch.object(mezmo_oauth, "access_token", lambda url: tokens[mezmo_oauth.host_of(url)]):
+            # The hooks follow MEZMO_MCP_URL; the MCP server, fixed in config.toml, keeps its own.
+            self.assertEqual(mezmo_settings.governance_key().value, "Bearer sto_dev")
+            self.assertEqual(mezmo_settings.mcp_server_key().value, "Bearer sto_prod")
+        os.environ.pop("MEZMO_MCP_URL")
 
     def test_no_key_anywhere_denies_with_the_setup_step(self) -> None:
         with self.assertRaises(hook.HookContractError) as raised:
@@ -283,7 +330,10 @@ class SetupTests(SettingsCase):
             redirect_stdout(out),
             redirect_stderr(out),
         ):
-            code = mezmo_setup.setup(send=self.answers(**kwargs), platform=platform)
+            code = mezmo_setup.setup(
+                send=self.answers(**kwargs), platform=platform,
+                choices=mezmo_setup.Choices(mcp_url=mcp or MCP, ask_key=True),
+            )
         text = out.getvalue() + self.stderr.getvalue()
         self.assertNotIn(KEY, text)
         fake.assert_key_never_in_argv(self)
@@ -301,7 +351,7 @@ class SetupTests(SettingsCase):
         self.assertEqual(fake.calls[0][0], ["security", "-i"])
         self.assertIn("add-generic-password -U -s mezmo-ai-governance -a codex", fake.calls[0][1])
         self.assertIn("macOS Keychain", text)
-        self.assertEqual(self.config(), {"api_url": API, "ledger_enabled": True, "key_store": "keychain"})
+        self.assertEqual(self.config(), {"mcp_url": MCP, "ledger_enabled": True, "key_store": "keychain"})
         self.assertNotIn(KEY, (self.dir / "codex.json").read_text(encoding="utf-8"))
         self.assertFalse((self.dir / "codex-key").exists())
         # Both checks ran with the key in the header only.
@@ -351,13 +401,13 @@ class SetupTests(SettingsCase):
             self.assertEqual(mezmo_setup.main(["--remove"]), 0)
         self.assertIsNone(fake.key)
         self.assertEqual(fake.calls[-1][0][:2], ["security", "delete-generic-password"])
-        self.assertFalse((self.dir / "codex.json").exists())
+        self.assertEqual(self.config(), {"enabled": False})
 
         self.run_setup("win32", lambda name: None, FakeStore())
         with redirect_stdout(out):
             self.assertEqual(mezmo_setup.main(["--remove"]), 0)
         self.assertFalse((self.dir / "codex-key").exists())
-        self.assertFalse((self.dir / "codex.json").exists())
+        self.assertEqual(self.config(), {"enabled": False})
 
     def test_a_failed_remove_keeps_the_settings_and_exits_1(self) -> None:
         fake = FakeStore()
@@ -375,7 +425,7 @@ class SetupTests(SettingsCase):
         with patch.object(subprocess, "run", fake), redirect_stdout(out):
             self.assertEqual(mezmo_setup.main(["--remove"]), 0)
         self.assertIsNone(fake.key)
-        self.assertFalse((self.dir / "codex.json").exists())
+        self.assertEqual(self.config(), {"enabled": False})
         # A key already gone is not a failure.
         self.save(key_store="keychain")
         out = StringIO()
@@ -468,14 +518,173 @@ class NonInteractiveTests(SettingsCase):
     def codex_config(self) -> str:
         return (self.codex / "config.toml").read_text(encoding="utf-8")
 
-    def test_without_a_terminal_a_missing_key_is_named_not_asked_for(self) -> None:
-        # With or without flags: input and getpass would fail this test if they were called.
-        for argv in (("--api-url", API), ()):
-            with self.subTest(argv=argv):
-                code, text = self.main(*argv)
-                self.assertEqual(code, 1, text)
-                self.assertIn("no key to save: run this in a terminal to be asked for it, or give --key-file or --keep-key", text)
-                self.assertFalse((self.dir / "codex.json").exists())
+    def test_without_a_key_flag_setup_signs_in_through_the_browser(self) -> None:
+        # No terminal is needed: the sign-in happens in the browser. input and getpass would fail this test.
+        signed_in: list[str] = []
+
+        def login(url: str) -> dict:
+            signed_in.append(url)
+            return {"access_token": "sto_login"}
+
+        with patch.object(mezmo_setup.mezmo_oauth, "access_token", return_value=None), \
+                patch.object(mezmo_setup.mezmo_oauth, "login", login):
+            code, text = self.main("--mcp-url", MCP)
+        self.assertEqual(code, 0, text)
+        self.assertEqual(signed_in, [MCP])
+        self.assertIn("signed in to mcp.example.test", text)
+        self.assertEqual(self.config(), {"mcp_url": MCP, "ledger_enabled": True, "key_store": "login"})
+        # Both checks ran against the MCP URL's API host, with the login's token.
+        self.assertEqual([(url.split("?")[0], key) for _, url, key, _ in self.sent], [
+            (API + "/governance/workflow/authorize", "Bearer sto_login"), (API + "/v1/audit/events", "Bearer sto_login"),
+        ])
+        self.assertFalse((self.dir / "codex-key").exists())
+
+    def test_a_login_already_there_is_used_without_the_browser(self) -> None:
+        with patch.object(mezmo_setup.mezmo_oauth, "access_token", return_value="sto_kept"), \
+                patch.object(mezmo_setup.mezmo_oauth, "login", side_effect=AssertionError("browser")):
+            code, text = self.main("--mcp-url", MCP)
+        self.assertEqual(code, 0, text)
+        self.assertEqual({key for _, _, key, _ in self.sent}, {"Bearer sto_kept"})
+
+    def test_a_failed_sign_in_saves_nothing(self) -> None:
+        with patch.object(mezmo_setup.mezmo_oauth, "access_token", return_value=None), \
+                patch.object(mezmo_setup.mezmo_oauth, "login", side_effect=mezmo_setup.mezmo_oauth.LoginError("refused")):
+            code, text = self.main("--mcp-url", MCP)
+        self.assertEqual(code, 1, text)
+        self.assertIn("signing in to Mezmo failed: refused", text)
+        self.assertFalse((self.dir / "codex.json").exists())
+
+    def test_a_login_a_failed_check_rejected_is_undone(self) -> None:
+        oauth = mezmo_setup.mezmo_oauth
+        host = oauth.host_of(MCP)
+        old = {"access_token": "sto_old", "refresh_token": "r-old", "expires_at": 9_999_999_999}
+
+        def login(url: str) -> dict:
+            new = {"access_token": "sto_new", "refresh_token": "r-new", "expires_at": 9_999_999_999}
+            oauth.save(host, new)
+            return new
+
+        self.governance = 401
+        with patch.dict(os.environ, {"MEZMO_OAUTH_DIR": str(self.dir / "oauth")}), patch.object(oauth, "login", login):
+            # No login before: the rejected one is removed.
+            code, text = self.main("--mcp-url", MCP)
+            self.assertEqual(code, 1, text)
+            self.assertIn("Nothing was saved", text)
+            self.assertIsNone(oauth.load(host))
+            # A login before, replaced with --sign-in-again: the old one comes back.
+            oauth.save(host, old)
+            code, text = self.main("--mcp-url", MCP, "--sign-in-again")
+            self.assertEqual(code, 1, text)
+            self.assertEqual(oauth.load(host), old)
+            # Signed out while the checks ran: the sign-out stands.
+            oauth.forget(host)
+
+            def check_after_sign_out(*args: Any) -> tuple:
+                oauth.forget(host)
+                return 401, None
+
+            with patch.object(mezmo_setup, "http", check_after_sign_out):
+                code, text = self.main("--mcp-url", MCP)
+            self.assertEqual(code, 1, text)
+            self.assertIsNone(oauth.load(host))
+            oauth.save(host, old)
+            with patch.object(mezmo_setup, "http", check_after_sign_out):
+                code, text = self.main("--mcp-url", MCP, "--sign-in-again")
+            self.assertEqual(code, 1, text)
+            self.assertIsNone(oauth.load(host), "the old login came back after a sign-out")
+        self.assertFalse((self.dir / "codex.json").exists())
+
+    def test_a_server_with_no_sign_in_takes_a_key(self) -> None:
+        with patch.object(mezmo_setup.mezmo_oauth, "offers_state", return_value="no"), \
+                patch.object(mezmo_setup.mezmo_oauth, "login", side_effect=AssertionError("browser")):
+            code, text = self.main("--mcp-url", MCP)
+            self.assertEqual(code, 1, text)
+            self.assertIn("doesn't offer a Mezmo sign-in yet: run setup with --key, or give --key-file", text)
+            # At a terminal it asks for the key instead, as setup did before the sign-in.
+            with patch.object(mezmo_setup, "interactive", lambda: True), \
+                    patch.object(mezmo_setup.getpass, "getpass", return_value=KEY):
+                code, text = self.main("--mcp-url", MCP)
+        self.assertEqual(code, 0, text)
+        self.assertIn("doesn't offer a Mezmo sign-in yet, so setup uses a Mezmo service key", text)
+        self.assertNotEqual(self.config()["key_store"], "login")
+
+    def test_a_login_only_refreshed_on_the_way_is_left_as_it_is_when_a_check_fails(self) -> None:
+        oauth = mezmo_setup.mezmo_oauth
+        host = oauth.host_of(MCP)
+        refreshed = {"access_token": "sto_refreshed", "refresh_token": "r-2", "expires_at": 9_999_999_999}
+
+        def reuse(url: str) -> str:
+            oauth.save(host, refreshed)  # access_token refreshes and saves on the way
+            return "sto_refreshed"
+
+        self.governance = 401
+        with patch.dict(os.environ, {"MEZMO_OAUTH_DIR": str(self.dir / "oauth")}):
+            oauth.save(host, {"access_token": "sto_old", "refresh_token": "r-1", "expires_at": 0})
+            with patch.object(oauth, "access_token", reuse), patch.object(oauth, "login", side_effect=AssertionError("browser")):
+                code, text = self.main("--mcp-url", MCP)
+            self.assertEqual(code, 1, text)
+            self.assertIn("governance refused the login (HTTP 401)", text)
+            self.assertEqual(oauth.load(host), refreshed, "an older refresh token must not be put back")
+
+    def test_stopping_setup_during_the_checks_undoes_a_new_login(self) -> None:
+        oauth = mezmo_setup.mezmo_oauth
+        host = oauth.host_of(MCP)
+
+        def login(url: str) -> dict:
+            new = {"access_token": "sto_new", "refresh_token": "r", "expires_at": 9_999_999_999}
+            oauth.save(host, new)
+            return new
+
+        def interrupted(*args: Any) -> tuple:
+            raise KeyboardInterrupt
+
+        with patch.dict(os.environ, {"MEZMO_OAUTH_DIR": str(self.dir / "oauth")}), patch.object(oauth, "login", login), \
+                patch.object(mezmo_setup, "http", interrupted):
+            code, text = self.main("--mcp-url", MCP)
+            self.assertEqual(code, 1, text)
+            self.assertIsNone(oauth.load(host))
+
+    def test_remove_before_any_setup_turns_codex_off_cleanly(self) -> None:
+        self.assertFalse(self.dir.exists())
+        code, text = self.main("--remove")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.config(), {"enabled": False})
+
+    def test_a_failed_save_of_the_settings_undoes_a_new_login(self) -> None:
+        oauth = mezmo_setup.mezmo_oauth
+        host = oauth.host_of(MCP)
+
+        def login(url: str) -> dict:
+            new = {"access_token": "sto_new", "refresh_token": "r", "expires_at": 9_999_999_999}
+            oauth.save(host, new)
+            return new
+
+        real = mezmo_setup.write_private
+
+        def refuse_settings(path: Any, text: str) -> None:
+            if Path(path).name == "codex.json":
+                raise OSError("disk full")
+            real(path, text)
+
+        with patch.dict(os.environ, {"MEZMO_OAUTH_DIR": str(self.dir / "oauth")}), patch.object(oauth, "login", login), \
+                patch.object(mezmo_setup, "write_private", refuse_settings):
+            code, text = self.main("--mcp-url", MCP)
+            self.assertEqual(code, 1, text)
+            self.assertIn("could not save", text)
+            self.assertIsNone(oauth.load(host))
+
+    def test_a_server_that_cant_be_reached_says_so(self) -> None:
+        with patch.object(mezmo_setup.mezmo_oauth, "offers_state", return_value="down"), \
+                patch.object(mezmo_setup.mezmo_oauth, "login", side_effect=AssertionError("browser")):
+            code, text = self.main("--mcp-url", MCP)
+        self.assertEqual(code, 1, text)
+        self.assertIn("couldn't be reached to check for a Mezmo sign-in", text)
+
+    def test_without_a_terminal_key_is_named_not_asked_for(self) -> None:
+        code, text = self.main("--mcp-url", MCP, "--key")
+        self.assertEqual(code, 1, text)
+        self.assertIn("--key asks for the key at a terminal: run this in one, or give --key-file", text)
+        self.assertFalse((self.dir / "codex.json").exists())
 
     def test_status_tells_a_missing_key_from_one_it_cannot_check(self) -> None:
         self.assertEqual(self.main("--api-url", API, "--key-file", str(self.key_file()), "--delete-key-file")[0], 0)
@@ -498,28 +707,28 @@ class NonInteractiveTests(SettingsCase):
                 self.assertIn("but it can't be checked from here, as inside Codex's sandbox", text)
                 self.assertNotIn("key: saved in", text)
 
-    def test_at_a_terminal_the_flags_leave_out_only_what_they_give(self) -> None:
-        # The command the setup skill hands out: --api-url alone, for an API with no known MCP URL.
+    def test_at_a_terminal_only_the_mcp_url_is_asked(self) -> None:
         asked: list[str] = []
 
         def answer(prompt: str) -> str:
             asked.append(prompt)
-            return "https://mcp.example.test/mcp"
+            return MCP
 
         with patch.object(mezmo_setup, "interactive", lambda: True), patch("builtins.input", answer), \
                 patch.object(mezmo_setup.getpass, "getpass", return_value=KEY):
-            code, text = self.main("--api-url", API)
+            code, text = self.main("--key")
         self.assertEqual(code, 0, text)
-        self.assertEqual(asked, ["Mezmo MCP URL (blank to skip the MCP): "])
-        self.assertEqual(self.config()["api_url"], API)
+        self.assertEqual(asked, ["Mezmo MCP URL [https://mcp.mezmo.com/mcp]: "])
+        self.assertEqual(self.config()["mcp_url"], MCP)
+        self.assertEqual(mezmo_settings.api_url().value, API)
         self.assertEqual(mezmo_settings.governance_key().value, KEY)
-        self.assertIn('url = "https://mcp.example.test/mcp"', self.codex_config())
+        self.assertIn(f'url = "{MCP}"', self.codex_config())
 
     def test_a_key_file_saves_what_the_prompt_saves_and_is_deleted(self) -> None:
         path = self.key_file()
-        code, text = self.main("--api-url", API, "--key-file", str(path), "--delete-key-file")
+        code, text = self.main("--mcp-url", MCP, "--key-file", str(path), "--delete-key-file")
         self.assertEqual(code, 0, text)
-        self.assertEqual(self.config(), {"api_url": API, "ledger_enabled": True, "key_store": "file"})
+        self.assertEqual(self.config(), {"mcp_url": MCP, "ledger_enabled": True, "key_store": "file"})
         self.assertEqual(mezmo_settings.governance_key().value, KEY)
         self.assertEqual([key for _, _, key, _ in self.sent], [KEY, KEY])
         self.assertFalse(path.exists())
@@ -616,12 +825,6 @@ class NonInteractiveTests(SettingsCase):
         self.assertEqual(self.codex_config(), before)
         self.assertFalse(mezmo_setup.helper_dir().exists())
 
-    def test_another_api_without_an_mcp_url_skips_the_mcp(self) -> None:
-        code, text = self.main("--api-url", API, "--key-file", str(self.key_file()), "--delete-key-file")
-        self.assertEqual(code, 0, text)
-        self.assertIn("skip  the Mezmo MCP", text)
-        self.assertFalse((self.codex / "config.toml").exists())
-
     def test_setup_ends_with_the_restart_line_only_when_the_mcp_changed(self) -> None:
         restart = "Start a new Codex session to use the Mezmo MCP"
         code, text = self.main("--key-file", str(self.key_file()), "--delete-key-file")
@@ -670,17 +873,6 @@ class NonInteractiveTests(SettingsCase):
             )
         self.assertEqual(run("--status"), "0.10.0 ['--status']\n")
 
-    def test_moving_to_an_api_without_an_mcp_url_removes_setups_old_mcp(self) -> None:
-        code, text = self.main("--key-file", str(self.key_file()), "--delete-key-file")
-        self.assertEqual(code, 0, text)
-        self.assertIn("[mcp_servers.mezmo]", self.codex_config())
-
-        # The saved key now belongs to another API; the old table would send it to the old MCP.
-        code, text = self.main("--keep-key", "--api-url", API)
-        self.assertEqual(code, 0, text)
-        self.assertIn("removed the Mezmo MCP setup wrote for an earlier API URL", text)
-        self.assertNotIn("[mcp_servers.mezmo]", self.codex_config())
-
     def test_a_hand_written_mezmo_server_is_kept_unless_replace_mcp(self) -> None:
         self.codex.mkdir()
         mine = '[mcp_servers.mezmo]\nurl = "https://mcp.mezmo.com/mcp"\nbearer_token_env_var = "MEZMO_MCP_KEY"\n\n[mcp_servers.mezmo.tools.x]\napproval_mode = "approve"\n\n[other]\na = 1\n'
@@ -722,7 +914,63 @@ class NonInteractiveTests(SettingsCase):
         self.assertIn("set up Mezmo", result.stderr)
 
 
+class SavedEnvironmentTests(SettingsCase):
+    def test_an_older_setup_keeps_its_api_when_run_again(self) -> None:
+        self.save(api_url="https://api.use.dev.mezmo.it", key_store="file")
+        with patch.object(mezmo_setup, "interactive", return_value=False):
+            mcp, api, _, _ = mezmo_setup.read_inputs(mezmo_setup.Choices(), mezmo_settings.read_config(), "linux")
+        self.assertEqual((mcp, api), ("https://mcp.use.dev.mezmo.it/mcp", "https://api.use.dev.mezmo.it"))
+        # One whose MCP host can't be worked out keeps its API, and has no MCP, as before; with no
+        # environment to sign in to, it takes a key.
+        self.save(api_url="http://127.0.0.1:8787", key_store="file")
+        key_file = self.save_key_file()
+        with patch.object(mezmo_setup, "interactive", return_value=False):
+            mcp, api, key, _ = mezmo_setup.read_inputs(
+                mezmo_setup.Choices(key_file=key_file), mezmo_settings.read_config(), "linux")
+            self.assertEqual((mcp, api, key), (None, "http://127.0.0.1:8787", KEY))
+            with self.assertRaisesRegex(mezmo_setup.SetupError, "no Mezmo environment to sign in to"):
+                mezmo_setup.read_inputs(mezmo_setup.Choices(), mezmo_settings.read_config(), "linux")
+
+    def test_an_api_url_saved_with_an_mcp_url_stays_when_run_again(self) -> None:
+        self.save(mcp_url="https://mcp.mezmo.com/mcp", api_url="http://127.0.0.1:8787", key_store="file")
+        key_file = self.save_key_file()
+        with patch.object(mezmo_setup, "interactive", return_value=False):
+            mcp, api, _, _ = mezmo_setup.read_inputs(
+                mezmo_setup.Choices(key_file=key_file), mezmo_settings.read_config(), "linux")
+        self.assertEqual(api, "http://127.0.0.1:8787")
+
+    def test_an_api_url_alone_never_points_the_mcp_at_production(self) -> None:
+        key_file = self.save_key_file()
+        with patch.object(mezmo_setup, "interactive", return_value=False):
+            mcp, api, _, _ = mezmo_setup.read_inputs(
+                mezmo_setup.Choices(api_url="https://api.use.dev.mezmo.it", key_file=key_file), {}, "linux")
+            self.assertEqual((mcp, api), ("https://mcp.use.dev.mezmo.it/mcp", "https://api.use.dev.mezmo.it"))
+            mcp, api, _, _ = mezmo_setup.read_inputs(
+                mezmo_setup.Choices(api_url="http://127.0.0.1:8787", key_file=key_file), {}, "linux")
+            self.assertEqual((mcp, api), (None, "http://127.0.0.1:8787"))
+
+    def test_sign_in_again_opens_the_browser_even_when_signed_in(self) -> None:
+        with patch.object(mezmo_setup.mezmo_oauth, "access_token", return_value="sto_old"), \
+                patch.object(mezmo_setup.mezmo_oauth, "login", return_value={"access_token": "sto_new"}) as login:
+            self.assertEqual(mezmo_setup.sign_in(MCP), ("Bearer sto_old", False))
+            login.assert_not_called()
+            self.assertEqual(mezmo_setup.sign_in(MCP, again=True), ("Bearer sto_new", True))
+            login.assert_called_once()
+
+    def test_sign_in_again_cant_be_used_with_a_key(self) -> None:
+        with self.assertRaises(SystemExit), patch.object(sys, "stderr", StringIO()):
+            mezmo_setup.main(["--sign-in-again", "--key"])
+
+
 class KeyFileCopyTests(unittest.TestCase):
+    def test_the_login_module_matches_claude_codes_byte_for_byte(self) -> None:
+        # One file in both plugins, so one sign-in serves both on a machine.
+        here = Path(__file__).resolve().parent
+        self.assertEqual(
+            (here / "mezmo_oauth.py").read_bytes(),
+            (here.parent / "claude-code" / "scripts" / "mezmo_oauth.py").read_bytes(),
+        )
+
     def test_the_key_file_helpers_match_claude_codes_byte_for_byte(self) -> None:
         # The Codex plugin ships only codex/, so it carries a copy of these.
         def functions(path: Path) -> dict:
@@ -795,7 +1043,7 @@ class SkillTests(unittest.TestCase):
             self.assertIn(flag, handover)
         self.assertNotIn("--api-url", handover)
         # It says what the command asks, and checks the result itself.
-        self.assertIn("the MCP URL (only for\nanother API URL", text)
+        self.assertIn("the Mezmo MCP URL (Enter keeps production). Then it opens the browser to\nsign in", text)
         self.assertIn("Run `--status` again (step 1)", text)
         # Both of setup's success lines, as mezmo_setup.py prints them.
         source = (ADAPTER_DIR / "mezmo_setup.py").read_text(encoding="utf-8")

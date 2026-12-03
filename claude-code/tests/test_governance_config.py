@@ -8,6 +8,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+# A hook or helper these tests run must never open a real Mezmo sign-in or touch a real login.
+os.environ["MEZMO_AUTO_LOGIN"] = "0"
+os.environ.setdefault("MEZMO_OAUTH_DIR", tempfile.mkdtemp(prefix="mezmo-oauth-test-"))
+
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
 
 import governance_config as gc  # noqa: E402

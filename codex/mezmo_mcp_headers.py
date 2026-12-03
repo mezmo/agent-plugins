@@ -28,7 +28,8 @@ def header(key: str) -> str:
 
 
 def main() -> int:
-    key = mezmo_settings.governance_key().value
+    # The server's URL is the one setup saved, so its login is too, whatever MEZMO_MCP_URL says.
+    key = mezmo_settings.mcp_server_key().value
     if not key:
         print("Mezmo: no Mezmo key is saved; ask Codex to set up Mezmo again", file=sys.stderr)
         return 1

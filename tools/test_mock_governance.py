@@ -15,6 +15,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import mock_governance  # noqa: E402
 
+# A hook these tests run must never open a real Mezmo sign-in.
+os.environ["MEZMO_AUTO_LOGIN"] = "0"
+
 HOOK = Path(__file__).parent.parent / "claude-code" / "scripts" / "governance_hook.py"
 # Both plugins let every call run while they have no key, unless MEZMO_GOVERNANCE_REQUIRED=1.
 KEYED_HOOK = Path(__file__).parent.parent / "codex" / "mezmo_governance_hook.py"
@@ -47,6 +50,8 @@ class MockGovernanceTests(unittest.TestCase):
             "MEZMO_GOVERNANCE_TIMEOUT_SECONDS": "2",
             "MEZMO_GOVERNANCE_POLL_INTERVAL_SECONDS": "0.2",
             "MEZMO_GOVERNANCE_STATE_DIR": state.name,
+            # Never a real sign-in from a test.
+            "MEZMO_AUTO_LOGIN": "0",
         }
 
     def tearDown(self) -> None:

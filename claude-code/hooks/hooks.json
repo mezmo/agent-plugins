@@ -127,6 +127,17 @@
           }
         ]
       }
+    ],
+    "ConfigChange": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/setup_notice.py\"",
+            "timeout": 5
+          }
+        ]
+      }
     ]
   }
 }

@@ -22,6 +22,10 @@ from io import StringIO
 from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 from unittest.mock import patch
 
+# A hook or helper these tests run must never open a real Mezmo sign-in or touch a real login.
+os.environ["MEZMO_AUTO_LOGIN"] = "0"
+os.environ.setdefault("MEZMO_OAUTH_DIR", tempfile.mkdtemp(prefix="mezmo-oauth-test-"))
+
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
 
 import governance_hook as hook  # noqa: E402
@@ -52,6 +56,10 @@ GOVERNANCE_VARS = (
     "MEZMO_LEDGER_KEY",
     "MEZMO_LEDGER_SPOOL",
     "MEZMO_LEDGER_URL",
+    "MEZMO_MCP_URL",
+    "MEZMO_OAUTH_DIR",
+    "MEZMO_AUTO_LOGIN",
+    "CLAUDE_PLUGIN_OPTION_MCP_URL",
 )
 
 
@@ -64,6 +72,9 @@ def environment(**values: str) -> Dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k not in GOVERNANCE_VARS}
     env["MEZMO_GOVERNANCE_STATE_DIR"] = os.path.join(SCRATCH.name, "sessions")
     env["MEZMO_GOVERNANCE_AUDIT_LOG"] = os.path.join(SCRATCH.name, "audit.jsonl")
+    # Never a login of the machine running the tests.
+    env["MEZMO_OAUTH_DIR"] = os.path.join(SCRATCH.name, "oauth")
+    env["MEZMO_AUTO_LOGIN"] = "0"
     # The ledger is on wherever governance has a key; these tests are about governance alone.
     env["CLAUDE_PLUGIN_OPTION_LEDGER_ENABLED"] = "false"
     env.update(values)

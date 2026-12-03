@@ -4,7 +4,7 @@ A Codex CLI command hook that asks Mezmo Governance before each tool runs. If
 Mezmo denies the call, or the hook cannot get an answer, the hook denies and
 Codex skips the tool. After an approved tool finishes, the same script appends
 a local JSONL record. A second hook script sends a record of each tool
-call to the Mezmo ledger service, with the same API URL and key
+call to the Mezmo ledger service, with the same login or key
 (see [Ledger](#ledger)).
 The audit log keeps up to 2000 characters of each tool result, which can hold
 secrets; the hook creates it readable by you alone (file 0600, folder 0700).
@@ -29,12 +29,17 @@ The script needs Python 3.9 or later and uses only the standard library.
    ~/.mezmo/bin/mezmo-setup
    ```
 
-   It asks for the Mezmo API URL (Enter keeps production), the MCP URL for
-   another API URL, and the key, at a prompt that shows nothing. It checks the
-   key, saves it in the Keychain, and connects the Mezmo MCP. Codex can't do
-   this itself: its sandbox can't write `~/.mezmo`, Codex's `config.toml` or
-   the Keychain. Then tell Codex it's done, and it checks what was saved. See
-   [Setup](#setup).
+   It asks for the Mezmo MCP URL (Enter keeps production), then opens your
+   browser to sign in to that Mezmo environment. It checks the login and
+   connects the Mezmo MCP. Codex can't do this itself: its sandbox can't open
+   the sign-in or write `~/.mezmo`, Codex's `config.toml` or the Keychain. Then
+   tell Codex it's done, and it checks what was saved. See [Setup](#setup).
+   Without setup, Codex signs in the first time it runs a tool: your browser
+   opens, and that call waits until you've signed in. Sign in once per
+   environment on a machine; the token is refreshed quietly after that.
+   Not every Mezmo environment offers the sign-in yet. Where one doesn't,
+   setup asks for a service key instead, as before (`--key` or `--key-file`
+   without a terminal), and the hooks never open a browser.
 5. Setup ends with "Start a new Codex session to use the Mezmo MCP". Start
    one, run `/hooks`, and trust all five Mezmo hooks.
 6. Ask Codex to investigate an incident, such as "investigate PagerDuty
@@ -50,10 +55,10 @@ yourself, type `$` and pick it, or run `/skills`: Codex lists them as
 ## Setup
 
 Setup runs in your own terminal, not through Codex: the `mezmo-setup` skill
-hands you the command. It asks for the Mezmo API URL (default
-`https://api.mezmo.com`), the MCP URL for another API URL, and the key, a
-Mezmo service key read with `getpass`, so it never shows on screen, in shell
-history, in a command line or in an agent transcript:
+hands you the command. It asks for one thing, the Mezmo MCP URL (default
+`https://mcp.mezmo.com/mcp`), which names the Mezmo environment; the API URL
+is its API host (`api.use.dev.mezmo.it` beside `mcp.use.dev.mezmo.it`). Then
+it signs you in through the browser:
 
 ```bash
 ~/.mezmo/bin/mezmo-setup
@@ -64,31 +69,41 @@ That launcher stays at the same path across plugin updates: it runs
 cache, with any flags you give it. Setup writes it, and so does the
 governance hook the first time it runs in a session with no key.
 
-At a terminal it asks for whatever its flags leave out. Without one, as when a
-script runs it, it asks nothing and needs a key from `--key-file` or
-`--keep-key`:
+The login is the same one the Claude Code plugin uses: tokens are kept per
+MCP host, in the macOS Keychain (service `mezmo-oauth`) or `~/.mezmo/oauth/`,
+so signing in once serves both on this machine. The hooks refresh the token
+before it expires. With a login, a governance decision and a ledger entry name
+the person who signed in.
+
+A Mezmo service key still works in place of the login: `--key` asks for one at
+a prompt that shows nothing (read with `getpass`, so it never shows on screen,
+in shell history, in a command line or in an agent transcript), or
+`--key-file` / `--keep-key` give one. Without a terminal, `--mcp-url` stands in
+for the question, and the sign-in still opens the browser:
 
 | Flag | What it does |
 | --- | --- |
-| `--api-url URL` | The Mezmo API URL. Default: the saved one, else production |
-| `--mcp-url URL` | The Mezmo MCP URL. Default: `https://mcp.mezmo.com/mcp` for the production API, none for another |
+| `--mcp-url URL` | The Mezmo MCP URL, which names the environment. Default: the saved one, else production |
+| `--api-url URL` | The Mezmo API URL, only when it isn't the MCP URL's API host |
+| `--key` | Use a service key instead of signing in, asked for at a prompt that shows nothing |
 | `--key-file PATH` | Read the key from a private file: mode `0600`, in a `0700` folder, not a symlink. `python3 mezmo_key_file.py create-key-file` makes an empty one and prints its path |
 | `--delete-key-file` | Delete the key file afterwards, on failure too |
 | `--keep-key` | Use the key setup saved before, in the store `codex.json` names or, on macOS, the Keychain item below |
 | `--no-ledger` | Save the ledger as off and skip its check |
 | `--replace-mcp` | Replace a `[mcp_servers.mezmo]` setup did not write |
-| `--status` | Show what is saved, never the key |
-| `--remove` | Delete the key, `codex.json` and the MCP entry setup wrote |
+| `--sign-in-again` | Open the browser to sign in even when a login works, as after signing in as the wrong person |
+| `--status` | Show what is saved and whether this machine is signed in, never a key or token |
+| `--remove` | Delete the key and the MCP entry setup wrote, and turn Mezmo off for Codex |
 
 The key never goes through the chat or a command line: governance records
 each shell command's arguments, so a key there would end up in the trail.
 
-It checks both before saving anything: governance with a status lookup that
+It checks the login or key with both before saving anything: governance with a status lookup that
 records no decision, and the [ledger](#ledger) with an empty batch, which must
 answer `202 {"accepted": 0}`. If either check fails, nothing is saved.
 `--no-ledger` skips the ledger check and saves the ledger as off.
 
-The key goes to the first store this machine has, and setup says which:
+A key, when you give one, goes to the first store this machine has, and setup says which:
 
 | Where | Store |
 | --- | --- |
@@ -103,9 +118,12 @@ the key from the store on each call (about 20 to 25 ms for the Keychain) and
 keep it in memory for that hook process only. A store they cannot read gives
 a warning and counts as no key, so governance denies the call.
 
-`setup codex --remove` deletes the key from its store and removes
-`codex.json`. If the store refuses the delete, it says so, exits 1 and keeps
-`codex.json`, so running it again still knows where the key is. When setup
+`setup codex --remove` deletes the key from its store and leaves a
+`codex.json` that turns Mezmo off for Codex: governance, the ledger and the
+automatic sign-in stop. The Mezmo login stays, since Claude Code shares it;
+the hooks ignore it until setup runs again. If the store refuses the delete,
+it says so, exits 1 and keeps `codex.json`, so running it again still knows
+where the key is. When setup
 moves the key to another store, it deletes the old copy only after the new
 settings are saved, and a keyring that does not answer counts as no keyring.
 
@@ -234,7 +252,8 @@ for `~/.codex`.
 ```bash
 mkdir -p ~/.codex/hooks
 cp codex/mezmo_governance_hook.py codex/mezmo_ledger_hook.py codex/ledger_investigation.py \
-  codex/mezmo_settings.py codex/mezmo_setup.py codex/mezmo_key_file.py codex/mezmo_mcp_headers.py ~/.codex/hooks/
+  codex/mezmo_settings.py codex/mezmo_setup.py codex/mezmo_key_file.py codex/mezmo_mcp_headers.py \
+  codex/mezmo_oauth.py ~/.codex/hooks/
 ```
 
 2. Merge [hooks.example.json](hooks.example.json) into `~/.codex/hooks.json`, or
@@ -744,6 +763,13 @@ ledger hook reads and deletes a call's file when the call ends, for
 hook also deletes any file there older than 7 days.
 
 ## Troubleshooting
+
+| Problem | Fix |
+| --- | --- |
+| Signed in as the wrong person or account | Run `~/.mezmo/bin/mezmo-setup --sign-in-again`: it opens the browser even though a login works, and replaces it. Setup without it reuses the login it finds |
+| The login expired or was removed, and governance and the ledger went quiet | Run `~/.mezmo/bin/mezmo-setup` again, or let the next tool call sign in: it opens the browser, once per session if you close it |
+| Every call is blocked with `ENOAGENT` | The login works, but no Mezmo Governance agent is bound to it. An administrator binds the login's service account to an agent |
+| No browser on this machine | Set `MEZMO_AUTO_LOGIN=0` and use a service key: `~/.mezmo/bin/mezmo-setup --key` |
 
 Run `./mezmo-governance doctor --probe codex` from the repository root.
 [Troubleshooting](../README.md#troubleshooting) in the root README lists each

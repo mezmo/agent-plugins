@@ -3,11 +3,14 @@
 
 Each value comes from the first of:
 
-1. the environment (MEZMO_GOVERNANCE_URL, MEZMO_GOVERNANCE_TOKEN, MEZMO_LEDGER_URL, MEZMO_LEDGER_KEY);
-2. ~/.mezmo/codex.json, written by mezmo_setup.py, plus the key store it names;
-3. the production API, https://api.mezmo.com.
+1. the environment (MEZMO_GOVERNANCE_URL, MEZMO_GOVERNANCE_TOKEN, MEZMO_LEDGER_URL, MEZMO_LEDGER_KEY,
+   MEZMO_MCP_URL);
+2. the Mezmo login for the MCP URL's environment (mezmo_oauth.py), for the key;
+3. ~/.mezmo/codex.json, written by mezmo_setup.py, plus the key store it names;
+4. production: https://mcp.mezmo.com/mcp, and the API host beside the MCP URL's.
 
-codex.json holds api_url, ledger_enabled and key_store, never the key. The key is in the macOS
+codex.json holds mcp_url, api_url (only when set apart from the MCP URL), ledger_enabled and
+key_store, never the key. The key is in the macOS
 Keychain, the Linux keyring (secret-tool), or ~/.mezmo/codex-key (0600). A key read from a store is
 kept in memory for this process only. A store that cannot be read warns once and counts as no key.
 
@@ -19,13 +22,16 @@ from __future__ import annotations
 import functools
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
 from pathlib import Path
-from typing import NamedTuple, Optional
+from typing import Any, NamedTuple, Optional
+from urllib.parse import urlparse
 
 DEFAULT_API_URL = "https://api.mezmo.com"
+DEFAULT_MCP_URL = "https://mcp.mezmo.com/mcp"
 GOVERNANCE_PATH = "/governance/workflow/authorize"
 LEDGER_PATH = "/v1/audit/events"
 KEYCHAIN_SERVICE = "mezmo-ai-governance"
@@ -83,23 +89,91 @@ def read_config() -> dict:
     return data
 
 
+def mcp_url() -> Setting:
+    """The Mezmo MCP URL, which names the environment: MEZMO_MCP_URL, else codex.json, else production."""
+    configured = _env("MEZMO_MCP_URL")
+    if configured:
+        return Setting(configured, "env MEZMO_MCP_URL")
+    saved = read_config().get("mcp_url")
+    if isinstance(saved, str) and saved.strip():
+        return Setting(saved.strip(), "codex.json")
+    return Setting(DEFAULT_MCP_URL, "default")
+
+
+def _api_host_of(mcp: Optional[str]) -> Optional[str]:
+    """The API host beside a Mezmo MCP host (api.use.dev.mezmo.it beside mcp.use.dev.mezmo.it)."""
+    host = (urlparse(mcp or "").hostname or "").lower()
+    return "api." + host[len("mcp."):] if host.startswith("mcp.") else None
+
+
 def api_url() -> Setting:
-    configured = read_config().get("api_url")
+    """Where a key goes: codex.json's api_url, else the API host beside the MCP URL setup saved,
+    which is where setup checked the key, else production.
+
+    MEZMO_MCP_URL doesn't move it: pointing MCP at another environment never sends a key there by
+    itself. The login has its own rule (login_api_url).
+    """
+    config = read_config()
+    configured = config.get("api_url")
     if isinstance(configured, str) and configured.strip():
         return Setting(configured.strip().rstrip("/"), "codex.json")
+    saved = config.get("mcp_url")
+    host = _api_host_of(saved if isinstance(saved, str) else None)
+    if host:
+        return Setting(f"https://{host}", "codex.json (MCP URL)")
     return Setting(DEFAULT_API_URL, "default")
 
 
+def login_api_url() -> Optional[str]:
+    """Where the login goes: codex.json's api_url, else the API host beside the MCP URL in use.
+    None when the MCP URL's host isn't an `mcp.` one. The login is sent only where `uses_login`
+    finds this is its own environment."""
+    configured = read_config().get("api_url")
+    if isinstance(configured, str) and configured.strip():
+        return configured.strip().rstrip("/")
+    host = _api_host_of(mcp_url().value)
+    return f"https://{host}" if host else None
+
+
+def uses_login() -> bool:
+    """Whether the hooks' key is the Mezmo login: no key in the environment or chosen in setup,
+    and Mezmo not turned off for Codex."""
+    return not _env("MEZMO_GOVERNANCE_TOKEN") and not turned_off() and read_config().get("key_store") not in KEY_STORES
+
+
+def _serves(url: Optional[str]) -> bool:
+    """Whether the login for the MCP URL in use may be sent to url: only to its own API host."""
+    host = _api_host_of(mcp_url().value)
+    return bool(url and host and (urlparse(url).hostname or "").lower() == host)
+
+
+def turned_off() -> bool:
+    """`mezmo_setup.py --remove` turned Mezmo off for Codex.
+
+    It keeps a codex.json that says so, since the Mezmo login it leaves is shared with Claude Code
+    and would otherwise switch the hooks back on. Running setup again turns Mezmo back on.
+    """
+    return read_config().get("enabled") is False
+
+
 def ledger_enabled() -> bool:
-    return read_config().get("ledger_enabled") is not False
+    config = read_config()
+    return config.get("ledger_enabled") is not False and config.get("enabled") is not False
 
 
 def governance_url() -> Setting:
     configured = _env("MEZMO_GOVERNANCE_URL")
     if configured:
         return Setting(configured, "env MEZMO_GOVERNANCE_URL")
-    base = api_url()
-    return Setting(base.value + GOVERNANCE_PATH, base.source)
+    if uses_login():
+        base = login_api_url()
+        if base:
+            mcp = mcp_url()
+            source = "codex.json" if read_config().get("api_url") else (
+                "default" if mcp.source == "default" else f"{mcp.source} (MCP URL)")
+            return Setting(base + GOVERNANCE_PATH, source)
+    base_setting = api_url()
+    return Setting(base_setting.value + GOVERNANCE_PATH, base_setting.source)
 
 
 def ledger_url() -> Setting:
@@ -121,17 +195,96 @@ def ledger_url() -> Setting:
 
 
 def governance_key() -> Setting:
+    """MEZMO_GOVERNANCE_TOKEN, else the service key setup saved, else the Mezmo login.
+
+    A service key setup was told to use wins over a login: it's the one setup checked.
+    """
     configured = _env("MEZMO_GOVERNANCE_TOKEN")
     if configured:
         return Setting(configured, "env MEZMO_GOVERNANCE_TOKEN")
-    return stored_key()
+    if turned_off():
+        return Setting(None, "")
+    if read_config().get("key_store") in KEY_STORES:
+        return stored_key()
+    # The login goes only to its own environment's API.
+    return login_key() if _serves(governance_url().value) else Setting(None, "")
+
+
+def _oauth() -> Any:
+    # mezmo_oauth.py sits beside this file, a folder PYTHONSAFEPATH keeps off sys.path.
+    folder = str(Path(__file__).resolve().parent)
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+    import mezmo_oauth
+
+    return mezmo_oauth
+
+
+def login_key(url: Optional[str] = None) -> Setting:
+    """`Bearer <token>` from the Mezmo login for url's environment, by default the MCP URL's, or no
+    value."""
+    try:
+        token = _oauth().access_token(url or mcp_url().value)
+    except Exception:
+        return Setting(None, "")
+    return Setting(f"Bearer {token}", "login") if token else Setting(None, "")
+
+
+def mcp_server_key() -> Setting:
+    """The key for the MCP server setup wrote to config.toml.
+
+    That server's URL is fixed when setup writes it, so its login is the saved MCP URL's, never
+    the one MEZMO_MCP_URL picks: a token for one environment is never sent to another's server.
+    """
+    configured = _env("MEZMO_GOVERNANCE_TOKEN")
+    if configured:
+        return Setting(configured, "env MEZMO_GOVERNANCE_TOKEN")
+    if turned_off():
+        return Setting(None, "")
+    config = read_config()
+    if config.get("key_store") in KEY_STORES:
+        return stored_key()
+    # The login for the URL config.toml actually connects to, even if writing a new one failed.
+    server = mcp_server_url()
+    saved = config.get("mcp_url")
+    return login_key(server or (saved.strip() if isinstance(saved, str) and saved.strip() else DEFAULT_MCP_URL))
+
+
+def mcp_server_url() -> Optional[str]:
+    """The url of [mcp_servers.mezmo] in Codex's config.toml, or None."""
+    home = (os.environ.get("CODEX_HOME") or "").strip()
+    path = (Path(home).expanduser() if home else Path.home() / ".codex") / "config.toml"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    table = re.search(r"^\[mcp_servers\.mezmo\]\s*$(.*?)(?=^\s*\[|\Z)", text, re.M | re.S)
+    found = re.search(r'^\s*url\s*=\s*"([^"]+)"', table.group(1), re.M) if table else None
+    return found.group(1).strip() if found else None
 
 
 def ledger_key() -> Setting:
     configured = _env("MEZMO_LEDGER_KEY")
     if configured:
         return Setting(configured, "env MEZMO_LEDGER_KEY")
+    if uses_login() and not _serves(ledger_url().value):
+        return Setting(None, "")  # The login goes only to its own environment's ledger.
     return governance_key()
+
+
+def serves_governance() -> bool:
+    """Whether a login for the MCP URL in use would be sent to the governance URL."""
+    return bool(mcp_url().value) and _serves(governance_url().value)
+
+
+def login_kept() -> bool:
+    """Whether a login for the MCP URL in use is kept, usable now or not, where it would be sent."""
+    try:
+        oauth = _oauth()
+        url = mcp_url().value
+        return bool(url) and _serves(governance_url().value) and oauth.stored(oauth.host_of(url))
+    except Exception:
+        return False
 
 
 def stored_key() -> Setting:
@@ -208,14 +361,23 @@ def read_key_file(path: Path) -> Optional[str]:
 
 
 def governance_configured() -> bool:
-    """Whether a key was given at all: MEZMO_GOVERNANCE_TOKEN, or a codex.json.
+    """Whether a key was given at all: MEZMO_GOVERNANCE_TOKEN, a Mezmo login, or a codex.json.
 
-    Only a missing codex.json means never set up (`--remove` deletes it). One that exists counts
-    whatever it holds, so a broken or edited one keeps the hook failing closed, as a configured key
-    that can't be read does.
+    A missing codex.json means never set up, and one from `--remove` means turned off. A codex.json
+    set up to sign in, whose login has expired or been removed, counts as not set up, so the next
+    call signs in again. Any other codex.json counts whatever it holds, so a broken or edited one
+    keeps the hook failing closed, as a configured key that can't be read does.
     """
     if _env("MEZMO_GOVERNANCE_TOKEN"):
         return True
+    if turned_off():
+        return False
+    if uses_login() and (governance_key().value or login_kept()):
+        # A kept login that can't be used right now counts too, so the call is denied rather than
+        # run unchecked; one Mezmo refused for good is removed, and then the next call signs in.
+        return True
+    if read_config().get("key_store") == "login":
+        return False
     try:
         config_path().stat()
     except FileNotFoundError:

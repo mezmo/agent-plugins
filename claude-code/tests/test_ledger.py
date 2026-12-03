@@ -27,6 +27,10 @@ from io import StringIO
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 from unittest.mock import patch
 
+# A hook or helper these tests run must never open a real Mezmo sign-in or touch a real login.
+os.environ["MEZMO_AUTO_LOGIN"] = "0"
+os.environ.setdefault("MEZMO_OAUTH_DIR", tempfile.mkdtemp(prefix="mezmo-oauth-test-"))
+
 SCRIPTS = pathlib.Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
@@ -301,6 +305,8 @@ class LedgerTestCase(unittest.TestCase):
             "HOME": str(self.dir),
             "MEZMO_GOVERNANCE_AUDIT_LOG": str(self.audit_log),
             "MEZMO_GOVERNANCE_STATE_DIR": str(self.state_dir),
+            "MEZMO_OAUTH_DIR": str(self.state_dir / "oauth"),
+            "MEZMO_AUTO_LOGIN": "0",
             "MEZMO_LEDGER_SPOOL": str(self.spool),
             "MEZMO_LEDGER_KEY": LEDGER_KEY,
             "MEZMO_LEDGER_URL": LEDGER_URL,
@@ -2562,6 +2568,8 @@ class EndToEndTests(unittest.TestCase):
             "HOME": str(self.dir),
             "MEZMO_GOVERNANCE_AUDIT_LOG": str(self.dir / "audit.jsonl"),
             "MEZMO_GOVERNANCE_STATE_DIR": str(self.dir / "sessions"),
+            "MEZMO_OAUTH_DIR": str(self.dir / "oauth"),
+            "MEZMO_AUTO_LOGIN": "0",
             "MEZMO_LEDGER_KEY": LEDGER_KEY,
             "MEZMO_LEDGER_SPOOL": str(self.spool),
             "MEZMO_LEDGER_URL": url,
