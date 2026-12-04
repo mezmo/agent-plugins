@@ -1051,6 +1051,7 @@ def agent_status(name: str) -> dict:
         where = INSTALLERS[name].installed()
     except doctor.Unknown as error:
         status["error"] = str(error)
+        status["problems"] = sum(level == "FAIL" for level, _ in report.lines)
         return status
     status["installed"] = bool(where)
     status["installed_at"] = where or None
