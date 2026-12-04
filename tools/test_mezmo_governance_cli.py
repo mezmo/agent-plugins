@@ -1152,7 +1152,16 @@ class SmokeTests(CliTestCase):
     def test_without_node_the_typescript_plugins_fail_not_pass(self) -> None:
         self.cli("install", "opencode")
         (self.bin / "node").unlink()
-        result = self.cli("smoke", "opencode")
+        # /usr/bin or /bin may have a node of their own (CI agents often do), so link
+        # their other commands into one folder and search that in their place.
+        system = self.tmp / "system-bin"
+        system.mkdir()
+        for folder in (Path("/usr/bin"), Path("/bin")):
+            for entry in folder.iterdir():
+                link = system / entry.name
+                if entry.name != "node" and not link.exists() and not link.is_symlink():
+                    link.symlink_to(entry)
+        result = self.cli("smoke", "opencode", PATH=f"{self.bin}:{system}")
         self.assertEqual(result.returncode, 1)
         self.assertIn("FAIL  opencode: node is not on PATH", result.stdout)
 

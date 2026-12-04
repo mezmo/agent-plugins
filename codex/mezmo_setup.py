@@ -238,8 +238,9 @@ def delete_key(store: str) -> bool:
         raise SetupError(str(error) or type(error).__name__) from error
 
 
-def store_key(key: str, platform: str = sys.platform) -> str:
+def store_key(key: str, platform: Optional[str] = None) -> str:
     """Save the key in the best store this machine has. Returns the store's name."""
+    platform = platform or sys.platform
     if platform == "darwin" and shutil.which("security"):
         write_keychain(key)
         return KEYCHAIN
@@ -259,9 +260,10 @@ def store_name(store: str) -> str:
     return STORE_NAMES.get(store) or str(mezmo_settings.key_path())
 
 
-def saved_key(platform: str = sys.platform) -> Tuple[Optional[str], str]:
+def saved_key(platform: Optional[str] = None) -> Tuple[Optional[str], str]:
     """(key, store) for a key setup saved before: the store codex.json names, else, on macOS, the
     Keychain item setup writes. (None, "") when there is none. Never raises."""
+    platform = platform or sys.platform
     found = mezmo_settings.stored_key()
     if found.value:
         return found.value, found.source
@@ -506,7 +508,9 @@ def read_inputs(choices: Choices, old: dict, platform: str) -> Tuple[str, Option
     return api_url, mcp_url, check_key(getpass.getpass("Mezmo key (not shown): ")), None
 
 
-def setup(ledger: bool = True, send: Optional[Http] = None, platform: str = sys.platform, choices: Optional[Choices] = None) -> int:
+def setup(ledger: bool = True, send: Optional[Http] = None, platform: Optional[str] = None, choices: Optional[Choices] = None) -> int:
+    # Read at call time, not import time, so a patched sys.platform reaches it.
+    platform = platform or sys.platform
     choices = choices or Choices()
     send = send or http
     old = mezmo_settings.read_config()
@@ -586,7 +590,8 @@ def setup(ledger: bool = True, send: Optional[Http] = None, platform: str = sys.
     return code
 
 
-def status(platform: str = sys.platform) -> int:
+def status(platform: Optional[str] = None) -> int:
+    platform = platform or sys.platform
     config = mezmo_settings.read_config()
     url = mezmo_settings.api_url()
     print(f"API URL: {url.value} ({'saved' if url.source == 'codex.json' else 'default, nothing saved'})")
