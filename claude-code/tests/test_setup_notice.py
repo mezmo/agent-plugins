@@ -23,7 +23,7 @@ OLD_SERVER = (
     "their tools are duplicated. Remove the old one: claude mcp remove mezmo -s {scope}"
 )
 KEY_MISMATCH = (
-    "Mezmo Governance and the Mezmo ledger use the key in {env}, but Mezmo MCP uses {mcp}, and the two keys "
+    "Mezmo Governance and the Mezmo ledger use {hook}, but Mezmo MCP uses {mcp}, and the two keys "
     "differ, so they act as different service accounts. Make them the same key."
 )
 PLUGIN_OPTION = "the plugin's service key (/plugin configure mezmo@mezmo)"
@@ -165,20 +165,40 @@ class SetupNoticeTests(unittest.TestCase):
         self.assert_says(self.run_hook(settings_key), NO_PLUGIN_KEY)
         self.assertIsNone(self.run_hook({**settings_key, "MEZMO_MCP_KEY": KEY}))
 
-    def test_an_environment_key_unlike_the_mcp_key_says_to_make_them_the_same(self) -> None:
-        for env_name in ("MEZMO_GOVERNANCE_ACCESS_KEY", "MEZMO_GOVERNANCE_TOKEN"):
-            with self.subTest(env=env_name):
-                output = self.run_hook({**self.keyed(), env_name: OTHER_KEY})
-                self.assert_says(output, KEY_MISMATCH.format(env=env_name, mcp=PLUGIN_OPTION))
-                # Neither key, nor any tail of one, reaches the message.
-                text = json.dumps(output)
-                for key in (KEY, OTHER_KEY):
-                    self.assertNotIn(key[-4:], text)
-        # MEZMO_MCP_KEY replaces the option as the key MCP sends, so it is the one compared.
-        self.assert_says(self.run_hook({**self.keyed(), "MEZMO_GOVERNANCE_ACCESS_KEY": KEY, "MEZMO_MCP_KEY": OTHER_KEY}),
-                         KEY_MISMATCH.format(env="MEZMO_GOVERNANCE_ACCESS_KEY", mcp="MEZMO_MCP_KEY"))
-        self.assertIsNone(self.run_hook({**self.keyed(), "MEZMO_GOVERNANCE_ACCESS_KEY": OTHER_KEY,
-                                         "MEZMO_MCP_KEY": OTHER_KEY}))
+    def test_each_source_of_the_hook_and_mcp_keys_is_compared(self) -> None:
+        env, mcp, option = "sts_env-k3jw", "sts_mcp-v8rd", "sts_opt-x2pn"
+        in_env, in_mcp = "the key in MEZMO_GOVERNANCE_ACCESS_KEY", "the key in MEZMO_MCP_KEY"
+        # (MEZMO_GOVERNANCE_ACCESS_KEY, MEZMO_MCP_KEY, plugin option) -> notice. The hooks use the
+        # environment key, else the option; MCP sends MEZMO_MCP_KEY, else the option.
+        rows = [
+            ((None, None, None), NO_KEY),
+            ((None, None, option), None),
+            ((None, mcp, None), NO_KEY),
+            ((None, mcp, option), KEY_MISMATCH.format(hook=PLUGIN_OPTION, mcp=in_mcp)),
+            ((None, option, option), None),
+            ((env, None, None), NO_PLUGIN_KEY),
+            ((env, None, option), KEY_MISMATCH.format(hook=in_env, mcp=PLUGIN_OPTION)),
+            ((option, None, option), None),
+            ((env, mcp, None), KEY_MISMATCH.format(hook=in_env, mcp=in_mcp)),
+            ((mcp, mcp, None), None),
+            ((env, mcp, option), KEY_MISMATCH.format(hook=in_env, mcp=in_mcp)),
+            ((mcp, mcp, option), None),
+            ((option, mcp, option), KEY_MISMATCH.format(hook=in_env, mcp=in_mcp)),
+        ]
+        names = ("MEZMO_GOVERNANCE_ACCESS_KEY", "MEZMO_MCP_KEY", "CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY")
+        for values, expected in rows:
+            with self.subTest(sources=values):
+                output = self.run_hook({name: value for name, value in zip(names, values) if value is not None})
+                if expected is None:
+                    self.assertIsNone(output)
+                else:
+                    self.assert_says(output, expected)
+                # No key, nor any tail of one, reaches the message.
+                for key in (env, mcp, option):
+                    self.assertNotIn(key[-4:], json.dumps(output))
+        # MEZMO_GOVERNANCE_TOKEN stands in for MEZMO_GOVERNANCE_ACCESS_KEY.
+        self.assert_says(self.run_hook({"MEZMO_GOVERNANCE_TOKEN": env, "CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY": option}),
+                         KEY_MISMATCH.format(hook="the key in MEZMO_GOVERNANCE_TOKEN", mcp=PLUGIN_OPTION))
 
     def test_matching_or_missing_keys_say_nothing_about_a_mismatch(self) -> None:
         # The same key after the prefix and whitespace the hook drops.

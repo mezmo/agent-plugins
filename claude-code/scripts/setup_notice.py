@@ -12,7 +12,7 @@ speaks first on the next prompt, and one installed before the session at its sta
   plugin's tools, and how to remove it;
 - a Mezmo API URL other than production with the MCP URL still production's: the key would go to
   production's MCP, so how to set the right one;
-- a governance key in the environment unlike the key Mezmo MCP sends: governance and the ledger
+- a key the hooks use unlike the key Mezmo MCP sends: governance and the ledger
   then act as one service account and MCP as another, so make them the same. It names the
   settings, never a key.
 
@@ -55,7 +55,7 @@ OTHER_API = (
     "/plugin configure mezmo@mezmo, then /reload-plugins."
 )
 KEY_MISMATCH = (
-    "Mezmo Governance and the Mezmo ledger use the key in {env}, but Mezmo MCP uses {mcp}, and the two keys "
+    "Mezmo Governance and the Mezmo ledger use {hook}, but Mezmo MCP uses {mcp}, and the two keys "
     "differ, so they act as different service accounts. Make them the same key."
 )
 PLUGIN_OPTION = "the plugin's service key (/plugin configure mezmo@mezmo)"
@@ -114,24 +114,28 @@ def old_server_scope(*, cwd: str, environ: Mapping[str, str]) -> Optional[str]:
 
 
 def key_mismatch(*, environ: Mapping[str, str], plugin_key: Optional[str]) -> Optional[str]:
-    """KEY_MISMATCH when the hooks' environment key and the key Mezmo MCP sends differ, else None.
+    """KEY_MISMATCH when the key the hooks use and the key Mezmo MCP sends differ, else None.
 
-    The hooks take MEZMO_GOVERNANCE_ACCESS_KEY, then MEZMO_GOVERNANCE_TOKEN, before the plugin
-    option; the MCP server takes MEZMO_MCP_KEY, then the option. Both are compared without the
+    The hooks take MEZMO_GOVERNANCE_ACCESS_KEY, then MEZMO_GOVERNANCE_TOKEN, else the plugin
+    option; the MCP server takes MEZMO_MCP_KEY, else the option. Both are compared without the
     whitespace and Token/Bearer prefix clean_key drops. A key clean_key refuses, such as one with
     a space inside, can't be compared, so it says nothing.
     """
     env_name = next((name for name in governance_hook.KEY_ENVS if (environ.get(name) or "").strip()), None)
+    hook_key = environ[env_name] if env_name else plugin_key
     mcp_env = (environ.get(MCP_KEY_ENV) or "").strip()
     mcp_key = mcp_env or plugin_key
-    if env_name is None or not mcp_key:
+    if not hook_key or not mcp_key:
         return None
     try:
-        if mcp_config.clean_key(environ[env_name]) == mcp_config.clean_key(mcp_key):
+        if mcp_config.clean_key(hook_key) == mcp_config.clean_key(mcp_key):
             return None
     except ValueError:
         return None
-    return KEY_MISMATCH.format(env=env_name, mcp=MCP_KEY_ENV if mcp_env else PLUGIN_OPTION)
+    return KEY_MISMATCH.format(
+        hook=f"the key in {env_name}" if env_name else PLUGIN_OPTION,
+        mcp=f"the key in {MCP_KEY_ENV}" if mcp_env else PLUGIN_OPTION,
+    )
 
 
 def notice(*, cwd: str, environ: Mapping[str, str]) -> Optional[str]:
