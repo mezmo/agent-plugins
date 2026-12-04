@@ -261,6 +261,35 @@ agents. The API is `https://api.mezmo.com/v3/governance`, or the host of
 `uninstall`, `doctor`, `mock`, `smoke` and `policy`. It needs Python 3.9 or later, and
 Node 22.18+ for the OpenCode and Pi smoke tests.
 
+For other programs, such as `mzm plugin list`, `agents --json` and
+`doctor --json` print one JSON document on stdout instead of lines. Read
+these rather than parsing the text, which can change. Both carry
+`"schema": 1`, a number that goes up only when a field is removed or changes
+meaning. The exit codes are the same as without `--json`.
+
+- `agents --json` (or `status --json`) prints `{"schema": 1, "agents": [...]}`
+  with one entry per agent, in the same order as the lines. Each entry has:
+  - `agent`, the adapter name such as `codex`;
+  - `name`, the display name;
+  - `binary`, and `path` and `version`, which are `null` when the binary is not
+    on `PATH`;
+  - `installed`, which is `null` when a config file could not be read; the
+    reason is then in `error`;
+  - `installed_at`;
+  - `fails_closed`: `true`, `false`, or `null` when it does not apply or the
+    plugin is not installed;
+  - `problems`, the number of `FAIL` checks; `doctor <agent>` shows them.
+- `doctor --json` prints `{"schema": 1, "ok": ..., "checks": [...]}` with one
+  check for each line the text would show, in order. Each check has:
+  - `status`: `ok`, `warn`, `fail`, `skip` or `info`;
+  - `subject`;
+  - `agent`, the adapter name, or `null` for the settings, Mezmo, `python3`
+    and libraries checks;
+  - `detail`;
+  - `fix`, or `null`.
+
+  The key is redacted as in the text.
+
 `install` writes into each agent's user config folder and honors the agent's
 own override: `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`,
 `COPILOT_HOME`, `GOOSE_PATH_ROOT`, `XDG_CONFIG_HOME` (OpenCode),

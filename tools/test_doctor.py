@@ -387,6 +387,35 @@ class MezmoTests(DoctorTestCase):
 
         self.assertIn("<redacted>", self.assertStatus(result, "Mezmo agent", "FAIL"))
 
+    def test_json_output_redacts_the_key_too(self) -> None:
+        def echo(request: dict) -> tuple:
+            return 403, {"code": "EKEY", "message": f"bad {request['auth']}"}
+
+        self.stub.answers[("POST", True)] = echo
+        result = self.doctor("--probe", "--json")  # doctor() asserts the canary is absent
+
+        report = json.loads(result.stdout)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(report["schema"], 1)
+        self.assertFalse(report["ok"])
+        agent = [check for check in report["checks"] if check["subject"] == "Mezmo agent"]
+        self.assertEqual(len(agent), 1, report)
+        self.assertEqual(agent[0]["status"], "fail")
+        self.assertIsNone(agent[0]["agent"])
+        self.assertIn("<redacted>", agent[0]["detail"])
+
+    def test_json_output_has_the_same_checks_as_the_text(self) -> None:
+        text = self.doctor()
+        report = json.loads(self.doctor("--json").stdout)
+        self.assertEqual(set(report), {"schema", "ok", "checks"})
+        self.assertEqual(report["ok"], text.returncode == 0)
+        self.assertEqual(len(report["checks"]), len(text.stdout.splitlines()))
+        for check, line in zip(report["checks"], text.stdout.splitlines()):
+            self.assertEqual(set(check), {"status", "subject", "agent", "detail", "fix"})
+            self.assertIn(check["status"], {"ok", "warn", "fail", "skip", "info"})
+            self.assertTrue(line.lower().startswith(check["status"] + " "), line)
+            self.assertIn(f"  {check['subject']}: {check['detail']}", line)
+
     def test_a_bearer_key_is_redacted_without_its_prefix_too(self) -> None:
         self.stub.answers[("GET", True)] = lambda request: (
             401,
@@ -1404,7 +1433,10 @@ class OtherHookAgentTests(DoctorTestCase):
                 result = self.doctor()
                 self.assertTrue(any(line.startswith(status) for line in self.lines(result, subject)), result.stdout)
         self.write(".copilot/hooks/mezmo-governance.json", {"version": 1, "hooks": {"preToolUse": [good]}})
-        self.assertStatus(self.doctor(), "Copilot smoke", "ok")
+        self.assertStatus(self.doctor(), "Copilot CLI smoke", "ok")
+        checks = json.loads(self.doctor("--json").stdout)["checks"]
+        smoke = [check for check in checks if check["subject"] == "Copilot CLI smoke"]
+        self.assertEqual([check["agent"] for check in smoke], ["copilot"], checks)
 
     def test_copilot_hook_without_the_guard_fails(self) -> None:
         # VS Code Local reads the same file and runs the tool when the hook exits other than 0 or 2.
@@ -1782,6 +1814,24 @@ class GuardTests(unittest.TestCase):
 class SourceTests(unittest.TestCase):
     def test_the_doctor_parses_as_python_3_9(self) -> None:
         ast.parse(DOCTOR.read_text(encoding="utf-8"), feature_version=(3, 9))
+
+    def test_each_smoke_names_a_registered_agent(self) -> None:
+        # readme_of and script_agent look a smoke's agent up by Agent.name; a name off by a word gives
+        # the JSON report agent: null and skips the AGENT-constant check.
+        sys.path.insert(0, str(DOCTOR.parent))
+        self.addCleanup(sys.path.remove, str(DOCTOR.parent))
+        import doctor
+
+        names = {agent.name for agent in doctor.AGENTS}
+        calls = [
+            node for node in ast.walk(ast.parse(DOCTOR.read_text(encoding="utf-8")))
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "Smoke"
+        ]
+        self.assertGreaterEqual(len(calls), len(doctor.AGENTS), "a Smoke call per agent")
+        for call in calls:
+            with self.subTest(line=call.lineno):
+                self.assertIsInstance(call.args[0], ast.Constant)
+                self.assertIn(call.args[0].value, names)
 
     def test_tested_versions_match_the_readmes(self) -> None:
         sys.path.insert(0, str(DOCTOR.parent))
