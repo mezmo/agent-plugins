@@ -155,7 +155,8 @@ class MiddlewareConfigTests(unittest.IsolatedAsyncioTestCase):
         with patch("mezmo_governance.middleware.httpx_json", transport):
             await middleware.awrap_tool_call(tool_request(), handler)
 
-        self.assertEqual(transport.calls[0]["url"], "https://other.example.test/authorize")
+        # The client asks Mezmo to answer at once and be polled (see post_url).
+        self.assertEqual(transport.calls[0]["url"], "https://other.example.test/authorize?response_type=poll")
         self.assertEqual(transport.calls[0]["access_key"], "sts_explicit")
 
     async def test_constructor_does_not_change_the_environment(self) -> None:
