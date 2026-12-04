@@ -160,6 +160,12 @@ TRANSCRIPT_OFFSET_FIELD = "transcript_offset"
 # Investigations the session has closed, {incident_key, joined_at, closed_at}, so a step Claude
 # wrote before a close but read after it is still filed under that investigation.
 CLOSED_INVESTIGATIONS_FIELD = "closed_investigations"
+# Each call's start ids, {tool_use_id: {decision_id, request_id}}, so its end keeps them when a
+# hook beside this one rewrote the call's input (rtk turns `git` into `rtk git`): the end sees the
+# rewritten input, whose hash would give it other ids and leave the start without an end.
+CALL_IDS_FIELD = "call_ids"
+# The most start ids kept, newest last. A call that never ends drops out once this many follow it.
+MAX_KEPT_CALL_IDS = 64
 MAX_CLOSED_INVESTIGATIONS = 10
 # The most of the transcript one read takes. A longer line is skipped, as Codex's rollout reader does.
 MAX_TRANSCRIPT_READ_BYTES = 8 * 1024 * 1024
@@ -571,6 +577,41 @@ def _limited_identity(hook_input: Mapping[str, Any]) -> Any:
     return identity._replace(
         decision_id=str(uuid.uuid5(uuid.NAMESPACE_URL, request_id)), request_id=bounded_request_id(request_id)
     )
+
+
+def _request_head(request_id: str) -> str:
+    """The part of a request id before its input hash: the session, turn and tool-use ids."""
+    return request_id.rsplit("#", 1)[0]
+
+
+def _started_identity(*, hook_input: Mapping[str, Any], identity: Any) -> Any:
+    """`identity` with the ids this call's start kept, when they are for the same session, turn and
+    tool use. Otherwise `identity` as it is. Never raises."""
+    try:
+        tool_use_id = hook_input.get("tool_use_id")
+        kept = _session_state(hook_input=hook_input).get(CALL_IDS_FIELD)
+        entry = kept.get(tool_use_id) if isinstance(kept, dict) and isinstance(tool_use_id, str) else None
+        if not isinstance(entry, dict):
+            return identity
+        decision_id, request_id = entry.get("decision_id"), entry.get("request_id")
+        if not isinstance(decision_id, str) or not isinstance(request_id, str) or not decision_id:
+            return identity
+        if _request_head(request_id) != _request_head(identity.request_id):
+            return identity
+        return identity._replace(decision_id=decision_id, request_id=request_id)
+    except Exception:
+        return identity
+
+
+def keep_call_ids(state: Dict[str, Any], *, event: Mapping[str, Any], tool_use_id: str) -> None:
+    """Keep a `started` event's ids in `state` under `tool_use_id`, newest last, at most
+    MAX_KEPT_CALL_IDS of them. A state change for update_session_state."""
+    kept = state.get(CALL_IDS_FIELD)
+    kept = dict(kept) if isinstance(kept, dict) else {}
+    kept.pop(tool_use_id, None)
+    extra = event["extra"]
+    kept[tool_use_id] = {"decision_id": extra["call_id"], "request_id": extra["request_id"]}
+    state[CALL_IDS_FIELD] = dict(list(kept.items())[-MAX_KEPT_CALL_IDS:])
 
 
 def resolve_target(namespace: str, name: str, arguments: Mapping[str, Any]) -> Tuple[str, str]:
@@ -1303,6 +1344,8 @@ def ledger_event(
         identity = _limited_identity(hook_input) if limited else call_identity(hook_input)
     except Exception:
         return None
+    if kind != "started":
+        identity = _started_identity(hook_input=hook_input, identity=identity)
     target, access = resolve_target(tool.namespace, tool.name, tool.arguments)
     if tool.namespace == AGENT and tool.name in BUILT_IN_WRITE_TOOLS:
         access = "write"
