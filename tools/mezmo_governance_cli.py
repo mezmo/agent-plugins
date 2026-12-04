@@ -70,14 +70,16 @@ Usage: ./mezmo-governance <command> [agent...] [options]
 
 Commands:
   help                     show this text (also -h, --help, or no command)
-  agents                   one line per agent: binary, version, installed, fails closed (also: status)
+  agents [--json]          one line per agent: binary, version, installed, fails closed (also: status);
+                           --json prints one JSON document for other programs to read
   install <agent...>|--all add the Mezmo hook to each agent's user config; --dry-run shows the changes only
   uninstall <agent...>|--all
                            remove only what install added; --dry-run shows the changes only
   setup codex              ask for the Mezmo API URL and key, check both, and save them for the Codex
                            hooks (key in the OS key store); --remove deletes them; --no-ledger saves
                            the ledger as off
-  doctor [agent...]        check the settings, Mezmo and each agent; --probe sends Mezmo one test call
+  doctor [agent...]        check the settings, Mezmo and each agent; --probe sends Mezmo one test call;
+                           --json prints every check as one JSON document
   mock [--deny PATTERN...] start a local stand-in for Mezmo and print the two export lines
   smoke [agent...] [--live]
                            run each installed hook against its own mock: one call denied, one approved;
@@ -98,6 +100,7 @@ Examples:
   ./mezmo-governance install claude-code codex
   ./mezmo-governance setup codex
   ./mezmo-governance doctor --probe
+  ./mezmo-governance agents --json
   ./mezmo-governance smoke
   ./mezmo-governance smoke --live codex
   ./mezmo-governance mock --deny Bash
@@ -1028,29 +1031,67 @@ class Quiet(doctor.Report):
             self.failed = True
 
 
-def agents(names: list) -> int:
+# The version of the JSON that agents --json prints; doctor --json prints doctor.JsonReport.SCHEMA.
+AGENTS_SCHEMA = 1
+
+
+def agent_status(name: str) -> dict:
+    """What agents shows for one agent, as values: the text line and the --json entry both come from it."""
+    agent = AGENTS[name]
+    path = shutil.which(agent.binary)
+    version = doctor.binary_version(path) if path else None
+    status = {
+        "agent": name, "name": agent.name, "binary": agent.binary, "path": path,
+        "version": doctor.dotted(version) if version else None,
+        "installed": None, "installed_at": None, "fails_closed": None, "problems": 0, "error": None,
+    }
+    report = Quiet()
+    try:
+        agent.check(report, version)
+        where = INSTALLERS[name].installed()
+    except doctor.Unknown as error:
+        status["error"] = str(error)
+        return status
+    status["installed"] = bool(where)
+    status["installed_at"] = where or None
+    lines = report.lines
+    if any(level == "FAIL" and ("lets the tool run" in detail or doctor.UNGOVERNED in detail) for level, detail in lines):
+        closed: Optional[bool] = False
+    elif any(level == "ok" and "fails closed" in detail for level, detail in lines):
+        closed = True
+    else:
+        closed = None
+    status["fails_closed"] = closed if where else None
+    status["problems"] = sum(level == "FAIL" for level, _ in lines)
+    return status
+
+
+def agent_line(status: dict) -> str:
+    name = status["agent"]
+    if status["path"]:
+        binary = f"{status['binary']} {status['version'] or '?'}"
+    else:
+        binary = f"{status['binary']} not found"
+    if status["error"] is not None:
+        return f"{name:<12} {binary:<24} installed: unknown ({status['error']})"
+    where = status["installed_at"]
+    state = f"yes ({where})" if where else "no"
+    if not where:
+        closed = "-"
+    else:
+        closed = {True: "yes", False: "no", None: "n/a"}[status["fails_closed"]]
+    problems = status["problems"]
+    extra = f"  problems: {problems}, run ./mezmo-governance doctor {name}" if problems and where else ""
+    return f"{name:<12} {binary:<24} installed: {state}  fails closed: {closed}{extra}"
+
+
+def agents(names: list, as_json: bool = False) -> int:
+    if as_json:
+        statuses = [agent_status(name) for name in names]
+        print(json.dumps({"schema": AGENTS_SCHEMA, "agents": statuses}, ensure_ascii=False), flush=True)
+        return 0
     for name in names:
-        agent = AGENTS[name]
-        path = shutil.which(agent.binary)
-        version = doctor.binary_version(path) if path else None
-        binary = f"{agent.binary} {doctor.dotted(version) if version else '?'}" if path else f"{agent.binary} not found"
-        report = Quiet()
-        try:
-            agent.check(report, version)
-            where = installed_at(name)
-        except doctor.Unknown as error:
-            print(f"{name:<12} {binary:<24} installed: unknown ({error})", flush=True)
-            continue
-        if any(status == "FAIL" and ("lets the tool run" in detail or doctor.UNGOVERNED in detail) for status, detail in report.lines):
-            closed = "no"
-        elif any(status == "ok" and "fails closed" in detail for status, detail in report.lines):
-            closed = "yes"
-        else:
-            closed = "n/a"
-        problems = sum(status == "FAIL" for status, _ in report.lines)
-        state = f"yes ({where})" if where else "no"
-        extra = f"  problems: {problems}, run ./mezmo-governance doctor {name}" if problems and where else ""
-        print(f"{name:<12} {binary:<24} installed: {state}  fails closed: {closed if where else '-'}{extra}", flush=True)
+        print(agent_line(agent_status(name)), flush=True)
     return 0
 
 
@@ -1614,11 +1655,11 @@ def policy(action: str, names: list, yes: bool, url: Optional[str], chosen_agent
 
 
 FLAGS = {
-    "agents": set(),
-    "status": set(),
+    "agents": {"--json"},
+    "status": {"--json"},
     "install": {"--all", "--dry-run"},
     "uninstall": {"--all", "--dry-run"},
-    "doctor": {"--probe"},
+    "doctor": {"--probe", "--json"},
     "setup": {"--remove", "--no-ledger"},
     "smoke": {"--live"},
 }
@@ -1654,12 +1695,12 @@ def main(argv: Optional[list] = None) -> int:
     if verb == "policy":
         return policy(*parsed)
     if verb in ("agents", "status"):
-        return agents(chosen)
+        return agents(chosen, "--json" in flags)
     if verb == "setup":
         # In the user's terminal: the key is typed into getpass, never passed as an argument.
         return subprocess.call([sys.executable, str(REPO / "codex" / "mezmo_setup.py"), *flags])
     if verb == "doctor":
-        return doctor.run(tuple(AGENTS[name] for name in chosen), "--probe" in flags)
+        return doctor.run(tuple(AGENTS[name] for name in chosen), "--probe" in flags, "--json" in flags)
     if verb == "smoke":
         return smoke(chosen, "--live" in flags)
     if not chosen:
