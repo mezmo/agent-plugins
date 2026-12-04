@@ -205,6 +205,11 @@ macOS Keychain. If the Keychain refuses the write, and on Linux and Windows, it 
 | Governance on | `governance_enabled` | | on |
 | Required | | `MEZMO_GOVERNANCE_REQUIRED=1` | off |
 
+Mezmo MCP ignores those two variables: it connects with the plugin option's key, or with
+`MEZMO_MCP_KEY` (see [One environment per directory](#one-environment-per-directory)). The hooks
+prefer the variables, so keep the keys the same, or Governance and the ledger run as one service
+account and MCP as another. The plugin warns at startup when they differ.
+
 Releases before 0.6.0 kept the full authorize URL in a `governance_url` option. The hooks no
 longer read it: run `/mezmo:setup governance`, which moves it to `api_url`, dropping its path.
 

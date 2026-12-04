@@ -11,7 +11,10 @@ speaks first on the next prompt, and one installed before the session at its sta
 - a `mezmo` server an earlier setup added to Claude Code's user or local config: it duplicates the
   plugin's tools, and how to remove it;
 - a Mezmo API URL other than production with the MCP URL still production's: the key would go to
-  production's MCP, so how to set the right one.
+  production's MCP, so how to set the right one;
+- a governance key in the environment unlike the key Mezmo MCP sends: governance and the ledger
+  then act as one service account and MCP as another, so make them the same. It names the
+  settings, never a key.
 
 It says nothing when governance is turned off in the plugin options (and no key is set), when Mezmo
 MCP is turned off (its URL saved as `off`), or when nothing is missing. It reads local files only, never the network or the `claude` CLI, and always
@@ -32,6 +35,7 @@ from typing import Any, Mapping, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import governance_hook  # noqa: E402
+import mcp_config  # noqa: E402
 
 SERVER = "mezmo"
 NO_KEY = (
@@ -50,6 +54,11 @@ OTHER_API = (
     "Mezmo MCP points at production, but your Mezmo API URL is {api}. Set that environment's MCP URL with "
     "/plugin configure mezmo@mezmo, then /reload-plugins."
 )
+KEY_MISMATCH = (
+    "Mezmo Governance and the Mezmo ledger use the key in {env}, but Mezmo MCP uses {mcp}, and the two keys "
+    "differ, so they act as different service accounts. Make them the same key."
+)
+PLUGIN_OPTION = "the plugin's service key (/plugin configure mezmo@mezmo)"
 MCP_URL_OPTION = "CLAUDE_PLUGIN_OPTION_MCP_URL"
 # Override the mcp_url option and the key the MCP server connects with, so one directory can use
 # another environment's MCP server. The key is bare: plugin.json adds the Bearer scheme.
@@ -104,6 +113,27 @@ def old_server_scope(*, cwd: str, environ: Mapping[str, str]) -> Optional[str]:
     return "local" if _has_server(projects.get(cwd) if isinstance(projects, dict) else None, host) else None
 
 
+def key_mismatch(*, environ: Mapping[str, str], plugin_key: Optional[str]) -> Optional[str]:
+    """KEY_MISMATCH when the hooks' environment key and the key Mezmo MCP sends differ, else None.
+
+    The hooks take MEZMO_GOVERNANCE_ACCESS_KEY, then MEZMO_GOVERNANCE_TOKEN, before the plugin
+    option; the MCP server takes MEZMO_MCP_KEY, then the option. Both are compared without the
+    whitespace and Token/Bearer prefix clean_key drops. A key clean_key refuses, such as one with
+    a space inside, can't be compared, so it says nothing.
+    """
+    env_name = next((name for name in governance_hook.KEY_ENVS if (environ.get(name) or "").strip()), None)
+    mcp_env = (environ.get(MCP_KEY_ENV) or "").strip()
+    mcp_key = mcp_env or plugin_key
+    if env_name is None or not mcp_key:
+        return None
+    try:
+        if mcp_config.clean_key(environ[env_name]) == mcp_config.clean_key(mcp_key):
+            return None
+    except ValueError:
+        return None
+    return KEY_MISMATCH.format(env=env_name, mcp=MCP_KEY_ENV if mcp_env else PLUGIN_OPTION)
+
+
 def notice(*, cwd: str, environ: Mapping[str, str]) -> Optional[str]:
     """What's missing, or None. Never raises."""
     try:
@@ -125,7 +155,7 @@ def notice(*, cwd: str, environ: Mapping[str, str]) -> Optional[str]:
         mcp_host = urlparse(mcp_url).hostname if mcp_url else PRODUCTION_MCP_HOST
         if api and urlparse(api).hostname not in (None, PRODUCTION_API_HOST) and mcp_host == PRODUCTION_MCP_HOST:
             return OTHER_API.format(api=api.rstrip("/"))
-        return None
+        return key_mismatch(environ=environ, plugin_key=plugin_key)
     except Exception:
         return None
 
