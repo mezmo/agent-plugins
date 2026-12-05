@@ -4,7 +4,9 @@
 It answers the authorize endpoint from docs/protocol.md and prints each
 decision. It is not a policy engine and has no authentication. It also
 answers the policy calls `./mezmo-governance policy` makes, from one agent
-and one policy kept in memory.
+and one policy kept in memory. Like Mezmo, it answers an authorize call
+with 403 ENOAGENT when that state has no agent, and 403 EPOLICYUNASSIGNED
+when its agent has no policy.
 
     python3 tools/mock_governance.py --deny Bash --deny 'mcp__*'
     export MEZMO_GOVERNANCE_URL=http://127.0.0.1:8787/governance/workflow/authorize
@@ -214,6 +216,12 @@ def make_handler(deny: list[str], hold: list[str], governance: dict | None = Non
                 return self.reply(404, {})
             if not self.authorized():
                 return
+            # Like Mezmo: the key needs an agent, and the agent a policy. The mock's first agent is the key's.
+            agent = next(iter(state["agents"]), None)
+            if agent is None:
+                return self.reply(403, {"status": 403, "code": "ENOAGENT", "message": "no agent is registered for these credentials"})
+            if not agent.get("policy_id"):
+                return self.reply(403, {"status": 403, "code": "EPOLICYUNASSIGNED", "message": "this agent has no policy assigned"})
             length = int(self.headers.get("Content-Length") or 0)
             try:
                 payload = json.loads(self.rfile.read(length))

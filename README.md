@@ -156,6 +156,35 @@ deny. `--port` sets the port (default 8787).
 To remove a plugin, run `./mezmo-governance uninstall <agent> --dry-run`, then
 run it again without `--dry-run`.
 
+### Register an agent
+
+A service account token that Mezmo accepts still needs an agent that uses
+its service account, and that agent needs a policy. Without them, every
+authorize call gets `403 ENOAGENT` or `403 EPOLICYUNASSIGNED`, and the
+plugin blocks every governed tool call. `/mezmo:setup governance` sends
+Mezmo the test call `doctor:probe` before it saves a key, and warns when
+the agent or its policy is missing.
+
+In the console, open Governance in [Mezmo](https://app.mezmo.com) and add
+the agent there, as in step 1 above. Through the API, an administrator
+makes the policy first, then the agent, with an admin key, not the agent's
+token (see [Set up rules](#set-up-rules)):
+
+```bash
+API=https://api.mezmo.com/v3/governance
+AUTH="Authorization: Token $MEZMO_GOVERNANCE_ADMIN_KEY"
+# 1. A policy. The answer's data.policy_id names it.
+curl -sS -X POST "$API/policy" -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"name": "Claude Code", "default_action": {"recourse": "approval_required"}, "rules": []}'
+# 2. The agent, on the service account whose token the plugin uses.
+curl -sS -X POST "$API/agent" -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"name": "Claude Code on my-laptop", "instance_id": "claude-code-my-laptop",
+       "service_account_id": "<service account id>", "policy_id": "<policy id>"}'
+```
+
+Both answer HTTP 201. Then run `./mezmo-governance doctor --probe`: its
+`Mezmo agent` line is `ok`.
+
 ### Create a policy
 
 A policy has its own dialog in Mezmo Governance, in five pages:
