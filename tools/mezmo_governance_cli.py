@@ -1749,6 +1749,9 @@ def json_default(verb: str, args: Sequence[str] = ()) -> setup_output.Stop:
     next step is a command a person can paste: the same one again, with ARGS, for install and uninstall."""
     if verb == "policy":
         return policy_stop(Failure("policy failed"))
+    if verb == "mock":
+        return setup_output.Stop("mock stopped; its error is on stderr", "the mock's options corrected, as its help shows",
+                                 setup_output.WHO_YOU, "./mezmo-governance mock --help")
     if verb == "setup":
         return setup_output.Stop("setup codex failed; its FAIL line is on stderr", "setup codex run again in a plain terminal, where it can ask"
                                  " for the key", setup_output.WHO_YOU, "./mezmo-governance setup codex")
@@ -1780,6 +1783,14 @@ FLAGS = {
 }
 
 
+def mock_main(args: list) -> int:
+    """The mock, its option errors as an exit code: argparse exits, and --json still prints its object."""
+    try:
+        return mock_governance.main(args)
+    except SystemExit as error:
+        return error.code if isinstance(error.code, int) else 1
+
+
 def interrupted(command: str, again: str) -> setup_output.Stop:
     """A --json stop for Ctrl-C: a step the command started may be half done, so the next step runs it again."""
     return setup_output.Stop(f"{command} was stopped by Ctrl-C before it finished", "the command run again to the end",
@@ -1807,6 +1818,9 @@ def main(argv: Optional[list] = None) -> int:
         print(HELP, end="")
         return 0
     if verb == "mock":
+        if "--json" in args:
+            rest = [arg for arg in args if arg != "--json"]
+            return run_json("mock", lambda: mock_main(rest), json_default("mock"), "./mezmo-governance mock")
         return mock_governance.main(args)
     if verb == "signup":
         import signup

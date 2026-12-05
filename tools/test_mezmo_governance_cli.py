@@ -1113,6 +1113,30 @@ class CommandTests(CliTestCase):
                 self.assertEqual(self.one_object(result.stdout), {"ok": True, "command": "help"})
                 self.assertIn("Usage: ./mezmo-governance", result.stderr)
 
+    def test_mock_under_json_gives_one_object(self) -> None:
+        # A bad option is a stop; Ctrl-C ends a running mock with ok.
+        result = self.cli("mock", "--port", "x", "--json")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        stop = self.one_object(result.stdout)
+        self.assertEqual((stop["ok"], stop["command"], stop["who"]), (False, "mock", "you"))
+        self.assertIn("its error is on stderr", stop["failed"])
+        self.assertIn("invalid int value", result.stderr)
+        self.assertIsNone(command_problem(stop["nextStep"]))
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        process = subprocess.Popen(
+            [str(WRAPPER), "mock", "--port", str(port), "--json"], env=self.env, cwd=self.tmp, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+        )
+        self.addCleanup(lambda: process.poll() is None and process.kill())
+        # The mock's banner goes to stderr; once it is there, the mock serves.
+        self.assertIn("Mock Mezmo Governance on", process.stderr.readline())
+        os.killpg(process.pid, signal.SIGINT)
+        stdout, stderr = process.communicate(timeout=60)
+        self.assertEqual(process.returncode, 0, stdout + stderr)
+        self.assertEqual(self.one_object(stdout), {"ok": True, "command": "mock"})
+
     def test_ctrl_c_under_json_gives_one_stop_object(self) -> None:
         # A server that takes the connection and never answers: the command waits until Ctrl-C.
         with socket.socket() as server:
