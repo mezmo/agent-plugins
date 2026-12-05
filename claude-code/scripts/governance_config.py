@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import datetime
+import http.client
 import json
 import os
 import pathlib
@@ -150,7 +151,8 @@ def check_ledger(key: Optional[str], url: str, send: Transport = mc.http_request
         headers["Authorization"] = authorization(key)
     try:
         status, body = send("POST", url, headers, b"[]", 20.0)
-    except OSError as err:
+    # A reply cut off mid-status or mid-body raises http.client.HTTPException, not OSError.
+    except (OSError, http.client.HTTPException) as err:
         return CheckResult(False, None, f"Couldn't reach the Mezmo ledger at {url}: {err}")
     try:
         accepted = json.loads(body).get("accepted")
@@ -169,7 +171,7 @@ def check_access(key: str, url: str, send: Transport = mc.http_request) -> Check
     headers = {"Authorization": authorization(key), "Accept": "application/json"}
     try:
         status, body = send("GET", probe, headers, None, 20.0)
-    except OSError as err:
+    except (OSError, http.client.HTTPException) as err:
         return CheckResult(False, None, f"Couldn't reach Mezmo Governance at {url}: {err}")
     if status == 404:
         return CheckResult(True, status, "Mezmo Governance accepted the service account token. Nothing was recorded.")

@@ -1,4 +1,5 @@
 import contextlib
+import http.client
 import io
 import json
 import os
@@ -127,6 +128,17 @@ class CheckTest(unittest.TestCase):
         result = gc.check_access(KEY, OTHER_URL, send=FakeHttp(error=OSError("nodename nor servname provided")))
         self.assertFalse(result.ok)
         self.assertIn("nodename", result.detail)
+
+    def test_a_cut_off_reply_is_a_failed_check_not_a_crash(self):
+        # A reply cut off mid-body or mid-status line raises http.client.HTTPException, not OSError.
+        for error in (http.client.IncompleteRead(b"{"), http.client.BadStatusLine("")):
+            with self.subTest(error=type(error).__name__):
+                result = gc.check_access(KEY, OTHER_URL, send=FakeHttp(error=error))
+                self.assertFalse(result.ok)
+                self.assertIn("Couldn't reach Mezmo Governance", result.detail)
+                result = gc.check_ledger(KEY, OTHER_LEDGER_URL, send=FakeHttp(error=error))
+                self.assertFalse(result.ok)
+                self.assertIn("Couldn't reach the Mezmo ledger", result.detail)
 
     def test_bearer_key_is_sent_unchanged(self):
         http = FakeHttp()
@@ -567,6 +579,20 @@ class CliTest(CliCase):
         self.assertEqual(code, 0, out)
         self.assertIn("skip  the Mezmo ledger is off", out)
         self.assertEqual([call["method"] for call in http.calls], ["GET"])
+
+    def test_configure_warns_when_the_ledger_or_mcp_reply_is_cut_off(self):
+        # Governance answers; the ledger and MCP replies break off. Both only warn, so setup still saves.
+        def send(method, url, headers, body=None, timeout=15.0):
+            if method == "GET":
+                return 404, "{}"
+            raise http.client.IncompleteRead(b"")
+
+        claude = FakeClaude()
+        code, out, err = self.run_cli("configure", "--key", KEY, claude=claude, http=send)
+        self.assertEqual(code, 0, err)
+        self.assertIn("Warning: the ledger check failed", out)
+        self.assertIn(f"Warning: Mezmo MCP at {PROD_MCP_URL} didn't accept the key", out)
+        self.assertTrue(saved(claude))
 
     def test_check_without_a_readable_key(self):
         code, _, err = self.run_cli("check", claude=FakeClaude(key_set=True))
