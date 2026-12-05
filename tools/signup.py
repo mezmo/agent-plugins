@@ -690,12 +690,20 @@ def make_key(s: Session, run: str, account: str, out: Output, trial: bool,
                    f"run again then signs in and adds the key to account {account}",
                    so.WHO_ADMIN, AGAIN)
     key_file: Optional[Path] = None
+    svc: Optional[str] = None
 
     def stranded(failed: str, need: str, who: str) -> Stop:
-        kept = "its key waits in a private file" if key_file else "its key was not kept"
-        return Stop(f"{failed}; service account {name} exists in account {account} and {kept}, so this run is not "
-                    "finished", f"{need}, then {cleanup_need(run, account, out.tested)} and the run again", who,
-                    cleanup_step(account, out, key_file))
+        # No agent note exists yet, so no teardown can prove the service account the run's: only this
+        # run, which holds its id, can. It deletes it now, and the retry is the run as given.
+        gone = svc is not None and delete_service_account(s, account, svc)
+        kept = drop_key_file(key_file)
+        if gone:
+            return Stop(f"{failed}; service account {name} ({svc}) was deleted, so this run left nothing{kept}",
+                        f"{need}, then the run again", who, out.again())
+        what = f"service account {name} ({svc})" if svc else f"service account {name}, for which Mezmo returned no id,"
+        return Stop(f"{failed}; {what} exists in account {account} and could not be deleted{kept}",
+                    f"{need}, then {what} and agent {name} if it is listed removed from account {account} in the "
+                    "Mezmo web app, then the run again", who, out.again())
 
     try:
         d = answer(raw)
@@ -712,11 +720,18 @@ def make_key(s: Session, run: str, account: str, out: Output, trial: bool,
             "description": agent_note(run, trial, ingestion_key, svc)})
         if status != 201:
             raise Stop(f"governance agent: HTTP {status}{why(raw)}", "Governance on for this account", so.WHO_MEZMO)
-        agent = field(answer(raw), "data.agent_id", "governance agent")
     except Stop as e:
         raise stranded(e.stop.failed, e.stop.need, e.stop.who) from None
     except KeyboardInterrupt:
         raise stranded("interrupted", "signup left to finish", so.WHO_YOU) from None
+    try:
+        agent = field(answer(raw), "data.agent_id", "governance agent")
+    except Stop as e:
+        # The 201 says the agent and its note exist: the note proves both parts the run's to its teardown.
+        raise Stop(f"{e.stop.failed}; agent {name} and service account {name} exist in account {account} and "
+                   "its key waits in a private file, so this run is not finished", f"{e.stop.need}, then "
+                   f"{cleanup_need(run, account, out.tested)} and the run again", e.stop.who,
+                   cleanup_step(account, out, key_file)) from None
     out.say(f"ok    governance agent {name} ({agent}), no policy")
     return Made(account, svc, agent, key_file)
 
@@ -825,6 +840,40 @@ def pipelines(s: Session, acct: str) -> List[str]:
         name = next((i[k] for k in ("title", "name", "id") if isinstance(i.get(k), str) and i[k]), "a pipeline")
         names.append(name)
     return names
+
+
+def delete_service_account(s: Session, acct: str, sid: str) -> bool:
+    """Whether service account SID is gone from ACCT after a delete. A delete is settled by listing again;
+    a failed delete or list, or an interrupt, is not gone."""
+    try:
+        s.call("DELETE", "/v3/auth/service-account/" + sid, account=acct)
+        return sid not in {x.id for x in service_accounts(s, acct)}
+    except (Stop, KeyboardInterrupt):
+        return False
+
+
+def drop_key_file(key_file: Optional[Path]) -> str:
+    """Remove the run's private key file and its folder; what the stop must add when that fails."""
+    if key_file is None:
+        return ""
+    try:
+        key_file.unlink(missing_ok=True)
+        key_file.parent.rmdir()
+    except OSError:
+        return f"; remove its key file with: rm -r {shlex.quote(str(key_file.parent))}"
+    return ""
+
+
+def run_parts(run: str, svcs: List[Item], agts: List[Item]) -> Tuple[List[Record], List[Item], List[Item], List[Item]]:
+    """What the run's own agent notes prove its in the lists: the records, its service accounts and its
+    agents; then what only the name ties to the run, which no teardown deletes."""
+    own = [(x, r) for x, r in ((x, run_record(run, x.note)) for x in agts) if r is not None]
+    records = [r for _, r in own]
+    # An earlier build's note names no service account: then no service account is the run's to delete.
+    svc_ids = set() if any(r.service_account is None for r in records) else {r.service_account for r in records}
+    own_svcs, own_agts = [x for x in svcs if x.id in svc_ids], [x for x, _ in own]
+    named = [x for x in svcs + agts if so.tag_run(x.name) == run and x not in own_svcs + own_agts]
+    return records, own_svcs, own_agts, named
 
 
 # What else a full teardown must rule out, by the config API's documented list routes. The web app may
@@ -942,10 +991,17 @@ def existing_account(s: Session, email: str, password: str, acct: Optional[str],
     acct = acct if acct is not None else m.group(1)  # type: ignore[union-attr]
     mine = so.run_tag(run)
     # A twin of the same name would leave the run's teardown to stop on it: refuse before anything is made.
-    if any(x.name == mine for x in service_accounts(s, acct) + agents(s, acct)):
-        raise Stop(f"account {acct} already holds {mine}: an earlier try of this run stopped partway",
-                   f"{cleanup_need(run, acct, out.tested)}, or another run name", so.WHO_YOU,
-                   cleanup_step(acct, out))
+    _, own_svcs, own_agts, named = run_parts(run, service_accounts(s, acct), agents(s, acct))
+    if own_svcs or own_agts or named:
+        failed = f"account {acct} already holds {mine}: an earlier try of this run stopped partway"
+        if not named:
+            raise Stop(failed, f"{cleanup_need(run, acct, out.tested)}, or another run name", so.WHO_YOU,
+                       cleanup_step(acct, out))
+        # No note of this run proves these its, so its teardown cannot remove them: the web app can.
+        shown = ", ".join(f"{clean(x.name, 80)} ({x.id})" for x in named)
+        rest = f", then {cleanup_need(run, acct, out.tested)}" if own_svcs or own_agts else ""
+        raise Stop(failed, f"{shown} removed from account {acct} in the Mezmo web app{rest}, or another run name",
+                   so.WHO_YOU, cleanup_step(acct, out) if own_svcs or own_agts else out.again())
     out.say(f"ok    signed in to account {acct}; adding this run's service account and agent")
     return make_key(s, run, acct, out, trial=False)
 
@@ -1075,15 +1131,10 @@ def teardown(s: Session, email: str, password: str, acct: str, run: str, keep_ac
                    "the plugin holding your own key, not this run's (if you saved this run's key, save yours again "
                    "with /plugin configure mezmo@mezmo, or remove it with governance_config.py remove), then the "
                    "teardown run again with --key-restored", so.WHO_YOU)
-    # Only the run's own note proves what it made: a name that carries the run's tag proves nothing.
-    own = [(x, r) for x, r in ((x, run_record(run, x.note)) for x in agts) if r is not None]
-    records = [r for _, r in own]
-    # An earlier build's note names no service account: then no service account is the run's to delete.
+    # Only the run's own note proves what it made: a name that carries the run's tag proves nothing, and
+    # what only the name ties to the run is never deleted, but named for the web app.
+    records, own_svcs, own_agts, named = run_parts(run, svcs, agts)
     unrecorded = any(r.service_account is None for r in records)
-    svc_ids = set() if unrecorded else {r.service_account for r in records}
-    own_svcs, own_agts = [x for x in svcs if x.id in svc_ids], [x for x, _ in own]
-    # What only the name ties to the run: never deleted, and named for the web app.
-    named = [x for x in svcs + agts if so.tag_run(x.name) == run and x not in own_svcs + own_agts]
     if not keep_account:
         def refuse(why_not: str) -> Stop:
             return Stop(f"{why_not}; teardown changed nothing", "--keep-account, to remove only this run's part, "

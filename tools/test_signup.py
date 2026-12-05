@@ -484,12 +484,13 @@ class NewTrialTests(SignupCase):
                 with mock.patch.object(signup, "write_key_file", side_effect=error):
                     code, stop, _ = self.signup("--email", "operator@example.test", "--test-run", "run1")
                 self.assertEqual(code, 1)
-                self.assertIn("its key was not kept", stop["failed"])
-                self.assertIn(f"--test-run run1 --teardown {NEW_ACCT} --keep-account", stop["nextStep"])
+                # The run deletes its service account, whose key has nowhere to go, and names the retry.
+                self.assertIn("was deleted", stop["failed"])
+                self.assertEqual(self.app.objects[NEW_ACCT]["svc"], [])
+                self.assertEqual(again("--email", EMAIL, "--test-run", "run1"), stop["nextStep"])
                 self.assertEqual(self.wired, [])
                 # No agent is asked for once the key has nowhere to go.
                 self.assertNotIn("/v3/governance/agent", [path for _, path, _, _ in self.app.calls])
-                self.app.objects[NEW_ACCT] = {"svc": [], "agent": []}
                 self.app.users.pop("operator+run1@example.test")
 
     def test_a_saved_key_leaves_no_key_file_behind(self) -> None:
@@ -589,62 +590,133 @@ class SavedKeyTests(SignupCase):
 
 
 class StrandedKeyTests(SignupCase):
-    """A service account made with its key, then a failed agent: the key is in a private file before
-    the agent is asked for, and the stop names the cleanup; a retry of the run says it again."""
+    """A service account made, then a stop before the agent and its note exist: no note proves the
+    service account the run's, so no teardown can remove it. The run holds its id in memory, deletes
+    it at once and names the plain retry; a delete it cannot settle is named for the web app."""
 
-    def key_file(self, stop: dict) -> Path:
-        m = re.search(r"rm (\S+/key) ", stop["nextStep"])
-        self.assertIsNotNone(m, stop["nextStep"])
-        path = Path(m.group(1))
-        self.addCleanup(lambda: path.exists() and (path.unlink(), path.parent.rmdir()))
-        return path
+    def setUp(self) -> None:
+        super().setUp()
+        self.key_files = []
+        real = signup.write_key_file
 
-    def test_a_failed_agent_create_keeps_the_key_in_a_private_file_and_names_the_cleanup(self) -> None:
-        for reply in ((503, {"error": "try later"}, False), (201, {"data": {}}, True)):
-            with self.subTest(reply=reply):
-                run = f"run{reply[0]}"
-                self.wired.clear()
-                self.app.users.pop(f"operator+{run}@example.test", None)
-                self.app.objects[NEW_ACCT] = {"svc": [], "agent": []}
-                self.app.agent_reply = reply
-                code, stop, _ = self.signup("--email", "operator@example.test", "--test-run", run)
-                self.assertEqual(code, 1)
-                self.assertIn(f"mezmo-setup-{run}", stop["failed"])
-                cleanup = again("--email", EMAIL, "--test-run", run, "--teardown", NEW_ACCT, "--keep-account")
-                self.assertIn(cleanup, stop["nextStep"])
-                path = self.key_file(stop)
-                self.assertEqual(path.read_text(), KEY + "\n")
-                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
-                self.assertEqual(self.wired, [])
-                # A retry before the cleanup names it again, and changes nothing.
-                self.app.agent_reply = None
-                code, rerun, _ = self.signup("--email", "operator@example.test", "--test-run", run)
-                self.assertEqual(code, 1)
-                self.assertIn(cleanup, rerun["nextStep"])
-                # The cleanup works, and a retry after it finishes in the same account. With no agent
-                # made, no note proves the service account the run's: the cleanup names it for the web app.
-                code, stop, err = self.signup("--email", "operator@example.test", "--test-run", run,
-                                              "--teardown", NEW_ACCT, "--keep-account")
-                if reply[2]:
-                    self.assertEqual(code, 0, err)
-                else:
-                    (svc,) = self.app.objects[NEW_ACCT]["svc"]
-                    self.assertEqual(code, 1)
-                    self.assertIn(svc["service_account_id"], stop["failed"])
-                    self.assertNotIn("DELETE", [m for m, _, _, _ in self.app.calls])
-                    self.app.objects[NEW_ACCT]["svc"] = []  # removed in the web app
-                code, result, err = self.signup("--email", "operator@example.test", "--test-run", run)
-                self.assertEqual((code, result.get("account")), (0, NEW_ACCT), err)
+        def write(key: str) -> Path:
+            self.key_files.append(real(key))
+            path = self.key_files[-1]
+            self.addCleanup(lambda: path.exists() and (path.unlink(), path.parent.rmdir()))
+            return path
 
-    def test_a_service_account_answer_without_its_id_or_key_names_the_cleanup(self) -> None:
-        for body in ({"data": {}}, {"data": {"service_account_id": "0" * 24}}):
-            with self.subTest(body=body):
+        patch = mock.patch.object(signup, "write_key_file", write)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def assert_plain_retry(self, stop: dict, *given: str) -> None:
+        """The stop's next step is the run as given: never a teardown, which cannot prove the run's part."""
+        self.assertEqual(again("--email", EMAIL, *given), stop["nextStep"])
+        self.assertNotIn("--teardown", stop["needs"] + stop["nextStep"])
+
+    def test_a_failed_agent_create_deletes_the_service_account_and_the_retry_finishes(self) -> None:
+        self.app.agent_reply = (503, {"error": "try later"}, False)
+        code, stop, _ = self.signup("--email", "operator@example.test", "--test-run", "run1")
+        self.assertEqual(code, 1)
+        self.assertIn("governance agent: HTTP 503", stop["failed"])
+        self.assertIn("service account mezmo-setup-run1", stop["failed"])
+        self.assertIn("deleted", stop["failed"])
+        self.assertEqual(self.app.objects[NEW_ACCT]["svc"], [])
+        self.assert_plain_retry(stop, "--test-run", "run1")
+        # The key of a deleted service account is dead: its private file goes too.
+        (path,) = self.key_files
+        self.assertFalse(path.exists())
+        self.assertEqual(self.wired, [])
+        # The retry finishes with no removal by hand.
+        self.app.agent_reply = None
+        code, result, err = self.signup("--email", "operator@example.test", "--test-run", "run1")
+        self.assertEqual((code, result.get("account")), (0, NEW_ACCT), err)
+        self.assertEqual(len(self.app.objects[NEW_ACCT]["svc"]), 1)
+
+    def test_a_delete_that_fails_names_the_service_account_for_the_web_app(self) -> None:
+        self.app.agent_reply = (503, {"error": "try later"}, False)
+        self.app.svc_delete_sticks = True
+        code, stop, _ = self.signup("--email", "operator@example.test", "--test-run", "run1")
+        self.assertEqual(code, 1)
+        (svc,) = self.app.objects[NEW_ACCT]["svc"]
+        self.assertIn("DELETE", [m for m, _, _, _ in self.app.calls])
+        self.assertIn(svc["service_account_id"], stop["needs"])
+        self.assertIn("in the Mezmo web app", stop["needs"])
+        self.assert_plain_retry(stop, "--test-run", "run1")
+        # A retry before the removal stops on the twin, names it for the web app again, and makes nothing.
+        self.app.agent_reply = None
+        self.app.svc_delete_sticks = False
+        def made() -> list:
+            return [p for m, p, _, _ in self.app.calls if m == "POST" and p.startswith("/v3/")]
+
+        before = made()
+        code, rerun, _ = self.signup("--email", "operator@example.test", "--test-run", "run1")
+        self.assertEqual(code, 1)
+        self.assertIn(svc["service_account_id"], rerun["needs"])
+        self.assert_plain_retry(rerun, "--test-run", "run1")
+        self.assertEqual(before, made())
+        self.app.objects[NEW_ACCT]["svc"] = []  # removed in the web app
+        code, result, err = self.signup("--email", "operator@example.test", "--test-run", "run1")
+        self.assertEqual((code, result.get("account")), (0, NEW_ACCT), err)
+
+    def test_every_stop_before_the_agent_note_deletes_and_names_the_plain_retry(self) -> None:
+        # The class: each stop between the service account's 201 and the agent's 201.
+        def no_room(key: str) -> Path:
+            raise OSError("no space left")
+
+        def interrupt(key: str) -> Path:
+            raise KeyboardInterrupt
+
+        cases = (("no key", {}, None),
+                 ("no room", {}, no_room), ("interrupted", {}, interrupt),
+                 ("dropped", {"drops": (("POST", "/v3/governance/agent"),)}, None))
+        for label, app, writer in cases:
+            with self.subTest(label=label):
                 self.app.users.pop("operator+run1@example.test", None)
                 self.app.objects[NEW_ACCT] = {"svc": [], "agent": []}
-                self.app.svc_reply = (201, body, True)
-                code, stop, _ = self.signup("--email", "operator@example.test", "--test-run", "run1")
+                self.app.svc_reply, self.app.drops = None, ()
+                for k, v in app.items():
+                    setattr(self.app, k, v)
+                if label == "no key":
+                    self.app.svc_reply = (201, {"data": {"service_account_id": f"{self.app.next_id + 1:024x}"}},
+                                          True)
+                with contextlib.ExitStack() as stack:
+                    if writer is not None:
+                        stack.enter_context(mock.patch.object(signup, "write_key_file", writer))
+                    code, stop, _ = self.signup("--email", "operator@example.test", "--test-run", "run1")
                 self.assertEqual(code, 1)
-                self.assertIn(f"--test-run run1 --teardown {NEW_ACCT} --keep-account", stop["nextStep"])
+                self.assertEqual(self.app.objects[NEW_ACCT]["svc"], [], stop)
+                self.assert_plain_retry(stop, "--test-run", "run1")
+                self.app.svc_reply, self.app.drops = None, ()
+                code, result, err = self.signup("--email", "operator@example.test", "--test-run", "run1")
+                self.assertEqual((code, result.get("account")), (0, NEW_ACCT), err)
+
+    def test_a_service_account_answer_without_its_id_names_it_for_the_web_app(self) -> None:
+        self.app.svc_reply = (201, {"data": {}}, True)
+        code, stop, _ = self.signup("--email", "operator@example.test", "--test-run", "run1")
+        self.assertEqual(code, 1)
+        self.assertIn("returned no id", stop["needs"])
+        self.assertIn("service account mezmo-setup-run1", stop["needs"])
+        self.assertIn("in the Mezmo web app", stop["needs"])
+        self.assert_plain_retry(stop, "--test-run", "run1")
+        self.assertNotIn("DELETE", [m for m, _, _, _ in self.app.calls])
+
+    def test_an_agent_made_without_its_id_is_removed_by_its_note(self) -> None:
+        # The agent's 201 says its note exists: that note proves both parts the run's, so teardown works.
+        self.app.agent_reply = (201, {"data": {}}, True)
+        code, stop, _ = self.signup("--email", "operator@example.test", "--test-run", "run1")
+        self.assertEqual(code, 1)
+        cleanup = again("--email", EMAIL, "--test-run", "run1", "--teardown", NEW_ACCT, "--keep-account")
+        self.assertIn(cleanup, stop["nextStep"])
+        (path,) = self.key_files
+        self.assertEqual((path.read_text(), stat.S_IMODE(path.stat().st_mode)), (KEY + "\n", 0o600))
+        self.app.agent_reply = None
+        code, _, err = self.signup("--email", "operator@example.test", "--test-run", "run1",
+                                   "--teardown", NEW_ACCT, "--keep-account")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.app.objects[NEW_ACCT], {"svc": [], "agent": []})
+        code, result, err = self.signup("--email", "operator@example.test", "--test-run", "run1")
+        self.assertEqual((code, result.get("account")), (0, NEW_ACCT), err)
 
     def test_a_refused_service_account_names_the_retry(self) -> None:
         self.app.svc_reply = (500, {"error": "try later"}, False)
@@ -655,13 +727,16 @@ class StrandedKeyTests(SignupCase):
         code, result, err = self.signup("--email", "operator@example.test", "--test-run", "run1")
         self.assertEqual((code, result.get("account")), (0, NEW_ACCT), err)
 
-    def test_a_run_without_a_test_name_names_the_web_app_cleanup(self) -> None:
+    def test_a_run_without_a_test_name_names_the_web_app_when_the_delete_fails(self) -> None:
         self.app.agent_reply = (503, {"error": "try later"}, False)
+        self.app.svc_delete_sticks = True
         code, stop, _ = self.signup("--email", "operator@example.test")
         self.assertEqual(code, 1)
-        self.assertIn("in the web app", stop["needs"])
-        self.assertIn("service account mezmo-setup-", stop["needs"])
-        self.assertEqual(self.key_file(stop).read_text(), KEY + "\n")
+        (svc,) = self.app.objects[NEW_ACCT]["svc"]
+        self.assertIn(f"service account mezmo-setup-", stop["needs"])
+        self.assertIn(svc["service_account_id"], stop["needs"])
+        self.assertIn("in the Mezmo web app", stop["needs"])
+        self.assert_plain_retry(stop)
 
 
 class ResumeTests(SignupCase):
