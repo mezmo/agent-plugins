@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -50,10 +51,19 @@ class FakeApp:
         self.next_link = None  # a next link every list page answers, for a broken cursor
         self.pipelines = {NEW_ACCT: [], OLD_ACCT: []}
         self.pipeline_status = 200
+        self.policies = {NEW_ACCT: [], OLD_ACCT: []}  # Governance policies, as policy apply makes them
+        self.policy_status = 200
         self.signup_reply = None  # (status, body) the sign-up route answers instead
         self.bad_meta = {}  # list path -> the meta its pages answer instead
         self.agent_reply = None  # (status, body, made) the agent create answers instead
         self.svc_reply = None  # (status, body, made) the service account create answers instead
+        self.locations = {}  # (method, path) -> the Location a 302, or (status, Location), answers instead
+        self.verify_status = None  # a status the code check answers, its error echoing the code
+        self.verify_pad = 0  # characters before the echoed code
+        self.config = {NEW_ACCT: {}, OLD_ACCT: {}}  # config list path -> the items it answers instead
+        self.config_status = {}  # config list path -> a status it answers instead, as for a route not served
+        self.drops = ()  # (method, path prefix) pairs the connection drops on, unanswered
+        self.short = {}  # (method, path) -> a status whose body the connection cuts short
 
     def oid(self) -> str:
         self.next_id += 1
@@ -87,6 +97,20 @@ class FakeApp:
             h.wfile.write(data)
 
         page = '<html><head><meta name="csrf-token" content="tok"></head></html>'
+        if (method, url.path) in self.locations:
+            where = self.locations[(method, url.path)]
+            status, where = where if isinstance(where, tuple) else (302, where)
+            return send(status, headers={"Location": where})
+        if any(method == m and url.path.startswith(prefix) for m, prefix in self.drops):
+            h.close_connection = True  # the network drops: no answer at all
+            return None
+        if (method, url.path) in self.short:
+            h.send_response(self.short[(method, url.path)])
+            h.send_header("Content-Length", "100")
+            h.end_headers()
+            h.wfile.write(b'{"error": "cut')
+            h.close_connection = True
+            return None
         if method == "GET" and url.path == "/account/signin":
             return send(self.signin_status, html=page)
         if method == "POST" and url.path == "/ext/account-signup/log-analysis":
@@ -115,6 +139,9 @@ class FakeApp:
         if not signed:
             return send(401, {"error": "not signed in"})
         if method == "GET" and url.path.startswith("/account/verify-email/"):
+            if self.verify_status is not None:
+                given = url.path.rsplit("/", 1)[1]
+                return send(self.verify_status, {"error": "x" * self.verify_pad + f"code {given} is not valid"})
             ok = url.path.rsplit("/", 1)[1] == CODE
             return send(200 if ok else 400, {"verified": True} if ok else {"error": "bad code"})
         if method == "PUT" and url.path == "/account/org/create":
@@ -153,8 +180,23 @@ class FakeApp:
                                                 for o in objs["svc"]]))
         if method == "GET" and url.path == "/v3/governance/agent":
             return send(200, self.listing(url, [{"agent_id": o["agent_id"], "name": o["name"],
-                                                 "description": o.get("body", {}).get("description")}
+                                                 "description": o.get("body", {}).get("description"),
+                                                 "policy_id": o.get("policy_id")}
                                                 for o in objs["agent"]]))
+        if method == "GET" and url.path.startswith("/v1/config/"):
+            if url.path in self.config_status:
+                return send(self.config_status[url.path], {"error": "no route"})
+            items = self.config[acct].get(url.path)
+            if items is None and url.path == "/v1/config/members":
+                items = [{"email": e, "role": "owner"} for e, (_, a) in self.users.items() if a == acct]
+            if items is None and url.path == "/v1/config/keys":
+                # A trial comes with one ingestion key.
+                items = [{"id": "ingest0", "type": "ingestion"}] if parse_qs(url.query).get("type") == ["ingestion"] else []
+            return send(200, items if items is not None else [])
+        if method == "GET" and url.path == "/v3/governance/policy":
+            if self.policy_status != 200:
+                return send(self.policy_status, {"error": "try later"})
+            return send(200, self.listing(url, self.policies[acct]))
         if method == "GET" and url.path == "/v3/pipeline":
             if self.pipeline_status != 200:
                 return send(self.pipeline_status, {"error": "try later"})
@@ -271,7 +313,7 @@ class SignupCase(unittest.TestCase):
         lines = [result.get("nextStep")] + re.findall(r"finish the wiring with: (.*)", err.getvalue())
         for line in lines:
             if line is not None and line != "/reload-plugins in Claude Code, or a new session":
-                self.assertIsNone(command_problem(line), line)
+                self.assertIsNone(command_problem(line, anywhere=True), line)
         return code, result, err.getvalue()
 
 
@@ -323,7 +365,7 @@ class NewTrialTests(SignupCase):
         self.assertEqual(code, 1)
         self.assertEqual(stop["who"], "you")
         self.assertIn("the account and key exist", stop["failed"])
-        self.assertIn("./mezmo-governance install claude-code && ", stop["nextStep"])
+        self.assertIn(signup.LAUNCHER + " install claude-code && ", stop["nextStep"])
         self.assertIn("--key-file", stop["nextStep"])
         command, written, mode, _ = self.wired[0]
         self.assertEqual((written, mode), (KEY + "\n", 0o600))
@@ -391,7 +433,7 @@ class NewTrialTests(SignupCase):
         code, stop, _ = self.signup("--email", "operator@example.test")
         self.assertEqual(code, 1)
         self.assertIn("no valid code in 3 tries", stop["failed"])
-        self.assertEqual("./mezmo-governance signup", stop["nextStep"])
+        self.assertEqual(signup.AGAIN, stop["nextStep"])
 
 
 class SavedKeyTests(SignupCase):
@@ -490,7 +532,7 @@ class StrandedKeyTests(SignupCase):
                 code, stop, _ = self.signup("--email", "operator@example.test", "--test-run", run)
                 self.assertEqual(code, 1)
                 self.assertIn(f"mezmo-setup-{run}", stop["failed"])
-                cleanup = f"./mezmo-governance signup --test-run {run} --teardown {NEW_ACCT} --keep-account"
+                cleanup = f"{signup.LAUNCHER} signup --test-run {run} --teardown {NEW_ACCT} --keep-account"
                 self.assertIn(cleanup, stop["nextStep"])
                 path = self.key_file(stop)
                 self.assertEqual(path.read_text(), KEY + "\n")
@@ -522,7 +564,7 @@ class StrandedKeyTests(SignupCase):
         self.app.svc_reply = (500, {"error": "try later"}, False)
         code, stop, _ = self.signup("--email", "operator@example.test", "--test-run", "run1")
         self.assertEqual(code, 1)
-        self.assertEqual("./mezmo-governance signup --test-run run1", stop["nextStep"])
+        self.assertEqual(signup.LAUNCHER + " signup --test-run run1", stop["nextStep"])
         self.app.svc_reply = None
         code, result, err = self.signup("--email", "operator@example.test", "--test-run", "run1")
         self.assertEqual((code, result.get("account")), (0, NEW_ACCT), err)
@@ -560,7 +602,7 @@ class ResumeTests(SignupCase):
         self.app.org_status = 500
         code, stop, _ = self.signup("--email", "operator@example.test")
         self.assertEqual(code, 1)
-        self.assertEqual("./mezmo-governance signup", stop["nextStep"])
+        self.assertEqual(signup.AGAIN, stop["nextStep"])
         self.app.org_status = 200
         self.prompt.answers["6-digit"] = ""
         code, result, err = self.signup("--email", "operator@example.test")
@@ -675,7 +717,7 @@ class TeardownTests(SignupCase):
         # Only an absent or null next ends a list; any other shape may hide a later page.
         shapes = (None, [], "x", {"page": None}, {"page": []}, {"page": "x"}, {"page": {"next": ""}},
                   {"page": {"next": 5}}, {"page": {"next": []}}, {"page": {"next": {}}}, {"page": {"next": False}})
-        for path in ("/v3/auth/service-account", "/v3/governance/agent", "/v3/pipeline"):
+        for path in ("/v3/auth/service-account", "/v3/governance/agent", "/v3/pipeline", "/v3/governance/policy"):
             for meta in shapes:
                 with self.subTest(path=path, meta=meta):
                     self.fresh()
@@ -696,7 +738,7 @@ class TeardownTests(SignupCase):
             with self.subTest(ends=meta):
                 self.fresh()
                 self.app.bad_meta = {p: meta for p in ("/v3/auth/service-account", "/v3/governance/agent",
-                                                       "/v3/pipeline")}
+                                                       "/v3/pipeline", "/v3/governance/policy")}
                 code, _, err = self.full()
                 self.assertEqual(code, 0, err)
 
@@ -720,6 +762,61 @@ class TeardownTests(SignupCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(len(self.app.pipelines[OLD_ACCT]), 1)
 
+    def test_a_full_teardown_refuses_views_alerts_members_and_keys_signup_did_not_make(self) -> None:
+        cases = (("/v1/config/view", [{"viewid": "v1", "name": "prod errors"}], "prod errors"),
+                 ("/v1/config/presetalert", [{"presetid": "p1", "name": "pager"}], "pager"),
+                 ("/v1/config/members", [{"email": "operator+run1@example.test"}, {"email": "pat@example.test"}],
+                  "pat@example.test"),
+                 ("/v1/config/keys", [{"id": "ingest0", "type": "ingestion"}, {"id": "ingest1", "type": "ingestion"}],
+                  "ingest"))
+        for path, items, shown in cases:
+            with self.subTest(path=path):
+                self.fresh()
+                self.app.config[OLD_ACCT] = {path: items}
+                code, stop, _ = self.full()
+                self.assertEqual(code, 1)
+                self.assertIn(shown, stop["failed"])
+                self.assertIn("--keep-account", stop["nextStep"])
+                self.assertEqual(self.deleted(), [])
+        # A list it cannot read, as from a route the web app does not serve, refuses too: unknown is not empty.
+        for path in ("/v1/config/view", "/v1/config/presetalert", "/v1/config/members", "/v1/config/keys"):
+            for how in ("404", "not a list"):
+                with self.subTest(path=path, how=how):
+                    self.fresh()
+                    self.app.config[OLD_ACCT] = {path: {"data": []}} if how == "not a list" else {}
+                    self.app.config_status = {path: 404} if how == "404" else {}
+                    code, stop, _ = self.full()
+                    self.assertEqual(code, 1)
+                    self.assertIn("cannot be ruled out", stop["failed"])
+                    self.assertEqual(self.deleted(), [])
+        # --keep-account removes the run's part and reads none of these.
+        self.fresh()
+        code, _, err = self.full(OLD_ACCT, "--keep-account")
+        self.assertEqual(code, 0, err)
+
+    def test_a_full_teardown_refuses_a_policy_signup_did_not_make(self) -> None:
+        # signup --test-run, then policy apply makes a policy and assigns it to the run's agent.
+        del self.app.users["operator+run1@example.test"]
+        code, made, err = self.signup("--email", "operator@example.test", "--test-run", "run1")
+        self.assertEqual((code, made["account"]), (0, NEW_ACCT), err)
+        agent = self.app.objects[NEW_ACCT]["agent"][0]
+        policy = {"policy_id": "p" * 24, "name": "rules apply 1a2b3c4d"}
+        for case in ("assigned", "unassigned", "assigned, not listed", "unreadable"):
+            with self.subTest(case=case):
+                self.app.calls.clear()
+                self.app.policies[NEW_ACCT] = [] if case == "assigned, not listed" else [policy]
+                agent["policy_id"] = policy["policy_id"] if case.startswith("assigned") else None
+                self.app.policy_status = 500 if case == "unreadable" else 200
+                code, stop, _ = self.full(NEW_ACCT)
+                self.assertEqual(code, 1)
+                self.assertIn("polic", stop["failed"])
+                self.assertIn("--keep-account", stop["nextStep"])
+                self.assertEqual(self.deleted(), [])
+        # With no policy left the same teardown closes the account.
+        self.app.policies[NEW_ACCT], agent["policy_id"], self.app.policy_status = [], None, 200
+        code, _, err = self.full(NEW_ACCT)
+        self.assertEqual(code, 0, err)
+
     def test_a_pipeline_list_it_cannot_read_stops_a_full_teardown(self) -> None:
         self.add("mezmo-setup-run1")
         for status in (404, 500):
@@ -742,6 +839,41 @@ class TeardownTests(SignupCase):
         code, _, err = self.full(OLD_ACCT, "--keep-account")
         self.assertEqual(code, 0, err)
         self.assertEqual(self.app.objects[OLD_ACCT], {"svc": [], "agent": []})
+
+    def test_a_network_drop_once_a_delete_began_names_a_step_that_still_works(self) -> None:
+        keep = f"{signup.LAUNCHER} signup --test-run run1 --teardown {OLD_ACCT} --keep-account"
+        for drop in ("/v3/governance/agent/", "/v3/auth/service-account/", "/manage/profile/account/",
+                     "interrupt"):
+            for more in ((), ("--keep-account",)):
+                if drop == "/manage/profile/account/" and more:
+                    continue  # --keep-account never closes the account
+                with self.subTest(drop=drop, more=more):
+                    self.fresh()
+                    real = signup.Session.call
+
+                    def interrupted(session, method, path, *a, **k):  # type: ignore[no-untyped-def]
+                        if method == "DELETE" and path.startswith("/v3/auth/service-account/"):
+                            raise KeyboardInterrupt
+                        return real(session, method, path, *a, **k)
+
+                    with mock.patch.object(signup.Session, "call", interrupted if drop == "interrupt" else real):
+                        self.app.drops = (("DELETE", drop),)
+                        code, stop, _ = self.full(OLD_ACCT, *more)
+                    self.assertEqual(code, 1)
+                    if not more:
+                        self.assertIn("closed in the web app", stop["needs"])
+                    if drop == "/manage/profile/account/":
+                        # Only the web app step is left: the run's part is gone.
+                        self.assertIsNone(stop["nextStep"])
+                        self.assertIn("agent and keys are gone", stop["failed"])
+                        continue
+                    self.assertEqual(stop["nextStep"], keep)
+                    self.assertIn("partway", stop["failed"])
+                    # The step it names finishes the run's part.
+                    self.app.drops = ()
+                    code, _, err = self.full(OLD_ACCT, "--keep-account")
+                    self.assertEqual(code, 0, err)
+                    self.assertEqual(self.app.objects[OLD_ACCT], {"svc": [], "agent": []})
 
     def test_a_failed_account_deactivate_names_a_step_that_still_works(self) -> None:
         self.add("mezmo-setup-run1")
@@ -968,6 +1100,60 @@ class EnvironmentTests(SignupCase):
         self.assertNotIn("--no-mcp", command)
 
 
+class OddReplyTests(SignupCase):
+    """A reply the stand-in shapes badly is still a stop: one JSON object, never a traceback."""
+
+    def test_a_malformed_url_in_a_redirect_or_a_next_link_is_a_stop(self) -> None:
+        bad = "http://[::1/v3?after=1"
+        for where in (("GET", "/account/signin"), ("POST", "/auth/localsignin/account")):
+            with self.subTest(where=where):
+                self.app.locations = {where: bad}
+                code, stop, _ = self.signup("--email", "operator@example.test")
+                self.assertEqual((code, stop["ok"]), (1, False))
+        self.app.locations = {}
+        self.app.users["operator+run1@example.test"] = (PASSWORD, OLD_ACCT)
+        self.app.next_link = bad
+        for more in ((), ("--keep-account",)):
+            with self.subTest(teardown=more):
+                code, stop, _ = self.signup("--email", "operator@example.test", "--test-run", "run1",
+                                            "--teardown", OLD_ACCT, *more)
+                self.assertEqual((code, stop["ok"]), (1, False))
+                self.assertIn("list service accounts", stop["failed"])
+                self.assertNotIn("DELETE", [m for m, _, _, _ in self.app.calls])
+
+    def test_a_reply_body_cut_short_is_a_stop(self) -> None:
+        for status in (200, 500):
+            with self.subTest(status=status):
+                self.app.short = {("POST", "/ext/account-signup/log-analysis"): status}
+                code, stop, _ = self.signup("--email", "operator@example.test")
+                self.assertEqual((code, stop["ok"]), (1, False))
+                self.assertIn("POST /ext/account-signup/log-analysis", stop["failed"])
+                self.assertEqual(stop["nextStep"], signup.AGAIN)
+
+    def test_a_refused_code_the_reply_echoes_is_never_shown(self) -> None:
+        # signup() fails on any trace of CODE in stdout or stderr.
+        for status, pad in ((400, 0), (500, 0), (400, 190), (500, 190)):
+            with self.subTest(status=status, pad=pad):
+                self.app.users.clear()
+                self.app.verify_status, self.app.verify_pad = status, pad
+                code, stop, err = self.signup("--email", "operator@example.test")
+                self.assertEqual((code, stop["ok"]), (1, False))
+                # Not even a prefix shows where the line is cut.
+                self.assertNotIn(CODE[:5], json.dumps(stop) + err)  # 73510 is no port
+
+    def test_a_malformed_308_location_urllib_leaves_unread_is_a_stop(self) -> None:
+        # Python 3.9 and 3.10 urllib follows no 308 itself, so its Location reaches signup unread.
+        saved = urllib.request.HTTPRedirectHandler.__dict__["http_error_308"]
+        del urllib.request.HTTPRedirectHandler.http_error_308
+        self.addCleanup(setattr, urllib.request.HTTPRedirectHandler, "http_error_308", saved)
+        for where in (("GET", "/account/signin"), ("POST", "/auth/localsignin/account")):
+            with self.subTest(where=where):
+                self.app.locations = {where: (308, "http://[::1/x")}
+                code, stop, _ = self.signup("--email", "operator@example.test")
+                self.assertEqual((code, stop["ok"]), (1, False))
+                self.assertIn("sign in", stop["failed"])
+
+
 URL_CANARY = "url-canary-5d2e8b"
 
 
@@ -1028,7 +1214,7 @@ class CommandTests(unittest.TestCase):
                 with contextlib.redirect_stdout(out):
                     code = signup.main(args, environ={}, prompt=Prompt({}))
                 stop = json.loads(out.getvalue())
-                self.assertEqual((code, stop["nextStep"]), (1, "./mezmo-governance signup --help"))
+                self.assertEqual((code, stop["nextStep"]), (1, signup.LAUNCHER + " signup --help"))
                 self.assertIn(args[-1] + " goes with", stop["failed"])
         for args in (["--json", "--frobnicate"], ["--json", "--email"], ["--email", "a@example.test", "--json", "extra"]):
             with self.subTest(args=args):
@@ -1041,7 +1227,7 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(code, 2, err.getvalue())
                 stop = json.loads(out.getvalue())
                 self.assertEqual((stop["ok"], stop["command"], stop["nextStep"]),
-                                 (False, "signup", "./mezmo-governance signup --help"))
+                                 (False, "signup", signup.LAUNCHER + " signup --help"))
         # Without --json the stop goes to stderr as lines, and stdout stays empty.
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -1055,7 +1241,10 @@ class CommandTests(unittest.TestCase):
     def test_signup_shows_what_leaves_the_machine_before_it_asks_anything(self) -> None:
         err = io.StringIO()
         prompt = Prompt({})
-        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+        # No settings file of this machine's: the user's own Claude settings may name another
+        # environment, and signup would stop on them before the notice.
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(signup, "agent_settings_files", lambda environ: []):
             signup.main([], environ={"MEZMO_APP_URL": "https://app.example.test"}, prompt=prompt)
         self.assertIn("what leaves this machine and why", err.getvalue())
         self.assertEqual(prompt.asked, ["Your email address for Mezmo: "])

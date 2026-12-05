@@ -24,7 +24,9 @@ keeps the file until it succeeds, so no second trial is needed.
 
 --test-run RUN tags the address (you+RUN@domain) for test runs; --teardown ACCOUNT --test-run RUN
 removes what that run made. It reads every page of each list first, and closes the account only when
-it holds nothing else: no other service account or agent, and no pipeline.
+it holds nothing else: no other service account or agent, no pipeline, policy, view or alert (nor a
+policy assigned to its agent), no member but the run's user, and no ingestion key past the one a trial
+comes with. A list it cannot read refuses the close.
 """
 
 from __future__ import annotations
@@ -89,8 +91,10 @@ NOT_SIGNED_IN = ("/account/signin", "/account/signup", "/auth/")
 # The web app serves an account's pages under /<account id>/ (10 hex digits).
 LANDED_ACCT_RE = re.compile(r"/([0-9a-f]{10})(?:/|$)")
 EXISTS = "already have an account"
-# Every next step is a command a person can paste: prose about what to fix goes in the need.
-AGAIN = "./mezmo-governance signup"
+# Every next step is a command a person can paste: prose about what to fix goes in the need. It names
+# the launcher by its absolute path: the guided setup runs signup from the person's own folder.
+LAUNCHER = shlex.quote(str(REPO / "mezmo-governance"))
+AGAIN = f"{LAUNCHER} signup"
 
 
 class Stop(Exception):
@@ -154,11 +158,12 @@ def answer(raw: bytes) -> dict:
     return d if isinstance(d, dict) else {}
 
 
-def why(raw: bytes) -> str:
+def why(raw: bytes, hide: Optional[str] = None) -> str:
+    """The reply's error or message, one line; HIDE, when given, becomes <code> before the cut."""
     d = answer(raw)
     for f in ("error", "message"):
         if isinstance(d.get(f), str):
-            return ": " + clean(d[f])
+            return ": " + clean(d[f].replace(hide, "<code>") if hide else d[f])
     return ""
 
 
@@ -202,15 +207,19 @@ class Session:
             headers["Cookie"] = "; ".join("%s=%s" % kv for kv in self.cookies.items())
         req = urllib.request.Request(self.app + path, data=data, method=method, headers=headers)
         try:
-            resp = self.opener.open(req, timeout=TIMEOUT_S)
-            status, hdrs, raw = resp.status, resp.headers, resp.read()
-        except urllib.error.HTTPError as e:
-            status, hdrs, raw = e.code, e.headers, e.read()
-            e.close()
+            try:
+                resp = self.opener.open(req, timeout=TIMEOUT_S)
+                status, hdrs, raw = resp.status, resp.headers, resp.read()
+            except urllib.error.HTTPError as e:
+                # An error's body is read here too: a cut connection must stop like any other.
+                try:
+                    status, hdrs, raw = e.code, e.headers, e.read()
+                finally:
+                    e.close()
         except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as e:
             raise Stop(f"{method} {shown or path}: no answer from {self.app} ({clean(e)})",
                        "the Mezmo web app to answer: check the network, then run signup again",
-                       so.WHO_YOU, "./mezmo-governance signup") from None
+                       so.WHO_YOU, AGAIN) from None
         for line in hdrs.get_all("Set-Cookie") or []:
             jar: http.cookies.SimpleCookie = http.cookies.SimpleCookie()
             try:
@@ -222,8 +231,12 @@ class Session:
         return status, hdrs, raw
 
     def same_origin_path(self, location: str) -> Optional[str]:
-        """The path and query of a redirect inside the app, else None."""
-        loc = urllib.parse.urlsplit(location)
+        """The path and query of a redirect inside the app, else None: a Location urlsplit cannot read too.
+        Python 3.9 and 3.10 urllib follows no 308, so its Location comes here unread."""
+        try:
+            loc = urllib.parse.urlsplit(location)
+        except ValueError:
+            return None
         if loc.netloc and "%s://%s" % (loc.scheme, loc.netloc) != self.app:
             return None
         if not loc.path.startswith("/") or loc.path.startswith("//"):
@@ -508,9 +521,11 @@ def verify(s: Session, prompt: Prompt, email: str, environ: Mapping[str, str], o
         if status == 200 and answer(raw).get("verified") is True:
             out.say("ok    email verified")
             return
+        # A reply may echo the code: only this message hides it, so an id elsewhere keeps its digits.
+        said = why(raw, hide=code)
         if status != 400:
-            raise Stop(f"verify: HTTP {status}{why(raw)}", "the Mezmo web app to take the code", so.WHO_MEZMO)
-        out.say(f"verify: the code was refused{why(raw)} (try {i + 1} of {CODE_TRIES})")
+            raise Stop(f"verify: HTTP {status}{said}", "the Mezmo web app to take the code", so.WHO_MEZMO)
+        out.say(f"verify: the code was refused{said} (try {i + 1} of {CODE_TRIES})")
     raise Stop(f"verify: no valid code in {CODE_TRIES} tries", "a new code: mail one from the web app",
                so.WHO_YOU, AGAIN)
 
@@ -633,6 +648,7 @@ class Item(NamedTuple):
     id: str
     name: str
     note: str  # the description, "" when the list answers none
+    policy: bool = False  # the list names a policy for it: any value but an absent, null or empty policy_id
 
 
 def next_link(d: dict, label: str) -> Optional[str]:
@@ -678,7 +694,11 @@ def list_all(s: Session, acct: str, path: str, label: str) -> list:
         link = next_link(d, label)
         if link is None:
             return items
-        after = urllib.parse.parse_qs(urllib.parse.urlsplit(link).query).get("after")
+        try:
+            after = urllib.parse.parse_qs(urllib.parse.urlsplit(link).query).get("after")
+        except ValueError:
+            raise Stop(f"list {label}: a next page link cannot be read, so the list is incomplete",
+                       "Mezmo to answer as it documents", so.WHO_MEZMO) from None
         if not after:
             raise Stop(f"list {label}: a next page link has no after cursor, so the list is incomplete",
                        "Mezmo to answer as it documents", so.WHO_MEZMO)
@@ -698,7 +718,7 @@ def list_tagged(s: Session, acct: str, path: str, id_field: str, label: str) -> 
         i = i if isinstance(i, dict) else {}
         name, note = i.get("name"), i.get("description")
         found.append(Item(field(i, id_field, "list " + label, SVC_ID_RE), name if isinstance(name, str) else "",
-                          note if isinstance(note, str) else ""))
+                          note if isinstance(note, str) else "", i.get("policy_id") not in (None, "")))
     return found
 
 
@@ -710,6 +730,16 @@ def agents(s: Session, acct: str) -> List[Item]:
     return list_tagged(s, acct, f"/v3/governance/agent?limit={AGENT_PAGE}", "agent_id", "governance agents")
 
 
+def policies(s: Session, acct: str) -> List[str]:
+    """The name or id of each Governance policy, every page: signup makes none, so any one is work done
+    after it, as policy apply does."""
+    names = []
+    for i in list_all(s, acct, f"/v3/governance/policy?limit={AGENT_PAGE}", "policies"):
+        i = i if isinstance(i, dict) else {}
+        names.append(next((i[k] for k in ("name", "policy_id") if isinstance(i.get(k), str) and i[k]), "a policy"))
+    return names
+
+
 def pipelines(s: Session, acct: str) -> List[str]:
     """The name or id of each pipeline: signup makes none, so any one is work done after it."""
     names = []
@@ -718,6 +748,37 @@ def pipelines(s: Session, acct: str) -> List[str]:
         name = next((i[k] for k in ("title", "name", "id") if isinstance(i.get(k), str) and i[k]), "a pipeline")
         names.append(name)
     return names
+
+
+# What else a full teardown must rule out, by the config API's documented list routes. The web app may
+# not serve one: any answer but 200 with a JSON list refuses the close, since unknown is not empty.
+OTHER_KINDS = (("views", "/v1/config/view"), ("alerts", "/v1/config/presetalert"),
+               ("members", "/v1/config/members"), ("ingestion keys", "/v1/config/keys?type=ingestion"))
+
+
+def not_made(s: Session, acct: str, email: str, label: str, path: str) -> List[str]:
+    """The name of each item of a config list that signup did not make: every view and alert, each
+    member but the run's own user, and each ingestion key past the one a trial comes with."""
+    status, _, raw = s.call("GET", path, account=acct)
+    try:
+        items = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        items = None
+    if status != 200 or not isinstance(items, list):
+        shape = f"HTTP {status}{why(raw)}" if status != 200 else "the answer is not a list"
+        raise Stop(f"list {label} in {acct}: {shape}", "Mezmo to answer as it documents", so.WHO_MEZMO)
+
+    def name(i: object) -> str:
+        i = i if isinstance(i, dict) else {}
+        return next((i[k] for k in ("name", "email", "id", "viewid", "presetid") if isinstance(i.get(k), str)
+                     and i[k]), f"one of its {label}")
+
+    if label == "members":
+        return [name(i) for i in items if not (isinstance(i, dict) and isinstance(i.get("email"), str)
+                                               and i["email"].lower() == email.lower())]
+    if label == "ingestion keys":
+        return [name(i) for i in items] if len(items) > 1 else []
+    return [name(i) for i in items]
 
 
 def new_account(s: Session, email: str, password: str, run: str, prompt: Prompt, environ: Mapping[str, str],
@@ -833,11 +894,12 @@ def run_wire(command: List[str]) -> int:
 def wire(made: Made, api: str, mcp_url: Optional[str], runner: Callable[[List[str]], int], out: Output) -> None:
     """Save the key in the plugin's options with the Governance check off. Every failure leaves the key
     file and names the line that finishes the wiring; that line may fail and run again."""
-    again = "./mezmo-governance signup"
+    again = AGAIN
     key_file = made.key_file
     command = wire_command(key_file, api, mcp_url)
     shown = recovery_line(command, key_file)
-    out.say(f"info  if this stops, finish the wiring with: {shown}")
+    if so.whole_command(shown, line=True):
+        out.say(f"info  if this stops, finish the wiring with: {shown}")
     # The file is temporary and the system may clear it: every stop also names the way on without it.
     lost = f"; if the file is gone, {again} again adds a new key (a test run needs a new --test-run name)"
     try:
@@ -858,7 +920,7 @@ def wire(made: Made, api: str, mcp_url: Optional[str], runner: Callable[[List[st
         return
     if code == 4:
         need = "the Claude Code plugin installed, then the wiring run again"
-        next_step = f"./mezmo-governance install claude-code && {shown}"
+        next_step = f"{LAUNCHER} install claude-code && {shown}"
     else:
         need = "the wiring run again once the cause above is fixed"
         next_step = shown
@@ -911,6 +973,23 @@ def teardown(s: Session, email: str, password: str, acct: str, run: str, keep_ac
         if pipes:
             raise refuse(f"account {acct} holds pipeline {', '.join(clean(p, 80) for p in pipes[:5])}"
                          f"{' and more' if len(pipes) > 5 else ''}, which signup did not make")
+        # A policy, such as one policy apply made and assigned to the run's agent, is not signup's to remove.
+        try:
+            held = policies(s, acct)
+        except Stop as e:
+            raise refuse(f"{e.stop.failed}, so its policies cannot be ruled out") from None
+        held += [f"the one assigned to agent {x.name or x.id}" for x in agts if x.policy]
+        if held:
+            raise refuse(f"account {acct} holds policy {', '.join(clean(p, 80) for p in held[:5])}"
+                         f"{' and more' if len(held) > 5 else ''}, which signup did not make")
+        for label, path in OTHER_KINDS:
+            try:
+                extra = not_made(s, acct, email, label, path)
+            except Stop as e:
+                raise refuse(f"{e.stop.failed}, so its {label} cannot be ruled out") from None
+            if extra:
+                raise refuse(f"account {acct} holds {label} {', '.join(clean(x, 80) for x in extra[:5])}"
+                             f"{' and more' if len(extra) > 5 else ''}, which signup did not make")
         # Every object must be this run's: another run's tag is still not this run's to delete.
         foreign = [x.name or x.id for x in svcs + agts if so.tag_run(x.name) != run]
         if foreign:
@@ -921,21 +1000,42 @@ def teardown(s: Session, email: str, password: str, acct: str, run: str, keep_ac
         if not any(x.note in made_account_notes(run) for x in agts):
             raise refuse(f"no agent in account {acct} records that run {run} made the account: signup did not "
                          "make it, or an earlier teardown already removed that agent")
-    # Agents first: Mezmo refuses to delete a service account an active agent holds (HTTP 412).
-    for agent in agts:
-        status, _, raw = s.call("DELETE", "/v3/governance/agent/" + agent.id, account=acct)
-        if status not in (204, 404):
-            raise Stop(f"deactivate governance agent {agent.id}: HTTP {status}{why(raw)}; nothing else changed",
-                       "the teardown run again", so.WHO_YOU, again)
-        out.say(f"ok    governance agent {agent.id} deactivated")
+    close = f"account {acct} closed in the web app, signed in as {email}"
+
+    def partway(failed: str) -> Stop:
+        # A delete may have gone through, and with the run's agent the record that it made the account:
+        # only the step that removes the run's part still works.
+        return Stop(f"{failed}; teardown stopped partway, once a delete began", "the run's part removed"
+                    + ("" if keep_account else f", then {close}"), so.WHO_YOU, keep)
+
+    refused: Optional[Stop] = None
+    left: List[str] = []
+    ids = [x.id for x in svcs]
+    try:
+        # Agents first: Mezmo refuses to delete a service account an active agent holds (HTTP 412).
+        for n, agent in enumerate(agts):
+            status, _, raw = s.call("DELETE", "/v3/governance/agent/" + agent.id, account=acct)
+            if status not in (204, 404):
+                failed = f"deactivate governance agent {agent.id}: HTTP {status}{why(raw)}"
+                if n:
+                    raise Stop(failed, "")
+                # A refusal of the first delete changed nothing, so the same teardown still works.
+                refused = Stop(f"{failed}; nothing else changed", "the teardown run again", so.WHO_YOU, again)
+                break
+            out.say(f"ok    governance agent {agent.id} deactivated")
+        else:
+            for sid in ids:
+                s.call("DELETE", "/v3/auth/service-account/" + sid, account=acct)
+            # A delete is settled by listing again: one answered 403 yet deleted the account.
+            left = [x.id for x in service_accounts(s, acct) if x.id in ids]
+    except Stop as e:
+        raise partway(e.stop.failed) from None
+    except KeyboardInterrupt:
+        raise partway("interrupted") from None
+    if refused is not None:
+        raise refused
     # From here the record that this run made the account is gone with its agent, so no stop below names
     # the full teardown again: each names a step that still works.
-    close = f"account {acct} closed in the web app, signed in as {email}"
-    ids = [x.id for x in svcs]
-    for sid in ids:
-        s.call("DELETE", "/v3/auth/service-account/" + sid, account=acct)
-    # A delete is settled by listing again: one answered 403 yet deleted the account.
-    left = [x.id for x in service_accounts(s, acct) if x.id in ids]
     if left:
         raise Stop(f"account {acct} still lists {', '.join(left)} after the delete; the run's agent is gone",
                    "the run's service accounts removed" + ("" if keep_account else f", then {close}"),
@@ -945,9 +1045,17 @@ def teardown(s: Session, email: str, password: str, acct: str, run: str, keep_ac
         out.say(f"ok    account {acct} kept; run {run}'s part is removed")
         return
     q = urllib.parse.urlencode({"validation": acct})
-    status, _, raw = s.call("DELETE", f"/manage/profile/account/{acct}?{q}", account=acct)
+    gone = "the run's agent and keys are gone"
+    try:
+        status, _, raw = s.call("DELETE", f"/manage/profile/account/{acct}?{q}", account=acct)
+    except Stop as e:
+        raise Stop(f"{e.stop.failed}; {gone}", f"{close}, if it is still open: it holds nothing of this run",
+                   so.WHO_YOU) from None
+    except KeyboardInterrupt:
+        raise Stop(f"interrupted; {gone}", f"{close}, if it is still open: it holds nothing of this run",
+                   so.WHO_YOU) from None
     if status != 200 or answer(raw).get("success") is not True:
-        raise Stop(f"deactivate account {acct}: HTTP {status}{why(raw)}; the run's agent and keys are gone",
+        raise Stop(f"deactivate account {acct}: HTTP {status}{why(raw)}; {gone}",
                    f"{close}: it holds nothing of this run", so.WHO_YOU)
     out.say(f"ok    account {acct} deactivated")
 
@@ -996,7 +1104,7 @@ def resolve_email(args: argparse.Namespace, prompt: Prompt) -> str:
 
 def check_args(args: argparse.Namespace) -> None:
     def usage(text: str) -> Stop:
-        return Stop(text, "the command corrected", so.WHO_YOU, "./mezmo-governance signup --help")
+        return Stop(text, "the command corrected", so.WHO_YOU, f"{AGAIN} --help")
 
     if args.test_run is not None and not so.RUN_RE.fullmatch(args.test_run):
         raise usage("--test-run must be 1-32 of a-z, 0-9 and -")
@@ -1019,7 +1127,7 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Dict[str, str]]
     try:
         args = parser().parse_args(argv)
     except Usage as e:
-        stop = so.Stop(clean(e), "the command corrected", so.WHO_YOU, "./mezmo-governance signup --help")
+        stop = so.Stop(clean(e), "the command corrected", so.WHO_YOU, f"{AGAIN} --help")
         as_json = "--json" in (sys.argv[1:] if argv is None else argv)
         so.emit_stop(stop, "signup", as_json, None if as_json else sys.stderr)
         return 2
@@ -1058,7 +1166,7 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Dict[str, str]]
     except KeyboardInterrupt:
         so.emit_stop(so.Stop("interrupted", "signup run again: it signs in and finishes what is left, a sign-up "
                              "or the agent, so no second trial is made", so.WHO_YOU,
-                             "./mezmo-governance signup"), "signup", args.json)
+                             AGAIN), "signup", args.json)
         return 130
     if args.json:
         print(json.dumps(result), flush=True)
@@ -1102,7 +1210,7 @@ def account_and_key(s: Session, args: argparse.Namespace, email: str, run: str, 
         password = out.keep(prompt.ask(f"Password for {email} (new, or your current one): ", secret=True)) or ""
         if not password or password != prompt.ask("Again: ", secret=True):
             raise Stop("the passwords are empty or differ; nothing was sent", "the same password twice", so.WHO_YOU,
-                       "./mezmo-governance signup")
+                       AGAIN)
         made = new_account(s, email, password, run, prompt, environ, out)
         if made is not None:
             return made

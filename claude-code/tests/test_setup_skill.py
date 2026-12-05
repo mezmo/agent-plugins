@@ -85,6 +85,15 @@ class GuidedSetupTests(unittest.TestCase):
         self.assertIn("`Ledger` line", account)
         self.assertIn("`ENOAGENT`", account)
 
+    def test_a_registered_shell_key_whose_agent_needs_only_a_policy_gets_no_second_sign_up(self) -> None:
+        # doctor --probe answers such a key's test call FAIL Mezmo agent with EPOLICYUNASSIGNED: the
+        # key works and its agent exists, so G2 must not send it to sign-up, which would make another.
+        account = self.guided[self.guided.index("### G2."):self.guided.index("### G3.")]
+        self.assertIn("its one `FAIL` is the `Mezmo agent` line saying `EPOLICYUNASSIGNED`", account)
+        self.assertIn("needs only a policy, never a second sign-up", account)
+        self.assertIn("go to G5 first", account)
+        self.assertNotIn("must print no `FAIL`. An agent with no policy yet passes", account)
+
     def test_with_mcp_off_the_proof_skips_mcp_and_names_what_stands_in(self) -> None:
         # Sign-up with MEZMO_APP_URL alone wires --no-mcp: the MCP tools do not exist then.
         prove = self.guided[self.guided.index("### G4."):self.guided.index("### G5.")]

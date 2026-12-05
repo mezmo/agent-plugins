@@ -517,6 +517,10 @@ the key waits in a private file and the stop names the cleanup.
 --test-run RUN [--keep-account]` are for test runs only. A full teardown
 closes an account only when the run's agent records that the run made
 it; an account the run only added its agent to takes `--keep-account`.
+It also refuses an account that holds a pipeline, Governance policy (such
+as one `policy apply` assigned to the run's agent), view or alert, a member
+other than the run's user, or an ingestion key past the one a trial
+comes with; a list it cannot read refuses too.
 A test run never replaces a key Claude Code already holds: its key
 waits in a private file, and the result names the command that saves
 it; `--replace-key` saves it anyway. No script can read a saved plugin

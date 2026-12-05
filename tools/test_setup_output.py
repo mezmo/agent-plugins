@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -38,6 +39,30 @@ class StopTests(unittest.TestCase):
         self.assertNotIn("\x1b", first)
         self.assertIn("<b>é</b>", first)
         self.assertLessEqual(len(first), len("FAIL  signup: ") + 300)
+
+
+class NextStepTests(unittest.TestCase):
+    """A next step is a command to paste: printed whole, never cut or changed, or not printed at all."""
+
+    def outputs(self, step: str) -> tuple:
+        stop = so.Stop("failed", "need", so.WHO_YOU, step)
+        out = io.StringIO()
+        so.emit_stop(stop, "c", False, out)
+        nexts = [line[len("next  "):] for line in out.getvalue().split("\n") if line.startswith("next  ")]
+        return so.stop_json(stop, "c")["nextStep"], nexts
+
+    def test_a_long_command_is_never_cut(self) -> None:
+        step = "./mezmo-governance signup && rm /tmp/" + "d" * 2100 + "/key"
+        self.assertEqual(self.outputs(step), (step, [step]))
+
+    def test_a_command_holding_a_kept_secret_is_not_printed_rather_than_changed(self) -> None:
+        so.keep_secret("pathsecret-77")
+        self.assertEqual(self.outputs("rm /tmp/pathsecret-77/key"), (None, []))
+
+    def test_a_command_with_a_character_a_line_cannot_hold_stays_whole_in_json_only(self) -> None:
+        for step in ("rm '/tmp/a\nb/key'", "rm '/tmp/a\tb/key'", "rm '/tmp/a\x1bb/key'"):
+            with self.subTest(step=step):
+                self.assertEqual(self.outputs(step), (step, []))
 
 
 class NoticeTests(unittest.TestCase):
@@ -80,9 +105,10 @@ sys.exit(so.run_json("x", handler, so.Stop("x failed", "each FAIL fixed", so.WHO
 """
 
 
-def command_problem(text: str):
+def command_problem(text: str, anywhere: bool = False):
     """Why TEXT is not a command line a person can paste, or None: it must parse in bash, and each line
-    or &&-joined part must be one command, with no prose words or ; inside."""
+    or &&-joined part must be one command, with no prose words or ; inside. With ANYWHERE it must also
+    run from any folder: the launcher and python by absolute path, the launcher one that exists."""
     parsed = subprocess.run(["bash", "-n"], input=text, capture_output=True, text=True, check=False)
     if parsed.returncode != 0:
         return parsed.stderr.strip()
@@ -94,6 +120,11 @@ def command_problem(text: str):
             first = Path(words[0]).name
             if first not in ("mezmo-governance", "rm", "rmdir", "read", "export") and not first.startswith("python"):
                 return f"{words[0]!r} is not a command"
+            if anywhere and (first == "mezmo-governance" or first.startswith("python")):
+                if not os.path.isabs(words[0]):
+                    return f"{words[0]!r} is not found from another folder"
+                if first == "mezmo-governance" and not os.access(words[0], os.X_OK):
+                    return f"{words[0]!r} is no launcher"
             prose = [w for w in words if w.endswith((",", ":", ";"))]
             if prose:
                 return f"prose or ; inside: {prose[0]!r}"
@@ -109,6 +140,13 @@ class CommandLineTests(unittest.TestCase):
                     "fix X, then run signup again", "./mezmo-governance signup --email <address>",
                     "the same command again", "./mezmo-governance policy show, once it is fixed"):
             self.assertIsNotNone(command_problem(bad), bad)
+
+    def test_anywhere_takes_only_a_launcher_and_python_by_absolute_path(self) -> None:
+        launcher = shlex.quote(str(README.parent / "mezmo-governance"))
+        self.assertIsNone(command_problem(f"{launcher} signup && {shlex.quote(sys.executable)} x.py", anywhere=True))
+        for bad in ("./mezmo-governance signup", "mezmo-governance signup", "/nowhere/mezmo-governance signup",
+                    f"{launcher} signup && python3 x.py"):
+            self.assertIsNotNone(command_problem(bad, anywhere=True), bad)
 
 
 class SecretTests(unittest.TestCase):

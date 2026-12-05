@@ -26,9 +26,6 @@ WHO_YOU = "you"
 WHO_ADMIN = "a Mezmo account owner or admin"
 WHO_MEZMO = "Mezmo support"
 
-# A next step may be a whole command with two long paths: cut short, it would run as something else.
-NEXT_STEP_LIMIT = 2000
-
 # Every secret this process has seen: one_line masks them before it cuts, so no prefix shows.
 SECRETS: set = set()
 MIN_SECRET = 4
@@ -86,6 +83,15 @@ def one_line(text: object, limit: int = 300) -> str:
     return flat[:limit]
 
 
+def whole_command(text: Optional[str], line: bool = False) -> Optional[str]:
+    """TEXT as is, or None: a command to paste is never cut, masked or changed, since it would then run
+    as something else. One that holds a kept secret is not printed. With LINE, for a text line, nor is
+    one with a character a line cannot hold; JSON escapes those, so it keeps them."""
+    if not text or any(value in text for value in SECRETS):
+        return None
+    return None if line and not text.isprintable() else text
+
+
 def stop_json(stop: Stop, command: str) -> dict:
     return {
         "ok": False,
@@ -93,7 +99,7 @@ def stop_json(stop: Stop, command: str) -> dict:
         "failed": one_line(stop.failed),
         "needs": one_line(stop.need),
         "who": one_line(stop.who),
-        "nextStep": one_line(stop.next_step, NEXT_STEP_LIMIT) if stop.next_step else None,
+        "nextStep": whole_command(stop.next_step),
         "userMessage": one_line(stop.user_message(), 600),
     }
 
@@ -174,8 +180,9 @@ def emit_stop(stop: Stop, command: str, as_json: bool, out: Optional[TextIO] = N
     print(f"FAIL  {command}: {one_line(stop.failed)}", file=out)
     print(f"need  {one_line(stop.need)}", file=out)
     print(f"who   {one_line(stop.who)}", file=out)
-    if stop.next_step:
-        print(f"next  {one_line(stop.next_step, NEXT_STEP_LIMIT)}", file=out)
+    next_step = whole_command(stop.next_step, line=True)
+    if next_step:
+        print(f"next  {next_step}", file=out)
     out.flush()
 
 
