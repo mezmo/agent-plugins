@@ -496,8 +496,9 @@ def mailed_code(email: str, environ: Mapping[str, str], out: Output) -> Optional
         return None
     out.say(f"wait  code: {CODE_CMD_ENV} looks for the mail to {email}")
     try:
+        # Bytes that are not UTF-8 read as replacement characters: no code, so the prompt takes over.
         proc = subprocess.Popen(shlex.split(cmd) + [email], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                text=True, start_new_session=True)
+                                encoding="utf-8", errors="replace", start_new_session=True)
     except (OSError, ValueError) as e:
         out.say(f"code: {CODE_CMD_ENV} did not run ({type(e).__name__}); type the code")
         return None

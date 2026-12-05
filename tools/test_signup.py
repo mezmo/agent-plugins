@@ -381,6 +381,17 @@ class NewTrialTests(SignupCase):
         self.assertIn(f"--key-file {path} --governance-off --api-url {self.origin} --no-mcp && rm {path} && rmdir {path.parent}", stop["nextStep"])
         self.assertIn(f"if the file is gone, {again('--email', EMAIL)} adds a new key", stop["needs"])
 
+    def test_a_mail_helper_that_prints_bytes_not_utf8_falls_back_to_the_prompt(self) -> None:
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        helper = folder / "mail.py"
+        helper.write_text("import sys\nsys.stdout.buffer.write(b'\\xff\\xfe 735102\\n')\n")
+        env = {**self.env, signup.CODE_CMD_ENV: f"{shlex.quote(sys.executable)} {shlex.quote(str(helper))}"}
+        code, result, err = self.signup("--email", EMAIL, env=env)
+        self.assertEqual((code, result.get("account")), (0, NEW_ACCT), err)
+        self.assertIn("gave no 6-digit code", err)
+        self.assertTrue(any(text.startswith("6-digit") for text in self.prompt.asked))
+
     def test_a_key_in_effect_stops_the_wiring_and_names_what_to_remove(self) -> None:
         # configure --governance-off saves nothing while a key in the environment or a settings env
         # block keeps the check on; signup says so, not that the save failed for some other cause.
