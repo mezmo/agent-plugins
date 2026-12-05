@@ -22,6 +22,12 @@ OLD_SERVER = (
     "Claude Code has a mezmo MCP server an earlier Mezmo setup added, and the plugin now brings its own, so "
     "their tools are duplicated. Remove the old one: claude mcp remove mezmo -s {scope}"
 )
+KEY_MISMATCH = (
+    "Mezmo Governance and the Mezmo ledger use {hook}, but Mezmo MCP uses {mcp}, and the two keys "
+    "differ, so they act as different service accounts. Make them the same key."
+)
+PLUGIN_OPTION = "the plugin's service key (/plugin configure mezmo@mezmo)"
+OTHER_KEY = "sts_second-q7zx"
 
 
 class SetupNoticeTests(unittest.TestCase):
@@ -158,6 +164,59 @@ class SetupNoticeTests(unittest.TestCase):
         settings_key = {"MEZMO_GOVERNANCE_ACCESS_KEY": KEY}
         self.assert_says(self.run_hook(settings_key), NO_PLUGIN_KEY)
         self.assertIsNone(self.run_hook({**settings_key, "MEZMO_MCP_KEY": KEY}))
+
+    def test_each_source_of_the_hook_and_mcp_keys_is_compared(self) -> None:
+        env, mcp, option = "sts_env-k3jw", "sts_mcp-v8rd", "sts_opt-x2pn"
+        in_env, in_mcp = "the key in MEZMO_GOVERNANCE_ACCESS_KEY", "the key in MEZMO_MCP_KEY"
+        # (MEZMO_GOVERNANCE_ACCESS_KEY, MEZMO_MCP_KEY, plugin option) -> notice. The hooks use the
+        # environment key, else the option; MCP sends MEZMO_MCP_KEY, else the option.
+        rows = [
+            ((None, None, None), NO_KEY),
+            ((None, None, option), None),
+            ((None, mcp, None), NO_KEY),
+            ((None, mcp, option), KEY_MISMATCH.format(hook=PLUGIN_OPTION, mcp=in_mcp)),
+            ((None, option, option), None),
+            ((env, None, None), NO_PLUGIN_KEY),
+            ((env, None, option), KEY_MISMATCH.format(hook=in_env, mcp=PLUGIN_OPTION)),
+            ((option, None, option), None),
+            ((env, mcp, None), KEY_MISMATCH.format(hook=in_env, mcp=in_mcp)),
+            ((mcp, mcp, None), None),
+            ((env, mcp, option), KEY_MISMATCH.format(hook=in_env, mcp=in_mcp)),
+            ((mcp, mcp, option), None),
+            ((option, mcp, option), KEY_MISMATCH.format(hook=in_env, mcp=in_mcp)),
+        ]
+        names = ("MEZMO_GOVERNANCE_ACCESS_KEY", "MEZMO_MCP_KEY", "CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY")
+        for values, expected in rows:
+            with self.subTest(sources=values):
+                output = self.run_hook({name: value for name, value in zip(names, values) if value is not None})
+                if expected is None:
+                    self.assertIsNone(output)
+                else:
+                    self.assert_says(output, expected)
+                # No key, nor any tail of one, reaches the message.
+                for key in (env, mcp, option):
+                    self.assertNotIn(key[-4:], json.dumps(output))
+        # MEZMO_GOVERNANCE_TOKEN stands in for MEZMO_GOVERNANCE_ACCESS_KEY.
+        self.assert_says(self.run_hook({"MEZMO_GOVERNANCE_TOKEN": env, "CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY": option}),
+                         KEY_MISMATCH.format(hook="the key in MEZMO_GOVERNANCE_TOKEN", mcp=PLUGIN_OPTION))
+
+    def test_matching_or_missing_keys_say_nothing_about_a_mismatch(self) -> None:
+        # The same key after the prefix and whitespace the hook drops.
+        for env_value in (KEY, f"Token {KEY}", f" Bearer {KEY} ", f"token  {KEY}"):
+            with self.subTest(env=env_value):
+                self.assertIsNone(self.run_hook({**self.keyed(), "MEZMO_GOVERNANCE_ACCESS_KEY": env_value}))
+        # A blank environment key is no key: the plugin's key runs everything.
+        self.assertIsNone(self.run_hook({**self.keyed(), "MEZMO_GOVERNANCE_ACCESS_KEY": "  "}))
+        # The placeholder remove leaves is no plugin key either.
+        removed = {"CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY": "off", "MEZMO_GOVERNANCE_ACCESS_KEY": KEY}
+        self.assert_says(self.run_hook(removed), NO_PLUGIN_KEY)
+
+    def test_earlier_notices_still_come_before_a_key_mismatch(self) -> None:
+        both = {**self.keyed(), "MEZMO_GOVERNANCE_ACCESS_KEY": OTHER_KEY}
+        self.write_claude_json({"mcpServers": {"mezmo": {"type": "http"}}})
+        self.assert_says(self.run_hook(both), OLD_SERVER.format(scope="user"))
+        self.write_claude_json({})
+        self.assertIsNone(self.run_hook({**both, "CLAUDE_PLUGIN_OPTION_MCP_URL": "off"}))
 
     def test_mcp_turned_off_says_nothing_about_it(self) -> None:
         self.write_claude_json({"mcpServers": {"mezmo": {}}})

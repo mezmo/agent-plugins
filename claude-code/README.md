@@ -190,7 +190,8 @@ for its own task list, panes and sessions (`ccd_turn`, `ccd_session` and the lik
 
 Governance stays off until you give it a key. Until then the hook lets every call through and
 sends nothing to Governance. Register an agent for Claude Code in Mezmo Governance, give it a
-service account with Governance permissions, and attach a policy. Then run
+service account with Governance permissions and `workflow:read`, and attach a policy. Claude
+needs `workflow:read` to read decisions through Mezmo MCP. Then run
 `/mezmo:setup governance` with that service account's token, a standard Mezmo service key (see
 [Connect to Mezmo](../README.md#connect-to-mezmo)). Setup checks the key without recording a
 decision, then saves it as a sensitive plugin option. Claude Code keeps a sensitive option in the
@@ -203,6 +204,11 @@ macOS Keychain. If the Keychain refuses the write, and on Linux and Windows, it 
 | Service account token | `governance_access_key` | `MEZMO_GOVERNANCE_ACCESS_KEY` or `MEZMO_GOVERNANCE_TOKEN` | none, so governance and the ledger are off |
 | Governance on | `governance_enabled` | | on |
 | Required | | `MEZMO_GOVERNANCE_REQUIRED=1` | off |
+
+Mezmo MCP ignores those two variables: it connects with the plugin option's key, or with
+`MEZMO_MCP_KEY` (see [One environment per directory](#one-environment-per-directory)). The hooks
+prefer the variables, so keep the keys the same, or Governance and the ledger run as one service
+account and MCP as another. The plugin warns at startup when they differ.
 
 Releases before 0.6.0 kept the full authorize URL in a `governance_url` option. The hooks no
 longer read it: run `/mezmo:setup governance`, which moves it to `api_url`, dropping its path.
