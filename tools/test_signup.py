@@ -171,11 +171,13 @@ class SignupCase(unittest.TestCase):
         path = Path(command[command.index("--key-file") + 1])
         self.wired.append((command, path.read_text(), stat.S_IMODE(path.stat().st_mode),
                            stat.S_IMODE(path.parent.stat().st_mode)))
-        if self.wire_code == 0:
+        self.addCleanup(lambda: path.exists() and (path.unlink(), path.parent.rmdir()))
+        # As governance_config.py does: --delete-key-file removes the file after the action, failed or not.
+        if "--delete-key-file" in command:
             path.unlink()
             path.parent.rmdir()
-        else:
-            self.addCleanup(lambda: (path.unlink(), path.parent.rmdir()))
+        if self.wire_code == "interrupt":
+            raise KeyboardInterrupt
         return self.wire_code
 
     def signup(self, *args: str, env: dict = None) -> tuple:
@@ -203,7 +205,6 @@ class NewTrialTests(SignupCase):
         (command, written, mode, folder), = self.wired
         self.assertEqual((written, mode, folder), (KEY + "\n", 0o600, 0o700))
         self.assertIn("--governance-off", command)
-        self.assertIn("--delete-key-file", command)
         self.assertNotIn(KEY, " ".join(command))
         # A loopback app with no API settings is production's API, so the wiring keeps production.
         self.assertNotIn("--api-url", command)
@@ -225,9 +226,30 @@ class NewTrialTests(SignupCase):
         self.assertIn("the account and key exist", stop["failed"])
         self.assertIn("./mezmo-governance install claude-code; then ", stop["nextStep"])
         self.assertIn("--key-file", stop["nextStep"])
-        _, written, mode, _ = self.wired[0]
+        command, written, mode, _ = self.wired[0]
         self.assertEqual((written, mode), (KEY + "\n", 0o600))
         self.assertIn("if this stops, finish the wiring with:", err)
+        # The file the next step names still holds the key, and that step deletes it once it is saved.
+        path = Path(command[command.index("--key-file") + 1])
+        self.assertEqual(path.read_text(), KEY + "\n")
+        self.assertIn(f"--key-file {path} --delete-key-file", stop["nextStep"])
+        self.assertNotIn("--delete-key-file", command)
+
+    def test_an_interrupted_wiring_keeps_the_key_file_and_names_it(self) -> None:
+        self.wire_code = "interrupt"
+        code, stop, _ = self.signup("--email", "operator@example.test")
+        self.assertEqual(code, 1)
+        command = self.wired[0][0]
+        path = Path(command[command.index("--key-file") + 1])
+        self.assertEqual(path.read_text(), KEY + "\n")
+        self.assertIn(f"--key-file {path} --delete-key-file", stop["nextStep"])
+
+    def test_a_saved_key_leaves_no_key_file_behind(self) -> None:
+        code, _, err = self.signup("--email", "operator@example.test")
+        self.assertEqual(code, 0, err)
+        command = self.wired[0][0]
+        path = Path(command[command.index("--key-file") + 1])
+        self.assertFalse(path.parent.exists())
 
     def test_two_passwords_that_differ_send_nothing(self) -> None:
         self.prompt.answers["Again"] = "other"

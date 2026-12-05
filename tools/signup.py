@@ -536,9 +536,11 @@ def write_key_file(key: str) -> Path:
     return path
 
 
-def wire_command(key_file: Path, api: str, mcp_url: Optional[str]) -> List[str]:
-    command = [sys.executable, str(CONFIG_SCRIPT), "configure", "--key-file", str(key_file), "--delete-key-file",
-               "--governance-off"]
+def wire_command(key_file: Path, api: str, mcp_url: Optional[str], delete: bool) -> List[str]:
+    """configure with the key file. DELETE only for the recovery line: configure deletes the file even when
+    it fails, so signup's own run leaves it in place for that line and deletes it after a save."""
+    command = [sys.executable, str(CONFIG_SCRIPT), "configure", "--key-file", str(key_file)]
+    command += ["--delete-key-file", "--governance-off"] if delete else ["--governance-off"]
     if api != PROD_API:
         command += ["--api-url", api] + (["--mcp-url", mcp_url] if mcp_url else ["--no-mcp"])
     return command
@@ -552,11 +554,19 @@ def wire(made: Made, api: str, mcp_url: Optional[str], runner: Callable[[List[st
     """Save the key in the plugin's options with the Governance check off; a failure leaves the key file
     and names the command that finishes the wiring."""
     key_file = write_key_file(made.key)
-    command = wire_command(key_file, api, mcp_url)
-    shown = " ".join(shlex.quote(part) for part in command)
+    shown = " ".join(shlex.quote(part) for part in wire_command(key_file, api, mcp_url, delete=True))
     out.say(f"info  if this stops, finish the wiring with: {shown}")
-    code = runner(command)
+    try:
+        code = runner(wire_command(key_file, api, mcp_url, delete=False))
+    except KeyboardInterrupt:
+        raise Stop("interrupted while saving the key in the plugin's options; the account and key exist, and the "
+                   "key waits in a private file", "the wiring run again", so.WHO_YOU, shown) from None
     if code == 0:
+        try:
+            key_file.unlink()
+            key_file.parent.rmdir()
+        except OSError:
+            out.say(f"warn  the key is saved, but its private file is still there: remove {key_file.parent}")
         return
     if code == 4:
         need = "the Claude Code plugin installed, then the wiring run again"
