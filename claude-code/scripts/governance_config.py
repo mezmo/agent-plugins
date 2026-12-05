@@ -33,6 +33,7 @@ import claude_code_otel as cco
 import ledger as mezmo_ledger
 import mcp_config
 import mezmo_common as mc
+import setup_notice
 
 run_claude = mc.run_claude
 
@@ -615,6 +616,11 @@ def main(
                 cco.write_settings(settings_file, {**settings, "env": env})
                 where = f"the env block of {settings_file}"
             print(f"Saved Mezmo service account token {mc.mask(key)} for {api} in {where}.")
+            if args.store == "plugin":
+                warning = setup_notice.override_warning(
+                    setup_notice.overrides(environ, key=key, api=api, mcp_url=mcp_url or MCP_OFF))
+                if warning:
+                    print(f"Warning: {warning}")
             if args.mcp_only:
                 print("Mezmo Governance and the ledger are off: the key is saved for Mezmo MCP only.")
             else:

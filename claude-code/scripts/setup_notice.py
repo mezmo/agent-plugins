@@ -15,6 +15,7 @@ speaks first on the next prompt, and one installed before the session at its sta
 - a key the hooks use unlike the key Mezmo MCP sends: governance and the ledger
   then act as one service account and MCP as another, so make them the same. It names the
   settings, never a key.
+- MEZMO_* variables that override the key or a URL saved in the plugin's options, by name only.
 
 It says nothing when governance is turned off in the plugin options (and no key is set), when Mezmo
 MCP is turned off (its URL saved as `off`), or when nothing is missing. It reads local files only, never the network or the `claude` CLI, and always
@@ -30,11 +31,12 @@ import sys
 import time
 from pathlib import Path
 from urllib.parse import urlparse
-from typing import Any, Mapping, Optional
+from typing import Any, List, Mapping, Optional, Sequence
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import governance_hook  # noqa: E402
+import ledger  # noqa: E402
 import mcp_config  # noqa: E402
 
 SERVER = "mezmo"
@@ -59,6 +61,11 @@ KEY_MISMATCH = (
     "differ, so they act as different service accounts. Make them the same key."
 )
 PLUGIN_OPTION = "the plugin's service key (/plugin configure mezmo@mezmo)"
+OVERRIDE = (
+    "{names} in your environment override the plugin's saved Mezmo key or URL. If that isn't meant for this "
+    "folder, set each to \"\" in the env of its .claude/settings.local.json, or unset it in your shell, then "
+    "start a new session."
+)
 MCP_URL_OPTION = "CLAUDE_PLUGIN_OPTION_MCP_URL"
 # Override the mcp_url option and the key the MCP server connects with, so one directory can use
 # another environment's MCP server. The key is bare: plugin.json adds the Bearer scheme.
@@ -66,6 +73,9 @@ MCP_URL_ENV = "MEZMO_MCP_URL"
 MCP_KEY_ENV = "MEZMO_MCP_KEY"
 PRODUCTION_API_HOST = "api.mezmo.com"
 PRODUCTION_MCP_HOST = "mcp.mezmo.com"
+PRODUCTION_MCP_URL = "https://mcp.mezmo.com/mcp"
+# Read by the hooks or the plugin's MCP server in place of the key saved in the plugin's options.
+KEY_OVERRIDES = governance_hook.KEY_ENVS + (ledger.LEDGER_KEY_ENV, MCP_KEY_ENV)
 # Markers of sessions already told, kept this long.
 MARKER_SECONDS = 7 * 24 * 3600
 
@@ -138,30 +148,86 @@ def key_mismatch(*, environ: Mapping[str, str], plugin_key: Optional[str]) -> Op
     )
 
 
+def _comparable(value: Any) -> str:
+    """`value` stripped of whitespace, a trailing slash and a pasted "Token " or "Bearer " prefix."""
+    value = value.strip().rstrip("/") if isinstance(value, str) else ""
+    for prefix in ("token ", "bearer "):
+        if value.lower().startswith(prefix):
+            return value[len(prefix):].strip()
+    return value
+
+
+def overrides(environ: Mapping[str, str], *, key: str, api: str, mcp_url: str) -> List[str]:
+    """The MEZMO_* variables set to something other than the plugin's saved key, API URL or MCP URL."""
+    api = api.rstrip("/")
+    saved = {name: key for name in KEY_OVERRIDES}
+    saved[governance_hook.URL_ENV] = api + governance_hook.GOVERNANCE_PATH
+    saved[ledger.LEDGER_URL_ENV] = api + ledger.LEDGER_PATH
+    saved[MCP_URL_ENV] = mcp_url
+    found = []
+    for name in sorted(saved):
+        value = _comparable(environ.get(name))
+        if value and value != _comparable(saved[name]):
+            found.append(name)
+    return found
+
+
+def override_warning(names: Sequence[str]) -> Optional[str]:
+    """Names the overriding variables, never their values, and how to drop them; None for none."""
+    if not names:
+        return None
+    listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+    return OVERRIDE.format(names=listed)
+
+
+def _environment_overrides(environ: Mapping[str, str], *, named: str = "") -> Optional[str]:
+    """The warning for variables overriding the plugin's options; None when it has no saved key.
+
+    A key variable the notice before it already names, as KEY_MISMATCH does, is left out, so
+    each variable is named once.
+    """
+    key = (environ.get(governance_hook.KEY_OPTION) or "").strip()
+    if not key or key.lower() == governance_hook.REMOVED_KEY:
+        return None
+    found = overrides(
+        environ, key=key,
+        api=(environ.get(governance_hook.API_URL_OPTION) or "").strip() or governance_hook.DEFAULT_API_URL,
+        mcp_url=(environ.get(MCP_URL_OPTION) or "").strip() or PRODUCTION_MCP_URL,
+    )
+    return override_warning([name for name in found if f"the key in {name}," not in named])
+
+
 def notice(*, cwd: str, environ: Mapping[str, str]) -> Optional[str]:
-    """What's missing, or None. Never raises."""
+    """What's missing, then any variable overriding the plugin's options, or None. Never raises."""
     try:
-        plugin_key = governance_hook.option_key()
-        if governance_hook.load_config() is None and plugin_key is None:
-            enabled = (environ.get(governance_hook.ENABLED_OPTION) or "").strip().lower()
-            # Turned off on purpose, as the plugin options allow: say nothing.
-            return None if enabled in governance_hook.FALSE_VALUES else NO_KEY
-        mcp_url = mcp_url_of(environ)
-        if mcp_url.lower() == "off":
-            return None
-        scope = old_server_scope(cwd=cwd, environ=environ)
-        if plugin_key is None and not (environ.get(MCP_KEY_ENV) or "").strip():
-            # The key is in settings: a mezmo server of the user's own is then the one that works.
-            return None if scope else NO_PLUGIN_KEY
-        if scope:
-            return OLD_SERVER.format(scope=scope)
-        api = (environ.get(governance_hook.API_URL_OPTION) or "").strip()
-        mcp_host = urlparse(mcp_url).hostname if mcp_url else PRODUCTION_MCP_HOST
-        if api and urlparse(api).hostname not in (None, PRODUCTION_API_HOST) and mcp_host == PRODUCTION_MCP_HOST:
-            return OTHER_API.format(api=api.rstrip("/"))
-        return key_mismatch(environ=environ, plugin_key=plugin_key)
+        missing = _missing(cwd=cwd, environ=environ)
+        found = [missing, _environment_overrides(environ, named=missing or "")]
+        return " ".join(message for message in found if message) or None
     except Exception:
         return None
+
+
+def _missing(*, cwd: str, environ: Mapping[str, str]) -> Optional[str]:
+    """What's missing from the setup, or None."""
+    plugin_key = governance_hook.option_key()
+    if governance_hook.load_config() is None and plugin_key is None:
+        enabled = (environ.get(governance_hook.ENABLED_OPTION) or "").strip().lower()
+        # Turned off on purpose, as the plugin options allow: say nothing.
+        return None if enabled in governance_hook.FALSE_VALUES else NO_KEY
+    mcp_url = mcp_url_of(environ)
+    if mcp_url.lower() == "off":
+        return None
+    scope = old_server_scope(cwd=cwd, environ=environ)
+    if plugin_key is None and not (environ.get(MCP_KEY_ENV) or "").strip():
+        # The key is in settings: a mezmo server of the user's own is then the one that works.
+        return None if scope else NO_PLUGIN_KEY
+    if scope:
+        return OLD_SERVER.format(scope=scope)
+    api = (environ.get(governance_hook.API_URL_OPTION) or "").strip()
+    mcp_host = urlparse(mcp_url).hostname if mcp_url else PRODUCTION_MCP_HOST
+    if api and urlparse(api).hostname not in (None, PRODUCTION_API_HOST) and mcp_host == PRODUCTION_MCP_HOST:
+        return OTHER_API.format(api=api.rstrip("/"))
+    return key_mismatch(environ=environ, plugin_key=plugin_key)
 
 
 def first_time(session_id: Any) -> bool:

@@ -18,6 +18,11 @@ NO_PLUGIN_KEY = (
     "Mezmo's key comes from your settings, not the plugin's options, so the plugin's Mezmo MCP server can't "
     "connect. Add the key with /plugin configure mezmo@mezmo, then /reload-plugins."
 )
+OVERRIDE = (
+    "{names} in your environment override the plugin's saved Mezmo key or URL. If that isn't meant for this "
+    "folder, set each to \"\" in the env of its .claude/settings.local.json, or unset it in your shell, then "
+    "start a new session."
+)
 OLD_SERVER = (
     "Claude Code has a mezmo MCP server an earlier Mezmo setup added, and the plugin now brings its own, so "
     "their tools are duplicated. Remove the old one: claude mcp remove mezmo -s {scope}"
@@ -153,7 +158,7 @@ class SetupNoticeTests(unittest.TestCase):
         options = {**self.keyed(), "CLAUDE_PLUGIN_OPTION_MCP_URL": "https://mcp.example-dev.test/mcp"}
         # The directory points the plugin's server at int, so the user's int server duplicates it.
         self.assert_says(self.run_hook({**options, "MEZMO_MCP_URL": "https://mcp.example-int.test/mcp"}),
-                         OLD_SERVER.format(scope="user"))
+                         OLD_SERVER.format(scope="user") + " " + OVERRIDE.format(names="MEZMO_MCP_URL"))
         # And production's MCP URL beside another API is named, whichever sets it.
         other = {**self.keyed(), "CLAUDE_PLUGIN_OPTION_API_URL": "https://api.example.test/",
                  "CLAUDE_PLUGIN_OPTION_MCP_URL": "https://mcp.example.test/mcp", "MEZMO_MCP_URL": "https://mcp.mezmo.com/mcp"}
@@ -182,7 +187,8 @@ class SetupNoticeTests(unittest.TestCase):
             ((env, mcp, None), KEY_MISMATCH.format(hook=in_env, mcp=in_mcp)),
             ((mcp, mcp, None), None),
             ((env, mcp, option), KEY_MISMATCH.format(hook=in_env, mcp=in_mcp)),
-            ((mcp, mcp, option), None),
+            # Both keys match each other but not the saved one: #52's override notice names them.
+            ((mcp, mcp, option), OVERRIDE.format(names="MEZMO_GOVERNANCE_ACCESS_KEY and MEZMO_MCP_KEY")),
             ((option, mcp, option), KEY_MISMATCH.format(hook=in_env, mcp=in_mcp)),
         ]
         names = ("MEZMO_GOVERNANCE_ACCESS_KEY", "MEZMO_MCP_KEY", "CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY")
@@ -214,9 +220,11 @@ class SetupNoticeTests(unittest.TestCase):
     def test_earlier_notices_still_come_before_a_key_mismatch(self) -> None:
         both = {**self.keyed(), "MEZMO_GOVERNANCE_ACCESS_KEY": OTHER_KEY}
         self.write_claude_json({"mcpServers": {"mezmo": {"type": "http"}}})
-        self.assert_says(self.run_hook(both), OLD_SERVER.format(scope="user"))
+        overridden = OVERRIDE.format(names="MEZMO_GOVERNANCE_ACCESS_KEY")
+        # No mismatch notice comes after the old server's; the overriding variable is still named.
+        self.assert_says(self.run_hook(both), OLD_SERVER.format(scope="user") + " " + overridden)
         self.write_claude_json({})
-        self.assertIsNone(self.run_hook({**both, "CLAUDE_PLUGIN_OPTION_MCP_URL": "off"}))
+        self.assert_says(self.run_hook({**both, "CLAUDE_PLUGIN_OPTION_MCP_URL": "off"}), overridden)
 
     def test_mcp_turned_off_says_nothing_about_it(self) -> None:
         self.write_claude_json({"mcpServers": {"mezmo": {}}})
@@ -231,6 +239,34 @@ class SetupNoticeTests(unittest.TestCase):
         self.assert_says(self.run_hook({**other, "CLAUDE_PLUGIN_OPTION_MCP_URL": "https://mcp.mezmo.com/mcp"}), message)
         self.assertIsNone(self.run_hook({**other, "CLAUDE_PLUGIN_OPTION_MCP_URL": "https://mcp.example.test/mcp"}))
         self.assertIsNone(self.run_hook({**self.keyed(), "CLAUDE_PLUGIN_OPTION_API_URL": "https://api.mezmo.com"}))
+
+    def test_environment_variables_that_override_the_plugin_are_named_not_shown(self) -> None:
+        secret_url = "https://api.example-shell.test/governance/workflow/authorize"
+        shell = {**self.keyed(), "MEZMO_GOVERNANCE_TOKEN": "sts_shell-admin-key", "MEZMO_GOVERNANCE_URL": secret_url}
+        output = self.run_hook(shell, event="SessionStart")
+        # The mismatch notice names the token, so the override notice names only the URL.
+        mismatch = KEY_MISMATCH.format(hook="the key in MEZMO_GOVERNANCE_TOKEN", mcp=PLUGIN_OPTION)
+        self.assert_says(output, mismatch + " " + OVERRIDE.format(names="MEZMO_GOVERNANCE_URL"),
+                         event="SessionStart")
+        self.assertNotIn("sts_shell-admin-key", json.dumps(output))
+        self.assertNotIn("example-shell", json.dumps(output))
+        # The URL alone, left after the token was blanked, still overrides the plugin's API URL.
+        self.assert_says(self.run_hook({**shell, "MEZMO_GOVERNANCE_TOKEN": ""}),
+                         OVERRIDE.format(names="MEZMO_GOVERNANCE_URL"))
+
+    def test_environment_variables_that_match_the_plugin_or_stand_alone_say_nothing(self) -> None:
+        same = {**self.keyed(), "MEZMO_GOVERNANCE_ACCESS_KEY": "Token " + KEY, "MEZMO_MCP_KEY": KEY,
+                "MEZMO_LEDGER_URL": "https://api.mezmo.com/v1/audit/events/",
+                "MEZMO_MCP_URL": "https://mcp.mezmo.com/mcp"}
+        self.assertIsNone(self.run_hook(same))
+        # With no key in the plugin's options, the environment is the configuration, not an override.
+        self.assertIsNone(self.run_hook({"MEZMO_GOVERNANCE_ACCESS_KEY": KEY, "MEZMO_MCP_KEY": KEY,
+                                         "MEZMO_GOVERNANCE_URL": "https://api.example.test/governance/workflow/authorize"}))
+        names = ("MEZMO_GOVERNANCE_ACCESS_KEY, MEZMO_LEDGER_KEY, MEZMO_LEDGER_URL and MEZMO_MCP_KEY")
+        self.assert_says(self.run_hook({**self.keyed(), "MEZMO_GOVERNANCE_ACCESS_KEY": "sts_other",
+                                        "MEZMO_LEDGER_KEY": "sts_other", "MEZMO_MCP_KEY": "sts_other",
+                                        "MEZMO_LEDGER_URL": "https://api.example.test/v1/audit/events"}),
+                         OVERRIDE.format(names=names))
 
 
 class ManifestTests(unittest.TestCase):
@@ -247,6 +283,12 @@ class ManifestTests(unittest.TestCase):
         self.assertTrue(options["governance_access_key"]["sensitive"])
         # The install dialog says what the key turns on.
         self.assertIn("Mezmo MCP", options["governance_access_key"]["description"])
+
+    def test_the_key_is_the_one_required_option(self) -> None:
+        # `claude plugin install` counts required options among the unset ones, and the dialog asks for them.
+        manifest = json.loads((SCRIPT.parent.parent / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+        required = [name for name, option in manifest["userConfig"].items() if option.get("required") is True]
+        self.assertEqual(required, ["governance_access_key"])
 
 
 if __name__ == "__main__":
