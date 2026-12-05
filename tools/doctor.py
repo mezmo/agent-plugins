@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -1953,11 +1954,48 @@ def agent_forms(report: Report, agents: tuple) -> None:
         )
 
 
-def run(agents: tuple = AGENTS, probe: bool = False) -> int:
+MWS_SECONDS = 120
+
+
+def check_mws(report: Report, chosen: bool) -> None:
+    """The World Simulator, an extra: "not chosen" is not a failure, and nothing runs unless it was chosen."""
+    if not chosen:
+        report.line("skip", "mws", "not chosen")
+        return
+    fabric = shutil.which("fabric")
+    if not fabric:
+        report.line("FAIL", "mws", "fabric is not on PATH", "put the mws release's fabric on PATH, or run the doctor without --mws")
+        return
+    try:
+        # Its own process group, so a timeout ends whatever fabric started too.
+        proc = subprocess.Popen([fabric, "doctor"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    except OSError as error:
+        report.line("FAIL", "mws", f"fabric doctor did not start: {error}", "check the fabric binary")
+        return
+    try:
+        output, _ = proc.communicate(timeout=MWS_SECONDS)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        proc.communicate()
+        report.line("FAIL", "mws", f"fabric doctor did not finish in {MWS_SECONDS} s", "run fabric doctor to see why")
+        return
+    said = ((output or "").strip().splitlines() or [""])[-1][:200]
+    if proc.returncode != 0:
+        report.line("FAIL", "mws", f"fabric doctor failed (exit {proc.returncode}): {said}".rstrip(), "run fabric doctor and follow it")
+        return
+    report.line("ok", "mws", f"fabric doctor passed ({shown(Path(fabric))})")
+
+
+def run(agents: tuple = AGENTS, probe: bool = False, mws: bool = False) -> int:
     report = Report()
     check_mezmo(report, check_settings(report), probe)
     check_smokes(report, check_agents(report, agents))
     agent_forms(report, agents)
+    check_mws(report, mws)
     report.line("skip", "libraries", f"{LIBRARIES} are set up in app code, so the doctor does not check them; run examples/check.sh")
     return 1 if report.failed else 0
 
@@ -1966,7 +2004,9 @@ def main(argv: Optional[list] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     text = "send Mezmo one test call (tool doctor:probe) to check that the key belongs to an agent"
     parser.add_argument("--probe", action="store_true", help=text)
-    return run(probe=parser.parse_args(argv).probe)
+    parser.add_argument("--mws", action="store_true", help="the World Simulator was chosen: run fabric doctor")
+    args = parser.parse_args(argv)
+    return run(probe=args.probe, mws=args.mws)
 
 
 if __name__ == "__main__":

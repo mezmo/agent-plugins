@@ -1,3 +1,4 @@
+import re
 import unittest
 from pathlib import Path
 
@@ -28,6 +29,46 @@ class SetupSkillTests(unittest.TestCase):
         self.assertNotIn("mcp_config.py\" add", section)
         self.assertIn("`--use-saved-key`", section)
         self.assertIn("Run /reload-plugins", section)
+
+
+class GuidedSetupTests(unittest.TestCase):
+    """The setup agent ships in the plugin: it runs with no mws, and uses mws fully only when chosen."""
+
+    def setUp(self) -> None:
+        raw = SKILL.read_text(encoding="utf-8")
+        self.head = raw[:raw.index("\n---", 4)]
+        text = " ".join(raw.split())
+        self.guided = text[text.index("## Guided setup"):text.index("## 1. Check prerequisites")]
+
+    def test_it_is_an_argument_and_has_every_phase_but_the_start_prompts_install(self) -> None:
+        self.assertIn("guided", self.head.split("argument-hint:")[1].splitlines()[0])
+        for phase in ("### G0. Detect", "### G1. Plan and consent", "### G2. Account", "### G3. Wire",
+                      "### G4. Prove first value", "### G5. Policy", "### G6. Extras", "### G7. Finish"):
+            self.assertIn(phase, self.guided)
+
+    def test_it_says_what_leaves_the_machine_before_anything_changes(self) -> None:
+        consent = self.guided[self.guided.index("### G1."):self.guided.index("### G2.")]
+        self.assertIn("What leaves your machine", consent)
+        self.assertIn("full arguments", consent)
+        self.assertIn("one yes", consent)
+
+    def test_sign_up_is_one_plain_terminal_line_from_a_clone(self) -> None:
+        account = self.guided[self.guided.index("### G2."):self.guided.index("### G3.")]
+        self.assertIn("git clone https://github.com/mezmo/agent-plugins", account)
+        self.assertIn("mezmo-governance signup", account)
+        self.assertIn("plain terminal", account)
+        self.assertIn("skip G2 and G3 only when", account)
+
+    def test_without_mws_nothing_mentions_it_and_the_doctor_says_not_chosen(self) -> None:
+        self.assertIn("mws is never a requirement", self.guided)
+        self.assertIn("`skip mws: not chosen`", self.guided)
+        extras = self.guided[self.guided.index("### G6."):self.guided.index("### G7.")]
+        for chosen in ("seed.sh up", "/mezmo:investigate", "doctor --mws", "mock vendor MCP servers"):
+            self.assertIn(chosen, extras)
+        self.assertIn("never raise it again", extras)
+
+    def test_no_internal_environment_host_is_named(self) -> None:
+        self.assertIsNone(re.search(r"\.dev\.|\buse\.", " ".join(SKILL.read_text(encoding="utf-8").split())))
 
 
 class TestSkillTests(unittest.TestCase):

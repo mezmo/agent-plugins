@@ -332,6 +332,9 @@ and changes nothing. `info` lines give the add-agent form values from
 step 1 of [Connect to Mezmo](#connect-to-mezmo). A key can pass the key check
 and still belong to no agent. Add `--probe` to send Mezmo one test call for
 the tool `doctor:probe`, which shows up in Mezmo like any other call.
+The World Simulator (mws) is an extra the setup agent may offer: without
+`--mws` the doctor prints `skip  mws: not chosen`, which is not a failure;
+with it, the doctor runs `fabric doctor`.
 
 #### smoke
 

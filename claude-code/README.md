@@ -101,7 +101,7 @@ again. Telemetry settings live in `~/.claude/settings.json` and the MCP server i
 
 | Command | What it does |
 | --- | --- |
-| `/mezmo:setup [governance\|telemetry\|mcp\|all]` | Sets up governance, telemetry, MCP or all of them. Governance and telemetry can also go in a managed-settings file for your organization |
+| `/mezmo:setup [guided\|governance\|telemetry\|mcp\|all]` | Sets up governance, telemetry, MCP or all of them. Governance and telemetry can also go in a managed-settings file for your organization. `guided`, the default with no key, takes a new user from no account to a governed agent with proof in the ledger: a trial by `mezmo-governance signup`, a policy, and the World Simulator only if chosen |
 | `/mezmo:test` | Checks your keys and shows what's configured |
 | `/mezmo:remove [governance\|telemetry\|mcp\|all]` | Undoes setup. Uninstalling the plugin doesn't |
 | `/mezmo:investigate <incident>` | Joins the incident's investigation in the [ledger](#investigations), so other agents working on it see this session's tool calls |

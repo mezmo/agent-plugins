@@ -78,7 +78,8 @@ Commands:
   setup codex              ask for the Mezmo API URL and key, check both, and save them for the Codex
                            hooks (key in the OS key store); --remove deletes them; --no-ledger saves
                            the ledger as off
-  doctor [agent...]        check the settings, Mezmo and each agent; --probe sends Mezmo one test call
+  doctor [agent...]        check the settings, Mezmo and each agent; --probe sends Mezmo one test call;
+                           --mws runs fabric doctor when the World Simulator was chosen
   signup [--email ADDRESS]  make a Mezmo trial (or sign in to your account) and the agent's own readonly
                            key and Governance agent, then save the key in the Claude Code plugin with
                            the Governance check off until the agent has a policy. Production unless
@@ -1646,7 +1647,7 @@ FLAGS = {
     "status": set(),
     "install": {"--all", "--dry-run"},
     "uninstall": {"--all", "--dry-run"},
-    "doctor": {"--probe"},
+    "doctor": {"--probe", "--mws"},
     "setup": {"--remove", "--no-ledger"},
     "smoke": {"--live"},
 }
@@ -1703,7 +1704,7 @@ def main(argv: Optional[list] = None) -> int:
         # In the user's terminal: the key is typed into getpass, never passed as an argument.
         return subprocess.call([sys.executable, str(REPO / "codex" / "mezmo_setup.py"), *flags])
     if verb == "doctor":
-        return doctor.run(tuple(AGENTS[name] for name in chosen), "--probe" in flags)
+        return doctor.run(tuple(AGENTS[name] for name in chosen), "--probe" in flags, "--mws" in flags)
     if verb == "smoke":
         return smoke(chosen, "--live" in flags)
     if not chosen:

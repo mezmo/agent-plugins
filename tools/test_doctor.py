@@ -1749,6 +1749,29 @@ def strings(value: Any) -> list:
     return [text for item in items for text in strings(item)]
 
 
+class MwsTests(DoctorTestCase):
+    """mws is an extra: never a requirement, checked only when the person chose it."""
+
+    def fabric(self, code: int) -> None:
+        path = self.bin / "fabric"
+        path.write_text(f"#!/bin/sh\necho \"fabric $*\"\necho 'world: ok'\nexit {code}\n")
+        path.chmod(0o755)
+
+    def test_not_chosen_is_not_a_failure_and_runs_nothing(self) -> None:
+        self.fabric(1)
+        result = self.doctor()
+        self.assertEqual(self.assertStatus(result, "mws", "skip"), "skip  mws: not chosen")
+
+    def test_chosen_runs_fabric_doctor(self) -> None:
+        self.fabric(0)
+        self.assertIn("fabric doctor passed", self.assertStatus(self.doctor("--mws"), "mws", "ok"))
+        self.fabric(3)
+        line = self.assertStatus(self.doctor("--mws"), "mws", "FAIL")
+        self.assertIn("exit 3", line)
+        (self.bin / "fabric").unlink()
+        self.assertIn("fabric is not on PATH", self.assertStatus(self.doctor("--mws"), "mws", "FAIL"))
+
+
 class GuardTests(unittest.TestCase):
     def test_the_shipped_guards_pass_and_near_misses_do_not(self) -> None:
         sys.path.insert(0, str(DOCTOR.parent))
