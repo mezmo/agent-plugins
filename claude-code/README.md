@@ -360,6 +360,11 @@ The key is sent as `Authorization: Token <key>`, or as given when it starts with
 `Bearer `. Setting `MEZMO_LEDGER_KEY` doesn't turn governance on. Without a key nothing is sent,
 even with `MEZMO_LEDGER_URL` set. The URL must use `https`, or `http` to this machine only.
 
+When the plugin's options hold a key and a `MEZMO_*` variable replaces that key, the API URL or
+the MCP URL with another value, setup and the session's first notice name the variable, never its
+value. To use the plugin's options in one folder, set the variable to `""` in that folder's
+`.claude/settings.local.json` `env`, or unset it in the shell, then start a new session.
+
 The ledger never blocks a tool call or changes a governance decision, because its hook always
 exits successfully. If the ledger is slow or unreachable, the ledger hook stops waiting after 3
 seconds and the call goes ahead. Records that can't be sent go to the retry file and are resent on

@@ -351,6 +351,20 @@ class CliTest(CliCase):
         self.run_cli("configure", "--key", KEY, claude=claude)
         self.assertEqual(json.loads(saved(claude))["api_url"], "")
 
+    def test_configure_names_environment_variables_that_override_the_saved_options(self):
+        shell = {"MEZMO_GOVERNANCE_TOKEN": "sts_shell-admin-key", "MEZMO_GOVERNANCE_URL": OTHER_URL}
+        code, out, err = self.run_cli("configure", "--key", KEY, environ=shell)
+        self.assertEqual(code, 0, err)
+        self.assertIn("Warning: MEZMO_GOVERNANCE_TOKEN and MEZMO_GOVERNANCE_URL in your environment override "
+                      "the plugin's saved Mezmo key or URL.", out)
+        self.assertNotIn("sts_shell-admin-key", out + err)
+        self.assertNotIn("example.test", out + err)
+        # Variables that say what was saved override nothing.
+        same = {"MEZMO_GOVERNANCE_URL": PROD_URL, "MEZMO_MCP_URL": "https://mcp.mezmo.com/mcp/"}
+        code, out, err = self.run_cli("configure", "--key", KEY, environ=same)
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("override", out)
+
     def test_configure_when_the_plugin_isnt_installed(self):
         code, _, err = self.run_cli("configure", "--key", KEY, claude=FakeClaude(installed=False))
         self.assertEqual(code, 4)
