@@ -199,7 +199,7 @@ class Report:
             self.failed = True
 
     def verdict(self, status: str, subject: str, detail: str, fix: str = "") -> None:
-        """finish()'s answer for a check. It replaces any line shown under the same id, so --json gives one status per id.
+        """finish()'s answer for a check. It replaces the lines shown under the same id, so --json gives that check one status.
 
         It never replaces a FAIL: finish() answers only a check whose lines are skips, or a pass it voids or doubts.
         """
