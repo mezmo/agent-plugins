@@ -373,12 +373,16 @@ If saving fails, the stop names the one line that finishes it; that line
 keeps the file until it succeeds, so you never need a second trial.
 
 It targets production unless configuration says otherwise; it has no
-environment flag. `MEZMO_APP_URL` names the web app origin and is used as
-given (https only). Without it, `MEZMO_GOVERNANCE_URL` or
-`MEZMO_LEDGER_URL` naming another API host makes it try that host with
-`api.` changed to `app.`, used only if it serves the Mezmo sign-in page;
-otherwise it stops and asks for `MEZMO_APP_URL`. `MEZMO_MCP_URL` names
-that environment's MCP URL. Each check runs before a password is sent.
+environment flag. Every URL it uses or saves is of one environment:
+`app.<domain>`, `api.<domain>` and `mcp.<domain>`. `MEZMO_APP_URL` names
+the web app origin (https only), and its `api.` host is the API.
+Without it, `MEZMO_GOVERNANCE_URL` or `MEZMO_LEDGER_URL` naming another
+API host makes it try that host with `api.` changed to `app.`, used only
+if it serves the Mezmo sign-in page; otherwise it stops and asks for
+`MEZMO_APP_URL`. `MEZMO_MCP_URL` must be that environment's `mcp.` host.
+A URL of another environment stops it. Each check runs before a
+password is sent. If it stops after it made the run's service account,
+the key waits in a private file and the stop names the cleanup.
 `--test-run RUN` (address `you+RUN@domain`) and `--teardown ACCOUNT
 --test-run RUN [--keep-account]` are for test runs only. A full teardown
 closes an account only when the run's agent records that the run made

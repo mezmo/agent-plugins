@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import re
 import os
 import stat
 import subprocess
@@ -48,6 +49,9 @@ class FakeApp:
         self.pipelines = {NEW_ACCT: [], OLD_ACCT: []}
         self.pipeline_status = 200
         self.signup_reply = None  # (status, body) the sign-up route answers instead
+        self.bad_meta = {}  # list path -> the meta its pages answer instead
+        self.agent_reply = None  # (status, body, made) the agent create answers instead
+        self.svc_reply = None  # (status, body, made) the service account create answers instead
 
     def oid(self) -> str:
         self.next_id += 1
@@ -60,6 +64,8 @@ class FakeApp:
         more = start + size < len(items)
         link = self.next_link if self.next_link is not None else (
             f"{url.path}?after={start + size}" if more else None)
+        if url.path in self.bad_meta:
+            return {"data": items[start:start + size], "meta": self.bad_meta[url.path]}
         return {"data": items[start:start + size], "meta": {"page": {"next": link}}}
 
     def handle(self, h: BaseHTTPRequestHandler, method: str) -> None:
@@ -124,11 +130,20 @@ class FakeApp:
         if method == "POST" and url.path == "/v3/auth/service-account":
             d = json.loads(raw)
             sid = self.oid()
+            if self.svc_reply is not None and not self.svc_reply[2]:
+                return send(*self.svc_reply[:2])
             objs["svc"].append({"service_account_id": sid, "name": d["name"], "body": d})
+            if self.svc_reply is not None:
+                return send(*self.svc_reply[:2])
             return send(201, {"data": {"service_account_id": sid, "access_key": KEY}})
         if method == "POST" and url.path == "/v3/governance/agent":
             d = json.loads(raw)
             aid = self.oid()
+            if self.agent_reply is not None:
+                status, body, made = self.agent_reply
+                if made:
+                    objs["agent"].append({"agent_id": aid, "name": d["name"], "body": d})
+                return send(status, body)
             objs["agent"].append({"agent_id": aid, "name": d["name"], "body": d})
             return send(201, {"data": {"agent_id": aid}})
         if method == "GET" and url.path == "/v3/auth/service-account":
@@ -245,11 +260,11 @@ class NewTrialTests(SignupCase):
         self.assertEqual((written, mode, folder), (KEY + "\n", 0o600, 0o700))
         self.assertIn("--governance-off", command)
         self.assertNotIn(KEY, " ".join(command))
-        # A loopback app with no API settings is production's API, and the wiring names it: left out,
-        # configure would take a governance_url an older install saved.
-        self.assertEqual(command[command.index("--api-url") + 1], "https://api.mezmo.com")
+        # A loopback app is its own API, and the wiring names it: left out, configure would take a
+        # governance_url an older install saved. It is not production, so its MCP stays off.
+        self.assertEqual(command[command.index("--api-url") + 1], self.origin)
         self.assertNotIn("--mcp-url", command)
-        self.assertNotIn("--no-mcp", command)
+        self.assertIn("--no-mcp", command)
 
     def test_a_twin_on_a_later_page_stops_before_anything_is_made(self) -> None:
         self.app.users["operator+run1@example.test"] = (PASSWORD, OLD_ACCT)
@@ -289,7 +304,7 @@ class NewTrialTests(SignupCase):
         # configure deletes with --delete-key-file even when it fails: the line removes the file only
         # after a save, so a second failure leaves the key for a third try.
         self.assertNotIn("--delete-key-file", stop["nextStep"])
-        self.assertIn(f"--key-file {path} --governance-off --api-url https://api.mezmo.com && rm {path} && rmdir {path.parent}", stop["nextStep"])
+        self.assertIn(f"--key-file {path} --governance-off --api-url {self.origin} --no-mcp && rm {path} && rmdir {path.parent}", stop["nextStep"])
         self.assertIn("signup again", stop["needs"])
 
     def test_an_interrupted_wiring_keeps_the_key_file_and_names_it(self) -> None:
@@ -300,7 +315,7 @@ class NewTrialTests(SignupCase):
         path = Path(command[command.index("--key-file") + 1])
         self.assertEqual(path.read_text(), KEY + "\n")
         self.assertNotIn("--delete-key-file", stop["nextStep"])
-        self.assertIn(f"--key-file {path} --governance-off --api-url https://api.mezmo.com && rm {path}", stop["nextStep"])
+        self.assertIn(f"--key-file {path} --governance-off --api-url {self.origin} --no-mcp && rm {path}", stop["nextStep"])
 
     def test_a_wiring_that_cannot_start_keeps_the_key_file_and_names_it(self) -> None:
         self.wire_code = "no python"
@@ -312,12 +327,19 @@ class NewTrialTests(SignupCase):
         self.assertIn(f"--key-file {path} --governance-off", stop["nextStep"])
 
     def test_a_key_file_that_cannot_be_written_stops_with_a_next_step(self) -> None:
-        with mock.patch.object(signup, "write_key_file", side_effect=OSError("disk full")):
-            code, stop, _ = self.signup("--email", "operator@example.test")
-        self.assertEqual(code, 1)
-        self.assertIn("private file", stop["failed"])
-        self.assertIn("./mezmo-governance signup", stop["nextStep"])
-        self.assertEqual(self.wired, [])
+        for error in (OSError("disk full"), KeyboardInterrupt()):
+            with self.subTest(error=type(error).__name__):
+                self.app.calls.clear()
+                with mock.patch.object(signup, "write_key_file", side_effect=error):
+                    code, stop, _ = self.signup("--email", "operator@example.test", "--test-run", "run1")
+                self.assertEqual(code, 1)
+                self.assertIn("its key was not kept", stop["failed"])
+                self.assertIn(f"--test-run run1 --teardown {NEW_ACCT} --keep-account", stop["nextStep"])
+                self.assertEqual(self.wired, [])
+                # No agent is asked for once the key has nowhere to go.
+                self.assertNotIn("/v3/governance/agent", [path for _, path, _, _ in self.app.calls])
+                self.app.objects[NEW_ACCT] = {"svc": [], "agent": []}
+                self.app.users.pop("operator+run1@example.test")
 
     def test_a_saved_key_leaves_no_key_file_behind(self) -> None:
         code, _, err = self.signup("--email", "operator@example.test")
@@ -339,6 +361,74 @@ class NewTrialTests(SignupCase):
         self.assertEqual(code, 1)
         self.assertIn("no valid code in 3 tries", stop["failed"])
         self.assertIn("finishes the sign-up", stop["nextStep"])
+
+
+class StrandedKeyTests(SignupCase):
+    """A service account made with its key, then a failed agent: the key is in a private file before
+    the agent is asked for, and the stop names the cleanup; a retry of the run says it again."""
+
+    def key_file(self, stop: dict) -> Path:
+        m = re.search(r"rm (\S+/key) ", stop["nextStep"])
+        self.assertIsNotNone(m, stop["nextStep"])
+        path = Path(m.group(1))
+        self.addCleanup(lambda: path.exists() and (path.unlink(), path.parent.rmdir()))
+        return path
+
+    def test_a_failed_agent_create_keeps_the_key_in_a_private_file_and_names_the_cleanup(self) -> None:
+        for reply in ((503, {"error": "try later"}, False), (201, {"data": {}}, True)):
+            with self.subTest(reply=reply):
+                run = f"run{reply[0]}"
+                self.wired.clear()
+                self.app.users.pop(f"operator+{run}@example.test", None)
+                self.app.objects[NEW_ACCT] = {"svc": [], "agent": []}
+                self.app.agent_reply = reply
+                code, stop, _ = self.signup("--email", "operator@example.test", "--test-run", run)
+                self.assertEqual(code, 1)
+                self.assertIn(f"mezmo-setup-{run}", stop["failed"])
+                cleanup = f"./mezmo-governance signup --test-run {run} --teardown {NEW_ACCT} --keep-account"
+                self.assertIn(cleanup, stop["nextStep"])
+                path = self.key_file(stop)
+                self.assertEqual(path.read_text(), KEY + "\n")
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+                self.assertEqual(self.wired, [])
+                # A retry before the cleanup names it again, and changes nothing.
+                self.app.agent_reply = None
+                code, again, _ = self.signup("--email", "operator@example.test", "--test-run", run)
+                self.assertEqual(code, 1)
+                self.assertIn(cleanup, again["nextStep"])
+                # The cleanup works, and a retry after it finishes in the same account.
+                code, _, err = self.signup("--email", "operator@example.test", "--test-run", run,
+                                           "--teardown", NEW_ACCT, "--keep-account")
+                self.assertEqual(code, 0, err)
+                code, result, err = self.signup("--email", "operator@example.test", "--test-run", run)
+                self.assertEqual((code, result.get("account")), (0, NEW_ACCT), err)
+
+    def test_a_service_account_answer_without_its_id_or_key_names_the_cleanup(self) -> None:
+        for body in ({"data": {}}, {"data": {"service_account_id": "0" * 24}}):
+            with self.subTest(body=body):
+                self.app.users.pop("operator+run1@example.test", None)
+                self.app.objects[NEW_ACCT] = {"svc": [], "agent": []}
+                self.app.svc_reply = (201, body, True)
+                code, stop, _ = self.signup("--email", "operator@example.test", "--test-run", "run1")
+                self.assertEqual(code, 1)
+                self.assertIn(f"--test-run run1 --teardown {NEW_ACCT} --keep-account", stop["nextStep"])
+
+    def test_a_refused_service_account_names_the_retry(self) -> None:
+        self.app.svc_reply = (500, {"error": "try later"}, False)
+        code, stop, _ = self.signup("--email", "operator@example.test", "--test-run", "run1")
+        self.assertEqual(code, 1)
+        self.assertIn(f"--test-run run1 again", stop["nextStep"])
+        self.app.svc_reply = None
+        code, result, err = self.signup("--email", "operator@example.test", "--test-run", "run1")
+        self.assertEqual((code, result.get("account")), (0, NEW_ACCT), err)
+
+    def test_a_run_without_a_test_name_names_the_web_app_cleanup(self) -> None:
+        self.app.agent_reply = (503, {"error": "try later"}, False)
+        code, stop, _ = self.signup("--email", "operator@example.test")
+        self.assertEqual(code, 1)
+        self.assertIn("in the web app", stop["nextStep"])
+        self.assertIn("service account mezmo-setup-", stop["nextStep"])
+        self.assertEqual(self.key_file(stop).read_text(), KEY + "\n")
 
 
 class ResumeTests(SignupCase):
@@ -467,6 +557,41 @@ class TeardownTests(SignupCase):
                     self.assertIn("incomplete", stop["failed"])
                     self.assertEqual(self.deleted(), [])
 
+    def test_a_malformed_page_or_next_link_on_any_list_stops_before_any_delete(self) -> None:
+        # Only an absent or null next ends a list; any other shape may hide a later page.
+        shapes = (None, [], "x", {"page": None}, {"page": []}, {"page": "x"}, {"page": {"next": ""}},
+                  {"page": {"next": 5}}, {"page": {"next": []}}, {"page": {"next": {}}}, {"page": {"next": False}})
+        for path in ("/v3/auth/service-account", "/v3/governance/agent", "/v3/pipeline"):
+            for meta in shapes:
+                with self.subTest(path=path, meta=meta):
+                    self.fresh()
+                    self.app.bad_meta = {path: meta}
+                    code, stop, _ = self.full()
+                    self.assertEqual(code, 1)
+                    self.assertIn("page", stop["failed"])
+                    self.assertEqual(self.deleted(), [])
+        for path in ("/v3/auth/service-account", "/v3/governance/agent"):
+            with self.subTest(path=path, keep=True):
+                self.fresh()
+                self.app.bad_meta = {path: {"page": []}}
+                code, _, _ = self.full(OLD_ACCT, "--keep-account")
+                self.assertEqual(code, 1)
+                self.assertEqual(self.deleted(), [])
+        # The shapes that end a list still do.
+        for meta in ({}, {"page": {}}, {"page": {"next": None}}):
+            with self.subTest(ends=meta):
+                self.fresh()
+                self.app.bad_meta = {p: meta for p in ("/v3/auth/service-account", "/v3/governance/agent",
+                                                       "/v3/pipeline")}
+                code, _, err = self.full()
+                self.assertEqual(code, 0, err)
+
+    def fresh(self) -> None:
+        """The run's pair alone in its trial, and no calls yet."""
+        self.app.objects[OLD_ACCT] = {"svc": [], "agent": []}
+        self.app.calls.clear()
+        self.add("mezmo-setup-run1")
+
     def test_a_full_teardown_refuses_an_account_with_a_pipeline(self) -> None:
         # Work done in the trial after signup is not signup's to remove.
         self.add("mezmo-setup-run1")
@@ -566,16 +691,23 @@ class TeardownTests(SignupCase):
 
 class EnvironmentTests(SignupCase):
     def app_for(self, env: dict, probe: bool = False) -> str:
-        return signup.resolve_app(env, signup.resolve_api(env), lambda _: probe)
+        return signup.resolve_env(env, lambda _: probe).app
 
     def test_nothing_configured_means_production(self) -> None:
         self.assertEqual(self.app_for({}), "https://app.mezmo.com")
         self.assertEqual(self.app_for({"MEZMO_GOVERNANCE_URL": "https://api.mezmo.com/governance/workflow/authorize"}),
                          "https://app.mezmo.com")
 
-    def test_a_set_app_url_is_used_as_given_even_with_another_api_host(self) -> None:
-        env = {"MEZMO_APP_URL": "https://app.example.test/", "MEZMO_LEDGER_URL": "https://api2.other.test/v1/audit/events"}
-        self.assertEqual(self.app_for(env), "https://app.example.test")
+    def test_a_set_app_url_names_its_api_and_another_api_host_stops(self) -> None:
+        env = {"MEZMO_APP_URL": "https://app.example.test/", "MEZMO_LEDGER_URL": "https://api.example.test/v1/audit/events"}
+        self.assertEqual(signup.resolve_env(env, lambda _: False),
+                         ("https://app.example.test", "https://api.example.test", None))
+        env["MEZMO_LEDGER_URL"] = "https://api2.other.test/v1/audit/events"
+        with self.assertRaises(signup.Stop) as caught:
+            self.app_for(env)
+        self.assertIn("two Mezmo environments", caught.exception.stop.failed)
+        self.assertEqual(signup.resolve_env({"MEZMO_MCP_URL": "https://mcp.mezmo.com/mcp"}, lambda _: False),
+                         ("https://app.mezmo.com", "https://api.mezmo.com", "https://mcp.mezmo.com/mcp"))
 
     def test_an_internal_api_guesses_the_app_host_only_if_it_serves_the_sign_in_page(self) -> None:
         env = {"MEZMO_GOVERNANCE_URL": "https://api.example.test/governance/workflow/authorize"}
@@ -603,24 +735,63 @@ class EnvironmentTests(SignupCase):
         self.assertEqual(self.app.calls, [])
 
     def test_an_internal_environment_wires_its_api_and_mcp_urls(self) -> None:
-        env = {**self.env, "MEZMO_GOVERNANCE_URL": "https://api.example.test/governance/workflow/authorize",
+        env = {"MEZMO_APP_URL": "https://app.example.test",
+               "MEZMO_GOVERNANCE_URL": "https://api.example.test/governance/workflow/authorize",
                "MEZMO_MCP_URL": "https://mcp.example.test/mcp"}
-        code, _, err = self.signup("--email", "operator@example.test", env=env)
+        real = signup.Session
+        with mock.patch.object(signup, "Session", lambda app: real(self.origin)):
+            code, _, err = self.signup("--email", "operator@example.test", env=env)
         self.assertEqual(code, 0, err)
         command = self.wired[0][0]
         self.assertEqual(command[command.index("--api-url") + 1], "https://api.example.test")
         self.assertEqual(command[command.index("--mcp-url") + 1], "https://mcp.example.test/mcp")
 
+    def test_a_staging_app_url_alone_never_sends_its_key_to_production(self) -> None:
+        # SKILL.md's example: only MEZMO_APP_URL names the environment. Its key must go to its own API.
+        staging = "https://app.staging.example.test"
+        real = signup.Session
+        with mock.patch.object(signup, "Session", lambda app: real(self.origin)):
+            code, result, err = self.signup("--email", "operator@example.test", env={"MEZMO_APP_URL": staging})
+        self.assertEqual(code, 0, err)
+        command = self.wired[0][0]
+        self.assertEqual(command[command.index("--api-url") + 1], "https://api.staging.example.test")
+        self.assertIn("--no-mcp", command)
+        self.assertNotIn("mezmo.com", " ".join(command) + json.dumps(result))
+
+    def test_a_loopback_app_is_its_own_api(self) -> None:
+        code, result, err = self.signup("--email", "operator@example.test")
+        self.assertEqual(code, 0, err)
+        command = self.wired[0][0]
+        self.assertEqual(command[command.index("--api-url") + 1], self.origin)
+        self.assertNotIn("mezmo.com", " ".join(command))
+
+    def test_urls_from_two_environments_or_none_derivable_stop_before_any_call(self) -> None:
+        for env in ({"MEZMO_APP_URL": "https://app.staging.example.test",
+                     "MEZMO_GOVERNANCE_URL": "https://api.mezmo.com/governance/workflow/authorize"},
+                    {"MEZMO_APP_URL": "https://app.staging.example.test",
+                     "MEZMO_LEDGER_URL": "https://api.other.example.test/v1/audit/events"},
+                    {"MEZMO_APP_URL": "https://app.staging.example.test", "MEZMO_MCP_URL": "https://mcp.mezmo.com/mcp"},
+                    {"MEZMO_MCP_URL": "https://mcp.staging.example.test/mcp"},
+                    {"MEZMO_APP_URL": self.origin, "MEZMO_MCP_URL": "https://mcp.mezmo.com/mcp"},
+                    {"MEZMO_APP_URL": "https://portal.staging.example.test"}):
+            with self.subTest(env=env):
+                code, stop, _ = self.signup("--email", "operator@example.test", env=env)
+                self.assertEqual(code, 1)
+                self.assertEqual(self.prompt.asked, [])
+        self.assertEqual(self.app.calls, [])
+
     def test_production_wires_its_api_and_a_set_mcp_url(self) -> None:
         # An older install may still hold a non-production governance_url; configure takes it unless
-        # --api-url names the API. A set MEZMO_MCP_URL goes through on production too.
-        env = {**self.env, "MEZMO_MCP_URL": "https://mcp.example.test/mcp"}
-        code, result, err = self.signup("--email", "operator@example.test", env=env)
+        # --api-url names the API. A set MEZMO_MCP_URL of production goes through too.
+        env = {"MEZMO_MCP_URL": "https://mcp.mezmo.com/mcp"}
+        real = signup.Session
+        with mock.patch.object(signup, "Session", lambda app: real(self.origin)):
+            code, result, err = self.signup("--email", "operator@example.test", env=env)
         self.assertEqual(code, 0, err)
         self.assertEqual(result["api"], "https://api.mezmo.com")
         command = self.wired[0][0]
         self.assertEqual(command[command.index("--api-url") + 1], "https://api.mezmo.com")
-        self.assertEqual(command[command.index("--mcp-url") + 1], "https://mcp.example.test/mcp")
+        self.assertEqual(command[command.index("--mcp-url") + 1], "https://mcp.mezmo.com/mcp")
         self.assertNotIn("--no-mcp", command)
 
 
