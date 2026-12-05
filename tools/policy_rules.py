@@ -162,7 +162,9 @@ def read_file(path: str) -> dict:
         if not isinstance(channels, list):
             raise Refused("hitl_approval_channels must be a list")
         for at, channel in enumerate(channels):
-            fields = CHANNEL_FIELDS.get(as_dict(channel).get("type"))
+            kind = as_dict(channel).get("type")
+            # A type of another shape, such as a list, is no key: look it up only when it is text.
+            fields = CHANNEL_FIELDS.get(kind) if isinstance(kind, str) else None
             if fields is None or set(channel) - {"type", *fields} or not all(isinstance(channel.get(f), str) and channel[f] for f in fields):
                 raise Refused(f"hitl_approval_channels[{at}] must be a slack channel with hook_id or a teams channel with team_id and channel_id")
     key_shaped("", {key: value for key, value in data.items() if key != "agent"})
@@ -293,13 +295,18 @@ def rule_text(definition: dict) -> str:
     return text
 
 
+def channel_fields(kind: Any) -> tuple:
+    """The id fields of a channel type; none for an unknown type or one of another shape, such as a list."""
+    return CHANNEL_FIELDS.get(kind, ()) if isinstance(kind, str) else ()
+
+
 def channel_key(channel: dict) -> tuple:
-    return (channel.get("type"),) + tuple(str(channel.get(field)) for field in CHANNEL_FIELDS.get(channel.get("type"), ()))
+    return (str(channel.get("type")),) + tuple(str(channel.get(field)) for field in channel_fields(channel.get("type")))
 
 
 def channel_text(channel: dict) -> str:
     kind = channel.get("type")
-    ids = " ".join(str(channel.get(field)) for field in CHANNEL_FIELDS.get(kind, ()))
+    ids = " ".join(str(channel.get(field)) for field in channel_fields(kind))
     return safe(f"{kind} channel {ids}")
 
 
@@ -365,7 +372,7 @@ def pick_channels(data: dict, policy: Optional[dict], available: list, picked: l
         if option is None:
             refusals.append(f"--channel {wanted} is not an available approval channel")
             continue
-        channel = {"type": option.get("type"), **{field: option.get(field) for field in CHANNEL_FIELDS.get(option.get("type"), ())}}
+        channel = {"type": option.get("type"), **{field: option.get(field) for field in channel_fields(option.get("type"))}}
         if channel_key(channel) not in map(channel_key, selected):
             selected.append(channel)
     known = {channel_key(as_dict(option)) for option in available}

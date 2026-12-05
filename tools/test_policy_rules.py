@@ -108,6 +108,26 @@ class PlanTests(RulesCase):
         self.assertIn("names no active Mezmo agent", self.apply("--rules", "unknown.json").stdout)
         self.assertIn("rules[0].tool.op", self.apply("--rules", "op.json").stdout)
 
+    def test_a_malformed_channel_is_refused_not_a_crash(self) -> None:
+        for at, channel in enumerate(([], {}, "slack", {"type": ["slack"]}, {"type": {"a": 1}}, {"type": None},
+                                      {"type": "slack", "hook_id": ["x"]})):
+            with self.subTest(channel=channel):
+                path = self.file(self.with_probe(), name=f"channel{at}.json", hitl_approval_channels=[channel])
+                result = self.apply("--rules", path)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("hitl_approval_channels[0] must be a slack channel", result.stdout)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual(self.writes(), [])
+
+    def test_a_malformed_server_channel_is_shown_not_a_crash(self) -> None:
+        self.mock_policy["hitl_approval_channels"] = [{"type": ["slack"], "hook_id": "hook-example-1"}]
+        self.governance["channels"].append({"type": {"a": 1}, "hook_id": "hook-odd"})
+        result = self.apply("--rules", self.file(self.with_probe()))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("no longer exists", result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(self.writes(), [])
+
     def test_a_missing_file_or_a_fifo_is_refused_without_blocking(self) -> None:
         os.mkfifo(self.tmp / "pipe.json")
         for name in ("missing.json", "pipe.json"):
