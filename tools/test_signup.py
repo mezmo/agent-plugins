@@ -719,6 +719,21 @@ class StrandedKeyTests(SignupCase):
         self.assert_plain_retry(stop, "--test-run", "run1")
         self.assertNotIn("DELETE", [m for m, _, _, _ in self.app.calls])
 
+    def test_the_cleanup_step_passes_the_saved_key_guard_while_the_key_waits_in_its_file(self) -> None:
+        # A test run over a key Claude Code holds: the run's own key never left its private file, so the
+        # plugin cannot hold it, and the teardown the cleanup step names must not stop on that guard.
+        self.saved = True
+        self.app.agent_reply = (201, {"data": {}}, True)
+        code, stop, _ = self.signup("--email", EMAIL, "--test-run", "run1")
+        self.assertEqual(code, 1)
+        teardown, *rest = stop["nextStep"].split(" && ")
+        (path,) = self.key_files
+        self.assertEqual(rest[:2], [f"rm {shlex.quote(str(path))}", f"rmdir {shlex.quote(str(path.parent))}"])
+        self.app.agent_reply = None
+        code, _, err = self.signup(*shlex.split(teardown)[len(shlex.split(signup.AGAIN)):])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.app.objects[NEW_ACCT], {"svc": [], "agent": []})
+
     def test_an_agent_made_without_its_id_is_removed_by_its_note(self) -> None:
         # The agent's 201 says its note exists: that note proves both parts the run's, so teardown works.
         self.app.agent_reply = (201, {"data": {}}, True)

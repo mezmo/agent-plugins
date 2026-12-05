@@ -104,7 +104,7 @@ AGAIN = f"{LAUNCHER} signup"
 
 
 def again_line(args: Optional[argparse.Namespace], account: Optional[str] = None,
-               teardown: Optional[str] = None, keep_account: bool = False) -> str:
+               teardown: Optional[str] = None, keep_account: bool = False, key_restored: bool = False) -> str:
     """signup again with every option ARGS gave, so a test run's retry stays a test run; --json only shapes
     the output. ACCOUNT names the account to add to; TEARDOWN makes it that account's teardown, which takes
     no --account or --replace-key. Only what the retry must change differs from ARGS."""
@@ -123,7 +123,7 @@ def again_line(args: Optional[argparse.Namespace], account: Optional[str] = None
     if teardown is not None:
         words += ["--teardown", teardown]
         words += ["--keep-account"] if keep_account or args.keep_account else []
-        words += ["--key-restored"] if args.key_restored else []
+        words += ["--key-restored"] if key_restored or args.key_restored else []
     return " ".join([AGAIN, *(shlex.quote(word) for word in words)])
 
 
@@ -664,8 +664,10 @@ class Made:
 
 
 def cleanup_step(account: str, out: Output, key_file: Optional[Path] = None) -> str:
-    """The step that removes what the run made in ACCOUNT so far, then runs it again as given."""
-    steps = [out.again(teardown=account, keep_account=True)] if out.tested else []
+    """The step that removes what the run made in ACCOUNT so far, then runs it again as given. While the
+    run's key still waits in KEY_FILE the plugin cannot hold it, so its teardown says --key-restored."""
+    keep = {"teardown": account, "keep_account": True, "key_restored": key_file is not None}
+    steps = [out.again(**keep)] if out.tested else []
     if key_file is not None:
         steps += [f"rm {shlex.quote(str(key_file))}", f"rmdir {shlex.quote(str(key_file.parent))}"]
     return " && ".join(steps + [out.again()])
