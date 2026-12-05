@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import datetime
+import http.client
 import json
 import os
 import pathlib
@@ -203,7 +204,8 @@ def check_agent(key: str, url: str, send: Transport = mc.http_request) -> CheckR
     headers = {"Authorization": authorization(key), "Accept": "application/json", "Content-Type": "application/json"}
     try:
         status, text = send("POST", url, headers, json.dumps(payload).encode(), 20.0)
-    except OSError as err:
+    except (OSError, http.client.HTTPException) as err:
+        # http.client raises IncompleteRead or BadStatusLine for a cut-off reply: a note, never a stopped save.
         return CheckResult(False, None, f"Couldn't check the service account's Governance agent: {err}")
     try:
         body = json.loads(text)

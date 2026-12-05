@@ -1,4 +1,5 @@
 import contextlib
+import http.client
 import io
 import json
 import os
@@ -38,6 +39,8 @@ class FakeHttp:
         if url.endswith("/mcp"):
             return self.mcp
         if method == "POST" and url.endswith("/authorize"):
+            if isinstance(self.authorize, Exception):
+                raise self.authorize
             return self.authorize
         return self.ledger if method == "POST" else (self.status, self.body)
 
@@ -349,6 +352,10 @@ class CliTest(CliCase):
             ((500, "<html>\nboom</html>"), "Couldn't check the service account's Governance agent: Mezmo Governance returned HTTP 500."),
             ((403, '{"code":"EAUTH","message":"x"}'), "Couldn't check the service account's Governance agent"),
             ((200, "[]"), "Couldn't check"),
+            # A reply cut off mid-body, or no status line: http.client raises these, not OSError.
+            (http.client.IncompleteRead(b'{"appr', 40), "Couldn't check the service account's Governance agent"),
+            (http.client.BadStatusLine(""), "Couldn't check the service account's Governance agent"),
+            (ConnectionResetError("reset"), "Couldn't check the service account's Governance agent: reset"),
         ):
             with self.subTest(authorize=authorize):
                 claude = FakeClaude()
