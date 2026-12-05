@@ -362,6 +362,38 @@ class HiddenPrerequisiteTests(DoctorTestCase):
         self.assertFalse(data["ok"])
         self.assertEqual([check["status"] for check in data["checks"]], ["skip", "FAIL"])
 
+    def test_a_shown_prerequisite_fail_still_fails_the_target(self) -> None:
+        # The cause is itself asked for, so --check does not hide it; the target must not read as skip.
+        url = f"http://127.0.0.1:{closed_port()}/governance/workflow/authorize"
+        result = self.doctor("--check", "mezmo.mezmo-url", "--check", "mezmo.mezmo-agent", "--probe", "--json", MEZMO_GOVERNANCE_URL=url)
+        status = {check["id"]: check["status"] for check in json.loads(result.stdout)["checks"]}
+        self.assertEqual(status, {"mezmo.mezmo-url": "FAIL", "mezmo.mezmo-agent": "FAIL"})
+        result = self.doctor("--check", "settings", "--check", "mezmo", "--json", MEZMO_GOVERNANCE_URL=None)
+        groups = {check["group"] for check in json.loads(result.stdout)["checks"] if check["status"] == "FAIL"}
+        self.assertEqual(groups, {"settings", "mezmo"})
+
+    def test_smoke_group_fails_when_one_agents_smoke_was_stopped(self) -> None:
+        # Cursor's smoke runs and passes; Goose's never runs, because its install failed.
+        self.agent("cursor-agent", "2026.10.14-941492e")
+        self.copy_hook("cursor", ".cursor/hooks/mezmo_governance_hook.py")
+        command = 'python3 "${MEZMO_GOVERNANCE_HOOK:-$HOME/.cursor/hooks/mezmo_governance_hook.py}"'
+        self.write(".cursor/hooks.json", {"version": 1, "hooks": {"preToolUse": [{"command": command, "failClosed": True}]}})
+        self.assertEqual(self.doctor("--check", "smoke").returncode, 0)
+        self.agent("goose", " 1.54.0")
+        (self.home / ".agents/plugins/mezmo-governance").mkdir(parents=True)
+        result = self.doctor("--check", "smoke")
+        self.assertStatus(result, "Cursor smoke", "ok")
+        self.assertBlocked(result, "smoke", "goose.goose-plugin")
+
+    def test_a_hidden_warning_that_stopped_the_target_is_named(self) -> None:
+        # An unreadable config is a warn in a full run, so it passes here too, but it shows.
+        self.agent("cursor-agent", "2026.10.14-941492e")
+        self.write(".cursor/hooks.json", "{not json")
+        self.assertTrue(self.lines(self.doctor(), "Cursor")[1].startswith("warn"))
+        result = self.doctor("--check", "cursor.cursor-hook")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("cursor.cursor warned first", self.assertStatus(result, "cursor-hook", "warn"))
+
     def test_an_unrelated_hidden_fail_does_not_block(self) -> None:
         self.agent("goose", " 1.54.0")
         (self.home / ".agents/plugins/mezmo-governance").mkdir(parents=True)

@@ -128,8 +128,9 @@ class Report:
         self.checks = tuple(checks)
         # Each --check value and the statuses of the lines it matched.
         self.seen: dict = {}
-        # (group, id) of each FAIL that --check hid: a later check it stopped must not pass as skip.
-        self.hidden: list = []
+        # (group, id, status) of every line, shown or hidden by --check: finish() reads
+        # which checks ran and which failed or warned before a check that did not.
+        self.ran: list = []
         self.results: Optional[list] = [] if as_json else None
         self.secrets: list = []
         try:
@@ -152,9 +153,8 @@ class Report:
     def line(self, status: str, subject: str, detail: str, fix: str = "") -> None:
         check = f"{self.group}.{slug(self.redact(subject))}"
         matched = [wanted for wanted in self.checks if wanted in (self.group, check)]
+        self.ran.append((self.group, check, status))
         if self.checks and not matched:
-            if status == "FAIL":
-                self.hidden.append((self.group, check))
             return
         for wanted in matched:
             self.seen.setdefault(wanted, []).append(status)
@@ -172,13 +172,16 @@ class Report:
             self.failed = True
 
     def finish(self, agents: tuple) -> None:
-        """A line for each --check that ran nothing or only skip lines.
+        """A line for each --check that an earlier check stopped, or that ran nothing.
 
-        It fails when a hidden FAIL it depends on stopped it: one earlier in its own group
-        (for an id), the settings (for mezmo), or the agent's install (for smoke). Else it
-        is a skip, so a typo or an absent check still shows.
+        A check depends on the lines before it in its own group (for an id), on the settings
+        (for mezmo) and on the agent's install (for smoke). When one of those is FAIL, shown
+        or hidden, and the check ran nothing or only skip lines, it fails and names the
+        cause; so does the smoke group when a failed agent has no smoke line. A warn there
+        gives a warn. Else a check that ran nothing is a skip, so a typo still shows.
         """
         requests, self.checks = self.checks, ()
+        ran, ids = list(self.ran), {check for _, check, _ in self.ran}
         for check in requests:
             group, dot, rest = check.partition(".")
             before = {group} if dot else set()
@@ -187,13 +190,27 @@ class Report:
             if group == "smoke":
                 # smoke.<agent name>-...; its agent's group feeds it. A group request depends on every agent.
                 before.update(agent.readme for agent in agents if not dot or rest.startswith(slug(agent.name) + "-"))
-            causes = list(dict.fromkeys(hidden for where, hidden in self.hidden if where in before))
+
+            def earlier(status: str, groups: set = before) -> list:
+                return list(dict.fromkeys(found for where, found, was in ran if where in groups and was == status and found != check))
+
             statuses = set(self.seen.get(check, []))
+            causes = earlier("FAIL") if statuses <= {"skip"} else []
+            if group == "smoke" and not dot:
+                # Some smokes ran; an agent whose install failed and that has no smoke line was still stopped.
+                # ponytail: OpenCode and Pi have no smoke, so their FAIL fails this group too; give Agent a flag if that grates.
+                stopped = {agent.readme for agent in agents if f"smoke.{slug(agent.name)}-smoke" not in ids}
+                causes = list(dict.fromkeys(causes + earlier("FAIL", stopped)))
             self.group = group
-            if causes and statuses <= {"skip"}:
+            if causes:
                 self.line(
                     "FAIL", rest or check, f"not checked: {', '.join(causes)} failed first",
                     "run the doctor without --check to see that failure",
+                )
+            elif not statuses and earlier("warn"):
+                self.line(
+                    "warn", rest or check, f"not checked: {', '.join(earlier('warn'))} warned first",
+                    "run the doctor without --check to see that warning",
                 )
             elif not statuses:
                 self.line("skip", rest or check, "no such check ran on this machine")
