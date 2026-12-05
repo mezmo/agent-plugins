@@ -557,6 +557,38 @@ class DraftTests(RulesCase):
         self.assertIn("accepted (checked revision", result.stdout)
         self.assertNotIn("DELETE", [method for method, _ in self.writes()])
 
+    def test_an_accept_whose_answer_is_cut_off_is_settled_from_the_revision(self) -> None:
+        # The PATCH lands; its answer stops inside the body (IncompleteRead), on success or on an error status.
+        for fail in ({}, {"PATCH": 409}):
+            with self.subTest(fail=fail):
+                self.setUp()
+                self.governance["fail"].update(fail)
+                self.governance["cut"].add("PATCH")
+                result = self.apply_yes(self.path)
+                self.assertNotIn("Traceback", result.stderr)
+                if fail:
+                    # Refused, so not accepted: no revision has the draft's id, and the draft stays for a person.
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn("draft", result.stdout)
+                    self.assertIn("left open", result.stdout)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn("accepted (checked revision", result.stdout)
+                self.assertNotIn("DELETE", [method for method, _ in self.writes()])
+
+    def test_a_draft_write_whose_answer_is_cut_off_deletes_the_draft(self) -> None:
+        for fail in ({}, {"PUT": 400}):
+            with self.subTest(fail=fail):
+                self.setUp()
+                self.governance["fail"].update(fail)
+                self.governance["cut"].add("PUT")
+                result = self.apply_yes(self.path)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertIn("deleted the draft", result.stdout)
+                self.assertEqual([method for method, _ in self.writes()], ["POST", "PUT", "DELETE"])
+                self.assertIsNone(self.mock_policy["draft"])
+
     def test_an_accept_with_no_answer_and_other_content_is_reported(self) -> None:
         def other(state: dict) -> None:
             (revision,) = state["revisions"].values()

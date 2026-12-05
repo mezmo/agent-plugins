@@ -8,6 +8,7 @@ finds Python 3.9 or later. It never writes the token into any file.
 from __future__ import annotations
 
 import getpass
+import http.client
 import json
 import os
 import re
@@ -1393,13 +1394,22 @@ def api(what: str, key: str, method: str, url: str, body: Any = None) -> tuple:
     if data is not None:
         headers["Content-Type"] = "application/json"
     path = urlparse(url).path
+    # A reply cut off in its status line or body raises http.client.HTTPException, such as IncompleteRead, which is
+    # no OSError: the call may have landed, so it is the same unknown result as no answer, on any status.
+    lost = (OSError, ValueError, http.client.HTTPException)
     try:
         with build_opener(doctor.hook.RefuseRedirect).open(Request(url, data, headers, method=method), timeout=doctor.REQUEST_SECONDS) as response:
             status, raw = response.status, response.read()
     except HTTPError as error:
-        status, raw = error.code, error.read()
-    except (OSError, ValueError) as error:
-        raise Failure(f"{what}: {method} {path} got no answer ({error}); its result is unknown") from error
+        try:
+            status, raw = error.code, error.read()
+        except lost as cut:
+            raise Failure(f"{what}: {method} {path} got HTTP {error.code} with a cut-off body ({type(cut).__name__});"
+                          " its result is unknown") from cut
+    except lost as error:
+        # An HTTPException's text can quote the server's bytes, such as BadStatusLine's line: name its type only.
+        cause = type(error).__name__ if isinstance(error, http.client.HTTPException) else str(error)
+        raise Failure(f"{what}: {method} {path} got no answer ({cause}); its result is unknown") from error
     try:
         parsed = json.loads(raw) if raw.strip() else {}
     except ValueError:

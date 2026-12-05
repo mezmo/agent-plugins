@@ -105,6 +105,7 @@ def governance_state() -> dict:
         "channels": [{"type": "slack", "hook_id": "hook-example-1", "private": False, "channel": "approvals"}],
         "fail": {},
         "lose": set(),
+        "cut": set(),
         "on": {},
         "calls": [],
     }
@@ -144,6 +145,11 @@ def make_handler(deny: list[str], hold: list[str], governance: dict | None = Non
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
+            if getattr(self, "cut", False):
+                # The status and headers arrive, then the connection closes inside the body.
+                self.wfile.write(data[: len(data) // 2])
+                self.close_connection = True
+                return
             self.wfile.write(data)
 
         def authorized(self) -> bool:
@@ -161,6 +167,8 @@ def make_handler(deny: list[str], hold: list[str], governance: dict | None = Non
             except ValueError:
                 return self.reply(400, {"code": "EINVAL", "message": "the body is not JSON"})
             state["calls"].append((method, url.path, self.headers.get("Authorization", ""), body))
+            self.cut = method in state["cut"]
+            state["cut"].discard(method)
             if not self.authorized():
                 return
             if state["fail"].get(method) == 0:
