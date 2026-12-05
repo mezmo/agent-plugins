@@ -518,13 +518,15 @@ def plan(path: str, http: Http, picked: list, drops: list, no_channel: bool) -> 
     target = f"target   {safe(agent.get('name'))} ({safe(agent.get('agent_id'))})"
     name = ""
     reuse = None
+    shared: list = []
     if policy:
         lines.append(f"{target} policy {safe(policy.get('name'))} ({safe(policy.get('policy_id'))}) revision {safe(revision)}")
-        others = [item.get("name") for item in map(as_dict, agents)
+        others = [item for item in map(as_dict, agents)
                   if item.get("policy_id") == policy.get("policy_id") and item.get("agent_id") != agent.get("agent_id")
                   and item.get("status", "active") == "active"]
         if others:
-            lines.append(f"  shared   this policy also governs: {', '.join(map(safe, others))}")
+            lines.append(f"  shared   this policy also governs: {', '.join(safe(item.get('name')) for item in others)}")
+        shared = sorted(str(item.get("agent_id")) for item in others)
         held = draft_id_of(policy)
         if held:
             refusals.append(f"draft {safe(held)} is already open on this policy; finish or delete it in Mezmo, then run this again")
@@ -615,20 +617,20 @@ def plan(path: str, http: Http, picked: list, drops: list, no_channel: bool) -> 
         lines.append("  describe " + ("replaced from the file" if description else "cleared"))
     # The write would hold the same rules, default, channels and description: nothing to change.
     changes = policy is None or bool(differences(policy, {**want, "description": description}))
-    digest = plan_digest(revision, data["digest"], agent, rules, default, channels, description, drops)
+    digest = plan_digest(revision, data["digest"], agent, shared, rules, default, channels, description, drops)
     return Plan(agent, policy, revision, digest, rules, default, channels, description, reuse, name, changes, lines, refusals)
 
 
-def plan_digest(revision: str, file_digest: str, agent: dict, rules: list, default: dict, channels: list,
-                description: Optional[str], drops: list) -> str:
+def plan_digest(revision: str, file_digest: str, agent: dict, shared: list, rules: list, default: dict,
+                channels: list, description: Optional[str], drops: list) -> str:
     """The digest --expect-revision carries: of the whole plan a review saw and a write would send.
 
-    The base revision, the file's bytes, the target agent, the rules with their rule_ids, the default action,
-    the approval channels, the description and the drops: a flag or a server change that moves any of them
-    makes another plan, which the token does not cover. A new policy's name is left out: each run draws a new
-    one, and a rerun finds the earlier run's policy by its content.
+    The base revision, the file's bytes, the target agent, the other agents the policy governs, the rules with
+    their rule_ids, the default action, the approval channels, the description and the drops: a flag or a
+    server change that moves any of them makes another plan, which the token does not cover. A new policy's
+    name is left out: each run draws a new one, and a rerun finds the earlier run's policy by its content.
     """
-    content = {"revision": revision, "file": file_digest, "agent": agent.get("agent_id"), "rules": rules,
+    content = {"revision": revision, "file": file_digest, "agent": agent.get("agent_id"), "shared": shared, "rules": rules,
                "default_action": default, "hitl_approval_channels": channels, "description": description,
                "drops": sorted(set(drops))}
     text = json.dumps(content, sort_keys=True, separators=(",", ":"), default=str)

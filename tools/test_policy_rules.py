@@ -295,6 +295,22 @@ class PlanTests(RulesCase):
         result = self.apply("--rules", self.file(self.with_probe()))
         self.assertIn("  shared   this policy also governs: Second agent on example.test", result.stdout)
 
+    def test_an_agent_assigned_the_policy_after_the_preview_is_refused(self) -> None:
+        # The preview names every agent the policy governs: a token it printed must not apply a change
+        # that now reaches an agent the review never saw.
+        path = self.file(self.with_probe(rule("deny")))
+        token = self.token(path)
+        self.governance["agents"].append({"agent_id": mock_governance.object_id(), "name": "Late agent on example.test",
+                                          "policy_id": self.mock_policy["policy_id"], "status": "active",
+                                          "service_account_id": "sa-3"})
+        result = self.apply("--rules", path, "--yes", "--expect-revision", token)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("FAIL  policy apply: the plan differs from the one reviewed; preview again", result.stdout)
+        self.assertEqual(self.writes(), [])
+        # A fresh preview names the new agent, and its token applies.
+        self.assertIn("Late agent on example.test", self.apply("--rules", path).stdout)
+        self.assertEqual(self.apply_yes(path).returncode, 0)
+
     def test_a_kept_rule_whose_outcome_differs_is_refused_unless_dropped(self) -> None:
         cases = (
             # An old deny beats a proposed allow.
