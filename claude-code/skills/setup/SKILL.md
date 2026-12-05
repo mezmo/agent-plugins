@@ -123,9 +123,17 @@ Draft a policy for the agent: allow rules for read tools and the calls G3 and G4
 as the default for any call no rule covers, and deny rules only for named risky commands. Give
 the person the agent's name and ask them to publish the draft and assign it in Mezmo
 Governance. When they say it is done, ask them to set `governance_enabled` to true
-(`/plugin configure mezmo@mezmo`) and run `/reload-plugins`. Then prove one call the policy
-allows, as in G4: a `ledger.last_send` with `status` 202 after the noted time. If they stop before assigning, G7 says the
-check is still off.
+(`/plugin configure mezmo@mezmo`), then run
+`python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_config.py" status --json`. Before the reload,
+`configured` must be true: the switch is saved. Ask them to run `/reload-plugins`. Note the UTC
+time, run one call the policy allows, `printf 'mezmo-setup-policy-<time>\n'`, and run status
+again. After the reload, `configured` must be true again, and `last_result.outcome` must be
+`allowed` with its `ts` after the noted time: the Governance hook asked Mezmo, and Mezmo allowed
+the call. A `ledger.last_send` alone never passes G5: a session that still holds the switch off
+skips Governance, and the ledger still answers 202. Anything else is a stop: no `last_result`
+after the noted time means the session still runs with the check off, so ask for
+`/reload-plugins` again or a new session; a `denied` outcome means the policy needs a rule for
+that call. If they stop before assigning, G7 says the check is still off.
 
 ### G6. Extras
 
