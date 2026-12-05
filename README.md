@@ -351,8 +351,16 @@ agents. The API is `https://api.mezmo.com/v3/governance`, or the host of
 ### The mezmo-governance command
 
 `./mezmo-governance help` lists the commands: `agents`, `install`,
-`uninstall`, `doctor`, `mock`, `smoke` and `policy`. It needs Python 3.9 or later, and
+`uninstall`, `doctor`, `signup`, `mock`, `smoke` and `policy`. It needs Python 3.9 or later, and
 Node 22.18+ for the OpenCode and Pi smoke tests.
+
+Every stop prints what failed, what is needed, who can give it and the
+next step (`FAIL`, `need`, `who`, `next`). With `--json`, stdout is one
+JSON object and the rest goes to stderr: a stop (`ok` false, `failed`,
+`needs`, `who`, `nextStep`, `userMessage`), so an agent can tell its
+person what to do, or `ok` true. `install` and
+`setup` first print a short notice of what leaves the machine and why
+([below](#what-leaves-your-machine)).
 
 `install` writes into each agent's user config folder and honors the agent's
 own override: `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`,
@@ -418,9 +426,12 @@ and changes nothing. `info` lines give the add-agent form values from
 step 1 of [Connect to Mezmo](#connect-to-mezmo). A key can pass the key check
 and still belong to no agent. Add `--probe` to send Mezmo one test call for
 the tool `doctor:probe`, which shows up in Mezmo like any other call.
+The World Simulator (mws) is an extra the setup agent may offer: without
+`--mws` the doctor prints `skip  mws: not chosen`, which is not a failure;
+with it, the doctor runs `fabric doctor`.
 
 Each line belongs to a check group: `settings`, `mezmo`, one per agent
-(`codex`, `claude-code`, ...), `smoke`, `forms` and `libraries`;
+(`codex`, `claude-code`, ...), `mws`, `smoke`, `forms` and `libraries`;
 `--list-checks` prints them. A line's id is its group, a dot and its
 subject in lower case with dashes, such as `codex.codex-hooks`. `--check`
 takes a group or an id, repeats, and shows only those lines; it keeps the
@@ -435,7 +446,9 @@ failure never counts as its cause. An agent's smoke, such as
 `smoke.droid-smoke`, fails even when it denied, if its hook script is for
 another agent or `python3` failed: those lines judge what the smoke ran.
 `--json` prints the lines as one object, `{"ok": ..., "checks": [...]}`,
-each with `id`, `group`, `status`, `subject`, `detail` and `fix`. The
+each with `id`, `group`, `status`, `subject`, `detail` and `fix`; through
+`./mezmo-governance doctor --json`, `checks` joins the stop or ok object
+above. The
 doctor exits 1 when a line shown is `FAIL`; `warn`, `skip` and `info` pass.
 An unknown group or id exits 2.
 
@@ -455,6 +468,47 @@ approval waits 15 s unless you set `MEZMO_GOVERNANCE_TIMEOUT_SECONDS`. It
 exits 1 only when a call reached no decision, such as a `401`, an unknown
 agent or no connection. The calls show up in Mezmo like any other, but not
 in your local audit log.
+
+#### signup
+
+`signup` makes a Mezmo trial and the agent's own key, so a new user needs
+no key from the console. It asks for your address, a password and the
+6-digit code Mezmo mails you, then makes the account, a readonly service
+account with `workflow:read`, and a Governance agent with no policy, both
+named `mezmo-setup-<run>`. An address that already has an account signs
+in instead and adds only this run's service account and agent. A user
+an earlier run left with no account (a wrong code, a failed step) signs
+in, and after a yes, signup verifies and makes the trial. The key
+goes to a private `0600` file that `governance_config.py configure` reads
+as it saves the key in the Claude Code plugin's options, with the
+Governance check off until the agent has a policy (with none, Mezmo
+answers `EPOLICYUNASSIGNED` and the hook would block every call). The key
+is never printed. Signup removes the file only after the key is saved.
+If saving fails, the stop names the one line that finishes it; that line
+keeps the file until it succeeds, so you never need a second trial.
+
+It targets production unless configuration says otherwise; it has no
+environment flag. Every URL it uses or saves is of one environment:
+`app.<domain>`, `api.<domain>` and `mcp.<domain>`. `MEZMO_APP_URL` names
+the web app origin (https only), and its `api.` host is the API.
+Without it, `MEZMO_GOVERNANCE_URL` or `MEZMO_LEDGER_URL` naming another
+API host makes it try that host with `api.` changed to `app.`, used only
+if it serves the Mezmo sign-in page; otherwise it stops and asks for
+`MEZMO_APP_URL`. `MEZMO_MCP_URL` must be that environment's `mcp.` host.
+A URL of another environment stops it, in this terminal or in a
+settings file whose `env` the agent reads (managed, user, or this
+folder's project settings). Each check runs before a password is sent. If it stops after it made the run's service account,
+the key waits in a private file and the stop names the cleanup.
+`--test-run RUN` (address `you+RUN@domain`) and `--teardown ACCOUNT
+--test-run RUN [--keep-account]` are for test runs only. A full teardown
+closes an account only when the run's agent records that the run made
+it; an account the run only added its agent to takes `--keep-account`.
+A test run never replaces a key Claude Code already holds: its key
+waits in a private file, and the result names the command that saves
+it; `--replace-key` saves it anyway. No script can read a saved plugin
+key back, so teardown stops before any delete while a key is saved or
+that cannot be checked: the plugin is never left on a deleted key.
+`--key-restored` says the plugin holds your own key, not the run's.
 
 ### Claude Code
 

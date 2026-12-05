@@ -748,6 +748,23 @@ class SetupConnectsMcpTest(CliCase):
         self.assertEqual(code, gc.EXIT_ERROR)
         self.assertIn("https://", err)
 
+    def test_no_reply_that_echoes_the_key_prints_it_even_cut_at_the_limit(self):
+        # A reply may echo the Authorization value; the detail is cut at 200 characters, so a key
+        # masked after the cut would leave its first characters on screen.
+        for pad in (0, 190, 196):
+            echo = "x" * pad + f"Authorization: Bearer {KEY}"
+            cases = [
+                ("ledger, governance off", ("--governance-off", "--no-mcp"), {"status": 403, "ledger": (400, echo)}),
+                ("ledger warning", ("--no-mcp",), {"ledger": (400, echo)}),
+                ("governance", ("--no-mcp",), {"status": 500, "body": echo}),
+                ("mcp warning", (), {"mcp": (500, echo)}),
+            ]
+            for name, args, http_args in cases:
+                with self.subTest(case=name, pad=pad):
+                    code, out, err = self.run_cli("configure", "--key", KEY, *args, http=FakeHttp(**http_args))
+                    self.assertNotIn(KEY[:10], out + err)
+                    self.assertNotIn(KEY[-10:], out + err)
+
     def test_a_rejected_mcp_key_still_saves_and_warns(self):
         claude = FakeClaude()
         code, out, err = self.run_cli("configure", "--key", KEY, claude=claude, http=FakeHttp(mcp=(401, "{}")))
@@ -792,6 +809,50 @@ class SetupConnectsMcpTest(CliCase):
             with self.subTest(args=args):
                 self.assertEqual(self.run_cli("configure", "--key", KEY, "--mcp-only", *args)[0], gc.EXIT_USAGE)
 
+
+    def test_governance_off_saves_a_key_whose_agent_has_no_policy_yet(self):
+        # A new sign-up's agent has no policy: governance answers 403 EPOLICYUNASSIGNED, and a hook with the
+        # check on would block every Bash and MCP call, the agent's own setup included.
+        claude = FakeClaude()
+        http = FakeHttp(status=403, body='{"code":"EPOLICYUNASSIGNED"}')
+        code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp", claude=claude, http=http)
+        self.assertEqual(code, 0, err)
+        values = json.loads(saved(claude))
+        self.assertEqual((values["governance_enabled"], values["ledger_enabled"]), ("false", "true"))
+        self.assertEqual([call["method"] for call in http.calls], ["POST"])
+        self.assertIn("The Mezmo Governance check is off until this agent has a policy", out)
+        for args in (("--mcp-only",), ("--store", "settings")):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp", *args)[0],
+                                 gc.EXIT_USAGE)
+
+    def test_governance_off_saves_nothing_when_its_one_check_fails(self):
+        # With --governance-off the ledger is the only check: a key it rejects, or a ledger it can't
+        # reach, must not be saved as if it worked. --skip-check stays the deliberate offline save.
+        cases = [
+            ("401", {"ledger": (401, '{"code":"EAUTH"}')}, "rejected"),
+            ("403", {"ledger": (403, '{"code":"EFORBIDDEN"}')}, "rejected"),
+            ("500", {"ledger": (500, "oops")}, "Unexpected answer"),
+            ("echo", {"ledger": (400, f'{{"bad token":"{KEY}"}}')}, "Unexpected answer"),
+            ("unreachable", {"error": OSError("connection refused")}, "Couldn't reach"),
+        ]
+        for name, http_args, words in cases:
+            with self.subTest(case=name):
+                claude = FakeClaude()
+                code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp",
+                                              claude=claude, http=FakeHttp(status=403, **http_args))
+                self.assertEqual(code, gc.EXIT_REJECTED, out + err)
+                self.assertFalse(any("--values-stdin" in call["args"] for call in claude.calls))
+                self.assertIn("Not saved.", err)
+                self.assertIn(words, err)
+                self.assertNotIn(KEY, out + err)
+                self.assertNotIn("Saved", out)
+        claude = FakeClaude()
+        code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp", "--skip-check",
+                                      claude=claude, http=FakeHttp(error=OSError("offline")))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(saved(claude))["governance_enabled"], "false")
+        self.assertNotIn(KEY, out + err)
 
 class SavedKeyTest(CliCase):
     """The key the Codex setup saved in the macOS Keychain, used only when asked and never printed."""

@@ -631,6 +631,53 @@ class ClaudeCodeTests(DoctorTestCase):
         )
         fake.chmod(0o755)
 
+    def test_a_key_kept_only_in_the_plugin_options_does_not_fail_the_shell_settings(self) -> None:
+        # Signup on a clean machine saves the key only in the plugin's options: no shell variable, no
+        # Codex settings. The guided setup's final doctor must pass once the check is on.
+        no_shell = {"MEZMO_GOVERNANCE_URL": None, "MEZMO_GOVERNANCE_TOKEN": None, "MEZMO_LEDGER_URL": None}
+        cases = [
+            ({}, 0, "skip", "ok"),
+            # Signup's state before a policy: the key is saved, the check is off, and the doctor says so.
+            ({"enabled": False}, 1, "skip", "FAIL"),
+            ({"key_set": False}, 1, "FAIL", "FAIL"),
+        ]
+        for options, code, shell_status, key_status in cases:
+            with self.subTest(options=options):
+                shutil.rmtree(self.home / ".claude", ignore_errors=True)
+                self.fake_claude(**options)
+                self.install_plugin()
+
+                result = self.doctor(**no_shell)
+
+                self.assertEqual(result.returncode, code, result.stdout)
+                for name in ("MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN"):
+                    line = self.assertStatus(result, name, shell_status)
+                    if shell_status == "skip":
+                        self.assertIn("the Claude Code plugin keeps its own", line)
+                self.assertStatus(result, "Mezmo", "skip")
+                self.assertStatus(result, "Claude Code key", key_status)
+                self.assertEqual([line for line in result.stdout.splitlines() if line.startswith("FAIL")
+                                  and "Claude Code key" not in line and "MEZMO_GOVERNANCE_" not in line], [])
+                self.assertEqual(self.stub.requests, [])
+                self.assertEqual(self.lines(result, "shell settings"), [])
+
+    def test_a_plugin_key_does_not_cover_another_agent_that_reads_the_shell(self) -> None:
+        # Another agent's hook reads the shell's variables: with them unset it runs ungoverned.
+        self.fake_claude()
+        self.install_plugin()
+        self.agent("gemini", "0.64.0")
+        self.copy_hook("gemini-cli", ".gemini/hooks/mezmo_governance_hook.py")
+        command = 'python3 "${MEZMO_GOVERNANCE_HOOK:-$HOME/.gemini/hooks/mezmo_governance_hook.py}"'
+        guard = " || { echo 'failed' >&2; exit 2; }"
+        self.write(".gemini/settings.json", {"hooks": {"BeforeTool": [{"matcher": "*", "hooks": [
+            {"type": "command", "command": command + guard}]}]}})
+
+        result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None, MEZMO_LEDGER_URL=None)
+
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertStatus(result, "MEZMO_GOVERNANCE_TOKEN", "skip")
+        self.assertIn("Gemini CLI read them", self.assertStatus(result, "shell settings", "FAIL"))
+
     def test_a_plugin_that_no_key_reaches_does_not_fail_closed(self) -> None:
         # governance_hook.py allows every call when no key reaches it, unless MEZMO_GOVERNANCE_REQUIRED=1.
         no_shell = {"MEZMO_GOVERNANCE_TOKEN": None}
@@ -2037,6 +2084,38 @@ def strings(value: Any) -> list:
         return [value]
     items = value.values() if isinstance(value, dict) else value if isinstance(value, list) else []
     return [text for item in items for text in strings(item)]
+
+
+class MwsTests(DoctorTestCase):
+    """mws is an extra: never a requirement, checked only when the person chose it."""
+
+    def fabric(self, code: int) -> None:
+        path = self.bin / "fabric"
+        path.write_text(f"#!/bin/sh\necho \"fabric $*\"\necho 'world: ok'\nexit {code}\n")
+        path.chmod(0o755)
+
+    def test_not_chosen_is_not_a_failure_and_runs_nothing(self) -> None:
+        self.fabric(1)
+        result = self.doctor()
+        self.assertEqual(self.assertStatus(result, "mws", "skip"), "skip  mws: not chosen")
+
+    def test_chosen_runs_fabric_doctor(self) -> None:
+        self.fabric(0)
+        self.assertIn("fabric doctor passed", self.assertStatus(self.doctor("--mws"), "mws", "ok"))
+        self.fabric(3)
+        line = self.assertStatus(self.doctor("--mws"), "mws", "FAIL")
+        self.assertIn("exit 3", line)
+        (self.bin / "fabric").unlink()
+        self.assertIn("fabric is not on PATH", self.assertStatus(self.doctor("--mws"), "mws", "FAIL"))
+
+    def test_mws_is_a_check_group(self) -> None:
+        # PR #55's --check and --json reach PR #56's mws line by its own group and id.
+        self.fabric(3)
+        result = self.doctor("--mws", "--check", "mws")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual([line.split(":")[0] for line in result.stdout.splitlines()], ["FAIL  mws"])
+        answer = json.loads(self.doctor("--mws", "--check", "mws.mws", "--json").stdout)
+        self.assertEqual([(check["id"], check["status"]) for check in answer["checks"]], [("mws.mws", "FAIL")])
 
 
 class GuardTests(unittest.TestCase):

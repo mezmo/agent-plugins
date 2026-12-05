@@ -154,7 +154,7 @@ def check_ledger(key: Optional[str], url: str, send: Transport = mc.http_request
     try:
         status, body = send("POST", url, headers, b"[]", 20.0)
     except OSError as err:
-        return CheckResult(False, None, f"Couldn't reach the Mezmo ledger at {url}: {err}")
+        return CheckResult(False, None, mc.redact(f"Couldn't reach the Mezmo ledger at {url}: {err}", key))
     try:
         accepted = json.loads(body).get("accepted")
     except (ValueError, AttributeError):
@@ -163,7 +163,9 @@ def check_ledger(key: Optional[str], url: str, send: Transport = mc.http_request
         return CheckResult(True, status, "The Mezmo ledger accepted the service account token. Nothing was recorded.")
     if status in (401, 403):
         return CheckResult(False, status, f"The Mezmo ledger rejected the service account token (HTTP {status}).")
-    return CheckResult(False, status, f"Unexpected answer from the Mezmo ledger (HTTP {status}): {body.strip()[:200]}")
+    # Masked before the cut: a reply may echo the Authorization header.
+    return CheckResult(False, status, f"Unexpected answer from the Mezmo ledger (HTTP {status}): "
+                                      f"{mc.redact(body.strip(), key)[:200]}")
 
 
 def check_access(key: str, url: str, send: Transport = mc.http_request) -> CheckResult:
@@ -173,14 +175,15 @@ def check_access(key: str, url: str, send: Transport = mc.http_request) -> Check
     try:
         status, body = send("GET", probe, headers, None, 20.0)
     except OSError as err:
-        return CheckResult(False, None, f"Couldn't reach Mezmo Governance at {url}: {err}")
+        return CheckResult(False, None, mc.redact(f"Couldn't reach Mezmo Governance at {url}: {err}", key))
     if status == 404:
         return CheckResult(True, status, "Mezmo Governance accepted the service account token. Nothing was recorded.")
     if status in (401, 403):
         return CheckResult(False, status, f"Mezmo Governance rejected the service account token (HTTP {status}).")
     if status == 402:
         return CheckResult(False, status, "The Mezmo plan doesn't include governance (HTTP 402).")
-    return CheckResult(False, status, f"Unexpected answer from Mezmo Governance (HTTP {status}): {body.strip()[:200]}")
+    return CheckResult(False, status, f"Unexpected answer from Mezmo Governance (HTTP {status}): "
+                                      f"{mc.redact(body.strip(), key)[:200]}")
 
 
 # What an administrator does about each answer that means the key works but its agent doesn't.
@@ -546,6 +549,9 @@ def _build_parser() -> argparse.ArgumentParser:
     configure.add_argument("--skip-check", action="store_true", help="Save without checking the key first")
     configure.add_argument("--mcp-only", action="store_true",
                            help="Save the key for Mezmo MCP only: governance and the ledger stay off")
+    configure.add_argument("--governance-off", action="store_true",
+                           help="Save the key with the Governance check off, for an agent with no policy yet; "
+                                "the ledger and MCP stay on")
 
     remove = sub.add_parser("remove", help="Clear the plugin options and the settings-file variables")
     remove.add_argument("--mcp-only", action="store_true",
@@ -628,8 +634,20 @@ def main(
                 print("Error: --mcp-only saves the key for the plugin's MCP server, so it can't go with --no-mcp "
                       "or --store settings.", file=sys.stderr)
                 return EXIT_USAGE
+            if args.governance_off and (args.mcp_only or args.store != "plugin"):
+                print("Error: --governance-off turns off the plugin's Governance switch, so it can't go with "
+                      "--mcp-only or --store settings.", file=sys.stderr)
+                return EXIT_USAGE
             ledger_result = None
-            if not args.mcp_only and not args.skip_check:
+            if args.governance_off and not args.skip_check:
+                # An agent with no policy answers 403 EPOLICYUNASSIGNED, so only the ledger can check the key.
+                # As the sole check, a rejection or no answer saves nothing; --skip-check is the offline save.
+                ledger_result = check_ledger(key, ledger, send)
+                if not ledger_result.ok:
+                    print(f"Not saved. {ledger_result.detail}", file=sys.stderr)
+                    return EXIT_REJECTED
+                print(ledger_result.detail)
+            elif not args.mcp_only and not args.skip_check:
                 result = check_access(key, url, send)
                 if not result.ok:
                     print(f"Not saved. {result.detail}", file=sys.stderr)
@@ -643,7 +661,7 @@ def main(
                     values = {
                         KEY_OPTION: key,
                         API_URL_OPTION: "" if api == DEFAULT_API_URL else api,
-                        ENABLED_OPTION: "false" if args.mcp_only else "true",
+                        ENABLED_OPTION: "false" if args.mcp_only or args.governance_off else "true",
                         LEDGER_ENABLED_OPTION: "false" if args.mcp_only else "true",
                     }
                     values[MCP_URL_OPTION] = mcp_url or MCP_OFF
@@ -679,6 +697,11 @@ def main(
                     print(f"Warning: {warning}")
             if args.mcp_only:
                 print("Mezmo Governance and the ledger are off: the key is saved for Mezmo MCP only.")
+            elif args.governance_off:
+                print("The Mezmo Governance check is off until this agent has a policy: with none, Mezmo answers "
+                      "EPOLICYUNASSIGNED and the hook would block every Bash and MCP call. Once a policy is "
+                      "published and assigned, set governance_enabled to true (/plugin configure mezmo@mezmo).")
+                print(f"The Mezmo ledger is on: every tool call is recorded at {ledger}.")
             else:
                 print(f"Mezmo Governance is on: every Bash and MCP tool call is checked at {url} before it runs.")
                 print(f"The Mezmo ledger is on: every tool call is recorded at {ledger} (Bash and MCP calls with their arguments and output; other built-in tools with only their path, URL host or description and whether they worked). "

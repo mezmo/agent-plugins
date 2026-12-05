@@ -16,7 +16,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 from urllib.request import ProxyHandler, Request, build_opener
@@ -28,6 +28,8 @@ CANARY = "canary-key-5d1c8e40"
 ADMIN = "admin-key-9b27f6d3"
 sys.path.insert(0, str(TOOLS))
 import mock_governance  # noqa: E402
+import mezmo_governance_cli as cli  # noqa: E402
+from test_setup_output import command_problem  # noqa: E402
 AGENTS = ("claude-code", "codex", "cursor", "gemini-cli", "copilot", "goose", "opencode", "pi", "droid", "windsurf", "antigravity")
 VERSIONS = {
     "claude": "2.1.300 (Claude Code)",
@@ -1075,6 +1077,61 @@ class CommandTests(CliTestCase):
                 self.assertIn("Usage: ./mezmo-governance", result.stderr)
         self.assertIn("unknown agent: nope", self.cli("install", "nope").stderr)
 
+    def test_a_usage_stop_says_what_to_do_and_json_gives_one_object(self) -> None:
+        result = self.cli("install", "nope")
+        self.assertIn("next  ./mezmo-governance help", result.stderr)
+        result = self.cli("install", "nope", "--json")
+        self.assertEqual(result.returncode, 2)
+        stop = json.loads(result.stdout)
+        self.assertEqual((stop["ok"], stop["command"], stop["who"]), (False, "install", "you"))
+        self.assertEqual(stop["nextStep"], "./mezmo-governance help")
+        self.assertIn("unknown agent: nope", stop["userMessage"])
+
+    def test_every_next_step_the_cli_prints_is_a_command_line(self) -> None:
+        stops = [cli.json_default(verb) for verb in (*cli.FLAGS, "policy")]
+        stops.append(cli.policy_stop(cli.Failure("x")))
+        with mock.patch.dict(os.environ, {cli.ADMIN_KEY: ""}), mock.patch.object(sys.stdin, "isatty", lambda: False):
+            with self.assertRaises(cli.Failure) as caught:
+                cli.admin_key()
+        stops.append(cli.policy_stop(caught.exception))
+        for stop in stops:
+            with self.subTest(next_step=stop.next_step):
+                self.assertIsNone(command_problem(stop.next_step))
+
+    def test_json_gives_one_object_on_stdout_for_every_command(self) -> None:
+        # Progress goes to stderr; stdout is the one object, a stop or ok, whatever the command does.
+        no_key = {"MEZMO_GOVERNANCE_URL": "", "MEZMO_GOVERNANCE_TOKEN": ""}
+        cases = [
+            (("smoke", "--live"), no_key, 1, "set MEZMO_GOVERNANCE_URL in this shell"),
+            (("doctor", "codex"), no_key, 1, "MEZMO_GOVERNANCE_URL: not set"),
+            (("setup", "codex"), no_key, None, None),
+            (("agents",), {}, 0, None),
+            (("install", "codex", "--dry-run"), {}, 0, None),
+            (("uninstall", "codex"), {}, 0, None),
+        ]
+        for args, env, code, words in cases:
+            with self.subTest(args=args):
+                result = self.cli(*args, "--json", stdin="", **env)
+                if code is not None:
+                    self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                lines = result.stdout.splitlines()
+                self.assertEqual(len(lines), 1, result.stdout)
+                answer = json.loads(lines[0])
+                self.assertEqual(answer["ok"], result.returncode == 0, answer)
+                self.assertEqual(answer["command"], args[0] if args[0] not in ("setup",) else "setup codex")
+                if result.returncode:
+                    for field in ("failed", "needs", "who", "nextStep", "userMessage"):
+                        self.assertTrue(answer[field], (field, answer))
+                if words:
+                    self.assertIn(words, answer["failed"])
+
+    def test_install_and_setup_show_what_leaves_the_machine_first(self) -> None:
+        result = self.cli("install", "codex", "--dry-run")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("what leaves this machine and why", result.stderr)
+        self.assertIn("full arguments go to Mezmo", result.stderr)
+        self.assertNotIn("what leaves this machine", self.cli("status").stderr)
+
     def test_agents_shows_binary_version_install_and_fail_closed(self) -> None:
         (self.bin / "goose").unlink()
         self.cli("install", "codex", "pi")
@@ -1159,7 +1216,20 @@ class CommandTests(CliTestCase):
         result = self.cli("doctor", "codex", "--list-checks")
         self.assertEqual(result.returncode, 0, result.stderr)
         groups = [line.split()[0] for line in result.stdout.splitlines()]
-        self.assertEqual(groups, ["settings", "mezmo", "codex", "smoke", "forms", "libraries"])
+        self.assertEqual(groups, ["settings", "mezmo", "codex", "mws", "smoke", "forms", "libraries"])
+
+    def test_doctor_json_holds_the_stop_and_the_lines_shown(self) -> None:
+        # PR #56's one object per command keeps PR #55's checks list for the doctor.
+        result = self.cli("doctor", "codex", "--check", "settings", "--json",
+                          MEZMO_GOVERNANCE_URL="", MEZMO_GOVERNANCE_TOKEN="")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        (line,) = result.stdout.splitlines()
+        answer = json.loads(line)
+        self.assertEqual((answer["ok"], answer["command"]), (False, "doctor"))
+        self.assertIn("MEZMO_GOVERNANCE_URL: not set", answer["failed"])
+        self.assertEqual({check["group"] for check in answer["checks"]}, {"settings"})
+        self.assertIn(("settings.mezmo-governance-url", "FAIL"),
+                      [(check["id"], check["status"]) for check in answer["checks"]])
 
     def test_setup_is_for_codex_and_runs_its_setup_script(self) -> None:
         for args in (("setup",), ("setup", "cursor"), ("setup", "codex", "cursor"), ("setup", "codex", "--force")):
@@ -1755,6 +1825,50 @@ class PolicyTests(CliTestCase):
                 self.assertIsNone(self.mock_policy["draft"])
                 self.assertEqual(self.governance["drafts"], {})
 
+    def test_a_json_stop_masks_the_admin_key_a_reply_echoes(self) -> None:
+        # A server that echoes the Authorization header in its error, the key at the 300-character cut.
+        class Echo(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                data = json.dumps({"message": "x" * 240 + "bad " + str(self.headers.get("Authorization"))}).encode()
+                self.send_response(500)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Echo)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/v3/governance"
+        for json_flag in (("--json",), ()):
+            with self.subTest(json=bool(json_flag)):
+                result = self.cli("policy", "show", "--url", url, *json_flag, stdin="")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertNotIn(ADMIN[:6], result.stdout + result.stderr)
+                if json_flag:
+                    self.assertIn("HTTP 500", json.loads(result.stdout)["failed"])
+
+    def test_json_apply_failures_are_one_object(self) -> None:
+        # A failed write, and an agent no policy covers, print FAIL lines, not a Failure: --json still
+        # gives one object on stdout, with the plan on stderr.
+        self.cli("install", "claude-code")
+        self.governance["fail"] = {"PUT": 400}
+        result = self.policy("apply", "--yes", "--json")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        stop, = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual((stop["ok"], stop["command"]), (False, "policy apply"))
+        self.assertIn("write the draft: HTTP 400", stop["failed"])
+        self.assertIn("policy  Mock policy", result.stderr)
+        self.governance["fail"] = {}
+        self.governance["agents"].clear()
+        result = self.policy("apply", "codex", "--json")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        stop, = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertIn("codex", stop["failed"])
+
     def test_an_accept_with_no_answer_is_unknown_and_the_draft_is_deleted(self) -> None:
         self.cli("install", "claude-code")
         self.governance["fail"] = {"PATCH": 0}
@@ -1834,6 +1948,19 @@ class PolicyTests(CliTestCase):
         self.assertIn("set MEZMO_GOVERNANCE_ADMIN_KEY", result.stdout)
         self.assertIn("never MEZMO_GOVERNANCE_TOKEN", result.stdout)
         self.assertEqual(self.governance["calls"], [])
+
+    def test_a_stop_names_what_failed_what_is_needed_and_who_gives_it(self) -> None:
+        result = self.policy("show", MEZMO_GOVERNANCE_ADMIN_KEY="")
+        self.assertIn("need  MEZMO_GOVERNANCE_ADMIN_KEY set, in a plain terminal", result.stdout)
+        self.assertIn("who   a Mezmo account owner or admin", result.stdout)
+        self.assertIn("next  read -rs MEZMO_GOVERNANCE_ADMIN_KEY && export MEZMO_GOVERNANCE_ADMIN_KEY && ",
+                      result.stdout)
+        result = self.policy("show", "--json", MEZMO_GOVERNANCE_ADMIN_KEY="")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        stop = json.loads(result.stdout)
+        self.assertEqual((stop["ok"], stop["command"], stop["who"]), (False, "policy show", "a Mezmo account owner or admin"))
+        self.assertIsNone(command_problem(stop["nextStep"]))
+        self.assertTrue(stop["userMessage"].endswith("(a Mezmo account owner or admin)."), stop["userMessage"])
 
     def test_a_terminal_is_asked_for_the_key(self) -> None:
         import mezmo_governance_cli as cli

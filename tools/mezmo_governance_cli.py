@@ -11,6 +11,7 @@ import getpass
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -20,7 +21,7 @@ import time
 import uuid
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable, NamedTuple, Optional
+from typing import Any, Callable, NamedTuple, Optional, Sequence
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, quote, urlparse, urlunparse
 from urllib.request import Request, build_opener
@@ -29,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import doctor  # noqa: E402
 import mock_governance  # noqa: E402
 import policy_rules  # noqa: E402
+import setup_output  # noqa: E402
 from doctor import HOOK_FILE, REPO, as_dict, as_list, read_json, shown  # noqa: E402
 
 LIBRARIES = (
@@ -81,7 +83,12 @@ Commands:
                            the ledger as off
   doctor [agent...]        check the settings, Mezmo and each agent; --probe sends Mezmo one test call;
                            --check GROUP|ID (repeatable) shows only those checks, --list-checks names
-                           the groups, --json prints one JSON object; warn and skip pass, FAIL exits 1
+                           the groups, --json adds the lines shown as checks, --mws runs fabric doctor
+                           when the World Simulator was chosen; warn and skip pass, FAIL exits 1
+  signup [--email ADDRESS]  make a Mezmo trial (or sign in to your account) and the agent's own readonly
+                           key and Governance agent, then save the key in the Claude Code plugin with
+                           the Governance check off until the agent has a policy. Production unless
+                           MEZMO_APP_URL, MEZMO_GOVERNANCE_URL or MEZMO_LEDGER_URL say otherwise
   mock [--deny PATTERN...] start a local stand-in for Mezmo and print the two export lines
   smoke [agent...] [--live]
                            run each installed hook against its own mock: one call denied, one approved;
@@ -99,6 +106,12 @@ Commands:
                            Both take --agent NAME|ID: the Mezmo agent whose policy applies to every
                            installed agent. Without it, the only Mezmo agent, else the one whose
                            Runtime Name is the agent's.
+
+Output for agents:
+  Every stop names what failed, what is needed and who can give it (FAIL, need, who, next).
+  --json, on any command, makes stdout one JSON object and sends the rest to stderr: a stop
+  has ok false, command, failed, needs, who, nextStep, userMessage; a success is ok true.
+  install and setup first print, on stderr, what leaves this machine and why.
 
 Agents: {', '.join(agent.readme for agent in doctor.AGENTS)}
   install --all picks every agent whose binary is on PATH; uninstall --all picks every installed agent.
@@ -137,7 +150,11 @@ class Usage(Exception):
 
 
 class Failure(Exception):
-    pass
+    """A step failed. NEED and WHO say what the agent needs to go on and who can give it."""
+
+    def __init__(self, message: str, need: str = "", who: str = "", next_step: Optional[str] = None) -> None:
+        super().__init__(message)
+        self.need, self.who, self.next_step = need, who, next_step
 
 
 class Step(NamedTuple):
@@ -1337,11 +1354,17 @@ def admin_key() -> str:
     key = (os.environ.get(ADMIN_KEY) or "").strip()
     if not key and sys.stdin.isatty():
         key = getpass.getpass(f"{ADMIN_KEY} (a Mezmo key that may write policies; not shown): ").strip()
+    # A reply may echo the key: every stop masks it from here on.
+    setup_output.keep_secret(key)
     if not key:
         raise Failure(
             f"set {ADMIN_KEY} to a Mezmo key that may read and write Governance policies."
             " policy uses it and never MEZMO_GOVERNANCE_TOKEN: every governed agent can read that token,"
-            " and with policy rights an agent could remove its own rules"
+            " and with policy rights an agent could remove its own rules",
+            need=f"{ADMIN_KEY} set, in a plain terminal, to a key that may write Governance policies",
+            who=setup_output.WHO_ADMIN,
+            # A command to paste: read keeps the key off the screen and out of the shell history.
+            next_step=f"read -rs {ADMIN_KEY} && export {ADMIN_KEY} && ./mezmo-governance policy show",
         )
     return key
 
@@ -1697,7 +1720,7 @@ def policy(action: str, names: list, yes: bool, url: Optional[str], chosen_agent
             return 0
         return policy_apply(base, key, records, policies, fixed, chosen, yes)
     except Failure as error:
-        print(f"FAIL  policy {action}: {error}", flush=True)
+        setup_output.emit_stop(policy_stop(error), f"policy {action}", False)
         return 1
 
 
@@ -1718,12 +1741,37 @@ def doctor_checks(args: list) -> tuple:
     return rest, checks
 
 
+def json_default(verb: str, args: Sequence[str] = ()) -> setup_output.Stop:
+    """What a --json stop says when the command printed only FAIL lines: those lines are what failed. The
+    next step is a command a person can paste: the same one again, with ARGS, for install and uninstall."""
+    if verb == "policy":
+        return policy_stop(Failure("policy failed"))
+    if verb == "setup":
+        return setup_output.Stop("setup codex failed; its FAIL line is on stderr", "setup codex run again in a plain terminal, where it can ask"
+                                 " for the key", setup_output.WHO_YOU, "./mezmo-governance setup codex")
+    again = (" ".join(["./mezmo-governance", verb, *(shlex.quote(a) for a in args)]) if verb in ("install", "uninstall")
+             else "./mezmo-governance doctor")
+    return setup_output.Stop(f"{verb} failed", "each FAIL line on stderr fixed, as it says", setup_output.WHO_YOU, again)
+
+
+def policy_stop(error: Failure) -> setup_output.Stop:
+    """A policy stop: unless the failure says otherwise, the cause it names is for an admin to fix."""
+    return setup_output.Stop(
+        str(error),
+        error.need or "the cause above fixed in Mezmo Governance",
+        error.who or setup_output.WHO_ADMIN,
+        error.next_step or "./mezmo-governance policy show",
+    )
+
+
+SECRET_ENVS = (ADMIN_KEY, "MEZMO_GOVERNANCE_TOKEN", "MEZMO_GOVERNANCE_ACCESS_KEY", "MEZMO_LEDGER_KEY")
+
 FLAGS = {
     "agents": set(),
     "status": set(),
     "install": {"--all", "--dry-run"},
     "uninstall": {"--all", "--dry-run"},
-    "doctor": {"--probe", "--json", "--list-checks"},
+    "doctor": {"--probe", "--list-checks", "--mws"},
     "setup": {"--remove", "--no-ledger"},
     "smoke": {"--live"},
 }
@@ -1737,7 +1785,19 @@ def main(argv: Optional[list] = None) -> int:
         return 0
     if verb == "mock":
         return mock_governance.main(args)
+    if verb == "signup":
+        import signup
+
+        return signup.main(args)
+    # Every command takes --json: a stop is then one JSON object on stdout, with nextStep and userMessage.
+    as_json = "--json" in args
+    # The shell's keys: a stop that quotes a reply or a hook masks them.
+    for name in SECRET_ENVS:
+        setup_output.keep_secret(os.environ.get(name))
+    args = [arg for arg in args if arg != "--json"]
     checks: list = []
+    # Fields a command adds to its --json object, such as the doctor's checks.
+    extra: dict = {}
     try:
         if verb == "doctor":
             args, checks = doctor_checks(args)
@@ -1760,11 +1820,30 @@ def main(argv: Optional[list] = None) -> int:
                 if problem:
                     raise Usage(f"doctor: {problem}")
     except Usage as error:
+        stop = setup_output.Stop(str(error), "the command corrected, as ./mezmo-governance help shows",
+                                 setup_output.WHO_YOU, "./mezmo-governance help")
+        if as_json:
+            setup_output.emit_stop(stop, verb, True)
+            return 2
         print(f"mezmo-governance: {error}\n", file=sys.stderr)
+        setup_output.emit_stop(stop, verb, False, sys.stderr)
+        print(file=sys.stderr)
         print(HELP, end="", file=sys.stderr)
         return 2
+    if verb in ("install", "setup") and not as_json:
+        setup_output.emit_notice()
     if verb == "policy":
-        return policy(*parsed)
+        command, handler = f"policy {parsed[0]}", lambda: policy(*parsed)
+    else:
+        command = "setup codex" if verb == "setup" else verb
+        handler = lambda: run_verb(verb, chosen, flags, checks, extra if as_json else None)  # noqa: E731
+    if as_json:
+        # Progress goes to stderr: stdout is one object, the stop or ok, whatever the command prints.
+        return setup_output.run_json(command, handler, json_default(verb, args), extra)
+    return handler()
+
+
+def run_verb(verb: str, chosen: list, flags: list, checks: Sequence[str] = (), extra: Optional[dict] = None) -> int:
     if verb in ("agents", "status"):
         return agents(chosen)
     if verb == "setup":
@@ -1773,7 +1852,10 @@ def main(argv: Optional[list] = None) -> int:
     if verb == "doctor":
         if "--list-checks" in flags:
             return doctor.list_checks(tuple(AGENTS[name] for name in chosen))
-        return doctor.run(tuple(AGENTS[name] for name in chosen), "--probe" in flags, tuple(dict.fromkeys(checks)), "--json" in flags)
+        # Under --json the doctor's lines join the one object as its checks, beside the stop or ok.
+        shown = extra.setdefault("checks", []) if extra is not None else None
+        return doctor.run(tuple(AGENTS[name] for name in chosen), "--probe" in flags, tuple(dict.fromkeys(checks)),
+                          mws="--mws" in flags, shown_checks=shown)
     if verb == "smoke":
         return smoke(chosen, "--live" in flags)
     if not chosen:
