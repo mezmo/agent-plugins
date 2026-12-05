@@ -285,6 +285,49 @@ class PlanTests(RulesCase):
         self.assertEqual(body["rules"], [])
         self.assertEqual(self.mock_policy["default_action"]["recourse"], "approval_required")
 
+    def test_a_rule_both_in_the_file_and_dropped_is_refused(self) -> None:
+        kept = mock_governance.compiled(rule("deny"))
+        self.mock_policy["rules"] = [self.seeded, kept]
+        result = self.apply_yes(self.file(self.with_probe(rule("deny")), default="deny"), "--drop", kept["rule_id"])
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f"rule_id {kept['rule_id']} is both in the file and in --drop", result.stdout)
+        self.assertEqual(self.writes(), [])
+        self.assertIn(kept, self.mock_policy["rules"])
+
+    def test_a_default_field_the_file_omits_keeps_the_stored_one(self) -> None:
+        stored = {"recourse": "deny", "code": "OWNER_ONLY", "error_message": "Ask the owner"}
+        self.mock_policy["default_action"] = dict(stored)
+        result = self.apply_yes(self.file(self.with_probe(), default="deny", description="Edited"))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        (body,) = self.bodies("PUT")
+        self.assertEqual(body["default_action"], stored)
+        self.assertEqual(self.mock_policy["default_action"], stored)
+
+    def test_a_default_field_the_file_gives_or_clears_is_written(self) -> None:
+        stored = {"recourse": "deny", "code": "OWNER_ONLY", "error_message": "Ask the owner"}
+        cases = (
+            ({"code": "NEW_CODE"}, {"recourse": "deny", "code": "NEW_CODE", "error_message": "Ask the owner"}),
+            ({"error_message": None}, {"recourse": "deny", "code": "OWNER_ONLY"}),
+            ({"code": ""}, {"recourse": "deny", "error_message": "Ask the owner"}),
+            ({"code": None, "error_message": ""}, {"recourse": "deny"}),
+        )
+        for given, written in cases:
+            with self.subTest(given=given):
+                self.mock_policy["default_action"] = dict(stored)
+                self.governance["calls"].clear()
+                path = self.file(self.with_probe(), default_action={"recourse": "deny", **given})
+                result = self.apply_yes(path)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertNotIn("nothing to change", result.stdout)
+                # The plan names the field that moves, never its text.
+                self.assertIn("  default  deny (was deny); " + ("code" if "code" in given else "message"), result.stdout)
+                self.assertNotIn("Ask the owner", result.stdout)
+                (body,) = self.bodies("PUT")
+                self.assertEqual(body["default_action"], written)
+                self.assertEqual(self.mock_policy["default_action"], written)
+                # The same file again finds the policy holds it.
+                self.assertIn("nothing to change", self.apply_yes(path).stdout)
+
     def test_a_legacy_rule_is_refused_by_id_unless_dropped(self) -> None:
         legacy = {"rule_id": mock_governance.object_id(), "recourse": "deny", "text": "forbid (...);"}
         self.mock_policy["rules"] = [self.seeded, legacy]

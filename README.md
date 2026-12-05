@@ -313,7 +313,9 @@ wrote or edited instead, put them in a file and apply it with your admin key:
 
 `agent` is one Mezmo agent, by name or `agent_id`; each rule takes the policy
 API's rule fields, and `hitl_approval_channels` may list approval channels.
-Without `--yes` the command prints the plan and writes nothing: the target
+`default_action` needs `recourse`; its `code` and `error_message` keep the
+policy's when the file leaves them out, and `null` or `""` clears one. A
+`description` the file leaves out is kept, and `""` clears it. Without `--yes` the command prints the plan and writes nothing: the target
 agent and its policy's revision, other agents that share that policy, each
 rule it keeps, adds or keeps by `rule_id`, the default, the rule count
 (Mezmo allows 250) and the approval channels. A value you typed in a rule
@@ -322,6 +324,8 @@ shows as its length only. The plan refuses when:
 - a rule the policy has and the file does not gives some call another
   outcome than the file would: add it to the file, or pass `--drop <rule_id>`;
 - a rule has no definition (an old rule): `--drop <rule_id>`;
+- `--drop <rule_id>` names a rule whose definition the file also holds:
+  take it out of the file or out of `--drop`;
 - any text in the file but `agent` looks like a Mezmo key: Mezmo stores and
   audits every policy, so never put a secret in one;
 - calls can be held for approval and no existing approval channel is selected:

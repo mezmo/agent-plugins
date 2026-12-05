@@ -263,9 +263,20 @@ def canonical(definition: dict) -> str:
     return json.dumps(normal(definition), sort_keys=True)
 
 
-def same_default(current: Any, wanted: dict) -> bool:
-    current = as_dict(current)
-    return all(current.get(field) == wanted[field] for field in wanted) and current.get("recourse") == wanted["recourse"]
+def same_default(current: Any, wanted: Any) -> bool:
+    """Whether two default actions agree on every field a file sets; null, empty and absent are one value."""
+    current, wanted = as_dict(current), as_dict(wanted)
+    return all((current.get(field) or None) == (wanted.get(field) or None) for field in DEFAULT_FIELDS)
+
+
+def merged_default(stored: Any, given: dict) -> dict:
+    """The default action a write sends: the stored one with the file's fields laid over it.
+
+    A field the file leaves out keeps its stored value; one it gives as null or "" is cleared, so left out.
+    The plan, its comparison and the write all use this one object.
+    """
+    laid = {**as_dict(stored), **given}
+    return {key: value for key, value in laid.items() if value is not None and value != ""}
 
 
 class Names(NamedTuple):
@@ -488,7 +499,7 @@ def plan(path: str, http: Http, picked: list, drops: list, no_channel: bool) -> 
         raise Refused(f"agent {agent.get('name')} has policy {agent.get('policy_id')}, which this key cannot read")
     lines: list = []
     refusals: list = []
-    default = {key: value for key, value in data["default_action"].items() if value is not None}
+    default = merged_default((policy or {}).get("default_action"), data["default_action"])
     # A fresh agent's token names the agent, so it matches no other agent or environment.
     revision = str(policy.get("revision_id") or "none") if policy else f"none:{agent.get('agent_id')}"
     target = f"target   {safe(agent.get('name'))} ({safe(agent.get('agent_id'))})"
@@ -520,6 +531,10 @@ def plan(path: str, http: Http, picked: list, drops: list, no_channel: bool) -> 
                 refusals.append(f"rule_id {rule_id} has no definition, so it can be neither shown nor kept: --drop {rule_id}")
             continue
         definition = existing["definition"]
+        if rule_id in drops and canonical(definition) in wanted:
+            # Kept as the file's and dropped at once: either reading writes what the person did not ask for.
+            refusals.append(f"rule_id {safe(rule_id)} is both in the file and in --drop: take it out of one")
+            continue
         twins = wanted.get(canonical(definition))
         if twins:
             twins.pop()
@@ -550,8 +565,12 @@ def plan(path: str, http: Http, picked: list, drops: list, no_channel: bool) -> 
     for rule in data["rules"]:
         rule_id = ids.pop(canonical(rule), None)
         rules.append({**rule, "rule_id": rule_id} if rule_id else dict(rule))
-    old = as_dict((policy or {}).get("default_action")).get("recourse")
-    lines.append(f"  default  {default['recourse']}" + (f" (was {old})" if policy else ""))
+    stored = as_dict((policy or {}).get("default_action"))
+    # Code and message by field name only: a message can hold what should not reach a terminal or a log.
+    moved = [label for field, label in (("code", "code"), ("error_message", "message"))
+             if (stored.get(field) or None) != (default.get(field) or None)]
+    lines.append(f"  default  {safe(default['recourse'])}" + (f" (was {safe(stored.get('recourse'))})" if policy else "")
+                 + (f"; {' and '.join(moved)} " + ("changed" if policy else "set") if moved else ""))
     if len(rules) > RULES_MAX:
         refusals.append(f"{len(rules)} rules, over Mezmo's {RULES_MAX} for a policy: drop some or merge them")
     lines.append(f"  budget   {len(rules)} of {RULES_MAX} rules")
