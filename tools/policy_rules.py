@@ -40,6 +40,8 @@ CHANNEL_FIELDS = {"slack": ("hook_id",), "teams": ("team_id", "channel_id")}
 # Mezmo service keys and tokens: rules are stored and audited in Mezmo, so a key in one would be kept there.
 KEY_SHAPE = re.compile(r"sts_[A-Za-z0-9]{8,}|(?<![0-9A-Za-z])[0-9a-fA-F]{32,}(?![0-9A-Za-z])|(?i:(?:token|bearer)\s+\S{16,})")
 STEM_MAX = 96
+# The field names a path may show; any other name in the file is shown as <unknown field>, never as typed.
+KNOWN_NAMES = FILE_FIELDS | RULE_FIELDS | DEFAULT_FIELDS | {"op", "value", "field", "type", "hook_id", "team_id", "channel_id"}
 
 
 class Refused(Exception):
@@ -146,9 +148,9 @@ def check_scalar(value: Any) -> bool:
 def check_rule(where: str, rule: Any) -> None:
     if not isinstance(rule, dict):
         raise Refused(f"{where} must be an object")
-    extra = sorted(set(rule) - RULE_FIELDS)
-    if extra:
-        raise Refused(f"{where} has a field a rule does not take: {extra[0][:40]!r}" if extra[0].isidentifier() else f"{where} has an unknown field")
+    if set(rule) - RULE_FIELDS:
+        # By path only: a field name is text from the file, and can be a secret pasted in the wrong place.
+        raise Refused(f"{where} has an unknown field; a rule takes {', '.join(sorted(RULE_FIELDS))}")
     if rule.get("recourse") not in RECOURSES:
         raise Refused(f"{where}.recourse must be one of {', '.join(RECOURSES)}")
     for field in ("tool", "namespace"):
@@ -177,12 +179,14 @@ def key_shaped(where: str, value: Any) -> None:
     """Refuse any string in the file shaped like a Mezmo key, by its path, never its text.
 
     Every field but agent is printed by the plan or published in the policy, which Mezmo keeps and audits.
+    A name is checked before what it holds, and a path shows only the field names a rules file takes.
     """
     if isinstance(value, dict):
         for key, item in value.items():
-            key_shaped(f"{where}.{key}" if where else str(key), item)
             if isinstance(key, str) and KEY_SHAPE.search(key):
                 raise Refused(f"{where or 'the file'} has a field name that looks like a Mezmo key or token")
+            name = key if key in KNOWN_NAMES else "<unknown field>"
+            key_shaped(f"{where}.{name}" if where else name, item)
     elif isinstance(value, list):
         for at, item in enumerate(value):
             key_shaped(f"{where}[{at}]", item)
@@ -207,6 +211,10 @@ def read_file(path: str) -> dict:
         data = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         raise Refused("the rules file is not JSON in UTF-8") from None
+    # Secrets first, in names and values, before any shape check can name a field: agent's text alone is
+    # left out, as an agent_id may be hex, and it is matched, never printed or published.
+    key_shaped("", {key: value for key, value in data.items() if key != "agent" or not isinstance(value, str)}
+               if isinstance(data, dict) else data)
     if not isinstance(data, dict):
         raise Refused("the rules file must be one JSON object")
     if set(data) - FILE_FIELDS:
@@ -235,7 +243,6 @@ def read_file(path: str) -> dict:
             fields = CHANNEL_FIELDS.get(kind) if isinstance(kind, str) else None
             if fields is None or set(channel) - {"type", *fields} or not all(isinstance(channel.get(f), str) and channel[f] for f in fields):
                 raise Refused(f"hitl_approval_channels[{at}] must be a slack channel with hook_id or a teams channel with team_id and channel_id")
-    key_shaped("", {key: value for key, value in data.items() if key != "agent"})
     # The digest binds --yes to the bytes the plan showed: the file may change, by its agent too, after the review.
     return {**data, "agent": data["agent"].strip(), "rules": rules, "digest": hashlib.sha256(raw).hexdigest()[:16]}
 
@@ -344,9 +351,15 @@ def outcomes(kept: dict, file_rules: list, default: str) -> set:
 # --- what the plan shows ---------------------------------------------------------
 
 
+def masked(text: str) -> str:
+    """text with each run shaped like a Mezmo key or token hidden: a server's names and ids are no proof of none."""
+    return KEY_SHAPE.sub("****", text)
+
+
 def safe(value: Any) -> str:
-    """Text for a terminal: control and other non-printable characters escaped, so a name cannot forge a line."""
-    text = str(value)
+    """Text for a terminal: key-shaped runs masked, then control and other non-printable characters escaped,
+    so a name can neither show a secret nor forge a line."""
+    text = masked(str(value))
     return text if text.isprintable() else text.encode("unicode_escape").decode("ascii")
 
 
@@ -364,7 +377,7 @@ def typed(value: Any) -> str:
 def rule_text(definition: dict) -> str:
     space = as_dict(definition.get("namespace"))
     shown_space = "*" if not space else safe(space.get("value")) if space.get("op", "eq") == "eq" else f"namespace {condition_text(space)}"
-    text = f"{definition.get('recourse')} {shown_space} tool {condition_text(definition['tool']) if definition.get('tool') else '*'}"
+    text = f"{safe(definition.get('recourse'))} {shown_space} tool {condition_text(definition['tool']) if definition.get('tool') else '*'}"
     args = ", ".join(f"{safe(arg.get('field'))} {safe(arg.get('op', 'eq'))} {typed(arg.get('value'))}"
                      for arg in map(as_dict, definition.get("args") if isinstance(definition.get("args"), list) else []))
     if args:
@@ -470,7 +483,7 @@ def pick_channels(data: dict, policy: Optional[dict], available: list, picked: l
     for wanted in picked:
         option = by_id.get(wanted)
         if option is None:
-            refusals.append(f"--channel {wanted} is not an available approval channel")
+            refusals.append(f"--channel {safe(wanted)} is not an available approval channel")
             continue
         channel = {"type": option.get("type"), **{field: option.get(field) for field in channel_fields(option.get("type"))}}
         if channel_key(channel) not in map(channel_key, selected):
@@ -484,7 +497,7 @@ def pick_channels(data: dict, policy: Optional[dict], available: list, picked: l
     if selected:
         lines.append("  notice   approval notices show each held call's arguments in these channels")
     if approval and not selected:
-        options = ", ".join(f"--channel {key}" for key in by_id) or "none available; connect Slack or Teams in Mezmo"
+        options = ", ".join(f"--channel {safe(key)}" for key in by_id) or "none available; connect Slack or Teams in Mezmo"
         refusals.append(f"a rule or the default holds calls for approval, and no approval channel is selected: {options}, or --no-channel")
     return selected
 
@@ -496,7 +509,7 @@ def plan(path: str, http: Http, picked: list, drops: list, no_channel: bool) -> 
     agent = find_agent(agents, data["agent"])
     policy = next((item for item in map(as_dict, policies) if agent.get("policy_id") and item.get("policy_id") == agent.get("policy_id")), None)
     if agent.get("policy_id") and policy is None:
-        raise Refused(f"agent {agent.get('name')} has policy {agent.get('policy_id')}, which this key cannot read")
+        raise Refused(f"agent {safe(agent.get('name'))} has policy {safe(agent.get('policy_id'))}, which this key cannot read")
     lines: list = []
     refusals: list = []
     default = merged_default((policy or {}).get("default_action"), data["default_action"])
@@ -514,7 +527,7 @@ def plan(path: str, http: Http, picked: list, drops: list, no_channel: bool) -> 
             lines.append(f"  shared   this policy also governs: {', '.join(map(safe, others))}")
         held = draft_id_of(policy)
         if held:
-            refusals.append(f"draft {held} is already open on this policy; finish or delete it in Mezmo, then run this again")
+            refusals.append(f"draft {safe(held)} is already open on this policy; finish or delete it in Mezmo, then run this again")
     else:
         name = f"{stem_of(path)} apply {secrets.token_hex(4)}"
         lines.append(f"{target} no policy yet: apply creates policy \"{name}\" and assigns it")
@@ -528,7 +541,7 @@ def plan(path: str, http: Http, picked: list, drops: list, no_channel: bool) -> 
         rule_id = existing.get("rule_id")
         if "definition" not in existing or not isinstance(existing.get("definition"), dict):
             if rule_id not in drops:
-                refusals.append(f"rule_id {rule_id} has no definition, so it can be neither shown nor kept: --drop {rule_id}")
+                refusals.append(f"rule_id {safe(rule_id)} has no definition, so it can be neither shown nor kept: --drop {safe(rule_id)}")
             continue
         definition = existing["definition"]
         if rule_id in drops and canonical(definition) in wanted:
@@ -538,19 +551,20 @@ def plan(path: str, http: Http, picked: list, drops: list, no_channel: bool) -> 
         twins = wanted.get(canonical(definition))
         if twins:
             twins.pop()
-            lines.append(f"  same     {rule_text(definition)} (rule_id {rule_id})")
+            lines.append(f"  same     {rule_text(definition)} (rule_id {safe(rule_id)})")
             final.append((rule_id, definition))
             continue
         if rule_id in drops:
-            lines.append(f"  drop     {rule_text(definition)} (rule_id {rule_id})")
+            lines.append(f"  drop     {rule_text(definition)} (rule_id {safe(rule_id)})")
             continue
         found = outcomes(definition, data["rules"], default["recourse"])
         if found != {definition.get("recourse")}:
-            refusals.append(f"conflict rule_id {rule_id}: {rule_text(definition)} gives {definition.get('recourse')}"
-                            f" where this file gives {' or '.join(sorted(found))}: add it to the file, or --drop {rule_id}")
-            lines.append(f"  conflict {rule_text(definition)} (rule_id {rule_id})")
+            refusals.append(f"conflict rule_id {safe(rule_id)}: {rule_text(definition)} gives {safe(definition.get('recourse'))}"
+                            f" where this file gives {' or '.join(map(safe, sorted(found, key=str)))}: add it to the file,"
+                            f" or --drop {safe(rule_id)}")
+            lines.append(f"  conflict {rule_text(definition)} (rule_id {safe(rule_id)})")
         else:
-            lines.append(f"  keep     {rule_text(definition)} (rule_id {rule_id})")
+            lines.append(f"  keep     {rule_text(definition)} (rule_id {safe(rule_id)})")
         kept.append((rule_id, definition))
     unknown_drops = sorted(set(drops) - {as_dict(rule).get("rule_id") for rule in (policy or {}).get("rules") or []})
     for rule_id in unknown_drops:
@@ -587,10 +601,11 @@ def plan(path: str, http: Http, picked: list, drops: list, no_channel: bool) -> 
                    and not differences(item, {**want, "description": data.get("description")})]
         if len(matches) > 1:
             refusals.append(f"{len(matches)} policies from earlier runs match this file: "
-                            f"{', '.join(str(item.get('policy_id')) for item in matches)}; delete all but one in Mezmo")
+                            f"{', '.join(safe(item.get('policy_id')) for item in matches)}; delete all but one in Mezmo")
         elif matches:
             reuse = matches[0]
-            lines[0] = f"{target} no policy yet: apply assigns policy \"{reuse.get('name')}\" ({reuse.get('policy_id')}), an earlier run's"
+            lines[0] = (f"{target} no policy yet: apply assigns policy \"{safe(reuse.get('name'))}\""
+                        f" ({safe(reuse.get('policy_id'))}), an earlier run's")
         if any(item.get("name") == name for item in map(as_dict, policies)):
             refusals.append(f"a policy is already named \"{name}\"; run again for another name")
     description = data.get("description", (policy or {}).get("description"))
@@ -641,7 +656,7 @@ def unknown_text(status: int, body: Any, error: Optional[Refused], what: str) ->
 def checked_text(status: int, body: Any, what: str) -> str:
     """A failed call by status and code only; a code that is not a plain name is left out."""
     code = as_dict(body).get("code")
-    return f"{what}: HTTP {status}{' ' + str(code) if isinstance(code, str) and code.isidentifier() else ''}"
+    return f"{what}: HTTP {status}{' ' + safe(code) if isinstance(code, str) and code.isidentifier() else ''}"
 
 
 def own_agent(plan_: Plan, body: dict) -> dict:
@@ -659,13 +674,13 @@ def assign(http: Http, plan_: Plan, policy_id: str) -> None:
     if agent.get("policy_id") == policy_id:
         return
     if agent.get("policy_id"):
-        raise Refused(f"agent {agent.get('name')} was assigned a policy since the plan ({agent.get('policy_id')});"
-                      f" policy {policy_id} stays unassigned. Run the plan again")
+        raise Refused(f"agent {safe(agent.get('name'))} was assigned a policy since the plan ({safe(agent.get('policy_id'))});"
+                      f" policy {safe(policy_id)} stays unassigned. Run the plan again")
     fields = ("name", "description", "version", "runtime_name", "endpoint_url", "healthcheck_url", "documentation_url", "service_account_id")
     # A PUT replaces the agent, so it carries every field the read gave.
     body = {key: agent[key] for key in fields if agent.get(key) is not None}
     body["policy_id"] = policy_id
-    rerun = (f"policy {policy_id} exists unassigned: run the same command again, with a key that may update agents"
+    rerun = (f"policy {safe(policy_id)} exists unassigned: run the same command again, with a key that may update agents"
              " if this one may not, and it assigns that policy")
     status, reply, lost = sent(http, "assign the policy", "PUT", path, body)
     failed = unknown_text(status, reply, lost, "assign the policy")
@@ -682,7 +697,8 @@ def assign(http: Http, plan_: Plan, policy_id: str) -> None:
     if status != 200 and agent.get("policy_id") is None:
         raise Refused(f"{failed}; the agent reads back no policy, so {rerun}")
     if agent.get("policy_id") != policy_id:
-        raise Refused(f"agent {agent.get('name')} reads back policy {agent.get('policy_id')}, not {policy_id}; run policy show")
+        raise Refused(f"agent {safe(agent.get('name'))} reads back policy {safe(agent.get('policy_id'))}, not {safe(policy_id)};"
+                      " run policy show")
 
 
 def create_and_assign(http: Http, plan_: Plan) -> str:
@@ -718,17 +734,17 @@ def settle_accept(http: Http, parent: str, root: str, draft_id: str, content: di
     except Refused:
         status, body = 404, {}
     if status == 404:
-        raise Refused(f"accept the draft: its result is unknown; draft {draft_id} is left open. Run {show}, then"
+        raise Refused(f"accept the draft: its result is unknown; draft {safe(draft_id)} is left open. Run {show}, then"
                       " accept or delete it in Mezmo")
     revision = server_content("data", checked((status, body), (200,), "look up the revision").get("data"))
     shaped("data.parent_revision_id", revision.get("parent_revision_id"), str)
     if str(revision.get("parent_revision_id") or "none") != parent:
-        raise Refused(f"revision {draft_id} is published on another parent than the plan's {parent};"
+        raise Refused(f"revision {safe(draft_id)} is published on another parent than the plan's {safe(parent)};"
                       f" someone else published it. Run {show}")
     want = {"rules": bare(content["rules"]), "default_action": content["default_action"],
             "description": content.get("description"), "name": content["name"]}
     channels = {"hitl_approval_channels": content["hitl_approval_channels"]} if "hitl_approval_channels" in content else {}
-    unread = f"revision {draft_id} is published, but its approval channels could not be checked"
+    unread = f"revision {safe(draft_id)} is published, but its approval channels could not be checked"
     try:
         status, body = http.call("read the policy", "GET", root)
     except Refused as error:
@@ -740,9 +756,9 @@ def settle_accept(http: Http, parent: str, root: str, draft_id: str, content: di
         raise Refused(f"{unread}: the policy is at revision {safe(policy.get('revision_id'))} by now. Run {show}")
     found = differences(revision, want) or differences(policy, {**want, **channels})
     if found:
-        raise Refused(f"revision {draft_id} is published but its {', '.join(found)} differ from this plan;"
+        raise Refused(f"revision {safe(draft_id)} is published but its {', '.join(found)} differ from this plan;"
                       f" someone else changed the draft. Run {show}")
-    return f"accepted (checked revision {draft_id})"
+    return f"accepted (checked revision {safe(draft_id)})"
 
 
 def standing(http: Http, parent: str, root: str, draft_id: str, show: str = "policy show") -> str:
@@ -752,13 +768,13 @@ def standing(http: Http, parent: str, root: str, draft_id: str, show: str = "pol
         policy = server_policy("data", checked(http.call("read the policy back", "GET", root), (200,),
                                                "read the policy back").get("data"))
     except Refused as error:
-        return f"the policy could not be read back ({error}), so draft {draft_id} may be open. Run {show}"
-    done = (f"draft {draft_id} is still open; delete it in Mezmo" if draft_id_of(policy) == draft_id
+        return f"the policy could not be read back ({error}), so draft {safe(draft_id)} may be open. Run {show}"
+    done = (f"draft {safe(draft_id)} is still open; delete it in Mezmo" if draft_id_of(policy) == draft_id
             else "deleted the draft")
     revision = str(policy.get("revision_id") or "none")
     if revision == parent:
         return f"{done}. The published policy is unchanged"
-    return f"{done}. The policy is at revision {safe(revision)} now, not {parent}; run {show}"
+    return f"{done}. The policy is at revision {safe(revision)} now, not {safe(parent)}; run {show}"
 
 
 def through_draft(http: Http, plan_: Plan) -> str:
@@ -766,14 +782,14 @@ def through_draft(http: Http, plan_: Plan) -> str:
     root = f"/policy/{quote(str(policy.get('policy_id')), safe='')}"
     held = draft_id_of(policy)
     if held:
-        raise Refused(f"draft {held} is already open on this policy; finish or delete it in Mezmo, then run this again")
+        raise Refused(f"draft {safe(held)} is already open on this policy; finish or delete it in Mezmo, then run this again")
     status, body, lost = sent(http, "open a draft", "POST", f"{root}/draft", {})
     if not settled(status, (200, 201)):
         # A draft may be open now: the next run stops on it, and policy show names it.
         raise Refused(f"{unknown_text(status, body, lost, 'open a draft')}; its result is unknown, so a draft may be"
                       " open. Run policy show, and delete an open draft in Mezmo before you run this again")
     if status == 200:
-        raise Refused(f"Mezmo handed back draft {as_dict(as_dict(body).get('data')).get('draft_id')}, which was already open;"
+        raise Refused(f"Mezmo handed back draft {safe(as_dict(as_dict(body).get('data')).get('draft_id'))}, which was already open;"
                       " finish or delete it in Mezmo, then run this again")
     draft = as_dict(checked((status, body), (201,), "open a draft").get("data"))
     if draft.get("draft_id") is None or draft.get("draft_id") == "":
@@ -795,7 +811,7 @@ def through_draft(http: Http, plan_: Plan) -> str:
     except Refused as error:
         raise undo(error) from error
     if str(draft.get("base_revision_id") or "none") != plan_.revision:
-        raise undo(Refused(f"someone published revision {draft.get('base_revision_id')} since the plan read {plan_.revision}"))
+        raise undo(Refused(f"someone published revision {safe(draft.get('base_revision_id'))} since the plan read {safe(plan_.revision)}"))
     content = {"name": draft.get("name") or policy.get("name"), "default_action": plan_.default, "rules": plan_.rules,
                "hitl_approval_channels": plan_.channels}
     if plan_.description:
@@ -835,11 +851,11 @@ def apply(base: str, path: str, http: Http, yes: bool, expect: Optional[str], pi
         # --url pins the environment the plan read: the shell's MEZMO_GOVERNANCE_URL may name another by then.
         out(f"Nothing changed. To apply this plan, run: ./mezmo-governance policy apply --url {shlex.quote(base)}"
             f" --rules {shlex.quote(path)} --yes"
-            f" --expect-revision {shlex.quote(found.revision + '@' + found.digest)}{flags}")
+            f" --expect-revision {shlex.quote(safe(found.revision) + '@' + found.digest)}{flags}")
         return 0
     revision, _, digest = (expect or "").rpartition("@") if "@" in (expect or "") else (expect or "", "", "")
     if revision != found.revision:
-        out(f"FAIL  policy apply: the policy is at revision {found.revision}, not {revision}; review the plan again")
+        out(f"FAIL  policy apply: the policy is at revision {safe(found.revision)}, not {safe(revision)}; review the plan again")
         return 1
     if digest != found.digest:
         out("FAIL  policy apply: the rules file changed since the plan, or --expect-revision lacks its digest;"
@@ -847,8 +863,8 @@ def apply(base: str, path: str, http: Http, yes: bool, expect: Optional[str], pi
         return 1
     if found.policy is None:
         policy_id = create_and_assign(http, found)
-        out(f"ok    policy apply: policy {policy_id} assigned to {found.agent.get('name')}")
+        out(f"ok    policy apply: policy {safe(policy_id)} assigned to {safe(found.agent.get('name'))}")
         return 0
     result = through_draft(http, found)
-    out(f"ok    policy apply: {found.policy.get('name')} {result}")
+    out(f"ok    policy apply: {safe(found.policy.get('name'))} {result}")
     return 0

@@ -887,5 +887,79 @@ class ServerReplyTests(RulesCase):
                 self.refused(self.apply_yes(path), field)
 
 
+class SecretEchoTests(RulesCase):
+    """No output line echoes key-shaped text from the rules file or a server reply, at any site."""
+
+    KEY = "sts_" + "exampledummykey"
+    HEX = "0123456789abcdef" * 2
+
+    def run_file(self, content: object) -> subprocess.CompletedProcess:
+        (self.tmp / "leak.json").write_text(json.dumps(content))
+        return self.apply("--rules", "leak.json")
+
+    def test_a_key_shaped_field_name_or_value_is_refused_before_any_shape_check(self) -> None:
+        base = {"agent": self.agent["name"], "default_action": {"recourse": "deny"}}
+        for secret in (self.KEY, self.HEX):
+            cases = {
+                "top-level name": {**base, "rules": [], secret: 1},
+                "rule name": {**base, "rules": [{"recourse": "deny", secret: 1}]},
+                "rule nested name": {**base, "rules": [{"recourse": "deny", secret: {"x": "y"}}]},
+                "nested name over a key value": {**base, "rules": [{secret: {"x": self.KEY + "v"}}]},
+                "condition name": {**base, "rules": [{"recourse": "deny", "tool": {"op": "eq", secret: "Bash"}}]},
+                "arg name": {**base, "rules": [{"recourse": "deny", "args": [{"field": "a", "value": 1, secret: 1}]}]},
+                "default name": {**base, "rules": [], "default_action": {"recourse": "deny", secret: 1}},
+                "channel name": {**base, "rules": [], "hitl_approval_channels": [{"type": "slack", secret: "h"}]},
+                "value beside a bad shape": {"agent": 5, "default_action": [], "rules": "x", "description": secret},
+                "value in a rule of a bad shape": {**base, "rules": [{"recourse": "nope", "code": secret}]},
+                "file is a list": [secret],
+            }
+            for label, content in cases.items():
+                with self.subTest(secret=secret[:4], case=label):
+                    result = self.run_file(content)
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn("looks like a Mezmo key or token", result.stdout)
+                    for shown in (secret, self.KEY + "v", secret[:12], secret[-12:]):
+                        self.assertNotIn(shown, result.stdout + result.stderr)
+
+    def test_an_unknown_field_is_named_by_its_path_only(self) -> None:
+        base = {"agent": self.agent["name"], "default_action": {"recourse": "deny"}}
+        result = self.run_file({**base, "rules": [{"recourse": "deny", "hunter2pass": 1}]})
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("rules[0] has an unknown field", result.stdout)
+        self.assertNotIn("hunter2pass", result.stdout)
+
+    def test_key_shaped_server_text_is_masked_in_every_line(self) -> None:
+        words = ("agent", "policy", "rule", "conflict", "tool", "hook", "offer", "revision")
+        keys = [f"sts_{word}dummykey{n}" for n, word in enumerate(words)]
+        self.agent["name"] = keys[0]
+        self.mock_policy["name"] = keys[1]
+        self.seeded["rule_id"] = keys[2]
+        other = mock_governance.compiled(rule("allow", {"op": "eq", "value": keys[4]}))
+        other["rule_id"] = keys[3]
+        self.mock_policy["rules"].append(other)
+        self.mock_policy["hitl_approval_channels"] = [{"type": "slack", "hook_id": keys[5]}]
+        self.governance["channels"] = [{"type": "slack", "hook_id": keys[6]}]
+        self.mock_policy["revision_id"] = keys[7]
+        content = {"agent": self.agent["agent_id"], "default_action": {"recourse": "approval_required"},
+                   "rules": [self.seeded["definition"], rule("deny", {"op": "neq", "value": "Read"})]}
+        result = self.run_file(content)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("conflict", result.stdout)
+        # With no channel selected, the refusal lists the channels on offer by id.
+        self.mock_policy["hitl_approval_channels"] = []
+        offered = self.run_file(content)
+        self.assertIn("no approval channel is selected: --channel ****", offered.stdout)
+        for key in keys:
+            with self.subTest(key=key):
+                self.assertNotIn(key, result.stdout + result.stderr + offered.stdout + offered.stderr)
+
+    def test_a_key_shaped_error_code_is_masked(self) -> None:
+        import policy_rules
+
+        text = policy_rules.checked_text(500, {"code": "sts_" + "codedummykey"}, "read the policy")
+        self.assertNotIn("codedummykey", text)
+        self.assertTrue(text.startswith("read the policy: HTTP 500"), text)
+
+
 if __name__ == "__main__":
     unittest.main()

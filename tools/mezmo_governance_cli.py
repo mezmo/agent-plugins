@@ -1755,10 +1755,11 @@ def apply_rules(base: str, key: str, yes: bool, rules: dict) -> int:
     try:
         return policy_rules.apply(
             base, rules["path"], rules_http(base, key), yes, rules["expect"], rules["channels"], rules["drops"],
-            rules["no_channel"], lambda line: print(line, flush=True),
+            rules["no_channel"], lambda line: print(policy_rules.masked(line), flush=True),
         )
     except policy_rules.Refused as error:
-        print(f"FAIL  policy apply: {error}", flush=True)
+        # The last mask on this path: no line may show a key-shaped run, from the file or a reply.
+        print(policy_rules.masked(f"FAIL  policy apply: {error}"), flush=True)
         return 1
 
 
