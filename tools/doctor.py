@@ -125,6 +125,11 @@ def slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
 
 
+def check_id(group: str, subject: str) -> str:
+    """The --check id of a line: its group and its subject's slug, never redacted."""
+    return f"{group}.{slug(subject)}"
+
+
 class Report:
     def __init__(self, checks: tuple = (), as_json: bool = False) -> None:
         self.failed = False
@@ -184,9 +189,11 @@ class Report:
         """Print one line. stopped marks a skip that a FAIL before it caused; any other skip is a result.
 
         stops=False marks a FAIL or warn after which the doctor still runs every later check, so
-        finish() never names it as the cause of a check that did not run.
+        finish() never names it as the cause of a check that did not run. The id comes from the
+        subject as the code names it: a key typed as "Mezmo" redacts the text, never the id, so
+        --check still finds the check. A subject is a fixed name and never holds a key.
         """
-        check = f"{self.group}.{slug(self.redact(subject))}"
+        check = check_id(self.group, subject)
         self.ran.append((self.group, check, status, stopped, stops))
         if self.checks and not any(wanted in (self.group, check) for wanted in self.checks):
             return
@@ -207,7 +214,7 @@ class Report:
 
         It never replaces a FAIL: finish() answers only a check whose lines are skips, or a pass it voids or doubts.
         """
-        check = f"{self.group}.{slug(self.redact(subject))}"
+        check = check_id(self.group, subject)
         self.results = [result for result in self.results if result["id"] != check]
         self.line(status, subject, detail, fix)
 

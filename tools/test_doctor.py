@@ -475,10 +475,21 @@ class ReportJsonTests(unittest.TestCase):
         report = isolated_report()
         report.secrets = [CANARY]
         report.group = "mezmo"
-        report.line("FAIL", f"key {CANARY}", f"saw {CANARY}", f"drop {CANARY}\nnow")
+        report.line("FAIL", "Mezmo key", f"saw {CANARY}", f"drop {CANARY}\nnow")
         self.assertNotIn(CANARY, json.dumps(report.results))
-        self.assertEqual(report.results[0]["id"], "mezmo.key-redacted")
+        self.assertEqual(report.results[0]["id"], "mezmo.mezmo-key")
         self.assertEqual(report.results[0]["fix"], "drop <redacted>\nnow")
+
+    def test_a_key_that_is_a_check_name_keeps_the_check_id(self) -> None:
+        # A key typed as "Mezmo" redacts the text, but --check mezmo.mezmo-token still shows its FAIL.
+        report = isolated_report(("mezmo.mezmo-token",))
+        report.secret("Mezmo")
+        report.group = "mezmo"
+        report.line("FAIL", "Mezmo token", "Mezmo refused the key", "set another key")
+        report.verdict("FAIL", "Mezmo token", "Mezmo refused the key")
+        self.assertEqual([(check["id"], check["subject"]) for check in report.results],
+                         [("mezmo.mezmo-token", "<redacted> token")])
+        self.assertTrue(report.failed)
 
 
 class ReporterIsolationTests(unittest.TestCase):
