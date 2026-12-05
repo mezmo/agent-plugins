@@ -32,7 +32,7 @@ import doctor  # noqa: E402
 import mock_governance  # noqa: E402
 import policy_rules  # noqa: E402
 import setup_output  # noqa: E402
-from doctor import HOOK_FILE, REPO, as_dict, as_list, read_json, shown  # noqa: E402
+from doctor import HOOK_FILE, LAUNCHER, REPO, as_dict, as_list, read_json, shown  # noqa: E402
 
 LIBRARIES = (
     ("LangChain", "langchain/README.md"),
@@ -959,7 +959,7 @@ INSTALLERS = {
     "codex": file_hook_agent(
         "codex", doctor.codex_dir, "PreToolUse",
         "Start codex, run /hooks, and trust the five Mezmo hook entries, two for governance and three for the ledger:"
-        " Codex skips a hook until you trust it. Run ./mezmo-governance setup codex first, unless you export the variables.",
+        f" Codex skips a hook until you trust it. Run {LAUNCHER} setup codex first, unless you export the variables.",
         trust_by_position=True, ledger=True,
     ),
     # Cursor's own hooks.json may hold only its version, so uninstall keeps what is left: it cannot tell who wrote the file.
@@ -1036,7 +1036,7 @@ def change(verb: str, names: list, dry_run: bool) -> int:
     if verb == "install":
         print(
             "Next: export MEZMO_GOVERNANCE_URL and MEZMO_GOVERNANCE_TOKEN in the shell that starts the agent,"
-            " then run ./mezmo-governance doctor and ./mezmo-governance smoke.",
+            f" then run {LAUNCHER} doctor and {LAUNCHER} smoke.",
             flush=True,
         )
         print(
@@ -1107,7 +1107,7 @@ def agents(names: list) -> int:
             closed = "n/a"
         problems = sum(status == "FAIL" for status, _ in report.lines)
         state = f"yes ({where})" if where else "no"
-        extra = f"  problems: {problems}, run ./mezmo-governance doctor {name}" if problems and where else ""
+        extra = f"  problems: {problems}, run {LAUNCHER} doctor {name}" if problems and where else ""
         mark = "  running here" if name == here else ""
         print(f"{name:<12} {binary:<24} installed: {state}  fails closed: {closed if where else '-'}{extra}{mark}", flush=True)
     if here:
@@ -1289,7 +1289,7 @@ def smoke_calls(names: list, env: dict, live: bool, seconds: float) -> int:
         if not smokes:
             files = plugin_files(name)
             if not files:
-                print(f"FAIL  {name}: no plugin entry file found; reinstall with ./mezmo-governance install {name}", flush=True)
+                print(f"FAIL  {name}: no plugin entry file found; reinstall with {LAUNCHER} install {name}", flush=True)
                 failed = True
                 continue
             node = shutil.which("node")
@@ -1336,7 +1336,7 @@ def smoke_calls(names: list, env: dict, live: bool, seconds: float) -> int:
                     detail = doctor.hook.error_detail(said.strip().splitlines()[-1] if said.strip() else "no output")
                     print(f"FAIL  {name}: {tool} should be {label}, exit {result.returncode}: {detail}", flush=True)
     if not tried and not failed:
-        print("FAIL  smoke: no installed hook to run; install one with ./mezmo-governance install <agent>", flush=True)
+        print(f"FAIL  smoke: no installed hook to run; install one with {LAUNCHER} install <agent>", flush=True)
         return 1
     return 1 if failed else 0
 
@@ -1805,8 +1805,8 @@ def doctor_checks(args: list) -> tuple:
 
 
 def command_line(*words: str) -> str:
-    """A ./mezmo-governance line a person can paste, each word quoted for the shell."""
-    return " ".join(["./mezmo-governance", *(shlex.quote(word) for word in words)])
+    """A launcher line a person can paste from any folder, each word quoted for the shell."""
+    return " ".join([LAUNCHER, *(shlex.quote(word) for word in words)])
 
 
 def policy_show_line(url: Optional[str], agent: Optional[str]) -> str:
@@ -1833,7 +1833,7 @@ def json_default(verb: str, args: Sequence[str] = ()) -> setup_output.Stop:
         return policy_stop(Failure("policy failed"), policy_show_line(parsed[3], parsed[4]))
     if verb == "mock":
         return setup_output.Stop("mock stopped; its error is on stderr", "the mock's options corrected, as its help shows",
-                                 setup_output.WHO_YOU, "./mezmo-governance mock --help")
+                                 setup_output.WHO_YOU, command_line("mock", "--help"))
     if verb == "setup":
         flags = [arg for arg in args if arg.startswith("-")]
         # An explicit --keep-key stays: without it the retry would ask for a key the user chose not to give.
@@ -1903,7 +1903,7 @@ def main(argv: Optional[list] = None) -> int:
     verb = args.pop(0) if args and args[0] != "--json" else "help"
     if verb in ("help", "-h", "--help"):
         if "--json" in args:
-            return run_json("help", lambda: print(HELP, end="") or 0, json_default("help"), "./mezmo-governance help")
+            return run_json("help", lambda: print(HELP, end="") or 0, json_default("help"), command_line("help"))
         print(HELP, end="")
         return 0
     if verb == "mock":
@@ -1940,7 +1940,7 @@ def main(argv: Optional[list] = None) -> int:
             if set(flags) - FLAGS[verb]:
                 raise Usage(f"{verb}: unknown option {' '.join(sorted(set(flags) - FLAGS[verb]))}")
             if verb == "setup" and names != ["codex"]:
-                raise Usage("setup: only codex has a setup command: ./mezmo-governance setup codex")
+                raise Usage(f"setup: only codex has a setup command: {command_line('setup', 'codex')}")
             if verb in ("install", "uninstall") and not names and "--all" not in flags:
                 raise Usage(f"{verb}: name at least one agent, or pass --all")
             chosen = pick(names, "--all" in flags, verb)
@@ -1949,8 +1949,8 @@ def main(argv: Optional[list] = None) -> int:
                 if problem:
                     raise Usage(f"doctor: {problem}")
     except Usage as error:
-        stop = setup_output.Stop(str(error), "the command corrected, as ./mezmo-governance help shows",
-                                 setup_output.WHO_YOU, "./mezmo-governance help")
+        stop = setup_output.Stop(str(error), "the command corrected, as the launcher's help shows",
+                                 setup_output.WHO_YOU, command_line("help"))
         if as_json:
             setup_output.emit_stop(stop, verb, True)
             return 2
