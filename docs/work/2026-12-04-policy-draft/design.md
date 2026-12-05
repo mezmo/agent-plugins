@@ -49,7 +49,7 @@ Rejected: allowing the whole shell tool. One allow on `Bash` with no argument ch
 | Create the policy | A new policy in the account | Created, then the run stops | The next run finds the policy by its name `agent-setup-<run>` and reuses it; never makes a second | Kill after create: rerun reuses it, one policy |
 | Open a draft | A draft on the policy | A draft is already open | Reuse it only when this tool opened it (its description names the run); else stop and name it | Foreign open draft: refused, unchanged |
 | Write the draft | The draft's rules | Rejected (400) for a rule shape | Leave the draft open with its previous content; print the rejected rule; exit 1 | Mock answers 400: draft unchanged, exit 1 |
-| Write the draft | The draft's rules | The run stops after the write | The draft is whole (one PUT); the rerun sees its own draft and rewrites it from the same calls | Kill after PUT: rerun gives the same draft |
+| Write the draft | The draft's rules | The run stops after the write | The draft is whole (one PUT), and the PUT records a digest of its rules in the draft description. The rerun never rewrites a written draft: digest matches, it prints the draft and exits 0; digest differs (the person edited it), it stops, names the draft and writes nothing | Kill after PUT: rerun leaves the draft as written; edit then rerun: refused, edits kept |
 | Add test cases | Saved test cases | Some saved, then a failure | Cases are named by `call_id`; the rerun skips existing ones | Fail on the third case: rerun adds the rest, no duplicates |
 | Any step | — | 403 `EACCESS` on draft create | Print that the key lacks `policy` Write, and the role it needs; nothing written | Mock 403: exit 1, no write |
 
