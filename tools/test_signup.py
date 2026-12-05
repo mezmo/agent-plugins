@@ -7,6 +7,7 @@ import io
 import json
 import re
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -218,6 +219,23 @@ class SignupCase(unittest.TestCase):
         sleep = mock.patch.object(signup.time, "sleep")
         sleep.start()
         self.addCleanup(sleep.stop)
+        # The settings files the wired agent reads URLs from: none unless a test writes one, so no
+        # test reads this machine's own settings.
+        self.settings_files = []
+        self.real_files = getattr(signup, "agent_settings_files", None)
+        files = mock.patch.object(signup, "agent_settings_files", lambda environ: list(self.settings_files),
+                                  create=True)
+        files.start()
+        self.addCleanup(files.stop)
+
+    def settings(self, env: object, name: str = "settings.json") -> Path:
+        """A settings file with ENV as its env block, among those the wired agent reads."""
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        path = folder / name
+        path.write_text(json.dumps({"env": env}) if not isinstance(env, str) else env)
+        self.settings_files.append(path)
+        return path
 
     def runner(self, command: list) -> int:
         path = Path(command[command.index("--key-file") + 1])
@@ -779,6 +797,64 @@ class EnvironmentTests(SignupCase):
                 self.assertEqual(code, 1)
                 self.assertEqual(self.prompt.asked, [])
         self.assertEqual(self.app.calls, [])
+
+    def test_a_url_the_agent_reads_from_settings_must_be_of_the_same_environment(self) -> None:
+        # Unset in the terminal, set in a settings file: after the reload the hooks and MCP read it,
+        # so the key made here would go to that other environment.
+        staging = "https://api.staging.example.test"
+        real = signup.Session
+        cases = [("MEZMO_LEDGER_URL", staging + "/v1/audit/events"),
+                 ("MEZMO_GOVERNANCE_URL", staging + "/governance/workflow/authorize"),
+                 ("MEZMO_MCP_URL", "https://mcp.staging.example.test/mcp"),
+                 ("CLAUDE_PLUGIN_OPTION_API_URL", staging),
+                 ("CLAUDE_PLUGIN_OPTION_MCP_URL", "https://mcp.staging.example.test/mcp")]
+        for scope in ("managed-settings.json", "settings.json", "settings.local.json"):
+            for name, value in cases:
+                with self.subTest(scope=scope, name=name):
+                    self.settings_files.clear()
+                    self.app.calls.clear()
+                    self.app.users.clear()
+                    self.app.objects[NEW_ACCT] = {"svc": [], "agent": []}
+                    self.prompt.asked.clear()
+                    path = self.settings({name: value, "OTHER": "x"}, scope)
+                    with mock.patch.object(signup, "Session", lambda app: real(self.origin)):
+                        code, stop, _ = self.signup("--email", "operator@example.test", env={})
+                    self.assertEqual(code, 1)
+                    self.assertIn(name, stop["failed"])
+                    self.assertIn(str(path), stop["failed"])
+                    self.assertEqual((self.prompt.asked, self.app.calls, self.wired), ([], [], []))
+
+    def test_settings_of_the_same_environment_or_none_go_through(self) -> None:
+        self.settings({"MEZMO_LEDGER_URL": self.origin + "/v1/audit/events", "MEZMO_MCP_URL": "",
+                       "MEZMO_GOVERNANCE_URL": self.origin + "/governance/workflow/authorize"})
+        self.settings({"OTHER": "x"})
+        self.settings([])  # an env that is not an object: Claude Code reads no URL from it
+        code, _, err = self.signup("--email", "operator@example.test")
+        self.assertEqual(code, 0, err)
+
+    def test_a_settings_file_it_cannot_read_stops(self) -> None:
+        path = self.settings("{not json", "settings.json")
+        code, stop, _ = self.signup("--email", "operator@example.test")
+        self.assertEqual(code, 1)
+        self.assertIn(str(path), stop["failed"])
+        self.assertEqual(self.app.calls, [])
+
+    def test_the_settings_files_are_those_claude_code_reads(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        managed, config, project = root / "managed", root / "config", root / "project"
+        for f in (managed / "managed-settings.json", managed / "managed-settings.d" / "10-mezmo.json",
+                  config / "settings.json", project / ".claude" / "settings.json",
+                  project / ".claude" / "settings.local.json"):
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("{}")
+        self.assertIsNotNone(self.real_files)
+        with mock.patch.object(signup, "managed_settings_dir", lambda: managed), \
+                mock.patch.object(signup.Path, "cwd", lambda: project):
+            found = self.real_files({"CLAUDE_CONFIG_DIR": str(config)})
+        self.assertEqual(found, [managed / "managed-settings.json", managed / "managed-settings.d" / "10-mezmo.json",
+                                 config / "settings.json", project / ".claude" / "settings.json",
+                                 project / ".claude" / "settings.local.json"])
 
     def test_production_wires_its_api_and_a_set_mcp_url(self) -> None:
         # An older install may still hold a non-production governance_url; configure takes it unless

@@ -380,8 +380,9 @@ Without it, `MEZMO_GOVERNANCE_URL` or `MEZMO_LEDGER_URL` naming another
 API host makes it try that host with `api.` changed to `app.`, used only
 if it serves the Mezmo sign-in page; otherwise it stops and asks for
 `MEZMO_APP_URL`. `MEZMO_MCP_URL` must be that environment's `mcp.` host.
-A URL of another environment stops it. Each check runs before a
-password is sent. If it stops after it made the run's service account,
+A URL of another environment stops it, in this terminal or in a
+settings file whose `env` the agent reads (managed, user, or this
+folder's project settings). Each check runs before a password is sent. If it stops after it made the run's service account,
 the key waits in a private file and the stop names the cleanup.
 `--test-run RUN` (address `you+RUN@domain`) and `--teardown ACCOUNT
 --test-run RUN [--keep-account]` are for test runs only. A full teardown

@@ -12,8 +12,9 @@ URL signup uses or wires is of that one environment: app.<domain>, api.<domain> 
 - else, with no MEZMO_GOVERNANCE_URL or MEZMO_LEDGER_URL, production;
 - else the app host is guessed from the API host (api. -> app.) and used only if it serves the
   sign-in page; otherwise signup stops and asks for MEZMO_APP_URL.
-A set URL of another environment, or a host whose siblings cannot be derived, stops. Every check
-runs before the password is sent anywhere.
+A set URL of another environment, or a host whose siblings cannot be derived, stops; so does one in a
+settings file whose env the wired agent reads (managed, user, and this folder's project settings).
+Every check runs before the password is sent anywhere.
 
 The key never goes to the screen or a command line: it goes to a private 0600 file, which
 governance_config.py configure reads as it saves the key in the plugin's options, with the
@@ -58,6 +59,15 @@ PROD_APP = "https://app.mezmo.com"
 APP_ENV = "MEZMO_APP_URL"
 API_ENVS = ("MEZMO_GOVERNANCE_URL", "MEZMO_LEDGER_URL")
 MCP_ENV = "MEZMO_MCP_URL"
+# The URL settings the wired agent reads (hooks, ledger, MCP), each checked against the environment.
+AGENT_API_ENVS = ("MEZMO_GOVERNANCE_URL", "MEZMO_LEDGER_URL", "CLAUDE_PLUGIN_OPTION_API_URL")
+AGENT_MCP_ENVS = ("MEZMO_MCP_URL", "CLAUDE_PLUGIN_OPTION_MCP_URL")
+# Where Claude Code reads managed settings, as claude_code_otel.MANAGED_SETTINGS_DIRS names it.
+MANAGED_SETTINGS_DIRS = {
+    "darwin": "/Library/Application Support/ClaudeCode",
+    "linux": "/etc/claude-code",
+    "win32": r"C:\Program Files\ClaudeCode",
+}
 PASSWORD_ENV = "MEZMO_SIGNUP_PASSWORD"
 CODE_CMD_ENV = "MEZMO_SIGNUP_CODE_CMD"
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
@@ -331,6 +341,58 @@ def resolve_env(environ: Mapping[str, str], serves_signin: Callable[[str], bool]
                        f"{MCP_ENV} unset, or set to this environment's mcp. host", so.WHO_YOU,
                        f"unset or fix {MCP_ENV}, then run signup again")
     return Env(app, api, mcp)
+
+
+def managed_settings_dir() -> Optional[Path]:
+    base = MANAGED_SETTINGS_DIRS.get(sys.platform)
+    return Path(base) if base else None
+
+
+def agent_settings_files(environ: Mapping[str, str]) -> List[Path]:
+    """The settings files whose env block Claude Code puts in the wired agent's environment, as they
+    exist: managed (with its drop-ins), the user's ($CLAUDE_CONFIG_DIR or ~/.claude), and the project's
+    in this folder (shared and local)."""
+    files: List[Path] = []
+    managed = managed_settings_dir()
+    if managed is not None:
+        files.append(managed / "managed-settings.json")
+        dropins = managed / "managed-settings.d"
+        if dropins.is_dir():
+            files += sorted(dropins.glob("*.json"))
+    config_dir = (environ.get("CLAUDE_CONFIG_DIR") or "").strip()
+    home = Path(config_dir).expanduser() if config_dir else Path(environ.get("HOME") or Path.home()) / ".claude"
+    files.append(home / "settings.json")
+    project = Path.cwd() / ".claude"
+    files += [project / "settings.json", project / "settings.local.json"]
+    return [f for f in files if f.is_file()]
+
+
+def check_agent_settings(env: Env, files: Sequence[Path]) -> None:
+    """Stop when a settings file names a Mezmo URL of another environment: after the reload the hooks,
+    the ledger and MCP read it, and the key made here would go there. A file it cannot read may name
+    one, so it stops too."""
+    want_mcp = sibling(env.api, "api", "mcp", "API")
+    for path in files:
+        try:
+            block = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError) as e:
+            raise Stop(f"the settings file {path} cannot be read ({type(e).__name__}), so the Mezmo URLs the agent "
+                       "will use cannot be checked", f"{path} readable JSON", so.WHO_YOU,
+                       f"fix {path}, then run signup again") from None
+        block = block.get("env") if isinstance(block, dict) else None
+        if not isinstance(block, dict):
+            continue
+        for names, want in ((AGENT_API_ENVS, env.api), (AGENT_MCP_ENVS, want_mcp)):
+            for name in names:
+                value = block.get(name)
+                if not isinstance(value, str) or not value.strip():
+                    continue
+                label = f"{name} in {path}"
+                if origin(value, label)[0] != want:
+                    raise Stop(f"{label} names {shown_url(value)}, another Mezmo environment than the API "
+                               f"{shown_url(env.api)} this key is made in", f"{name} removed from {path}, or set "
+                               "to this environment", so.WHO_YOU, f"remove {name} from {path}, or set the URL "
+                               "settings in this terminal to its environment, then run signup again")
 
 
 def serves_signin(app: str) -> bool:
@@ -917,6 +979,8 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Dict[str, str]]
     try:
         check_args(args)
         app, api, mcp_url = resolve_env(env, app_probe)
+        if args.teardown is None:
+            check_agent_settings(Env(app, api, mcp_url), agent_settings_files(env))
         out.tested = args.test_run is not None
         if not args.json:
             so.emit_notice()
