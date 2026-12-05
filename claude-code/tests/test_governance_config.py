@@ -696,6 +696,22 @@ class SetupConnectsMcpTest(CliCase):
                 self.assertEqual(self.run_cli("configure", "--key", KEY, "--mcp-only", *args)[0], gc.EXIT_USAGE)
 
 
+    def test_governance_off_saves_a_key_whose_agent_has_no_policy_yet(self):
+        # A new sign-up's agent has no policy: governance answers 403 EPOLICYUNASSIGNED, and a hook with the
+        # check on would block every Bash and MCP call, the agent's own setup included.
+        claude = FakeClaude()
+        http = FakeHttp(status=403, body='{"code":"EPOLICYUNASSIGNED"}')
+        code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp", claude=claude, http=http)
+        self.assertEqual(code, 0, err)
+        values = json.loads(saved(claude))
+        self.assertEqual((values["governance_enabled"], values["ledger_enabled"]), ("false", "true"))
+        self.assertEqual([call["method"] for call in http.calls], ["POST"])
+        self.assertIn("The Mezmo Governance check is off until this agent has a policy", out)
+        for args in (("--mcp-only",), ("--store", "settings")):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp", *args)[0],
+                                 gc.EXIT_USAGE)
+
 class SavedKeyTest(CliCase):
     """The key the Codex setup saved in the macOS Keychain, used only when asked and never printed."""
 

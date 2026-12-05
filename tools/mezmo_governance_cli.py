@@ -79,6 +79,10 @@ Commands:
                            hooks (key in the OS key store); --remove deletes them; --no-ledger saves
                            the ledger as off
   doctor [agent...]        check the settings, Mezmo and each agent; --probe sends Mezmo one test call
+  signup [--email ADDRESS]  make a Mezmo trial (or sign in to your account) and the agent's own readonly
+                           key and Governance agent, then save the key in the Claude Code plugin with
+                           the Governance check off until the agent has a policy. Production unless
+                           MEZMO_APP_URL, MEZMO_GOVERNANCE_URL or MEZMO_LEDGER_URL say otherwise
   mock [--deny PATTERN...] start a local stand-in for Mezmo and print the two export lines
   smoke [agent...] [--live]
                            run each installed hook against its own mock: one call denied, one approved;
@@ -1656,6 +1660,10 @@ def main(argv: Optional[list] = None) -> int:
         return 0
     if verb == "mock":
         return mock_governance.main(args)
+    if verb == "signup":
+        import signup
+
+        return signup.main(args)
     # Every command takes --json: a stop is then one JSON object on stdout, with nextStep and userMessage.
     as_json = "--json" in args
     args = [arg for arg in args if arg != "--json"]

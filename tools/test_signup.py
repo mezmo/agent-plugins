@@ -1,0 +1,352 @@
+"""mezmo-governance signup against a stand-in for the Mezmo web app on loopback; never Mezmo itself."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+from urllib.parse import parse_qs, urlsplit
+
+TOOLS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS))
+import signup  # noqa: E402
+
+KEY = "sts_key-canary-4f1e9a"
+ACCOUNT_KEY = "acct-key-canary-77c1"
+PASSWORD = "pw-canary-0b3d"
+CODE = "735102"
+NEW_ACCT = "0123456789"
+OLD_ACCT = "abcdef0123"
+
+
+class FakeApp:
+    """The web app routes signup uses, with users, accounts and the objects made in them."""
+
+    def __init__(self) -> None:
+        self.users = {}  # email -> (password, account)
+        self.calls = []
+        self.objects = {NEW_ACCT: {"svc": [], "agent": []}, OLD_ACCT: {"svc": [], "agent": []}}
+        self.next_id = 0
+        self.signin_status = 200
+
+    def oid(self) -> str:
+        self.next_id += 1
+        return f"{self.next_id:024x}"
+
+    def handle(self, h: BaseHTTPRequestHandler, method: str) -> None:
+        url = urlsplit(h.path)
+        raw = h.rfile.read(int(h.headers.get("Content-Length") or 0))
+        self.calls.append((method, url.path, dict(h.headers), raw.decode()))
+        signed = "sid=" in (h.headers.get("Cookie") or "")
+        acct = h.headers.get("x-account-context")
+
+        def send(status: int, body: object = None, headers: dict = None, html: str = None) -> None:
+            data = (html if html is not None else json.dumps(body if body is not None else {})).encode()
+            h.send_response(status)
+            for k, v in (headers or {}).items():
+                h.send_header(k, v)
+            h.send_header("Content-Length", str(len(data)))
+            h.end_headers()
+            h.wfile.write(data)
+
+        page = '<html><head><meta name="csrf-token" content="tok"></head></html>'
+        if method == "GET" and url.path == "/account/signin":
+            return send(self.signin_status, html=page)
+        if method == "POST" and url.path == "/ext/account-signup/log-analysis":
+            d = json.loads(raw)
+            if d["email"] in self.users:
+                return send(400, {"error": "You already have an account"})
+            self.users[d["email"]] = (d["password"], None)
+            return send(200, {"user": d["email"].lower()})
+        if method == "POST" and url.path == "/auth/localsignin/account":
+            form = {k: v[0] for k, v in parse_qs(raw.decode()).items()}
+            user = self.users.get(form["email"])
+            if not user or user[0] != form["password"] or form.get("_csrf") != "tok":
+                return send(302, headers={"Location": "/account/signin"})
+            landed = f"/{user[1]}/logs" if user[1] else "/"
+            return send(302, headers={"Location": landed, "Set-Cookie": "sid=s1; Path=/"})
+        if method == "GET" and url.path == "/" and signed:
+            email = next(e for e, u in self.users.items())
+            if self.users[email][1]:
+                return send(302, headers={"Location": f"/{self.users[email][1]}/logs"})
+            return send(200, html=page)
+        if method == "GET" and url.path.endswith("/logs") and signed:
+            return send(200, html=page)
+        if not signed:
+            return send(401, {"error": "not signed in"})
+        if method == "GET" and url.path.startswith("/account/verify-email/"):
+            ok = url.path.rsplit("/", 1)[1] == CODE
+            return send(200 if ok else 400, {"verified": True} if ok else {"error": "bad code"})
+        if method == "PUT" and url.path == "/account/org/create":
+            return send(200, {"account": NEW_ACCT, "key": ACCOUNT_KEY})
+        if method == "PUT" and url.path == f"/account/org/activate/{NEW_ACCT}":
+            return send(200, {"success": True})
+        if acct not in self.objects:
+            return send(403, {"error": "no account context"})
+        objs = self.objects[acct]
+        if method == "POST" and url.path == "/v3/auth/service-account":
+            d = json.loads(raw)
+            sid = self.oid()
+            objs["svc"].append({"service_account_id": sid, "name": d["name"], "body": d})
+            return send(201, {"data": {"service_account_id": sid, "access_key": KEY}})
+        if method == "POST" and url.path == "/v3/governance/agent":
+            d = json.loads(raw)
+            aid = self.oid()
+            objs["agent"].append({"agent_id": aid, "name": d["name"], "body": d})
+            return send(201, {"data": {"agent_id": aid}})
+        if method == "GET" and url.path == "/v3/auth/service-account":
+            return send(200, {"data": [{"service_account_id": o["service_account_id"], "name": o["name"]} for o in objs["svc"]]})
+        if method == "GET" and url.path == "/v3/governance/agent":
+            return send(200, {"data": [{"agent_id": o["agent_id"], "name": o["name"]} for o in objs["agent"]]})
+        if method == "DELETE" and url.path.startswith("/v3/governance/agent/"):
+            objs["agent"] = [o for o in objs["agent"] if o["agent_id"] != url.path.rsplit("/", 1)[1]]
+            return send(204)
+        if method == "DELETE" and url.path.startswith("/v3/auth/service-account/"):
+            objs["svc"] = [o for o in objs["svc"] if o["service_account_id"] != url.path.rsplit("/", 1)[1]]
+            return send(204)
+        if method == "DELETE" and url.path == f"/manage/profile/account/{acct}":
+            return send(200, {"success": True})
+        return send(404, {"error": "no route"})
+
+
+class Prompt(signup.Prompt):
+    def __init__(self, answers: dict) -> None:
+        self.password = None
+        self.answers, self.asked = answers, []
+
+    def ask(self, text: str, secret: bool = False) -> str:
+        self.asked.append(text)
+        for start, value in self.answers.items():
+            if text.startswith(start):
+                return value
+        raise signup.Stop(f"no answer to {text}", "an answer")
+
+
+class SignupCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.app = FakeApp()
+        app = self.app
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a) -> None:
+                pass
+
+            def do_GET(self) -> None:
+                app.handle(self, "GET")
+
+            def do_POST(self) -> None:
+                app.handle(self, "POST")
+
+            def do_PUT(self) -> None:
+                app.handle(self, "PUT")
+
+            def do_DELETE(self) -> None:
+                app.handle(self, "DELETE")
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.origin = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.env = {"MEZMO_APP_URL": self.origin}
+        self.wired = []
+        self.wire_code = 0
+        self.prompt = Prompt({"Password for": PASSWORD, "Again": PASSWORD, "Owner password": PASSWORD,
+                              "6-digit": CODE})
+        sleep = mock.patch.object(signup.time, "sleep")
+        sleep.start()
+        self.addCleanup(sleep.stop)
+
+    def runner(self, command: list) -> int:
+        path = Path(command[command.index("--key-file") + 1])
+        self.wired.append((command, path.read_text(), stat.S_IMODE(path.stat().st_mode),
+                           stat.S_IMODE(path.parent.stat().st_mode)))
+        if self.wire_code == 0:
+            path.unlink()
+            path.parent.rmdir()
+        else:
+            self.addCleanup(lambda: (path.unlink(), path.parent.rmdir()))
+        return self.wire_code
+
+    def signup(self, *args: str, env: dict = None) -> tuple:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = signup.main(["--json", *args], environ=dict(env if env is not None else self.env), prompt=self.prompt,
+                               runner=self.runner, app_probe=lambda _: False)
+        for secret in (KEY, ACCOUNT_KEY, PASSWORD, CODE):
+            self.assertNotIn(secret, out.getvalue() + err.getvalue())
+        return code, json.loads(out.getvalue()), err.getvalue()
+
+
+class NewTrialTests(SignupCase):
+    def test_a_new_address_gets_a_trial_a_tagged_agent_and_a_key_saved_with_the_check_off(self) -> None:
+        code, result, err = self.signup("--email", "operator@example.test", "--test-run", "run1")
+        self.assertEqual(code, 0, err)
+        self.assertEqual((result["ok"], result["account"], result["tag"]), (True, NEW_ACCT, "mezmo-setup-run1"))
+        self.assertIn("/reload-plugins", result["nextStep"])
+        self.assertIn("operator+run1@example.test", self.app.users)
+        svc, = self.app.objects[NEW_ACCT]["svc"]
+        agent, = self.app.objects[NEW_ACCT]["agent"]
+        self.assertEqual((svc["name"], agent["name"], agent["body"]["instance_id"]), ("mezmo-setup-run1",) * 3)
+        self.assertEqual(svc["body"]["roles"], ["readonly"])
+        self.assertIn("run run1", agent["body"]["description"])
+        (command, written, mode, folder), = self.wired
+        self.assertEqual((written, mode, folder), (KEY + "\n", 0o600, 0o700))
+        self.assertIn("--governance-off", command)
+        self.assertIn("--delete-key-file", command)
+        self.assertNotIn(KEY, " ".join(command))
+        # A loopback app with no API settings is production's API, so the wiring keeps production.
+        self.assertNotIn("--api-url", command)
+
+    def test_an_address_with_an_account_signs_in_and_adds_only_this_runs_agent(self) -> None:
+        self.app.users["operator@example.test"] = (PASSWORD, OLD_ACCT)
+        code, result, err = self.signup("--email", "operator@example.test")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(result["account"], OLD_ACCT)
+        self.assertNotIn("/account/org/create", [path for _, path, _, _ in self.app.calls])
+        self.assertEqual(len(self.app.objects[OLD_ACCT]["agent"]), 1)
+        self.assertIsNotNone(signup.so.tag_run(self.app.objects[OLD_ACCT]["agent"][0]["name"]))
+
+    def test_a_failed_wiring_keeps_the_key_file_and_names_the_command_that_finishes(self) -> None:
+        self.wire_code = 4
+        code, stop, err = self.signup("--email", "operator@example.test")
+        self.assertEqual(code, 1)
+        self.assertEqual(stop["who"], "you")
+        self.assertIn("the account and key exist", stop["failed"])
+        self.assertIn("./mezmo-governance install claude-code; then ", stop["nextStep"])
+        self.assertIn("--key-file", stop["nextStep"])
+        _, written, mode, _ = self.wired[0]
+        self.assertEqual((written, mode), (KEY + "\n", 0o600))
+        self.assertIn("if this stops, finish the wiring with:", err)
+
+    def test_two_passwords_that_differ_send_nothing(self) -> None:
+        self.prompt.answers["Again"] = "other"
+        code, stop, _ = self.signup("--email", "operator@example.test")
+        self.assertEqual(code, 1)
+        self.assertIn("nothing was sent", stop["failed"])
+        self.assertEqual(self.app.calls, [])
+
+    def test_a_wrong_code_three_times_stops_with_what_to_do(self) -> None:
+        self.prompt.answers["6-digit"] = "000000"
+        code, stop, _ = self.signup("--email", "operator@example.test")
+        self.assertEqual(code, 1)
+        self.assertIn("no valid code in 3 tries", stop["failed"])
+        self.assertIn("signs in to the account you made", stop["nextStep"])
+
+
+class TeardownTests(SignupCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.app.users["operator+run1@example.test"] = (PASSWORD, OLD_ACCT)
+
+    def add(self, name: str) -> None:
+        objs = self.app.objects[OLD_ACCT]
+        objs["svc"].append({"service_account_id": self.app.oid(), "name": name})
+        objs["agent"].append({"agent_id": self.app.oid(), "name": name})
+
+    def test_keep_account_removes_only_the_runs_exact_tag(self) -> None:
+        for name in ("mezmo-setup-run1", "mezmo-setup-run10", "my-mezmo-setup-run1", "ci-bot"):
+            self.add(name)
+        code, result, err = self.signup("--email", "operator@example.test", "--test-run", "run1",
+                                        "--teardown", OLD_ACCT, "--keep-account")
+        self.assertEqual(code, 0, err)
+        left = sorted(o["name"] for o in self.app.objects[OLD_ACCT]["svc"])
+        self.assertEqual(left, ["ci-bot", "mezmo-setup-run10", "my-mezmo-setup-run1"])
+        self.assertEqual(sorted(o["name"] for o in self.app.objects[OLD_ACCT]["agent"]), left)
+
+    def test_a_full_teardown_refuses_an_account_holding_what_signup_did_not_make(self) -> None:
+        self.add("mezmo-setup-run1")
+        self.add("my-mezmo-setup-run1")
+        code, stop, _ = self.signup("--email", "operator@example.test", "--test-run", "run1", "--teardown", OLD_ACCT)
+        self.assertEqual(code, 1)
+        self.assertIn("my-mezmo-setup-run1", stop["failed"])
+        self.assertEqual(len(self.app.objects[OLD_ACCT]["svc"]), 2)
+        self.assertNotIn("DELETE", [method for method, _, _, _ in self.app.calls])
+
+    def test_teardown_is_for_test_runs_only(self) -> None:
+        code, stop, _ = self.signup("--email", "operator@example.test", "--teardown", OLD_ACCT)
+        self.assertEqual(code, 1)
+        self.assertIn("--teardown is for test runs", stop["failed"])
+
+
+class EnvironmentTests(SignupCase):
+    def app_for(self, env: dict, probe: bool = False) -> str:
+        return signup.resolve_app(env, signup.resolve_api(env), lambda _: probe)
+
+    def test_nothing_configured_means_production(self) -> None:
+        self.assertEqual(self.app_for({}), "https://app.mezmo.com")
+        self.assertEqual(self.app_for({"MEZMO_GOVERNANCE_URL": "https://api.mezmo.com/governance/workflow/authorize"}),
+                         "https://app.mezmo.com")
+
+    def test_a_set_app_url_is_used_as_given_even_with_another_api_host(self) -> None:
+        env = {"MEZMO_APP_URL": "https://app.example.test/", "MEZMO_LEDGER_URL": "https://api2.other.test/v1/audit/events"}
+        self.assertEqual(self.app_for(env), "https://app.example.test")
+
+    def test_an_internal_api_guesses_the_app_host_only_if_it_serves_the_sign_in_page(self) -> None:
+        env = {"MEZMO_GOVERNANCE_URL": "https://api.example.test/governance/workflow/authorize"}
+        self.assertEqual(self.app_for(env, probe=True), "https://app.example.test")
+        with self.assertRaises(signup.Stop) as caught:
+            self.app_for(env, probe=False)
+        self.assertIn("MEZMO_APP_URL", caught.exception.stop.need)
+        with self.assertRaises(signup.Stop) as caught:
+            self.app_for({"MEZMO_LEDGER_URL": "https://ledger.example.test/v1/audit/events"}, probe=True)
+        self.assertIn("does not start with api.", caught.exception.stop.failed)
+
+    def test_bad_settings_stop_before_any_question_or_call(self) -> None:
+        for env in ({"MEZMO_APP_URL": "http://app.example.test"},
+                    {"MEZMO_APP_URL": "https://app.example.test/signin"},
+                    {"MEZMO_APP_URL": "https://user@app.example.test"},
+                    {"MEZMO_APP_URL": "https://app.example.test:99999"},
+                    {"MEZMO_GOVERNANCE_URL": "https://api.one.test/x", "MEZMO_LEDGER_URL": "https://api.two.test/y"},
+                    {"MEZMO_GOVERNANCE_URL": "http://api.example.test/x"},
+                    {"MEZMO_APP_URL": self.origin, "MEZMO_MCP_URL": "http://mcp.example.test/mcp"}):
+            with self.subTest(env=env):
+                code, stop, _ = self.signup("--email", "operator@example.test", env=env)
+                self.assertEqual(code, 1)
+                self.assertFalse(stop["ok"])
+                self.assertEqual(self.prompt.asked, [])
+        self.assertEqual(self.app.calls, [])
+
+    def test_an_internal_environment_wires_its_api_and_mcp_urls(self) -> None:
+        env = {**self.env, "MEZMO_GOVERNANCE_URL": "https://api.example.test/governance/workflow/authorize",
+               "MEZMO_MCP_URL": "https://mcp.example.test/mcp"}
+        code, _, err = self.signup("--email", "operator@example.test", env=env)
+        self.assertEqual(code, 0, err)
+        command = self.wired[0][0]
+        self.assertEqual(command[command.index("--api-url") + 1], "https://api.example.test")
+        self.assertEqual(command[command.index("--mcp-url") + 1], "https://mcp.example.test/mcp")
+
+
+class CommandTests(unittest.TestCase):
+    def test_the_launcher_runs_signup_and_a_stop_is_one_json_object(self) -> None:
+        with tempfile.TemporaryDirectory() as home:
+            result = subprocess.run(
+                [str(TOOLS.parent / "mezmo-governance"), "signup", "--json", "--email", "operator@example.test"],
+                env={"PATH": os.environ["PATH"], "HOME": home, "MEZMO_APP_URL": "http://app.example.test"},
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        stop = json.loads(result.stdout)
+        self.assertEqual((stop["ok"], stop["command"]), (False, "signup"))
+        self.assertIn("MEZMO_APP_URL", stop["userMessage"])
+
+    def test_signup_shows_what_leaves_the_machine_before_it_asks_anything(self) -> None:
+        err = io.StringIO()
+        prompt = Prompt({})
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            signup.main([], environ={"MEZMO_APP_URL": "https://app.example.test"}, prompt=prompt)
+        self.assertIn("what leaves this machine and why", err.getvalue())
+        self.assertEqual(prompt.asked, ["Your email address for Mezmo: "])
+
+
+if __name__ == "__main__":
+    unittest.main()

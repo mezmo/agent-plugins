@@ -258,7 +258,7 @@ agents. The API is `https://api.mezmo.com/v3/governance`, or the host of
 ### The mezmo-governance command
 
 `./mezmo-governance help` lists the commands: `agents`, `install`,
-`uninstall`, `doctor`, `mock`, `smoke` and `policy`. It needs Python 3.9 or later, and
+`uninstall`, `doctor`, `signup`, `mock`, `smoke` and `policy`. It needs Python 3.9 or later, and
 Node 22.18+ for the OpenCode and Pi smoke tests.
 
 Every stop prints what failed, what is needed, who can give it and the
@@ -349,6 +349,31 @@ approval waits 15 s unless you set `MEZMO_GOVERNANCE_TIMEOUT_SECONDS`. It
 exits 1 only when a call reached no decision, such as a `401`, an unknown
 agent or no connection. The calls show up in Mezmo like any other, but not
 in your local audit log.
+
+#### signup
+
+`signup` makes a Mezmo trial and the agent's own key, so a new user needs
+no key from the console. It asks for your address, a password and the
+6-digit code Mezmo mails you, then makes the account, a readonly service
+account with `workflow:read`, and a Governance agent with no policy, both
+named `mezmo-setup-<run>`. An address that already has an account signs
+in instead and adds only this run's service account and agent. The key
+goes to a private `0600` file that `governance_config.py configure` reads
+and deletes as it saves the key in the Claude Code plugin's options, with
+the Governance check off until the agent has a policy (with none, Mezmo
+answers `EPOLICYUNASSIGNED` and the hook would block every call). The key
+is never printed. If saving fails, the stop names the one command that
+finishes it, so you never need a second trial.
+
+It targets production unless configuration says otherwise; it has no
+environment flag. `MEZMO_APP_URL` names the web app origin and is used as
+given (https only). Without it, `MEZMO_GOVERNANCE_URL` or
+`MEZMO_LEDGER_URL` naming another API host makes it try that host with
+`api.` changed to `app.`, used only if it serves the Mezmo sign-in page;
+otherwise it stops and asks for `MEZMO_APP_URL`. `MEZMO_MCP_URL` names
+that environment's MCP URL. Each check runs before a password is sent.
+`--test-run RUN` (address `you+RUN@domain`) and `--teardown ACCOUNT
+--test-run RUN [--keep-account]` are for test runs only.
 
 ### Claude Code
 
