@@ -24,8 +24,9 @@ keeps the file until it succeeds, so no second trial is needed.
 
 --test-run RUN tags the address (you+RUN@domain) for test runs; --teardown ACCOUNT --test-run RUN
 removes what that run made. It reads every page of each list first, and closes the account only when
-it holds nothing else: no other service account or agent, no pipeline, view or alert, no member but the
-run's user, and no ingestion key past the one a trial comes with. A list it cannot read refuses the close.
+it holds nothing else: no other service account or agent, no pipeline, policy, view or alert (nor a
+policy assigned to its agent), no member but the run's user, and no ingestion key past the one a trial
+comes with. A list it cannot read refuses the close.
 """
 
 from __future__ import annotations
@@ -645,6 +646,7 @@ class Item(NamedTuple):
     id: str
     name: str
     note: str  # the description, "" when the list answers none
+    policy: bool = False  # the list names a policy for it: any value but an absent, null or empty policy_id
 
 
 def next_link(d: dict, label: str) -> Optional[str]:
@@ -714,7 +716,7 @@ def list_tagged(s: Session, acct: str, path: str, id_field: str, label: str) -> 
         i = i if isinstance(i, dict) else {}
         name, note = i.get("name"), i.get("description")
         found.append(Item(field(i, id_field, "list " + label, SVC_ID_RE), name if isinstance(name, str) else "",
-                          note if isinstance(note, str) else ""))
+                          note if isinstance(note, str) else "", i.get("policy_id") not in (None, "")))
     return found
 
 
@@ -724,6 +726,16 @@ def service_accounts(s: Session, acct: str) -> List[Item]:
 
 def agents(s: Session, acct: str) -> List[Item]:
     return list_tagged(s, acct, f"/v3/governance/agent?limit={AGENT_PAGE}", "agent_id", "governance agents")
+
+
+def policies(s: Session, acct: str) -> List[str]:
+    """The name or id of each Governance policy, every page: signup makes none, so any one is work done
+    after it, as policy apply does."""
+    names = []
+    for i in list_all(s, acct, f"/v3/governance/policy?limit={AGENT_PAGE}", "policies"):
+        i = i if isinstance(i, dict) else {}
+        names.append(next((i[k] for k in ("name", "policy_id") if isinstance(i.get(k), str) and i[k]), "a policy"))
+    return names
 
 
 def pipelines(s: Session, acct: str) -> List[str]:
@@ -959,6 +971,15 @@ def teardown(s: Session, email: str, password: str, acct: str, run: str, keep_ac
         if pipes:
             raise refuse(f"account {acct} holds pipeline {', '.join(clean(p, 80) for p in pipes[:5])}"
                          f"{' and more' if len(pipes) > 5 else ''}, which signup did not make")
+        # A policy, such as one policy apply made and assigned to the run's agent, is not signup's to remove.
+        try:
+            held = policies(s, acct)
+        except Stop as e:
+            raise refuse(f"{e.stop.failed}, so its policies cannot be ruled out") from None
+        held += [f"the one assigned to agent {x.name or x.id}" for x in agts if x.policy]
+        if held:
+            raise refuse(f"account {acct} holds policy {', '.join(clean(p, 80) for p in held[:5])}"
+                         f"{' and more' if len(held) > 5 else ''}, which signup did not make")
         for label, path in OTHER_KINDS:
             try:
                 extra = not_made(s, acct, email, label, path)

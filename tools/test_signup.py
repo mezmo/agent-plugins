@@ -51,6 +51,8 @@ class FakeApp:
         self.next_link = None  # a next link every list page answers, for a broken cursor
         self.pipelines = {NEW_ACCT: [], OLD_ACCT: []}
         self.pipeline_status = 200
+        self.policies = {NEW_ACCT: [], OLD_ACCT: []}  # Governance policies, as policy apply makes them
+        self.policy_status = 200
         self.signup_reply = None  # (status, body) the sign-up route answers instead
         self.bad_meta = {}  # list path -> the meta its pages answer instead
         self.agent_reply = None  # (status, body, made) the agent create answers instead
@@ -178,7 +180,8 @@ class FakeApp:
                                                 for o in objs["svc"]]))
         if method == "GET" and url.path == "/v3/governance/agent":
             return send(200, self.listing(url, [{"agent_id": o["agent_id"], "name": o["name"],
-                                                 "description": o.get("body", {}).get("description")}
+                                                 "description": o.get("body", {}).get("description"),
+                                                 "policy_id": o.get("policy_id")}
                                                 for o in objs["agent"]]))
         if method == "GET" and url.path.startswith("/v1/config/"):
             if url.path in self.config_status:
@@ -190,6 +193,10 @@ class FakeApp:
                 # A trial comes with one ingestion key.
                 items = [{"id": "ingest0", "type": "ingestion"}] if parse_qs(url.query).get("type") == ["ingestion"] else []
             return send(200, items if items is not None else [])
+        if method == "GET" and url.path == "/v3/governance/policy":
+            if self.policy_status != 200:
+                return send(self.policy_status, {"error": "try later"})
+            return send(200, self.listing(url, self.policies[acct]))
         if method == "GET" and url.path == "/v3/pipeline":
             if self.pipeline_status != 200:
                 return send(self.pipeline_status, {"error": "try later"})
@@ -710,7 +717,7 @@ class TeardownTests(SignupCase):
         # Only an absent or null next ends a list; any other shape may hide a later page.
         shapes = (None, [], "x", {"page": None}, {"page": []}, {"page": "x"}, {"page": {"next": ""}},
                   {"page": {"next": 5}}, {"page": {"next": []}}, {"page": {"next": {}}}, {"page": {"next": False}})
-        for path in ("/v3/auth/service-account", "/v3/governance/agent", "/v3/pipeline"):
+        for path in ("/v3/auth/service-account", "/v3/governance/agent", "/v3/pipeline", "/v3/governance/policy"):
             for meta in shapes:
                 with self.subTest(path=path, meta=meta):
                     self.fresh()
@@ -731,7 +738,7 @@ class TeardownTests(SignupCase):
             with self.subTest(ends=meta):
                 self.fresh()
                 self.app.bad_meta = {p: meta for p in ("/v3/auth/service-account", "/v3/governance/agent",
-                                                       "/v3/pipeline")}
+                                                       "/v3/pipeline", "/v3/governance/policy")}
                 code, _, err = self.full()
                 self.assertEqual(code, 0, err)
 
@@ -785,6 +792,29 @@ class TeardownTests(SignupCase):
         # --keep-account removes the run's part and reads none of these.
         self.fresh()
         code, _, err = self.full(OLD_ACCT, "--keep-account")
+        self.assertEqual(code, 0, err)
+
+    def test_a_full_teardown_refuses_a_policy_signup_did_not_make(self) -> None:
+        # signup --test-run, then policy apply makes a policy and assigns it to the run's agent.
+        del self.app.users["operator+run1@example.test"]
+        code, made, err = self.signup("--email", "operator@example.test", "--test-run", "run1")
+        self.assertEqual((code, made["account"]), (0, NEW_ACCT), err)
+        agent = self.app.objects[NEW_ACCT]["agent"][0]
+        policy = {"policy_id": "p" * 24, "name": "rules apply 1a2b3c4d"}
+        for case in ("assigned", "unassigned", "assigned, not listed", "unreadable"):
+            with self.subTest(case=case):
+                self.app.calls.clear()
+                self.app.policies[NEW_ACCT] = [] if case == "assigned, not listed" else [policy]
+                agent["policy_id"] = policy["policy_id"] if case.startswith("assigned") else None
+                self.app.policy_status = 500 if case == "unreadable" else 200
+                code, stop, _ = self.full(NEW_ACCT)
+                self.assertEqual(code, 1)
+                self.assertIn("polic", stop["failed"])
+                self.assertIn("--keep-account", stop["nextStep"])
+                self.assertEqual(self.deleted(), [])
+        # With no policy left the same teardown closes the account.
+        self.app.policies[NEW_ACCT], agent["policy_id"], self.app.policy_status = [], None, 200
+        code, _, err = self.full(NEW_ACCT)
         self.assertEqual(code, 0, err)
 
     def test_a_pipeline_list_it_cannot_read_stops_a_full_teardown(self) -> None:
