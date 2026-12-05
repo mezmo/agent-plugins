@@ -177,6 +177,32 @@ class CheckTest(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("Couldn't reach the Mezmo ledger", result.detail)
 
+    def test_no_probe_or_check_message_shows_the_key_even_at_the_cut(self):
+        # A reply or a transport error may echo the Authorization value; a cut before the mask leaves its head.
+        canary = KEY[:8]
+        for padding in (0, 186, 190, 194):
+            echoed = "x" * padding + f"Token {KEY}"
+            body = json.dumps({"code": "EFORBIDDEN", "message": echoed})
+            for name, check in (
+                ("agent 403", lambda: gc.check_agent(KEY, OTHER_URL, send=FakeHttp(authorize=(403, body)))),
+                ("agent 400", lambda: gc.check_agent(KEY, OTHER_URL, send=FakeHttp(authorize=(400, body)))),
+                ("agent error", lambda: gc.check_agent(KEY, OTHER_URL, send=FakeHttp(authorize=OSError(echoed)))),
+                ("access", lambda: gc.check_access(KEY, OTHER_URL, send=FakeHttp(status=500, body=echoed))),
+                ("access error", lambda: gc.check_access(KEY, OTHER_URL, send=FakeHttp(error=OSError(echoed)))),
+                ("ledger", lambda: gc.check_ledger(KEY, OTHER_LEDGER_URL, send=FakeHttp(ledger=(500, echoed)))),
+                ("ledger error", lambda: gc.check_ledger(KEY, OTHER_LEDGER_URL, send=FakeHttp(error=OSError(echoed)))),
+            ):
+                with self.subTest(check=name, padding=padding):
+                    self.assertNotIn(canary, check().detail)
+        for padding in (0, 286, 292):
+            output = "x" * padding + KEY
+            for refused in (None, output):
+                answer = json.dumps({"refused": {"message": refused}}) if refused else output
+                with self.subTest(configure=padding, refused=bool(refused)):
+                    with self.assertRaises(RuntimeError) as caught:
+                        gc.save_plugin_options(lambda args, stdin: (1, answer), "mezmo@mezmo", {gc.KEY_OPTION: KEY})
+                    self.assertNotIn(canary, str(caught.exception))
+
     def test_the_agent_check_posts_to_the_poll_url_so_a_held_call_does_not_wait(self):
         # Without response_type=poll, Mezmo holds the POST open while a person decides: setup waited 20 s.
         http = FakeHttp(authorize=(207, '{"approved":false,"reason":"held"}'))

@@ -212,22 +212,24 @@ def check_agent(key: str, url: str, send: Transport = mc.http_request) -> CheckR
         status, text = send("POST", gh.post_url(url), headers, json.dumps(payload).encode(), 20.0)
     except (OSError, http.client.HTTPException) as err:
         # http.client raises IncompleteRead or BadStatusLine for a cut-off reply: a note, never a stopped save.
-        return CheckResult(False, None, f"Couldn't check the service account's Governance agent: {err}")
+        return CheckResult(False, None, mc.redact(f"Couldn't check the service account's Governance agent: {err}", key))
     try:
         body = json.loads(text)
     except ValueError:
         body = None
     body = body if isinstance(body, dict) else {}
+    # Masked before http_failure cuts code and message short: a reply may echo the Authorization value.
+    shown = {field: mc.redact(value, key) if isinstance(value, str) else value for field, value in body.items()}
     if status in (200, 207) and isinstance(body.get("approved"), bool):
         held = " It waits for a person: decide or ignore the doctor:probe call in Mezmo." if status == 207 else ""
         return CheckResult(True, status, "Mezmo Governance found the service account's agent and its policy "
                                          f"(test call doctor:probe).{held}")
     fix = AGENT_FIXES.get(gh.error_detail(body.get("code"))) if status == 403 else None
     if fix:
-        return CheckResult(False, status, f"Warning: {gh.http_failure(status, body)}. With this key, the plugin "
+        return CheckResult(False, status, f"Warning: {gh.http_failure(status, shown)}. With this key, the plugin "
                                           f"blocks every Bash and MCP tool call until an administrator fixes it: {fix}. "
                                           "The README's \"Register an agent\" shows how.")
-    return CheckResult(False, status, f"Couldn't check the service account's Governance agent: {gh.http_failure(status, body)}.")
+    return CheckResult(False, status, f"Couldn't check the service account's Governance agent: {gh.http_failure(status, shown)}.")
 
 
 def plugin_options(claude: ClaudeRunner, plugin_id: str) -> Optional[Dict[str, Any]]:
@@ -285,10 +287,10 @@ def save_plugin_options(claude: ClaudeRunner, plugin_id: str, values: Mapping[st
         refused = json.loads(output).get("refused", {}).get("message")
     except (ValueError, AttributeError):
         refused = None
-    detail = refused or output.strip()[:300] or f"claude plugin configure exited {code}"
-    if values.get(KEY_OPTION):
-        detail = detail.replace(values[KEY_OPTION], mc.mask(values[KEY_OPTION]))
-    raise RuntimeError(detail)
+    # Masked before the cut: the CLI's output may quote the key it was given.
+    secret = values.get(KEY_OPTION)
+    detail = mc.redact(refused, secret) if isinstance(refused, str) and refused else mc.redact(output.strip(), secret)[:300]
+    raise RuntimeError(detail or f"claude plugin configure exited {code}")
 
 
 def env_sources(settings: Mapping[str, Any], environ: Mapping[str, str], managed_files: Sequence[pathlib.Path]) -> List[Tuple[str, Dict[str, str]]]:
