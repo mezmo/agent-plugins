@@ -50,7 +50,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import setup_output as so  # noqa: E402
@@ -95,7 +95,33 @@ EXISTS = "already have an account"
 # Every next step is a command a person can paste: prose about what to fix goes in the need. It names
 # the launcher by its absolute path: the guided setup runs signup from the person's own folder.
 LAUNCHER = shlex.quote(str(REPO / "mezmo-governance"))
+# A stop's next step AGAIN means this signup again as the person gave it: main swaps in again_line, built
+# from the parsed options. A retry that changes an option builds its own line with again_line.
 AGAIN = f"{LAUNCHER} signup"
+
+
+def again_line(args: Optional[argparse.Namespace], account: Optional[str] = None,
+               teardown: Optional[str] = None, keep_account: bool = False) -> str:
+    """signup again with every option ARGS gave, so a test run's retry stays a test run; --json only shapes
+    the output. ACCOUNT names the account to add to; TEARDOWN makes it that account's teardown, which takes
+    no --account or --replace-key. Only what the retry must change differs from ARGS."""
+    if args is None:
+        return AGAIN
+    teardown = teardown or args.teardown
+    words: List[str] = []
+    if args.email is not None:
+        words += ["--email", args.email]
+    if teardown is None and (account or args.account):
+        words += ["--account", account or args.account]
+    if args.test_run is not None:
+        words += ["--test-run", args.test_run]
+    if teardown is None and args.replace_key:
+        words.append("--replace-key")
+    if teardown is not None:
+        words += ["--teardown", teardown]
+        words += ["--keep-account"] if keep_account or args.keep_account else []
+        words += ["--key-restored"] if args.key_restored else []
+    return " ".join([AGAIN, *(shlex.quote(word) for word in words)])
 
 
 class Stop(Exception):
@@ -111,6 +137,7 @@ class Output:
     The secrets live in setup_output, so every cut line and every stop masks them first."""
 
     tested = False  # a --test-run run, which its own teardown can clean up
+    args: Optional[argparse.Namespace] = None  # the options given, which every retry keeps
     wires = True  # the run saves its key in Claude Code; a test run over a saved key does not
 
     def keep(self, value: Optional[str]) -> Optional[str]:
@@ -121,6 +148,9 @@ class Output:
 
     def say(self, text: str) -> None:
         print(self.mask(text), file=sys.stderr, flush=True)
+
+    def again(self, **change: Any) -> str:
+        return again_line(self.args, **change)
 
 
 def clean(value: object, limit: int = 200) -> str:
@@ -605,12 +635,12 @@ class Made:
         self.account, self.service_account, self.agent, self.key_file = account, service_account, agent, key_file
 
 
-def cleanup_step(run: str, account: str, tested: bool, key_file: Optional[Path] = None) -> str:
-    """The step that removes what RUN made in ACCOUNT so far, then runs it again."""
-    steps = [f"{AGAIN} --test-run {run} --teardown {account} --keep-account"] if tested else []
+def cleanup_step(account: str, out: Output, key_file: Optional[Path] = None) -> str:
+    """The step that removes what the run made in ACCOUNT so far, then runs it again as given."""
+    steps = [out.again(teardown=account, keep_account=True)] if out.tested else []
     if key_file is not None:
         steps += [f"rm {shlex.quote(str(key_file))}", f"rmdir {shlex.quote(str(key_file.parent))}"]
-    return " && ".join(steps + [f"{AGAIN} --test-run {run}" if tested else AGAIN])
+    return " && ".join(steps + [out.again()])
 
 
 def cleanup_need(run: str, account: str, tested: bool) -> str:
@@ -630,14 +660,14 @@ def make_key(s: Session, run: str, account: str, out: Output, trial: bool,
     if status != 201:
         raise Stop(f"service account: HTTP {status}{why(raw)}", "an owner or admin sign-in for this account; signup "
                    f"run again then signs in and adds the key to account {account}",
-                   so.WHO_ADMIN, f"{AGAIN}{' --test-run ' + run if out.tested else ''}")
+                   so.WHO_ADMIN, AGAIN)
     key_file: Optional[Path] = None
 
     def stranded(failed: str, need: str, who: str) -> Stop:
         kept = "its key waits in a private file" if key_file else "its key was not kept"
         return Stop(f"{failed}; service account {name} exists in account {account} and {kept}, so this run is not "
                     "finished", f"{need}, then {cleanup_need(run, account, out.tested)} and the run again", who,
-                    cleanup_step(run, account, out.tested, key_file))
+                    cleanup_step(account, out, key_file))
 
     try:
         d = answer(raw)
@@ -842,7 +872,7 @@ def make_account(s: Session, run: str, out: Output) -> Made:
     if status != 200 or answer(raw).get("success") is not True:
         raise Stop(f"org activate {acct}: HTTP {status}{why(raw)}", f"account {acct} activated in the web app; "
                    "signup --account then adds the key to it",
-                   so.WHO_MEZMO, f"{AGAIN} --account {acct}")
+                   so.WHO_MEZMO, out.again(account=acct))
     key = trial_key(s, acct)
     if key is None:
         out.say("info  the trial's ingestion key could not be read: a later --teardown closes no account, and "
@@ -884,7 +914,7 @@ def existing_account(s: Session, email: str, password: str, acct: Optional[str],
     if any(x.name == mine for x in service_accounts(s, acct) + agents(s, acct)):
         raise Stop(f"account {acct} already holds {mine}: an earlier try of this run stopped partway",
                    f"{cleanup_need(run, acct, out.tested)}, or another run name", so.WHO_YOU,
-                   cleanup_step(run, acct, out.tested))
+                   cleanup_step(acct, out))
     out.say(f"ok    signed in to account {acct}; adding this run's service account and agent")
     return make_key(s, run, acct, out, trial=False)
 
@@ -938,14 +968,15 @@ def run_wire(command: List[str]) -> int:
 def wire(made: Made, api: str, mcp_url: Optional[str], runner: Callable[[List[str]], int], out: Output) -> None:
     """Save the key in the plugin's options with the Governance check off. Every failure leaves the key
     file and names the line that finishes the wiring; that line may fail and run again."""
-    again = AGAIN
+    again = out.again()
     key_file = made.key_file
     command = wire_command(key_file, api, mcp_url)
     shown = recovery_line(command, key_file)
     if so.whole_command(shown, line=True):
         out.say(f"info  if this stops, finish the wiring with: {shown}")
     # The file is temporary and the system may clear it: every stop also names the way on without it.
-    lost = f"; if the file is gone, {again} again adds a new key (a test run needs a new --test-run name)"
+    renamed = f", with a new name in place of --test-run {out.args.test_run}" if out.tested and out.args else ""
+    lost = f"; if the file is gone, {again} adds a new key{renamed}"
     try:
         code = runner(command)
     except KeyboardInterrupt:
@@ -982,8 +1013,8 @@ def teardown(s: Session, email: str, password: str, acct: str, run: str, keep_ac
     it, the run's user lands in it, and nothing else is in it."""
     if not ID_RE.fullmatch(acct):
         raise Stop(f"--teardown {clean(acct, 80)} is not an account id", "the account id signup printed")
-    keep = f"{AGAIN} --test-run {run} --teardown {acct} --keep-account"
-    again = keep if keep_account else f"{AGAIN} --test-run {run} --teardown {acct}"
+    keep = out.again(teardown=acct, keep_account=True)
+    again = keep if keep_account else out.again(teardown=acct)
     landed = sign_in(s, email, password)
     # Read both lists before any delete, so an odd answer changes nothing.
     svcs, agts = service_accounts(s, acct), agents(s, acct)
@@ -1181,6 +1212,7 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Dict[str, str]]
         so.emit_stop(stop, "signup", as_json, None if as_json else sys.stderr)
         return 2
     out = Output()
+    out.args = args
     try:
         check_args(args)
         app, api, mcp_url = resolve_env(env, app_probe)
@@ -1210,12 +1242,13 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Dict[str, str]]
             else:
                 result = kept_report(made, run, app, api, mcp_url)
     except Stop as e:
-        so.emit_stop(e.stop._replace(failed=out.mask(e.stop.failed)), "signup", args.json)
+        retry = out.again() if e.stop.next_step == AGAIN else e.stop.next_step
+        so.emit_stop(e.stop._replace(failed=out.mask(e.stop.failed), next_step=retry), "signup", args.json)
         return 1
     except KeyboardInterrupt:
         so.emit_stop(so.Stop("interrupted", "signup run again: it signs in and finishes what is left, a sign-up "
                              "or the agent, so no second trial is made", so.WHO_YOU,
-                             AGAIN), "signup", args.json)
+                             out.again()), "signup", args.json)
         return 130
     if args.json:
         print(json.dumps(result), flush=True)

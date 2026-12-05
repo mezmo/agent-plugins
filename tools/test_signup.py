@@ -378,7 +378,7 @@ class NewTrialTests(SignupCase):
         # after a save, so a second failure leaves the key for a third try.
         self.assertNotIn("--delete-key-file", stop["nextStep"])
         self.assertIn(f"--key-file {path} --governance-off --api-url {self.origin} --no-mcp && rm {path} && rmdir {path.parent}", stop["nextStep"])
-        self.assertIn("signup again", stop["needs"])
+        self.assertIn(f"if the file is gone, {again('--email', EMAIL)} adds a new key", stop["needs"])
 
     def test_an_interrupted_wiring_keeps_the_key_file_and_names_it(self) -> None:
         self.wire_code = "interrupt"
@@ -433,7 +433,7 @@ class NewTrialTests(SignupCase):
         code, stop, _ = self.signup("--email", "operator@example.test")
         self.assertEqual(code, 1)
         self.assertIn("no valid code in 3 tries", stop["failed"])
-        self.assertEqual(signup.AGAIN, stop["nextStep"])
+        self.assertEqual(again("--email", EMAIL), stop["nextStep"])
 
 
 class SavedKeyTests(SignupCase):
@@ -532,7 +532,7 @@ class StrandedKeyTests(SignupCase):
                 code, stop, _ = self.signup("--email", "operator@example.test", "--test-run", run)
                 self.assertEqual(code, 1)
                 self.assertIn(f"mezmo-setup-{run}", stop["failed"])
-                cleanup = f"{signup.LAUNCHER} signup --test-run {run} --teardown {NEW_ACCT} --keep-account"
+                cleanup = again("--email", EMAIL, "--test-run", run, "--teardown", NEW_ACCT, "--keep-account")
                 self.assertIn(cleanup, stop["nextStep"])
                 path = self.key_file(stop)
                 self.assertEqual(path.read_text(), KEY + "\n")
@@ -540,9 +540,9 @@ class StrandedKeyTests(SignupCase):
                 self.assertEqual(self.wired, [])
                 # A retry before the cleanup names it again, and changes nothing.
                 self.app.agent_reply = None
-                code, again, _ = self.signup("--email", "operator@example.test", "--test-run", run)
+                code, rerun, _ = self.signup("--email", "operator@example.test", "--test-run", run)
                 self.assertEqual(code, 1)
-                self.assertIn(cleanup, again["nextStep"])
+                self.assertIn(cleanup, rerun["nextStep"])
                 # The cleanup works, and a retry after it finishes in the same account.
                 code, _, err = self.signup("--email", "operator@example.test", "--test-run", run,
                                            "--teardown", NEW_ACCT, "--keep-account")
@@ -564,7 +564,7 @@ class StrandedKeyTests(SignupCase):
         self.app.svc_reply = (500, {"error": "try later"}, False)
         code, stop, _ = self.signup("--email", "operator@example.test", "--test-run", "run1")
         self.assertEqual(code, 1)
-        self.assertEqual(signup.LAUNCHER + " signup --test-run run1", stop["nextStep"])
+        self.assertEqual(again("--email", EMAIL, "--test-run", "run1"), stop["nextStep"])
         self.app.svc_reply = None
         code, result, err = self.signup("--email", "operator@example.test", "--test-run", "run1")
         self.assertEqual((code, result.get("account")), (0, NEW_ACCT), err)
@@ -602,7 +602,7 @@ class ResumeTests(SignupCase):
         self.app.org_status = 500
         code, stop, _ = self.signup("--email", "operator@example.test")
         self.assertEqual(code, 1)
-        self.assertEqual(signup.AGAIN, stop["nextStep"])
+        self.assertEqual(again("--email", EMAIL), stop["nextStep"])
         self.app.org_status = 200
         self.prompt.answers["6-digit"] = ""
         code, result, err = self.signup("--email", "operator@example.test")
@@ -874,7 +874,7 @@ class TeardownTests(SignupCase):
         self.assertEqual(self.app.objects[OLD_ACCT], {"svc": [], "agent": []})
 
     def test_a_network_drop_once_a_delete_began_names_a_step_that_still_works(self) -> None:
-        keep = f"{signup.LAUNCHER} signup --test-run run1 --teardown {OLD_ACCT} --keep-account"
+        keep = again("--email", EMAIL, "--test-run", "run1", "--teardown", OLD_ACCT, "--keep-account")
         for drop in ("/v3/governance/agent/", "/v3/auth/service-account/", "/manage/profile/account/",
                      "interrupt"):
             for more in ((), ("--keep-account",)):
@@ -1161,7 +1161,7 @@ class OddReplyTests(SignupCase):
                 code, stop, _ = self.signup("--email", "operator@example.test")
                 self.assertEqual((code, stop["ok"]), (1, False))
                 self.assertIn("POST /ext/account-signup/log-analysis", stop["failed"])
-                self.assertEqual(stop["nextStep"], signup.AGAIN)
+                self.assertEqual(stop["nextStep"], again("--email", EMAIL))
 
     def test_a_refused_code_the_reply_echoes_is_never_shown(self) -> None:
         # signup() fails on any trace of CODE in stdout or stderr.
@@ -1224,6 +1224,64 @@ class SecretTests(SignupCase):
         self.assertEqual(code, 0)
         self.assertIn("mcp said Bearer ***", err.getvalue())
         self.assertNotIn(KEY, err.getvalue())
+
+
+EMAIL = "operator@example.test"
+
+
+def again(*words: str) -> str:
+    """signup again with WORDS, the options as the person gave them."""
+    return " ".join([signup.AGAIN, *words])
+
+
+class RetryTests(SignupCase):
+    """Every retry signup prints keeps the options given: a test run's retry is never a real sign-up."""
+
+    def test_every_retry_with_no_change_is_the_command_as_given(self) -> None:
+        given = [
+            ("--email", EMAIL, "--test-run", "run1", "--replace-key"),
+            ("--email", EMAIL, "--account", OLD_ACCT),
+            ("--email", EMAIL, "--account", OLD_ACCT, "--test-run", "run1"),
+            ("--email", EMAIL, "--test-run", "run1", "--teardown", OLD_ACCT, "--keep-account", "--key-restored"),
+        ]
+        # The bare retry, and Ctrl-C: each stop with no change of its own names the command as given.
+        for cause in (signup.Stop("x", "y", "you", signup.AGAIN), KeyboardInterrupt()):
+            for words in given:
+                with self.subTest(cause=type(cause).__name__, words=words), \
+                        mock.patch.object(signup, "resolve_env", side_effect=cause):
+                    code, stop, _ = self.signup(*words)
+                    self.assertNotEqual(code, 0)
+                    self.assertEqual(stop["nextStep"], again(*words))
+
+    def test_a_test_run_retry_keeps_the_run(self) -> None:
+        self.prompt.answers["6-digit"] = "000000"
+        code, stop, _ = self.signup("--email", EMAIL, "--test-run", "run1")
+        self.assertEqual(code, 1)
+        self.assertIn("no valid code in 3 tries", stop["failed"])
+        self.assertEqual(stop["nextStep"], again("--email", EMAIL, "--test-run", "run1"))
+
+    def test_a_retry_that_names_the_account_keeps_the_other_options(self) -> None:
+        self.app.activate_status = 500
+        code, stop, _ = self.signup("--email", EMAIL, "--test-run", "run1", "--replace-key")
+        self.assertEqual(code, 1)
+        self.assertEqual(stop["nextStep"],
+                         again("--email", EMAIL, "--account", NEW_ACCT, "--test-run", "run1", "--replace-key"))
+
+    def test_a_lost_key_file_keeps_the_test_run_and_says_to_rename_it(self) -> None:
+        out = signup.Output()
+        out.args = signup.parser().parse_args(["--email", EMAIL, "--test-run", "run1", "--replace-key"])
+        out.tested = True
+        made = signup.Made(NEW_ACCT, "s" * 24, "a" * 24, Path(tempfile.mkdtemp()) / "key")
+        self.addCleanup(shutil.rmtree, made.key_file.parent)
+        with self.assertRaises(signup.Stop) as caught:
+            signup.wire(made, "http://127.0.0.1:9", None, lambda _: 1, out)
+        self.assertIn(f"if the file is gone, {again('--email', EMAIL, '--test-run', 'run1', '--replace-key')} adds a "
+                      "new key, with a new name in place of --test-run run1", caught.exception.stop.need)
+
+    def test_no_retry_is_composed_from_the_bare_command(self) -> None:
+        # A site that adds words to AGAIN drops the rest of the options: the retry is built from the args.
+        source = Path(signup.__file__).read_text()
+        self.assertEqual(re.findall(r"\{AGAIN\}(?! --help\b).{0,40}", source), [])
 
 
 class CommandTests(unittest.TestCase):
