@@ -449,8 +449,9 @@ def resolve(sources: Sequence[Tuple[str, Mapping[str, str]]], options: Optional[
         report.update(configured=True, source=found[0], url=url, key=mc.mask(found[1]), readable_key=found[1])
         return report
     report["switched_off"] = bool(options and options.get("key_set") and not options.get("enabled"))
-    if options and options.get("key_set") and options.get("enabled"):
-        report.update(configured=True, source="plugin options", url=url, key=OPTION_KEY)
+    if options and options.get("key_set"):
+        # Switched off, the saved key and URL still show: guided setup's G3 reads them after sign-up.
+        report.update(configured=bool(options.get("enabled")), source="plugin options", url=url, key=OPTION_KEY)
     return report
 
 
@@ -1030,6 +1031,8 @@ def main(
                 print(f"Mezmo Governance is required by {report['required_by']} but not configured: every Bash and MCP tool call is denied.")
             elif report["switched_off"]:
                 print("Mezmo Governance is switched off in the plugin options: Bash and MCP tool calls run without a governance check.")
+                print(f"  URL:        {report['url']}")
+                print(f"  Service account token: {report['key']}, from {report['source']}")
             else:
                 print("Mezmo Governance is off: tool calls run without a governance check.")
             if report["required_by"] and report["configured"]:

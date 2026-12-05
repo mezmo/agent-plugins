@@ -98,8 +98,12 @@ saved, `next` names the one command that finishes, so never start a second sign-
 Sign-up saves the key in the plugin's options with the Governance check off, because an agent
 with no policy is answered `EPOLICYUNASSIGNED` and the hook would block every call. If G0 found
 `MEZMO_*` overrides, ask the person to remove them: they win over the saved options. Ask them
-to run `/reload-plugins`, then run `governance_config.py status` again: it must name the plugin
-options as the key's source and the API URL sign-up used.
+to run `/reload-plugins`, then run
+`python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_config.py" status --json`. Its `source` must be
+`plugin options`, and its `url` must be the API URL sign-up used followed by
+`/governance/workflow/authorize`. With the check off, `configured` stays false and `switched_off`
+true: that is expected here. Any other `source` is an override that still wins: go back to G0's
+overrides.
 
 ### G4. Prove first value
 

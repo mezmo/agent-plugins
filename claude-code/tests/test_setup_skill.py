@@ -182,6 +182,50 @@ class GuidedSetupTests(unittest.TestCase):
         self.assertTrue(self.g4_passes(report))
         self.assertTrue(self.g5_passes(report))
 
+    def g3_passes(self, report: dict, api: str) -> bool:
+        """G3's rule, by the fields it names: the key from the plugin options, on sign-up's API URL."""
+        return report.get("source") == "plugin options" and report.get("url") == api + "/governance/workflow/authorize"
+
+    def test_g3_passes_on_what_sign_up_saved_with_governance_off(self) -> None:
+        # Sign-up saves the key with --governance-off: status must still name the saved options as the
+        # key's source and sign-up's API URL, or every fresh guided setup stops at G3.
+        import contextlib, io, json, shutil, sys, tempfile
+        sys.path.insert(0, str(ROOT / "scripts"))
+        sys.path.insert(0, str(ROOT.parent / "tools"))
+        import governance_config as gc
+        import signup
+        from test_governance_config import FakeClaude, FakeHttp
+        wire = self.guided[self.guided.index("### G3."):self.guided.index("### G4.")]
+        self.assertIn("`source` must be `plugin options`", wire)
+        self.assertIn("`url` must be the API URL sign-up used followed by `/governance/workflow/authorize`", wire)
+        self.assertIn("`configured` stays false and `switched_off` true", wire)
+        api, other = "https://api.example.test", "sts_" + "envkeydummy0000000000"
+        for environ, passes in (({}, True), ({"MEZMO_GOVERNANCE_ACCESS_KEY": other}, False)):
+            with self.subTest(environ=sorted(environ)), tempfile.TemporaryDirectory() as tmp:
+                # Written the way sign-up writes it, in its own private folder.
+                key_file = signup.write_key_file("sts_" + "signupdummy000000000000")
+                self.addCleanup(shutil.rmtree, key_file.parent, True)
+                claude, settings = FakeClaude(), str(Path(tmp) / "settings.json")
+                http = FakeHttp(status=403, body='{"code":"EPOLICYUNASSIGNED"}')
+
+                def run(*args: str, env: dict) -> tuple:
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                        code = gc.main(["--settings-file", settings, *args], environ=env, send=http, claude=claude,
+                                       managed_files=[], project_dir=Path(tmp))
+                    return code, out.getvalue()
+
+                self.assertEqual(run(*signup.wire_command(key_file, api, None)[2:], env={})[0], 0)
+                report = json.loads(run("status", "--json", env=environ)[1])
+                self.assertEqual(self.g3_passes(report, api), passes)
+                if passes:
+                    self.assertIs(report["configured"], False)
+                    self.assertIs(report["switched_off"], True)
+                    text = run("status", env=environ)[1]
+                    self.assertIn("switched off in the plugin options", text)
+                    self.assertIn(f"URL:        {api}/governance/workflow/authorize", text)
+                    self.assertIn("from plugin options", text)
+
     def test_on_a_clean_install_the_proof_needs_no_governance_state_file(self) -> None:
         # Sign-up leaves the Governance check off, and the Governance hook then writes no state file,
         # but the ledger hook still writes this session's own. Its last send is the proof, by its
