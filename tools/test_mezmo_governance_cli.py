@@ -1564,6 +1564,61 @@ class SmokeTests(CliTestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("no installed hook", result.stdout)
 
+    def test_status_and_smoke_read_a_cursor_hook_without_fail_closed(self) -> None:
+        # fail_closed passes stops= to the reporter; status and smoke pass a Quiet one.
+        self.assertEqual(self.cli("install", "cursor").returncode, 0)
+        path = self.tmp / "home/.cursor/hooks.json"
+        config = json.loads(path.read_text())
+        for entry in config["hooks"]["preToolUse"]:
+            entry.pop("failClosed", None)
+        path.write_text(json.dumps(config))
+        for args in (("status", "cursor"), ("smoke", "cursor")):
+            with self.subTest(args=args):
+                result = self.cli(*args)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertNotIn("TypeError", result.stdout + result.stderr)
+                self.assertIn("cursor", result.stdout)
+        self.assertIn("fails closed: no", self.status("cursor"))
+
+
+class ReporterTests(unittest.TestCase):
+    """Every reporter takes every keyword any check passes to line()."""
+
+    @staticmethod
+    def keywords() -> set:
+        import ast
+
+        found = set()
+        for source in (TOOLS / "doctor.py", TOOLS / "mezmo_governance_cli.py"):
+            for node in ast.walk(ast.parse(source.read_text())):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "line":
+                    found |= {keyword.arg for keyword in node.keywords if keyword.arg}
+        return found
+
+    @staticmethod
+    def reporters() -> list:
+        found = [cli.doctor.Report]
+        pending = [cli.doctor.Report]
+        while pending:
+            for child in pending.pop().__subclasses__():
+                found.append(child)
+                pending.append(child)
+        return found
+
+    def test_every_reporter_takes_every_line_keyword(self) -> None:
+        keywords = self.keywords()
+        self.assertTrue({"stops", "stopped"} <= keywords, keywords)
+        reporters = self.reporters()
+        self.assertIn(cli.Quiet, reporters)
+        values = {"stops": False, "stopped": True, "fix": "a fix"}
+        for reporter in reporters:
+            for keyword in sorted(keywords):
+                with self.subTest(reporter=reporter.__name__, keyword=keyword):
+                    report = reporter()
+                    with mock.patch("builtins.print"):
+                        report.line("FAIL", "subject", "detail", **{keyword: values.get(keyword, "")})
+                    self.assertTrue(report.failed)
+
 
 class LiveSmokeTests(CliTestCase):
     """smoke --live, pointed at a mock port in place of Mezmo."""

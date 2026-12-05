@@ -1051,7 +1051,8 @@ class Quiet(doctor.Report):
         super().__init__()
         self.lines: list = []
 
-    def line(self, status: str, subject: str, detail: str, fix: str = "") -> None:
+    # The same signature as doctor.Report.line: checks pass stopped= and stops= to any reporter.
+    def line(self, status: str, subject: str, detail: str, fix: str = "", stopped: bool = False, stops: bool = True) -> None:
         self.lines.append((status, detail))
         if status == "FAIL":
             self.failed = True
