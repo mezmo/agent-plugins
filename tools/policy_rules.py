@@ -507,9 +507,14 @@ def checked(call: tuple, want: tuple, what: str) -> dict:
     """The body of a wanted answer. Any other is refused by status and code only: a server's text can quote a value."""
     status, body = call
     if status not in want:
-        code = as_dict(body).get("code")
-        raise Refused(f"{what}: HTTP {status}{' ' + str(code) if isinstance(code, str) and code.isidentifier() else ''}")
+        raise Refused(checked_text(status, body, what))
     return as_dict(body)
+
+
+def checked_text(status: int, body: Any, what: str) -> str:
+    """A failed call by status and code only; a code that is not a plain name is left out."""
+    code = as_dict(body).get("code")
+    return f"{what}: HTTP {status}{' ' + str(code) if isinstance(code, str) and code.isidentifier() else ''}"
 
 
 def assign(http: Http, plan_: Plan, policy_id: str) -> None:

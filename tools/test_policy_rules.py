@@ -370,12 +370,14 @@ class PlanTests(RulesCase):
         self.assertIn("--channel hook-missing is not an available approval channel", result.stdout)
 
     def test_a_server_error_text_is_not_echoed(self) -> None:
-        self.governance["fail"]["PUT"] = 400
-        self.governance["on"] = {}
-        result = self.apply_yes(self.file(self.with_probe(rule("deny"))))
-        self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn("HTTP 400 EMOCK", result.stdout)
-        self.assertNotIn("set to fail", result.stdout)
+        path = self.file(self.with_probe(rule("deny")))
+        for method in ("GET", "PUT"):
+            with self.subTest(method=method):
+                self.governance["fail"] = {method: 400}
+                result = self.apply_yes(path)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("HTTP 400 EMOCK", result.stdout)
+                self.assertNotIn("set to fail", result.stdout)
 
     def test_yes_needs_the_revision_the_plan_printed(self) -> None:
         path = self.file(self.with_probe(rule("deny")))

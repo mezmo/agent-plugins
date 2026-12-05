@@ -1407,21 +1407,24 @@ def api(what: str, key: str, method: str, url: str, body: Any = None) -> tuple:
     return status, as_dict(parsed)
 
 
-def answer(call: tuple, want: int, what: str) -> dict:
+def answer(call: tuple, want: int, what: str, detail: bool = True) -> dict:
+    """The body of a wanted answer. Without detail, a failure names status and code only: a server's text can quote a value."""
     status, body = call
     if status != want:
+        if not detail:
+            raise Failure(policy_rules.checked_text(status, body, what))
         code = f" {body['code']}" if body.get("code") else ""
         raise Failure(f"{what}: HTTP {status}{code}: {body.get('message') or body.get('error') or 'no detail'}")
     return body
 
 
-def listed(base: str, key: str, path: str, what: str) -> list:
+def listed(base: str, key: str, path: str, what: str, detail: bool = True) -> list:
     """Every item of a list, following meta.page.next. A link it cannot follow leaves the list unknown."""
     items = []
     url = f"{base}{path}?limit={PAGE_LIMIT}" if path == "/policy" else base + path
     seen: set = set()
     while True:
-        body = answer(api(what, key, "GET", url), 200, what)
+        body = answer(api(what, key, "GET", url), 200, what, detail)
         items += as_list(body.get("data"))
         link = as_dict(as_dict(body.get("meta")).get("page")).get("next")
         if link is None or link == "":
@@ -1689,7 +1692,7 @@ def apply_rules(base: str, key: str, yes: bool, rules: dict) -> int:
 
     def every(path: str, what: str) -> list:
         try:
-            return listed(base, key, path, what)
+            return listed(base, key, path, what, detail=False)
         except Failure as error:
             raise policy_rules.Refused(str(error)) from error
 
