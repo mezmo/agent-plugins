@@ -399,6 +399,13 @@ class HiddenPrerequisiteTests(DoctorTestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("cursor.cursor warned first", self.assertStatus(result, "cursor-hook", "warn"))
 
+    def test_a_blocked_check_names_only_the_failures_that_stopped_it(self) -> None:
+        # A bad timeout fails the settings but does not stop the Mezmo check; the missing URL does.
+        result = self.doctor("--check", "mezmo", MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TIMEOUT_SECONDS="nan")
+        line = self.assertStatus(result, "mezmo", "FAIL")
+        self.assertIn("settings.mezmo-governance-url failed first", line)
+        self.assertNotIn("timeout", line)
+
     def test_an_unrelated_hidden_fail_does_not_block(self) -> None:
         self.agent("goose", " 1.54.0")
         (self.home / ".agents/plugins/mezmo-governance").mkdir(parents=True)
@@ -1045,6 +1052,17 @@ class ClaudeCodeTests(DoctorTestCase):
                 line = self.assertStatus(result, "Claude Code hooks", "FAIL")
                 self.assertIn("sets disableAllHooks, so every tool call runs ungoverned", line)
 
+    def test_a_check_that_never_runs_is_not_blamed_on_a_fail_that_stops_nothing(self) -> None:
+        # A settings install has no plugin ledger to check; disableAllHooks fails, but it stopped nothing.
+        self.agent("claude", "2.1.300 (Claude Code)")
+        self.install_settings()
+        self.write(".claude/settings.json", {**json.loads((self.home / ".claude/settings.json").read_text()), "disableAllHooks": True})
+
+        result = self.doctor("--check", "claude-code.claude-code-ledger")
+
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("no such check ran", self.assertStatus(result, "claude-code-ledger", "skip"))
+
     def test_managed_and_project_settings_that_drop_the_hook_fail(self) -> None:
         self.agent("claude", "2.1.300 (Claude Code)")
         project = self.project / ".claude"
@@ -1562,6 +1580,18 @@ class OtherHookAgentTests(DoctorTestCase):
                 result = self.doctor()
                 self.assertTrue(self.lines(result, "Cursor hook")[1].startswith(status), result.stdout)
                 self.assertStatus(result, "Cursor smoke", "ok")
+
+    def test_a_typo_in_a_group_with_a_fail_closed_fail_stays_a_skip(self) -> None:
+        # A hook without failClosed fails, but the doctor still checks everything after it.
+        self.agent("cursor-agent", "2026.10.14-941492e")
+        self.copy_hook("cursor", ".cursor/hooks/mezmo_governance_hook.py")
+        command = 'python3 "${MEZMO_GOVERNANCE_HOOK:-$HOME/.cursor/hooks/mezmo_governance_hook.py}"'
+        self.write(".cursor/hooks.json", {"version": 1, "hooks": {"preToolUse": [{"command": command}]}})
+
+        result = self.doctor("--check", "cursor.cursor-hok")
+
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertStatus(result, "cursor-hok", "skip")
 
     def test_mezmo_governance_hook_must_name_the_agent_it_checks(self) -> None:
         # Another agent's script sends its own tool_namespace, so the Droid rules in Mezmo never match.

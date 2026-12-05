@@ -131,7 +131,7 @@ class Report:
         # The check group the next lines belong to; run() sets it before each step.
         self.group = ""
         self.checks = tuple(checks)
-        # (group, id, status, stopped) of every line, in order, shown or hidden by --check:
+        # (group, id, status, stopped, stops) of every line, in order, shown or hidden by --check:
         # finish() reads which checks ran and which failed or warned before a check that did not.
         self.ran: list = []
         # Every line shown, as --json prints it; collected without --json too, for a caller's own object.
@@ -180,10 +180,14 @@ class Report:
         """Whether --check asked for any line of this group (no --check asks for all)."""
         return not self.checks or any(check.split(".", 1)[0] == group for check in self.checks)
 
-    def line(self, status: str, subject: str, detail: str, fix: str = "", stopped: bool = False) -> None:
-        """Print one line. stopped marks a skip that a FAIL before it caused; any other skip is a result."""
+    def line(self, status: str, subject: str, detail: str, fix: str = "", stopped: bool = False, stops: bool = True) -> None:
+        """Print one line. stopped marks a skip that a FAIL before it caused; any other skip is a result.
+
+        stops=False marks a FAIL or warn after which the doctor still runs every later check, so
+        finish() never names it as the cause of a check that did not run.
+        """
         check = f"{self.group}.{slug(self.redact(subject))}"
-        self.ran.append((self.group, check, status, stopped))
+        self.ran.append((self.group, check, status, stopped, stops))
         if self.checks and not any(wanted in (self.group, check) for wanted in self.checks):
             return
         self.results.append(
@@ -211,8 +215,9 @@ class Report:
         """A line for each --check that an earlier check stopped, or that ran nothing.
 
         A check depends on the lines before it in its own group (for an id), on the settings
-        (for mezmo) and on the agent's install (for smoke). When one of those is FAIL, shown
-        or hidden, and the check ran nothing, it fails and names the cause; so does a check
+        (for mezmo) and on the agent's install (for smoke). When one of those is a FAIL that
+        stops later checks (line's stops), shown or hidden, and the check ran nothing, it fails
+        and names the cause; so does a check
         whose lines are all skip and one says a FAIL stopped it, counting only FAILs recorded
         before that line, and so does the smoke group when a failed agent has no smoke line.
         An agent's smoke that passed fails when its hook script or python3 line failed before
@@ -220,7 +225,7 @@ class Report:
         a check that ran nothing else is a skip, so a typo still shows.
         """
         requests, self.checks = self.checks, ()
-        ran, ids = list(self.ran), {check for _, check, _, _ in self.ran}
+        ran, ids = list(self.ran), {check for _, check, *_ in self.ran}
         for check in requests:
             group, dot, rest = check.partition(".")
             before = {group} if dot else set()
@@ -229,7 +234,7 @@ class Report:
             if group == "smoke":
                 # smoke.<agent name>-...; its agent's group feeds it. A group request depends on every agent.
                 before.update(agent.readme for agent in agents if not dot or rest.startswith(slug(agent.name) + "-"))
-            mine = [n for n, (where, found, _, _) in enumerate(ran) if check in (where, found)]
+            mine = [n for n, (where, found, *_) in enumerate(ran) if check in (where, found)]
             statuses = {ran[n][2] for n in mine}
             halted = [n for n in mine if ran[n][3]]
             # A FAIL stops only what comes after it. A check that ran nothing has no place, so any FAIL counts.
@@ -237,7 +242,8 @@ class Report:
 
             def earlier(status: str, groups: set = before, until: int = until) -> list:
                 return list(dict.fromkeys(
-                    found for where, found, was, _ in ran[:until] if where in groups and was == status and found != check
+                    found for where, found, was, _, stops in ran[:until]
+                    if where in groups and was == status and stops and found != check
                 ))
 
             causes = earlier("FAIL")
@@ -249,7 +255,7 @@ class Report:
             # An agent's smoke ran the script and the python3 these lines judge, so their FAIL voids its pass.
             judged = {"smoke.python3", f"{check[:-len('-smoke')]}-hook-script"} if dot and group == "smoke" and rest.endswith("-smoke") else set()
             voids = list(dict.fromkeys(
-                found for _, found, was, _ in ran[:mine[0]] if found in judged and was == "FAIL"
+                found for _, found, was, *_ in ran[:mine[0]] if found in judged and was == "FAIL"
             )) if mine and "FAIL" not in statuses else []
             self.group = group
             if causes:
@@ -567,7 +573,7 @@ def check_settings(report: Report) -> bool:
         try:
             seconds = read()
         except hook.HookContractError as error:
-            report.line("FAIL", name, str(error), "unset it, or set a number of seconds above zero")
+            report.line("FAIL", name, str(error), "unset it, or set a number of seconds above zero", stops=False)
             continue
         raw = os.environ.get(name)
         if raw is None:
@@ -2222,6 +2228,7 @@ def run(agents: tuple = AGENTS, probe: bool = False, checks: tuple = (), as_json
         report.line(
             "FAIL", "shell settings", f"{' and '.join(report.plugin_only)} not set in this shell, and the hooks of"
             f" {', '.join(others)} read them", "export them as the lines above say, or use each agent's own setup",
+            stops=False,
         )
     report.group = "forms"
     agent_forms(report, agents)
