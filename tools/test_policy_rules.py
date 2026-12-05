@@ -6,6 +6,7 @@ failure there leaves, and what the next run does.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -65,8 +66,12 @@ class RulesCase(CliTestCase):
         found = [item for item in self.governance["policies"] if item["policy_id"] == self.agent["policy_id"]]
         return found[0]["revision_id"] if found else f"none:{self.agent['agent_id']}"
 
+    def token(self, path: str) -> str:
+        """What the plan prints for --expect-revision: the revision, then the file's digest."""
+        return f"{self.revision()}@{hashlib.sha256((self.tmp / path).read_bytes()).hexdigest()[:16]}"
+
     def apply_yes(self, path: str, *args: str) -> subprocess.CompletedProcess:
-        return self.apply("--rules", path, "--yes", "--expect-revision", self.revision(), *args)
+        return self.apply("--rules", path, "--yes", "--expect-revision", self.token(path), *args)
 
     def writes(self) -> list:
         return [(method, path) for method, path, _, _ in self.governance["calls"] if method != "GET"]
@@ -129,6 +134,16 @@ class PlanTests(RulesCase):
     def test_the_printed_command_names_the_environment_the_plan_read(self) -> None:
         result = self.apply("--rules", self.file(self.with_probe(rule("deny"))))
         self.assertIn(f"--url {self.base} --rules starter.json --yes", result.stdout)
+
+    def test_a_file_edited_after_the_plan_is_refused(self) -> None:
+        path = self.file(self.with_probe(rule("deny")))
+        token = self.token(path)
+        self.assertIn(f"--expect-revision {token}", self.apply("--rules", path).stdout)
+        self.file(self.with_probe(rule("allow")))
+        result = self.apply("--rules", path, "--yes", "--expect-revision", token)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("the rules file changed since the plan", result.stdout)
+        self.assertEqual(self.writes(), [])
 
     def test_every_file_string_is_checked_for_a_key(self) -> None:
         key = "sts_" + "a1b2c3d4e5f6a7b8"
@@ -376,7 +391,8 @@ class FreshAgentTests(RulesCase):
         result = self.apply("--rules", self.path, "--channel", "hook-example-1")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("no policy yet: apply creates policy \"starter apply ", result.stdout)
-        self.assertIn(f"--expect-revision none:{self.agent['agent_id']}", result.stdout)
+        self.assertIn(f"--expect-revision {self.token(self.path)}", result.stdout)
+        self.assertTrue(self.token(self.path).startswith(f"none:{self.agent['agent_id']}@"))
         refused = self.apply("--rules", self.path, "--yes", "--expect-revision", "none", "--channel", "hook-example-1")
         self.assertEqual(refused.returncode, 1, refused.stdout)
         self.assertEqual(self.writes(), [])

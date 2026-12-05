@@ -16,6 +16,7 @@ of the same command finds and finishes, or stops on and names.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import secrets
@@ -165,7 +166,8 @@ def read_file(path: str) -> dict:
             if fields is None or set(channel) - {"type", *fields} or not all(isinstance(channel.get(f), str) and channel[f] for f in fields):
                 raise Refused(f"hitl_approval_channels[{at}] must be a slack channel with hook_id or a teams channel with team_id and channel_id")
     key_shaped("", {key: value for key, value in data.items() if key != "agent"})
-    return {**data, "agent": data["agent"].strip(), "rules": rules}
+    # The digest binds --yes to the bytes the plan showed: the file may change, by its agent too, after the review.
+    return {**data, "agent": data["agent"].strip(), "rules": rules, "digest": hashlib.sha256(raw).hexdigest()[:16]}
 
 
 # --- rule comparison ------------------------------------------------------------
@@ -305,6 +307,7 @@ class Plan(NamedTuple):
     agent: dict
     policy: Optional[dict]  # None: the agent has no policy yet
     revision: str  # the policy's revision_id; "none:<agent_id>" for an agent with no policy
+    digest: str  # the rules file's, as read for this plan
     rules: list  # what the write sends: kept rules with rule_id, then the file's, same ones with theirs
     default: dict
     channels: list
@@ -478,7 +481,7 @@ def plan(path: str, http: Http, picked: list, drops: list, no_channel: bool) -> 
     # The write would hold the same rules, default and channels: nothing to change.
     changes = policy is None or not content_matches(policy, bare, default, channels)
     description = data.get("description", (policy or {}).get("description"))
-    return Plan(agent, policy, revision, rules, default, channels, description, reuse, name, changes, lines, refusals)
+    return Plan(agent, policy, revision, data["digest"], rules, default, channels, description, reuse, name, changes, lines, refusals)
 
 
 # --- the writes -------------------------------------------------------------------
@@ -625,10 +628,15 @@ def apply(base: str, path: str, http: Http, yes: bool, expect: Optional[str], pi
         # --url pins the environment the plan read: the shell's MEZMO_GOVERNANCE_URL may name another by then.
         out(f"Nothing changed. To apply this plan, run: ./mezmo-governance policy apply --url {shlex.quote(base)}"
             f" --rules {shlex.quote(path)} --yes"
-            f" --expect-revision {shlex.quote(found.revision)}{flags}")
+            f" --expect-revision {shlex.quote(found.revision + '@' + found.digest)}{flags}")
         return 0
-    if expect != found.revision:
-        out(f"FAIL  policy apply: the policy is at revision {found.revision}, not {expect}; review the plan again")
+    revision, _, digest = (expect or "").rpartition("@") if "@" in (expect or "") else (expect or "", "", "")
+    if revision != found.revision:
+        out(f"FAIL  policy apply: the policy is at revision {found.revision}, not {revision}; review the plan again")
+        return 1
+    if digest != found.digest:
+        out("FAIL  policy apply: the rules file changed since the plan, or --expect-revision lacks its digest;"
+            " review the plan again")
         return 1
     if found.policy is None:
         policy_id = create_and_assign(http, found)
