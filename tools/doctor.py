@@ -109,17 +109,32 @@ class Smoke(NamedTuple):
     args: tuple = ()
 
 
+# Every variable that can hold a Mezmo key; Report redacts their values from every line.
+SECRET_NAMES = ("MEZMO_GOVERNANCE_TOKEN", "MEZMO_GOVERNANCE_ACCESS_KEY", "MEZMO_LEDGER_KEY", "MEZMO_MCP_KEY", "MEZMO_SERVICE_KEY")
+
+
 class Report:
     def __init__(self) -> None:
         self.failed = False
         self.secrets: list = []
         try:
-            key = configured("MEZMO_GOVERNANCE_TOKEN")
+            self.secret(configured("MEZMO_GOVERNANCE_TOKEN"))
         except hook.HookContractError:
-            return
-        # Redact the key with and without its Token or Bearer prefix.
+            pass
+        for name in SECRET_NAMES:
+            self.secret(os.environ.get(name))
+
+    def secret(self, key: object) -> None:
+        """Redact this key from every line: whole, without its Token or Bearer prefix, and each piece of it.
+
+        A key with a stray newline makes the request fail with its header quoted, escaped, so the
+        pieces between whitespace and control characters are redacted too.
+        """
+        key = str(key or "").strip()
         bare = re.sub(r"^(token|bearer) +", "", key, flags=re.I)
-        self.secrets = [secret for secret in (key, bare) if len(secret) >= 4]
+        pieces = re.split(r"[\s\x00-\x1f\x7f]+", bare)
+        found = {secret for secret in (key, bare, *pieces) if len(secret) >= 4}
+        self.secrets = sorted(set(self.secrets) | found, key=len, reverse=True)
 
     def line(self, status: str, subject: str, detail: str, fix: str = "") -> None:
         text = f"{status:<4}  {subject}: {detail}"
@@ -627,6 +642,7 @@ def claude_ledger(report: Report, plugin: str, settings: dict) -> bool:
         return False
     url = url or ((options or {}).get("api_url") or DEFAULT_API_URL).rstrip("/") + LEDGER_PATH
     key = value("MEZMO_LEDGER_KEY") or value(*CLAUDE_KEYS)
+    report.secret(key)
     if not key:
         if options is not None and options["key"]:
             report.line(
