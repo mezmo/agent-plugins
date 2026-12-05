@@ -334,9 +334,13 @@ shows as its length only. The plan refuses when:
   Approval notices show each held call's arguments in the channel.
 
 The plan ends with the command to apply it, with `--url` set to the API it
-read and `--yes --expect-revision <revision>@<file digest>`; for an agent
-with no policy the revision is `none:<agent_id>`. Apply refuses when the
-policy has moved to another revision, or the file has changed, since. An agent with no policy, as on a fresh trial, gets a
+read and `--yes --expect-revision <revision>@<plan digest>`; for an agent
+with no policy the revision is `none:<agent_id>`. The digest covers the
+whole plan: the revision, the file, the target agent, the rules, default
+action, description, approval channels and drops. Apply refuses before any
+write when the policy has moved to another revision, or the plan differs
+from the one previewed, as with another `--channel`, `--no-channel` or
+`--drop`. An agent with no policy, as on a fresh trial, gets a
 new policy named `<file name> apply <id>` with the file's rules, then is
 assigned it. If that stops halfway, run the same command again: it finds the
 unassigned policy by its name, `<file name> apply <8 hex digits>`, its

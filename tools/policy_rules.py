@@ -243,7 +243,7 @@ def read_file(path: str) -> dict:
             fields = CHANNEL_FIELDS.get(kind) if isinstance(kind, str) else None
             if fields is None or set(channel) - {"type", *fields} or not all(isinstance(channel.get(f), str) and channel[f] for f in fields):
                 raise Refused(f"hitl_approval_channels[{at}] must be a slack channel with hook_id or a teams channel with team_id and channel_id")
-    # The digest binds --yes to the bytes the plan showed: the file may change, by its agent too, after the review.
+    # The file's digest goes into the plan's (plan_digest): the file may change, by its agent too, after the review.
     return {**data, "agent": data["agent"].strip(), "rules": rules, "digest": hashlib.sha256(raw).hexdigest()[:16]}
 
 
@@ -406,7 +406,7 @@ class Plan(NamedTuple):
     agent: dict
     policy: Optional[dict]  # None: the agent has no policy yet
     revision: str  # the policy's revision_id; "none:<agent_id>" for an agent with no policy
-    digest: str  # the rules file's, as read for this plan
+    digest: str  # the whole plan's, with the base revision and the file's: see plan_digest
     rules: list  # what the write sends: kept rules with rule_id, then the file's, same ones with theirs
     default: dict
     channels: list
@@ -615,7 +615,24 @@ def plan(path: str, http: Http, picked: list, drops: list, no_channel: bool) -> 
         lines.append("  describe " + ("replaced from the file" if description else "cleared"))
     # The write would hold the same rules, default, channels and description: nothing to change.
     changes = policy is None or bool(differences(policy, {**want, "description": description}))
-    return Plan(agent, policy, revision, data["digest"], rules, default, channels, description, reuse, name, changes, lines, refusals)
+    digest = plan_digest(revision, data["digest"], agent, rules, default, channels, description, drops)
+    return Plan(agent, policy, revision, digest, rules, default, channels, description, reuse, name, changes, lines, refusals)
+
+
+def plan_digest(revision: str, file_digest: str, agent: dict, rules: list, default: dict, channels: list,
+                description: Optional[str], drops: list) -> str:
+    """The digest --expect-revision carries: of the whole plan a review saw and a write would send.
+
+    The base revision, the file's bytes, the target agent, the rules with their rule_ids, the default action,
+    the approval channels, the description and the drops: a flag or a server change that moves any of them
+    makes another plan, which the token does not cover. A new policy's name is left out: each run draws a new
+    one, and a rerun finds the earlier run's policy by its content.
+    """
+    content = {"revision": revision, "file": file_digest, "agent": agent.get("agent_id"), "rules": rules,
+               "default_action": default, "hitl_approval_channels": channels, "description": description,
+               "drops": sorted(set(drops))}
+    text = json.dumps(content, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
 # --- the writes -------------------------------------------------------------------
@@ -858,8 +875,7 @@ def apply(base: str, path: str, http: Http, yes: bool, expect: Optional[str], pi
         out(f"FAIL  policy apply: the policy is at revision {safe(found.revision)}, not {safe(revision)}; review the plan again")
         return 1
     if digest != found.digest:
-        out("FAIL  policy apply: the rules file changed since the plan, or --expect-revision lacks its digest;"
-            " review the plan again")
+        out("FAIL  policy apply: the plan differs from the one reviewed; preview again")
         return 1
     if found.policy is None:
         policy_id = create_and_assign(http, found)

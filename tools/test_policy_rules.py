@@ -6,9 +6,9 @@ failure there leaves, and what the next run does.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -66,12 +66,23 @@ class RulesCase(CliTestCase):
         found = [item for item in self.governance["policies"] if item["policy_id"] == self.agent["policy_id"]]
         return found[0]["revision_id"] if found else f"none:{self.agent['agent_id']}"
 
-    def token(self, path: str) -> str:
-        """What the plan prints for --expect-revision: the revision, then the file's digest."""
-        return f"{self.revision()}@{hashlib.sha256((self.tmp / path).read_bytes()).hexdigest()[:16]}"
+    def token(self, path: str, *args: str) -> str:
+        """What a preview with the same flags prints for --expect-revision, read with the mock's set failures
+        held back and its calls left out. A plan that prints none, refused or with nothing to change, gets
+        the revision alone: such an apply stops before it reads the token."""
+        held = {name: self.governance[name] for name in ("fail", "lose", "cut", "land", "on", "raw")}
+        calls = len(self.governance["calls"])
+        self.governance.update(fail={}, lose=set(), cut=set(), land={}, on={}, raw={})
+        try:
+            shown = self.apply("--rules", path, *args).stdout
+        finally:
+            self.governance.update(held)
+            del self.governance["calls"][calls:]
+        found = re.search(r"--expect-revision (\S+)", shown)
+        return found.group(1) if found else f"{self.revision()}@unreviewed"
 
     def apply_yes(self, path: str, *args: str) -> subprocess.CompletedProcess:
-        return self.apply("--rules", path, "--yes", "--expect-revision", self.token(path), *args)
+        return self.apply("--rules", path, "--yes", "--expect-revision", self.token(path, *args), *args)
 
     def writes(self) -> list:
         return [(method, path) for method, path, _, _ in self.governance["calls"] if method != "GET"]
@@ -156,14 +167,57 @@ class PlanTests(RulesCase):
         self.assertIn(f"--url {self.base} --rules starter.json --yes", result.stdout)
 
     def test_a_file_edited_after_the_plan_is_refused(self) -> None:
-        path = self.file(self.with_probe(rule("deny")))
+        # Another rule, or the same content in other bytes: the token binds the file the review read.
+        for edit in ("rule", "bytes"):
+            with self.subTest(edit=edit):
+                path = self.file(self.with_probe(rule("deny")))
+                token = self.token(path)
+                if edit == "rule":
+                    self.file(self.with_probe(rule("allow")))
+                else:
+                    (self.tmp / path).write_text(json.dumps(json.loads((self.tmp / path).read_text()), indent=2))
+                result = self.apply("--rules", path, "--yes", "--expect-revision", token)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("the plan differs from the one reviewed; preview again", result.stdout)
+                self.assertEqual(self.writes(), [])
+
+    def test_the_token_binds_every_flag_that_changes_the_plan(self) -> None:
+        # A token a preview printed applies only the plan that preview showed: another approval channel,
+        # a dropped rule or another target agent is a plan nobody reviewed, refused before any write.
+        path = first = self.file(self.with_probe(rule("deny")))
+        seeded = self.seeded["rule_id"]
+        cases = [
+            ("--channel after --no-channel", ("--no-channel",), ("--channel", "hook-example-1")),
+            ("--no-channel after the policy's", (), ("--no-channel",)),
+            ("--drop added", (), ("--drop", seeded)),
+            ("--drop left out", ("--drop", seeded), ()),
+        ]
+        # A file that leaves out the seeded rule and agrees with it keeps it, unless --drop names it.
+        keeps = self.file([rule("deny")], default="allow", name="keeps.json")
+        for name, previewed, applied in cases:
+            with self.subTest(case=name):
+                path = keeps if "--drop" in name else first
+                token = self.token(path, *previewed)
+                self.assertTrue(token.startswith(self.mock_policy["revision_id"] + "@"), token)
+                # The same flags apply: the token is good for the plan it came from.
+                self.assertNotEqual(self.token(path, *applied), token)
+                result = self.apply("--rules", path, "--yes", "--expect-revision", token, *applied)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("FAIL  policy apply: the plan differs from the one reviewed; preview again", result.stdout)
+                self.assertEqual(self.writes(), [])
+        # The file names its agent by name: another agent under that name since the preview is another target,
+        # though it shares the policy, so the revision and the file are the same.
+        path = first
         token = self.token(path)
-        self.assertIn(f"--expect-revision {token}", self.apply("--rules", path).stdout)
-        self.file(self.with_probe(rule("allow")))
+        other = {**self.agent, "agent_id": "a" * 24, "name": "retired"}
+        self.governance["agents"].append(other)
+        other["name"], self.agent["name"] = self.agent["name"], "renamed"
         result = self.apply("--rules", path, "--yes", "--expect-revision", token)
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn("the rules file changed since the plan", result.stdout)
+        self.assertIn("the plan differs from the one reviewed; preview again", result.stdout)
         self.assertEqual(self.writes(), [])
+        # The token the preview printed, with the same flags, still applies.
+        self.assertEqual(self.apply_yes(path).returncode, 0)
 
     def test_every_file_string_is_checked_for_a_key(self) -> None:
         key = "sts_" + "a1b2c3d4e5f6a7b8"
@@ -474,8 +528,10 @@ class FreshAgentTests(RulesCase):
         result = self.apply("--rules", self.path, "--channel", "hook-example-1")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("no policy yet: apply creates policy \"starter apply ", result.stdout)
-        self.assertIn(f"--expect-revision {self.token(self.path)}", result.stdout)
-        self.assertTrue(self.token(self.path).startswith(f"none:{self.agent['agent_id']}@"))
+        # Each preview draws another policy name; the token is the same, as the name is not in it.
+        token = self.token(self.path, "--channel", "hook-example-1")
+        self.assertIn(f"--expect-revision {token}", result.stdout)
+        self.assertTrue(token.startswith(f"none:{self.agent['agent_id']}@"))
         refused = self.apply("--rules", self.path, "--yes", "--expect-revision", "none", "--channel", "hook-example-1")
         self.assertEqual(refused.returncode, 1, refused.stdout)
         self.assertEqual(self.writes(), [])
@@ -483,11 +539,14 @@ class FreshAgentTests(RulesCase):
 
     def test_a_lost_create_answer_reruns_as_assign_only(self) -> None:
         self.governance["lose"].add("POST")
-        result = self.apply_yes(self.path, "--channel", "hook-example-1")
+        token = self.token(self.path, "--channel", "hook-example-1")
+        command = ("--rules", self.path, "--yes", "--expect-revision", token, "--channel", "hook-example-1")
+        result = self.apply(*command)
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("run the same command again", result.stdout)
         self.governance["calls"].clear()
-        result = self.apply_yes(self.path, "--channel", "hook-example-1")
+        # The same command, token and all: the policy it finds is the plan's, so the token still holds.
+        result = self.apply(*command)
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.writes(), [("PUT", f"/v3/governance/agent/{self.agent['agent_id']}")])
         self.assertEqual(len(self.ours()), 1)
