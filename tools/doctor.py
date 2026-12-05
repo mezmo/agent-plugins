@@ -175,7 +175,8 @@ class Report:
         or hidden, and the check ran nothing, it fails and names the cause; so does a check
         whose lines are all skip and one says a FAIL stopped it, counting only FAILs recorded
         before that line, and so does the smoke group when a failed agent has no smoke line.
-        A warn there gives a warn. A skip the check gave as its own result stays a skip, and
+        An agent's smoke that passed fails when its hook script or python3 line failed before
+        it, as those judge what the smoke ran. A warn there gives a warn. A skip the check gave as its own result stays a skip, and
         a check that ran nothing else is a skip, so a typo still shows.
         """
         requests, self.checks = self.checks, ()
@@ -205,11 +206,21 @@ class Report:
                 # ponytail: OpenCode and Pi have no smoke, so their FAIL fails this group too; give Agent a flag if that grates.
                 unsmoked = {agent.readme for agent in agents if f"smoke.{slug(agent.name)}-smoke" not in ids}
                 causes = list(dict.fromkeys(causes + earlier("FAIL", unsmoked, len(ran))))
+            # An agent's smoke ran the script and the python3 these lines judge, so their FAIL voids its pass.
+            judged = {"smoke.python3", f"{check[:-len('-smoke')]}-hook-script"} if dot and group == "smoke" and rest.endswith("-smoke") else set()
+            voids = list(dict.fromkeys(
+                found for _, found, was, _ in ran[:mine[0]] if found in judged and was == "FAIL"
+            )) if mine and "FAIL" not in statuses else []
             self.group = group
             if causes:
                 self.line(
                     "FAIL", rest or check, f"not checked: {', '.join(causes)} failed first",
                     "run the doctor without --check to see that failure",
+                )
+            elif voids:
+                self.line(
+                    "FAIL", rest, f"its pass does not count: {', '.join(voids)} failed for the script or python3 it ran",
+                    "run the doctor with --check smoke to see that failure",
                 )
             elif not statuses and earlier("warn"):
                 self.line(

@@ -338,7 +338,9 @@ not `--check` shows that check. `--check smoke` also fails when an agent
 with a failed install has no smoke line. A warning that stopped a check
 gives a `warn` naming it. A `skip` a check gives as its own answer, such
 as `claude-code.claude-code-ledger` with no key, stays a `skip`; a later
-failure never counts as its cause.
+failure never counts as its cause. An agent's smoke, such as
+`smoke.droid-smoke`, fails even when it denied, if its hook script is for
+another agent or `python3` failed: those lines judge what the smoke ran.
 `--json` prints the lines as one object, `{"ok": ..., "checks": [...]}`,
 each with `id`, `group`, `status`, `subject`, `detail` and `fix`. The
 doctor exits 1 when a line shown is `FAIL`; `warn`, `skip` and `info` pass.

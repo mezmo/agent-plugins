@@ -1431,6 +1431,39 @@ class OtherHookAgentTests(DoctorTestCase):
         self.assertEqual(len(script), 1, result.stdout)
         self.assertTrue(script[0].startswith("FAIL") and 'AGENT = "droid"' in script[0], script)
 
+    def test_a_smoke_id_fails_when_its_script_is_for_another_agent(self) -> None:
+        # --check hides the hook script FAIL; the smoke ran that script, so its ok must not pass alone.
+        self.agent("droid", "0.244.0")
+        command = 'python3 "${MEZMO_GOVERNANCE_HOOK:-$HOME/.factory/hooks/mezmo_governance_hook.py}" || exit 2'
+        self.write(".factory/hooks.json", {"PreToolUse": [{"hooks": [{"type": "command", "command": command}]}]})
+        moved = self.copy_hook("codex", "elsewhere/codex/mezmo_governance_hook.py")
+
+        result = self.doctor("--check", "smoke.droid-smoke", MEZMO_GOVERNANCE_HOOK=str(moved))
+
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertStatus(result, "Droid smoke", "ok")
+        self.assertIn("smoke.droid-hook-script failed", self.assertStatus(result, "droid-smoke", "FAIL"))
+        # The right script for Droid still passes alone.
+        moved = self.copy_hook("droid", "elsewhere/droid/mezmo_governance_hook.py")
+        result = self.doctor("--check", "smoke.droid-smoke", MEZMO_GOVERNANCE_HOOK=str(moved))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual([line.split(":")[0] for line in result.stdout.splitlines()], ["ok    Droid smoke"])
+
+    def test_a_shared_script_smoke_id_fails_for_the_agent_it_is_not_for(self) -> None:
+        # The smoke runs the shared script once, as Droid's; Windsurf's smoke id has no line of its own.
+        self.agent("droid", "0.244.0")
+        self.agent("devin-desktop", "1.126.0")
+        command = 'python3 "${MEZMO_GOVERNANCE_HOOK:-$HOME/.factory/hooks/mezmo_governance_hook.py}" || exit 2'
+        self.write(".factory/hooks.json", {"PreToolUse": [{"hooks": [{"type": "command", "command": command}]}]})
+        self.write(".codeium/windsurf/hooks.json", self.windsurf_config(" || exit 2"))
+        moved = self.copy_hook("droid", "elsewhere/mezmo_governance_hook.py")
+
+        result = self.doctor("--check", "smoke.windsurf-smoke", MEZMO_GOVERNANCE_HOOK=str(moved))
+
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("smoke.windsurf-hook-script", self.assertStatus(result, "windsurf-smoke", "FAIL"))
+        self.assertEqual(self.doctor("--check", "smoke.droid-smoke", MEZMO_GOVERNANCE_HOOK=str(moved)).returncode, 0)
+
     def test_droid_needs_the_guard(self) -> None:
         self.agent("droid", "0.244.0")
         self.copy_hook("droid", ".factory/hooks/mezmo_governance_hook.py")
@@ -1943,6 +1976,20 @@ class SmokeTests(DoctorTestCase):
             ["http://127.0.0.1:9/governance/workflow/authorize", "doctor-smoke"],
         )
         self.assertEqual([request["method"] for request in self.stub.requests], ["GET", "GET"])
+
+    def test_a_smoke_id_fails_when_python3_is_too_old(self) -> None:
+        # python3 says 3.8 but runs the hook, which denies; --check hides the python3 FAIL.
+        self.install((REPO / "claude-code" / "scripts" / "governance_hook.py").read_text())
+        (self.bin / "python3").unlink()
+        (self.bin / "python3").write_text(f'#!/bin/sh\ncase "$2" in *version_info*) echo 3.8.10; exit 0;; esac\nexec "{sys.executable}" "$@"\n')
+        (self.bin / "python3").chmod(0o755)
+        self.assertIn("older than 3.9", self.assertStatus(self.doctor(), "python3", "FAIL"))
+
+        result = self.doctor("--check", "smoke.claude-code-smoke")
+
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertStatus(result, "Claude Code smoke", "ok")
+        self.assertIn("smoke.python3 failed", self.assertStatus(result, "claude-code-smoke", "FAIL"))
 
     def test_an_old_python_fails(self) -> None:
         self.install()
