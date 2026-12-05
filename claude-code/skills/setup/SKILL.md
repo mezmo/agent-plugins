@@ -97,17 +97,19 @@ options as the key's source and the API URL sign-up used.
 
 ### G4. Prove first value
 
-Note the UTC time, then run one marker call: `printf 'mezmo-setup-check-<time>\n'`. Find this
-session's id (the newest file in `~/.mezmo/governance/sessions/`) and call
-`mcp__plugin_mezmo_mezmo__list_ledger_entries` with it and `from_time` set to the noted time.
-Pass when an entry holds the exact marker. Then call `mcp__plugin_mezmo_mezmo__mezmo_memory_search`
-once; any answer without an error passes. A `tenant_not_enabled` answer is a stop for Mezmo.
+Note the UTC time, then run one marker call: `printf 'mezmo-setup-check-<time>\n'`. Then run
+`python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_config.py" status --json` and read
+`ledger.last_send`. Pass when its `status` is 202 and its `ts` is after the noted time: the
+ledger hook sent the marker call to the Mezmo ledger. This needs no session id. While the
+Governance check is off, as sign-up leaves it, the Governance hook writes no state file, so a
+clean install has none and an old one names another session. Any other `status`, or no send
+after the noted time, is a stop: read its `error` to the person.
 
-When MCP is off, no `mcp__plugin_mezmo_mezmo__` tool exists: sign-up saves MCP off for an
-environment other than production that has no `MEZMO_MCP_URL`. Then skip both MCP calls. After
-the marker call, run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_config.py" status` instead.
-Pass when its ledger part shows a `last send` with HTTP 202 after the noted time: that send carried
-the marker call to the ledger. Tell the person MCP is off and how to add it later.
+When MCP is on, also call `mcp__plugin_mezmo_mezmo__mezmo_memory_search` once; any answer without
+an error passes. A `tenant_not_enabled` answer is a stop for Mezmo. When MCP is off, no
+`mcp__plugin_mezmo_mezmo__` tool exists: sign-up saves MCP off for an environment other than
+production that has no `MEZMO_MCP_URL`. Then skip the MCP call: the last send alone is the
+proof. Tell the person MCP is off and how to add it later.
 
 ### G5. Policy
 
@@ -116,7 +118,7 @@ as the default for any call no rule covers, and deny rules only for named risky 
 the person the agent's name and ask them to publish the draft and assign it in Mezmo
 Governance. When they say it is done, ask them to set `governance_enabled` to true
 (`/plugin configure mezmo@mezmo`) and run `/reload-plugins`. Then prove one call the policy
-allows and find its entry in the ledger, as in G4 (with MCP off, the status `last send` stands in). If they stop before assigning, G7 says the
+allows, as in G4: a `ledger.last_send` with `status` 202 after the noted time. If they stop before assigning, G7 says the
 check is still off.
 
 ### G6. Extras

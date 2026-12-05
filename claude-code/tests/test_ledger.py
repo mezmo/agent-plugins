@@ -1774,6 +1774,20 @@ class LastSendTests(LedgerTestCase):
         self.assertEqual((last["status"], last["error"], last["events"], last["host"]), (202, None, 1, "audit.ledger.invalid"))
         datetime.fromisoformat(last["ts"])
 
+    def test_a_clean_install_with_governance_off_shows_the_marker_send(self) -> None:
+        # The guided setup's proof: Governance off, as sign-up leaves it, and no session file yet. The
+        # ledger hook's send of the marker call is what governance_config status reads back.
+        import governance_config as gc
+
+        self.assertIsNone(hook.load_config())
+        self.assertFalse(self.state_dir.exists() and any(self.state_dir.iterdir()))
+        noted = datetime.now(timezone.utc).isoformat()
+        marker = hook_input("PostToolUse", tool_input={"command": "printf 'mezmo-setup-check-1\\n'"})
+        self.run_hook(marker, self.fake((202, b"{}")))
+        last = gc.latest_ledger_send(self.state_dir)
+        self.assertEqual(last["status"], 202)
+        self.assertGreaterEqual(last["ts"], noted)
+
     def test_a_401_is_kept(self) -> None:
         self.run_hook(hook_input("PreToolUse"), self.fake((401, b"{}")))
         self.assertEqual((self.last()["status"], self.last()["error"]), (401, None))

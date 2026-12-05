@@ -84,10 +84,21 @@ class GuidedSetupTests(unittest.TestCase):
         prove = self.guided[self.guided.index("### G4."):self.guided.index("### G5.")]
         policy = self.guided[self.guided.index("### G5."):self.guided.index("### G6.")]
         self.assertIn("When MCP is off", prove)
-        self.assertIn("skip both MCP calls", prove)
-        self.assertIn("governance_config.py\" status", prove)
-        self.assertIn("`last send`", prove)
-        self.assertIn("with MCP off, the status `last send` stands in", policy)
+        self.assertIn("skip the MCP call", prove)
+        self.assertIn("the last send alone is the proof", prove)
+        self.assertIn("a `ledger.last_send` with `status` 202 after the noted time", policy)
+
+    def test_on_a_clean_install_the_proof_needs_no_governance_state_file(self) -> None:
+        # Sign-up leaves the Governance check off, and the Governance hook then writes no state file:
+        # a clean install has none, and an old one names another session. The ledger hook's last send
+        # is the proof, by its status and time, with no session id.
+        prove = self.guided[self.guided.index("### G4."):self.guided.index("### G5.")]
+        self.assertNotIn("governance/sessions", prove)
+        self.assertNotIn("session's id", prove)
+        self.assertIn("governance_config.py\" status --json", prove)
+        self.assertIn("`ledger.last_send`", prove)
+        self.assertIn("`status` is 202 and its `ts` is after the noted time", prove)
+        self.assertIn("needs no session id", prove)
 
     def test_no_internal_environment_host_is_named(self) -> None:
         self.assertIsNone(re.search(r"\.dev\.|\buse\.", " ".join(SKILL.read_text(encoding="utf-8").split())))
