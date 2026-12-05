@@ -669,7 +669,8 @@ def teardown(s: Session, email: str, password: str, acct: str, run: str, keep_ac
             raise refuse(f"account {acct} holds {', '.join(clean(f, 80) for f in foreign)}, which signup did not "
                          "make in this run")
         # A run that only added its agent to an account its address already had did not make that account.
-        if not any(f"run {run}, {MADE_ACCOUNT}" in x.note for x in agts):
+        # The whole description must be the record: text that only holds its words proves nothing.
+        if not any(x.note == agent_note(run, trial=True) for x in agts):
             raise refuse(f"no agent in account {acct} records that run {run} made the account: signup did not "
                          "make it, or an earlier teardown already removed that agent")
     # Agents first: Mezmo refuses to delete a service account an active agent holds (HTTP 412).

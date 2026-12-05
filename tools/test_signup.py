@@ -393,6 +393,18 @@ class TeardownTests(SignupCase):
         self.assertEqual(self.deleted(), [])
         self.assertEqual(len(self.app.objects[OLD_ACCT]["agent"]), 1)
 
+    def test_a_full_teardown_takes_only_the_exact_record_not_text_that_holds_it(self) -> None:
+        self.add("mezmo-setup-run1", trial=False)
+        agent = self.app.objects[OLD_ACCT]["agent"][0]
+        for note in ("This agent was not made in run run1, with its trial account.",
+                     signup.agent_note("run1", True) + " (not really)",
+                     "x " + signup.agent_note("run1", True)):
+            agent["body"]["description"] = note
+            code, stop, _ = self.full()
+            self.assertEqual(code, 1, note)
+            self.assertIn("did not make", stop["failed"])
+        self.assertEqual(self.deleted(), [])
+
     def test_a_full_teardown_refuses_a_full_page_of_agents(self) -> None:
         # A full page may hide more agents, another run's among them: none can be ruled out.
         for _ in range(signup.AGENT_PAGE):
