@@ -54,6 +54,8 @@ class FakeApp:
         self.bad_meta = {}  # list path -> the meta its pages answer instead
         self.agent_reply = None  # (status, body, made) the agent create answers instead
         self.svc_reply = None  # (status, body, made) the service account create answers instead
+        self.locations = {}  # (method, path) -> the Location a 302 answers instead
+        self.short = {}  # (method, path) -> a status whose body the connection cuts short
 
     def oid(self) -> str:
         self.next_id += 1
@@ -87,6 +89,15 @@ class FakeApp:
             h.wfile.write(data)
 
         page = '<html><head><meta name="csrf-token" content="tok"></head></html>'
+        if (method, url.path) in self.locations:
+            return send(302, headers={"Location": self.locations[(method, url.path)]})
+        if (method, url.path) in self.short:
+            h.send_response(self.short[(method, url.path)])
+            h.send_header("Content-Length", "100")
+            h.end_headers()
+            h.wfile.write(b'{"error": "cut')
+            h.close_connection = True
+            return None
         if method == "GET" and url.path == "/account/signin":
             return send(self.signin_status, html=page)
         if method == "POST" and url.path == "/ext/account-signup/log-analysis":
@@ -966,6 +977,28 @@ class EnvironmentTests(SignupCase):
         self.assertEqual(command[command.index("--api-url") + 1], "https://api.mezmo.com")
         self.assertEqual(command[command.index("--mcp-url") + 1], "https://mcp.mezmo.com/mcp")
         self.assertNotIn("--no-mcp", command)
+
+
+class OddReplyTests(SignupCase):
+    """A reply the stand-in shapes badly is still a stop: one JSON object, never a traceback."""
+
+    def test_a_malformed_url_in_a_redirect_or_a_next_link_is_a_stop(self) -> None:
+        bad = "http://[::1/v3?after=1"
+        for where in (("GET", "/account/signin"), ("POST", "/auth/localsignin/account")):
+            with self.subTest(where=where):
+                self.app.locations = {where: bad}
+                code, stop, _ = self.signup("--email", "operator@example.test")
+                self.assertEqual((code, stop["ok"]), (1, False))
+        self.app.locations = {}
+        self.app.users["operator+run1@example.test"] = (PASSWORD, OLD_ACCT)
+        self.app.next_link = bad
+        for more in ((), ("--keep-account",)):
+            with self.subTest(teardown=more):
+                code, stop, _ = self.signup("--email", "operator@example.test", "--test-run", "run1",
+                                            "--teardown", OLD_ACCT, *more)
+                self.assertEqual((code, stop["ok"]), (1, False))
+                self.assertIn("list service accounts", stop["failed"])
+                self.assertNotIn("DELETE", [m for m, _, _, _ in self.app.calls])
 
 
 URL_CANARY = "url-canary-5d2e8b"

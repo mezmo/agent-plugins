@@ -678,7 +678,11 @@ def list_all(s: Session, acct: str, path: str, label: str) -> list:
         link = next_link(d, label)
         if link is None:
             return items
-        after = urllib.parse.parse_qs(urllib.parse.urlsplit(link).query).get("after")
+        try:
+            after = urllib.parse.parse_qs(urllib.parse.urlsplit(link).query).get("after")
+        except ValueError:
+            raise Stop(f"list {label}: a next page link cannot be read, so the list is incomplete",
+                       "Mezmo to answer as it documents", so.WHO_MEZMO) from None
         if not after:
             raise Stop(f"list {label}: a next page link has no after cursor, so the list is incomplete",
                        "Mezmo to answer as it documents", so.WHO_MEZMO)
