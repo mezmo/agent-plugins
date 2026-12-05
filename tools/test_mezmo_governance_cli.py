@@ -11,6 +11,8 @@ import json
 import os
 import re
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -1098,6 +1100,68 @@ class CommandTests(CliTestCase):
             with self.subTest(next_step=stop.next_step):
                 self.assertIsNone(command_problem(stop.next_step))
 
+    def one_object(self, stdout: str) -> dict:
+        lines = stdout.splitlines()
+        self.assertEqual(len(lines), 1, stdout)
+        return json.loads(lines[0])
+
+    def test_help_under_json_gives_one_object_with_the_text_on_stderr(self) -> None:
+        for args in (("help", "--json"), ("--json", "help"), ("--json",), ("--help", "--json")):
+            with self.subTest(args=args):
+                result = self.cli(*args)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(self.one_object(result.stdout), {"ok": True, "command": "help"})
+                self.assertIn("Usage: ./mezmo-governance", result.stderr)
+
+    def test_mock_under_json_gives_one_object(self) -> None:
+        # A bad option is a stop; Ctrl-C ends a running mock with ok.
+        result = self.cli("mock", "--port", "x", "--json")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        stop = self.one_object(result.stdout)
+        self.assertEqual((stop["ok"], stop["command"], stop["who"]), (False, "mock", "you"))
+        self.assertIn("its error is on stderr", stop["failed"])
+        self.assertIn("invalid int value", result.stderr)
+        self.assertIsNone(command_problem(stop["nextStep"]))
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        process = subprocess.Popen(
+            [str(WRAPPER), "mock", "--port", str(port), "--json"], env=self.env, cwd=self.tmp, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+        )
+        self.addCleanup(lambda: process.poll() is None and process.kill())
+        # The mock's banner goes to stderr; once it is there, the mock serves.
+        self.assertIn("Mock Mezmo Governance on", process.stderr.readline())
+        os.killpg(process.pid, signal.SIGINT)
+        stdout, stderr = process.communicate(timeout=60)
+        self.assertEqual(process.returncode, 0, stdout + stderr)
+        self.assertEqual(self.one_object(stdout), {"ok": True, "command": "mock"})
+
+    def test_ctrl_c_under_json_gives_one_stop_object(self) -> None:
+        # A server that takes the connection and never answers: the command waits until Ctrl-C.
+        with socket.socket() as server:
+            server.bind(("127.0.0.1", 0))
+            server.listen(1)
+            server.settimeout(60)
+            url = f"http://127.0.0.1:{server.getsockname()[1]}/v3/governance"
+            process = subprocess.Popen(
+                [str(WRAPPER), "policy", "show", "--json", "--url", url], env={**self.env, "MEZMO_GOVERNANCE_ADMIN_KEY": ADMIN},
+                cwd=self.tmp, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                start_new_session=True,
+            )
+            self.addCleanup(lambda: process.poll() is None and process.kill())
+            connection, _ = server.accept()
+            with connection:
+                os.killpg(process.pid, signal.SIGINT)
+                stdout, stderr = process.communicate(timeout=60)
+        self.assertEqual(process.returncode, 130, stdout + stderr)
+        stop = self.one_object(stdout)
+        self.assertEqual((stop["ok"], stop["command"], stop["who"]), (False, "policy show", "you"))
+        self.assertIn("Ctrl-C", stop["failed"])
+        self.assertEqual(stop["nextStep"], f"./mezmo-governance policy show --url {url}")
+        self.assertIsNone(command_problem(stop["nextStep"]))
+        self.assertNotIn("Traceback", stderr)
+
     def test_json_gives_one_object_on_stdout_for_every_command(self) -> None:
         # Progress goes to stderr; stdout is the one object, a stop or ok, whatever the command does.
         no_key = {"MEZMO_GOVERNANCE_URL": "", "MEZMO_GOVERNANCE_TOKEN": ""}
@@ -1250,6 +1314,53 @@ class CommandTests(CliTestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("Nothing was saved", result.stderr)
         self.assertEqual(sorted(path.name for path in mezmo.iterdir()), [])
+
+    def test_setup_codex_json_names_the_failing_stage(self) -> None:
+        # Nothing saved and no terminal: the stop is the setup's own FAIL line, not a generic one.
+        result = self.cli("setup", "codex", "--json", stdin="")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        stop = self.one_object(result.stdout)
+        self.assertIn("no key to save", stop["failed"])
+        self.assertEqual(stop["nextStep"], "./mezmo-governance setup codex")
+
+    def test_setup_codex_json_after_the_key_is_saved_does_not_ask_for_it_again(self) -> None:
+        class Mezmo(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # governance: a made-up decision is unknown, so the key is accepted
+                self.send_response(404)
+                self.end_headers()
+
+            def do_POST(self) -> None:  # the ledger takes an empty batch
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                body = b'{"accepted": 0}'
+                self.send_response(202)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Mezmo)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        # The key file store, named in codex.json, so the run never reads this machine's Keychain.
+        mezmo = self.tmp / "home/.mezmo"
+        mezmo.mkdir(mode=0o700)
+        (mezmo / "codex-key").write_text("saved-key-41f0\n")
+        (mezmo / "codex-key").chmod(0o600)
+        (mezmo / "codex.json").write_text(json.dumps({"api_url": f"http://127.0.0.1:{server.server_port}",
+                                                      "ledger_enabled": True, "key_store": "file"}))
+        # A folder where Codex's config.toml goes: the MCP step after the save fails.
+        (self.tmp / "codex/config.toml").mkdir(parents=True)
+        result = self.cli("setup", "codex", "--keep-key", "--json", stdin="")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("kept the key in", result.stderr)
+        stop = self.one_object(result.stdout)
+        self.assertIn("could not remove the Mezmo MCP", stop["failed"])
+        self.assertNotIn("ask for the key", stop["needs"])
+        self.assertEqual(stop["nextStep"], "./mezmo-governance setup codex --keep-key")
+        self.assertIsNone(command_problem(stop["nextStep"]))
 
     def test_mock_prints_the_export_lines(self) -> None:
         process = subprocess.Popen(

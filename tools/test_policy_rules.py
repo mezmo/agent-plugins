@@ -108,6 +108,26 @@ class PlanTests(RulesCase):
         self.assertIn("names no active Mezmo agent", self.apply("--rules", "unknown.json").stdout)
         self.assertIn("rules[0].tool.op", self.apply("--rules", "op.json").stdout)
 
+    def test_a_malformed_channel_is_refused_not_a_crash(self) -> None:
+        for at, channel in enumerate(([], {}, "slack", {"type": ["slack"]}, {"type": {"a": 1}}, {"type": None},
+                                      {"type": "slack", "hook_id": ["x"]})):
+            with self.subTest(channel=channel):
+                path = self.file(self.with_probe(), name=f"channel{at}.json", hitl_approval_channels=[channel])
+                result = self.apply("--rules", path)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("hitl_approval_channels[0] must be a slack channel", result.stdout)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual(self.writes(), [])
+
+    def test_a_malformed_server_channel_is_shown_not_a_crash(self) -> None:
+        self.mock_policy["hitl_approval_channels"] = [{"type": ["slack"], "hook_id": "hook-example-1"}]
+        self.governance["channels"].append({"type": {"a": 1}, "hook_id": "hook-odd"})
+        result = self.apply("--rules", self.file(self.with_probe()))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("no longer exists", result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(self.writes(), [])
+
     def test_a_missing_file_or_a_fifo_is_refused_without_blocking(self) -> None:
         os.mkfifo(self.tmp / "pipe.json")
         for name in ("missing.json", "pipe.json"):
@@ -298,6 +318,24 @@ class PlanTests(RulesCase):
         self.assertEqual(self.writes(), [])
         self.assertEqual(sorted(item["rule_id"] for item in self.mock_policy["rules"]), ids)
 
+    def test_a_description_only_change_is_written(self) -> None:
+        rules = self.with_probe()
+        channels = [{"type": "slack", "hook_id": "hook-example-1"}]
+        result = self.apply_yes(self.file(rules, name="plain.json", hitl_approval_channels=channels))
+        self.assertIn("nothing to change", result.stdout)
+        for wanted, stored in (("A new description", "A new description"), ("", None)):
+            with self.subTest(description=wanted):
+                self.governance["calls"].clear()
+                path = self.file(rules, name="described.json", description=wanted, hitl_approval_channels=channels)
+                result = self.apply_yes(path)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertNotIn("nothing to change", result.stdout)
+                self.assertIn("  describe ", result.stdout)
+                self.assertEqual(self.mock_policy["description"], stored)
+                self.governance["calls"].clear()
+                self.assertIn("nothing to change", self.apply_yes(path).stdout)
+                self.assertEqual(self.writes(), [])
+
     def test_more_than_250_rules_is_refused_before_any_write(self) -> None:
         self.mock_policy["rules"] = [self.seeded] + [mock_governance.compiled(rule("deny", {"op": "eq", "value": f"t{n}"}))
                                                      for n in range(248)]
@@ -332,12 +370,14 @@ class PlanTests(RulesCase):
         self.assertIn("--channel hook-missing is not an available approval channel", result.stdout)
 
     def test_a_server_error_text_is_not_echoed(self) -> None:
-        self.governance["fail"]["PUT"] = 400
-        self.governance["on"] = {}
-        result = self.apply_yes(self.file(self.with_probe(rule("deny"))))
-        self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn("HTTP 400 EMOCK", result.stdout)
-        self.assertNotIn("set to fail", result.stdout)
+        path = self.file(self.with_probe(rule("deny")))
+        for method in ("GET", "PUT"):
+            with self.subTest(method=method):
+                self.governance["fail"] = {method: 400}
+                result = self.apply_yes(path)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("HTTP 400 EMOCK", result.stdout)
+                self.assertNotIn("set to fail", result.stdout)
 
     def test_yes_needs_the_revision_the_plan_printed(self) -> None:
         path = self.file(self.with_probe(rule("deny")))
@@ -516,6 +556,38 @@ class DraftTests(RulesCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("accepted (checked revision", result.stdout)
         self.assertNotIn("DELETE", [method for method, _ in self.writes()])
+
+    def test_an_accept_whose_answer_is_cut_off_is_settled_from_the_revision(self) -> None:
+        # The PATCH lands; its answer stops inside the body (IncompleteRead), on success or on an error status.
+        for fail in ({}, {"PATCH": 409}):
+            with self.subTest(fail=fail):
+                self.setUp()
+                self.governance["fail"].update(fail)
+                self.governance["cut"].add("PATCH")
+                result = self.apply_yes(self.path)
+                self.assertNotIn("Traceback", result.stderr)
+                if fail:
+                    # Refused, so not accepted: no revision has the draft's id, and the draft stays for a person.
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn("draft", result.stdout)
+                    self.assertIn("left open", result.stdout)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn("accepted (checked revision", result.stdout)
+                self.assertNotIn("DELETE", [method for method, _ in self.writes()])
+
+    def test_a_draft_write_whose_answer_is_cut_off_deletes_the_draft(self) -> None:
+        for fail in ({}, {"PUT": 400}):
+            with self.subTest(fail=fail):
+                self.setUp()
+                self.governance["fail"].update(fail)
+                self.governance["cut"].add("PUT")
+                result = self.apply_yes(self.path)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertIn("deleted the draft", result.stdout)
+                self.assertEqual([method for method, _ in self.writes()], ["POST", "PUT", "DELETE"])
+                self.assertIsNone(self.mock_policy["draft"])
 
     def test_an_accept_with_no_answer_and_other_content_is_reported(self) -> None:
         def other(state: dict) -> None:

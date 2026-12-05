@@ -208,7 +208,8 @@ def check_agent(key: str, url: str, send: Transport = mc.http_request) -> CheckR
     })
     headers = {"Authorization": authorization(key), "Accept": "application/json", "Content-Type": "application/json"}
     try:
-        status, text = send("POST", url, headers, json.dumps(payload).encode(), 20.0)
+        # The poll URL, as doctor --probe posts: a call a policy holds for a person answers 207 at once.
+        status, text = send("POST", gh.post_url(url), headers, json.dumps(payload).encode(), 20.0)
     except (OSError, http.client.HTTPException) as err:
         # http.client raises IncompleteRead or BadStatusLine for a cut-off reply: a note, never a stopped save.
         return CheckResult(False, None, f"Couldn't check the service account's Governance agent: {err}")

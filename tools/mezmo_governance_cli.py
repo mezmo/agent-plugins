@@ -8,6 +8,7 @@ finds Python 3.9 or later. It never writes the token into any file.
 from __future__ import annotations
 
 import getpass
+import http.client
 import json
 import os
 import re
@@ -80,7 +81,7 @@ Commands:
                            remove only what install added; --dry-run shows the changes only
   setup codex              ask for the Mezmo API URL and key, check both, and save them for the Codex
                            hooks (key in the OS key store); --remove deletes them; --no-ledger saves
-                           the ledger as off
+                           the ledger as off; --keep-key uses the key saved before, asking for none
   doctor [agent...]        check the settings, Mezmo and each agent; --probe sends Mezmo one test call;
                            --check GROUP|ID (repeatable) shows only those checks, --list-checks names
                            the groups, --json adds the lines shown as checks, --mws runs fabric doctor
@@ -1393,13 +1394,22 @@ def api(what: str, key: str, method: str, url: str, body: Any = None) -> tuple:
     if data is not None:
         headers["Content-Type"] = "application/json"
     path = urlparse(url).path
+    # A reply cut off in its status line or body raises http.client.HTTPException, such as IncompleteRead, which is
+    # no OSError: the call may have landed, so it is the same unknown result as no answer, on any status.
+    lost = (OSError, ValueError, http.client.HTTPException)
     try:
         with build_opener(doctor.hook.RefuseRedirect).open(Request(url, data, headers, method=method), timeout=doctor.REQUEST_SECONDS) as response:
             status, raw = response.status, response.read()
     except HTTPError as error:
-        status, raw = error.code, error.read()
-    except (OSError, ValueError) as error:
-        raise Failure(f"{what}: {method} {path} got no answer ({error}); its result is unknown") from error
+        try:
+            status, raw = error.code, error.read()
+        except lost as cut:
+            raise Failure(f"{what}: {method} {path} got HTTP {error.code} with a cut-off body ({type(cut).__name__});"
+                          " its result is unknown") from cut
+    except lost as error:
+        # An HTTPException's text can quote the server's bytes, such as BadStatusLine's line: name its type only.
+        cause = type(error).__name__ if isinstance(error, http.client.HTTPException) else str(error)
+        raise Failure(f"{what}: {method} {path} got no answer ({cause}); its result is unknown") from error
     try:
         parsed = json.loads(raw) if raw.strip() else {}
     except ValueError:
@@ -1407,21 +1417,24 @@ def api(what: str, key: str, method: str, url: str, body: Any = None) -> tuple:
     return status, as_dict(parsed)
 
 
-def answer(call: tuple, want: int, what: str) -> dict:
+def answer(call: tuple, want: int, what: str, detail: bool = True) -> dict:
+    """The body of a wanted answer. Without detail, a failure names status and code only: a server's text can quote a value."""
     status, body = call
     if status != want:
+        if not detail:
+            raise Failure(policy_rules.checked_text(status, body, what))
         code = f" {body['code']}" if body.get("code") else ""
         raise Failure(f"{what}: HTTP {status}{code}: {body.get('message') or body.get('error') or 'no detail'}")
     return body
 
 
-def listed(base: str, key: str, path: str, what: str) -> list:
+def listed(base: str, key: str, path: str, what: str, detail: bool = True) -> list:
     """Every item of a list, following meta.page.next. A link it cannot follow leaves the list unknown."""
     items = []
     url = f"{base}{path}?limit={PAGE_LIMIT}" if path == "/policy" else base + path
     seen: set = set()
     while True:
-        body = answer(api(what, key, "GET", url), 200, what)
+        body = answer(api(what, key, "GET", url), 200, what, detail)
         items += as_list(body.get("data"))
         link = as_dict(as_dict(body.get("meta")).get("page")).get("next")
         if link is None or link == "":
@@ -1689,7 +1702,7 @@ def apply_rules(base: str, key: str, yes: bool, rules: dict) -> int:
 
     def every(path: str, what: str) -> list:
         try:
-            return listed(base, key, path, what)
+            return listed(base, key, path, what, detail=False)
         except Failure as error:
             raise policy_rules.Refused(str(error)) from error
 
@@ -1746,6 +1759,9 @@ def json_default(verb: str, args: Sequence[str] = ()) -> setup_output.Stop:
     next step is a command a person can paste: the same one again, with ARGS, for install and uninstall."""
     if verb == "policy":
         return policy_stop(Failure("policy failed"))
+    if verb == "mock":
+        return setup_output.Stop("mock stopped; its error is on stderr", "the mock's options corrected, as its help shows",
+                                 setup_output.WHO_YOU, "./mezmo-governance mock --help")
     if verb == "setup":
         return setup_output.Stop("setup codex failed; its FAIL line is on stderr", "setup codex run again in a plain terminal, where it can ask"
                                  " for the key", setup_output.WHO_YOU, "./mezmo-governance setup codex")
@@ -1772,18 +1788,49 @@ FLAGS = {
     "install": {"--all", "--dry-run"},
     "uninstall": {"--all", "--dry-run"},
     "doctor": {"--probe", "--list-checks", "--mws"},
-    "setup": {"--remove", "--no-ledger"},
+    "setup": {"--remove", "--no-ledger", "--keep-key"},
     "smoke": {"--live"},
 }
 
 
+def mock_main(args: list) -> int:
+    """The mock, its option errors as an exit code: argparse exits, and --json still prints its object."""
+    try:
+        return mock_governance.main(args)
+    except SystemExit as error:
+        return error.code if isinstance(error.code, int) else 1
+
+
+def interrupted(command: str, again: str) -> setup_output.Stop:
+    """A --json stop for Ctrl-C: a step the command started may be half done, so the next step runs it again."""
+    return setup_output.Stop(f"{command} was stopped by Ctrl-C before it finished", "the command run again to the end",
+                             setup_output.WHO_YOU, again)
+
+
+def run_json(command: str, handler: Callable[[], int], default: setup_output.Stop, again: str, extra: Optional[dict] = None) -> int:
+    """setup_output.run_json, and one stop object when Ctrl-C ends the command."""
+    try:
+        return setup_output.run_json(command, handler, default, extra)
+    except KeyboardInterrupt:
+        setup_output.emit_stop(interrupted(command, again), command, True)
+        return 130
+
+
 def main(argv: Optional[list] = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    verb = args.pop(0) if args else "help"
+    # --json may come first, as in ./mezmo-governance --json help.
+    if args[:1] == ["--json"]:
+        args = args[1:] + ["--json"]
+    verb = args.pop(0) if args and args[0] != "--json" else "help"
     if verb in ("help", "-h", "--help"):
+        if "--json" in args:
+            return run_json("help", lambda: print(HELP, end="") or 0, json_default("help"), "./mezmo-governance help")
         print(HELP, end="")
         return 0
     if verb == "mock":
+        if "--json" in args:
+            rest = [arg for arg in args if arg != "--json"]
+            return run_json("mock", lambda: mock_main(rest), json_default("mock"), "./mezmo-governance mock")
         return mock_governance.main(args)
     if verb == "signup":
         import signup
@@ -1795,6 +1842,8 @@ def main(argv: Optional[list] = None) -> int:
     for name in SECRET_ENVS:
         setup_output.keep_secret(os.environ.get(name))
     args = [arg for arg in args if arg != "--json"]
+    # The command as given, for a Ctrl-C stop's next step: parsing below takes options out of args.
+    again = " ".join(["./mezmo-governance", verb, *(shlex.quote(arg) for arg in args)])
     checks: list = []
     # Fields a command adds to its --json object, such as the doctor's checks.
     extra: dict = {}
@@ -1839,16 +1888,53 @@ def main(argv: Optional[list] = None) -> int:
         handler = lambda: run_verb(verb, chosen, flags, checks, extra if as_json else None)  # noqa: E731
     if as_json:
         # Progress goes to stderr: stdout is one object, the stop or ok, whatever the command prints.
-        return setup_output.run_json(command, handler, json_default(verb, args), extra)
+        return run_json(command, handler, json_default(verb, args), again, extra)
     return handler()
+
+
+# The setup's line once the key is in its store: a later step's failure leaves it saved.
+KEY_SAVED = ("saved the key in ", "kept the key in ")
+
+
+def setup_codex(flags: list, as_json: bool) -> int:
+    """Run codex/mezmo_setup.py. In the user's terminal: the key is typed into getpass, never passed as an argument.
+
+    Under --json its output still reaches stderr as it comes, and its FAIL lines make the stop.
+    """
+    command = [sys.executable, str(REPO / "codex" / "mezmo_setup.py"), *flags]
+    if not as_json:
+        return subprocess.call(command)
+    # Unbuffered, so a prompt shows before the setup waits for its answer.
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={**os.environ, "PYTHONUNBUFFERED": "1"})
+    chunks = []
+    with process:
+        assert process.stdout is not None
+        for chunk in iter(lambda: os.read(process.stdout.fileno(), 4096), b""):
+            os.write(2, chunk)
+            chunks.append(chunk)
+    if process.returncode:
+        stop = setup_stop(b"".join(chunks).decode("utf-8", "replace"))
+        setup_output.emit_stop(stop, "setup codex", False, sys.stdout)
+    return process.returncode
+
+
+def setup_stop(output: str) -> setup_output.Stop:
+    """The stop for a failed setup codex: its FAIL lines name the stage; a key it saved is kept by the next run."""
+    lines = output.splitlines()
+    fails = [line[len("FAIL  "):].strip() for line in lines if line.startswith("FAIL  ")]
+    stop = json_default("setup")
+    stop = stop._replace(failed="; ".join(fails) or stop.failed)
+    if any(line.startswith(KEY_SAVED) for line in lines):
+        return stop._replace(need="the cause the FAIL line names fixed; the key is saved, and --keep-key uses it",
+                             next_step="./mezmo-governance setup codex --keep-key")
+    return stop
 
 
 def run_verb(verb: str, chosen: list, flags: list, checks: Sequence[str] = (), extra: Optional[dict] = None) -> int:
     if verb in ("agents", "status"):
         return agents(chosen)
     if verb == "setup":
-        # In the user's terminal: the key is typed into getpass, never passed as an argument.
-        return subprocess.call([sys.executable, str(REPO / "codex" / "mezmo_setup.py"), *flags])
+        return setup_codex(flags, extra is not None)
     if verb == "doctor":
         if "--list-checks" in flags:
             return doctor.list_checks(tuple(AGENTS[name] for name in chosen))

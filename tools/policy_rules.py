@@ -162,7 +162,9 @@ def read_file(path: str) -> dict:
         if not isinstance(channels, list):
             raise Refused("hitl_approval_channels must be a list")
         for at, channel in enumerate(channels):
-            fields = CHANNEL_FIELDS.get(as_dict(channel).get("type"))
+            kind = as_dict(channel).get("type")
+            # A type of another shape, such as a list, is no key: look it up only when it is text.
+            fields = CHANNEL_FIELDS.get(kind) if isinstance(kind, str) else None
             if fields is None or set(channel) - {"type", *fields} or not all(isinstance(channel.get(f), str) and channel[f] for f in fields):
                 raise Refused(f"hitl_approval_channels[{at}] must be a slack channel with hook_id or a teams channel with team_id and channel_id")
     key_shaped("", {key: value for key, value in data.items() if key != "agent"})
@@ -293,13 +295,18 @@ def rule_text(definition: dict) -> str:
     return text
 
 
+def channel_fields(kind: Any) -> tuple:
+    """The id fields of a channel type; none for an unknown type or one of another shape, such as a list."""
+    return CHANNEL_FIELDS.get(kind, ()) if isinstance(kind, str) else ()
+
+
 def channel_key(channel: dict) -> tuple:
-    return (channel.get("type"),) + tuple(str(channel.get(field)) for field in CHANNEL_FIELDS.get(channel.get("type"), ()))
+    return (str(channel.get("type")),) + tuple(str(channel.get(field)) for field in channel_fields(channel.get("type")))
 
 
 def channel_text(channel: dict) -> str:
     kind = channel.get("type")
-    ids = " ".join(str(channel.get(field)) for field in CHANNEL_FIELDS.get(kind, ()))
+    ids = " ".join(str(channel.get(field)) for field in channel_fields(kind))
     return safe(f"{kind} channel {ids}")
 
 
@@ -365,7 +372,7 @@ def pick_channels(data: dict, policy: Optional[dict], available: list, picked: l
         if option is None:
             refusals.append(f"--channel {wanted} is not an available approval channel")
             continue
-        channel = {"type": option.get("type"), **{field: option.get(field) for field in CHANNEL_FIELDS.get(option.get("type"), ())}}
+        channel = {"type": option.get("type"), **{field: option.get(field) for field in channel_fields(option.get("type"))}}
         if channel_key(channel) not in map(channel_key, selected):
             selected.append(channel)
     known = {channel_key(as_dict(option)) for option in available}
@@ -478,9 +485,13 @@ def plan(path: str, http: Http, picked: list, drops: list, no_channel: bool) -> 
             lines[0] = f"{target} no policy yet: apply assigns policy \"{reuse.get('name')}\" ({reuse.get('policy_id')}), an earlier run's"
         if any(item.get("name") == name for item in map(as_dict, policies)):
             refusals.append(f"a policy is already named \"{name}\"; run again for another name")
-    # The write would hold the same rules, default and channels: nothing to change.
-    changes = policy is None or not content_matches(policy, bare, default, channels)
     description = data.get("description", (policy or {}).get("description"))
+    # A file without a description keeps the policy's; an empty one clears it.
+    described = policy is not None and (description or None) != (policy.get("description") or None)
+    if described:
+        lines.append("  describe " + ("replaced from the file" if description else "cleared"))
+    # The write would hold the same rules, default, channels and description: nothing to change.
+    changes = policy is None or described or not content_matches(policy, bare, default, channels)
     return Plan(agent, policy, revision, data["digest"], rules, default, channels, description, reuse, name, changes, lines, refusals)
 
 
@@ -496,9 +507,14 @@ def checked(call: tuple, want: tuple, what: str) -> dict:
     """The body of a wanted answer. Any other is refused by status and code only: a server's text can quote a value."""
     status, body = call
     if status not in want:
-        code = as_dict(body).get("code")
-        raise Refused(f"{what}: HTTP {status}{' ' + str(code) if isinstance(code, str) and code.isidentifier() else ''}")
+        raise Refused(checked_text(status, body, what))
     return as_dict(body)
+
+
+def checked_text(status: int, body: Any, what: str) -> str:
+    """A failed call by status and code only; a code that is not a plain name is left out."""
+    code = as_dict(body).get("code")
+    return f"{what}: HTTP {status}{' ' + str(code) if isinstance(code, str) and code.isidentifier() else ''}"
 
 
 def assign(http: Http, plan_: Plan, policy_id: str) -> None:
