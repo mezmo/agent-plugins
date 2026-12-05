@@ -582,7 +582,12 @@ def main(
             ledger_result = None
             if args.governance_off and not args.skip_check:
                 # An agent with no policy answers 403 EPOLICYUNASSIGNED, so only the ledger can check the key.
+                # As the sole check, a rejection or no answer saves nothing; --skip-check is the offline save.
                 ledger_result = check_ledger(key, ledger, send)
+                if not ledger_result.ok:
+                    # The detail quotes the ledger's answer, which may echo the key.
+                    print(f"Not saved. {ledger_result.detail.replace(key, mc.mask(key))}", file=sys.stderr)
+                    return EXIT_REJECTED
                 print(ledger_result.detail)
             elif not args.mcp_only and not args.skip_check:
                 result = check_access(key, url, send)

@@ -712,6 +712,34 @@ class SetupConnectsMcpTest(CliCase):
                 self.assertEqual(self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp", *args)[0],
                                  gc.EXIT_USAGE)
 
+    def test_governance_off_saves_nothing_when_its_one_check_fails(self):
+        # With --governance-off the ledger is the only check: a key it rejects, or a ledger it can't
+        # reach, must not be saved as if it worked. --skip-check stays the deliberate offline save.
+        cases = [
+            ("401", {"ledger": (401, '{"code":"EAUTH"}')}, "rejected"),
+            ("403", {"ledger": (403, '{"code":"EFORBIDDEN"}')}, "rejected"),
+            ("500", {"ledger": (500, "oops")}, "Unexpected answer"),
+            ("echo", {"ledger": (400, f'{{"bad token":"{KEY}"}}')}, "Unexpected answer"),
+            ("unreachable", {"error": OSError("connection refused")}, "Couldn't reach"),
+        ]
+        for name, http_args, words in cases:
+            with self.subTest(case=name):
+                claude = FakeClaude()
+                code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp",
+                                              claude=claude, http=FakeHttp(status=403, **http_args))
+                self.assertEqual(code, gc.EXIT_REJECTED, out + err)
+                self.assertFalse(any("--values-stdin" in call["args"] for call in claude.calls))
+                self.assertIn("Not saved.", err)
+                self.assertIn(words, err)
+                self.assertNotIn(KEY, out + err)
+                self.assertNotIn("Saved", out)
+        claude = FakeClaude()
+        code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp", "--skip-check",
+                                      claude=claude, http=FakeHttp(error=OSError("offline")))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(saved(claude))["governance_enabled"], "false")
+        self.assertNotIn(KEY, out + err)
+
 class SavedKeyTest(CliCase):
     """The key the Codex setup saved in the macOS Keychain, used only when asked and never printed."""
 
