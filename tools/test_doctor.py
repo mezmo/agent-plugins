@@ -252,6 +252,90 @@ class SettingsTests(DoctorTestCase):
                 self.assertEqual(result.returncode, 1 if status == "FAIL" else 0, result.stdout)
 
 
+class SelectionTests(DoctorTestCase):
+    """--check, --list-checks, --json and the exit rule."""
+
+    def test_list_checks_names_every_group_in_run_order(self) -> None:
+        result = self.doctor("--list-checks")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        groups = [line.split()[0] for line in result.stdout.splitlines()]
+        self.assertEqual(groups[:3], ["settings", "mezmo", "claude-code"])
+        self.assertEqual(groups[-3:], ["smoke", "forms", "libraries"])
+        self.assertEqual(self.stub.requests, [])
+
+    def test_check_shows_only_that_group(self) -> None:
+        result = self.doctor("--check", "settings")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertStatus(result, "MEZMO_GOVERNANCE_URL", "ok")
+        self.assertEqual(self.lines(result, "libraries"), [])
+        self.assertEqual(self.lines(result, "Codex"), [])
+        # Mezmo is not asked when no mezmo line is wanted.
+        self.assertEqual(self.stub.requests, [])
+
+    def test_check_takes_a_line_id(self) -> None:
+        result = self.doctor("--check", "settings.mezmo-governance-token")
+        self.assertEqual([line.split(":")[0] for line in result.stdout.splitlines()], ["ok    MEZMO_GOVERNANCE_TOKEN"])
+
+    def test_a_check_that_ran_nothing_shows_as_skip(self) -> None:
+        result = self.doctor("--check", "codex.no-such-line", "--check", "forms")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertStatus(result, "no-such-line", "skip")
+        self.assertStatus(result, "forms", "skip")
+
+    def test_unknown_or_loose_check_names_are_refused(self) -> None:
+        for value in ("nope", "cod", "Codex", "codex.", "codex.Codex Hooks", "codex.codex hooks", ""):
+            with self.subTest(value=value):
+                result = self.doctor("--check", value)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertIn("--list-checks", result.stderr)
+                self.assertEqual(result.stdout, "")
+
+    def test_exit_counts_only_the_checks_shown(self) -> None:
+        bad = {"MEZMO_GOVERNANCE_TIMEOUT_SECONDS": "nan"}
+        self.assertEqual(self.doctor(**bad).returncode, 1)
+        self.assertEqual(self.doctor("--check", "settings", **bad).returncode, 1)
+        # warn and skip pass.
+        result = self.doctor("--check", "libraries", "--check", "codex", **bad)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertStatus(result, "Codex", "skip")
+
+    def test_json_gives_each_line_its_id(self) -> None:
+        result = self.doctor("--json", MEZMO_GOVERNANCE_TIMEOUT_SECONDS="nan")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        data = json.loads(result.stdout)
+        self.assertFalse(data["ok"])
+        ids = {check["id"]: check for check in data["checks"]}
+        self.assertEqual(ids["settings.mezmo-governance-timeout-seconds"]["status"], "FAIL")
+        self.assertEqual(ids["codex.codex"]["status"], "skip")
+        self.assertEqual(ids["libraries.libraries"]["group"], "libraries")
+        self.assertEqual(set(data["checks"][0]), {"id", "group", "status", "subject", "detail", "fix"})
+
+    def test_json_with_check_passes(self) -> None:
+        data = json.loads(self.doctor("--json", "--check", "mezmo").stdout)
+        self.assertTrue(data["ok"])
+        self.assertTrue(data["checks"])
+        self.assertEqual({check["group"] for check in data["checks"]}, {"mezmo"})
+
+    def test_a_bare_run_prints_no_ids(self) -> None:
+        result = self.doctor()
+        self.assertNotIn("settings.", result.stdout)
+        self.assertTrue(all(line[:4].strip() in {"ok", "warn", "FAIL", "skip", "info"} for line in result.stdout.splitlines()))
+
+
+class ReportJsonTests(unittest.TestCase):
+    def test_json_fields_are_redacted(self) -> None:
+        sys.path.insert(0, str(DOCTOR.parent))
+        import doctor
+
+        report = doctor.Report((), as_json=True)
+        report.secrets = [CANARY]
+        report.group = "mezmo"
+        report.line("FAIL", f"key {CANARY}", f"saw {CANARY}", f"drop {CANARY}\nnow")
+        self.assertNotIn(CANARY, json.dumps(report.results))
+        self.assertEqual(report.results[0]["id"], "mezmo.key-redacted")
+        self.assertEqual(report.results[0]["fix"], "drop <redacted>\nnow")
+
+
 class MezmoTests(DoctorTestCase):
     def test_a_good_setup_without_agents_passes(self) -> None:
         result = self.doctor()

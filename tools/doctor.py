@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
 """Check a Mezmo Governance setup on this machine.
 
-    python3 tools/doctor.py           # settings, Mezmo, and each coding agent
-    python3 tools/doctor.py --probe   # also send Mezmo one test call
+    python3 tools/doctor.py              # settings, Mezmo, and each coding agent
+    python3 tools/doctor.py --probe      # also send Mezmo one test call
+    python3 tools/doctor.py --list-checks
+    python3 tools/doctor.py --check codex --check mezmo --json
 
 It reads the user-level agent configs and never changes them. It prints one
 line per check, `ok`, `warn`, `FAIL` or `skip`, and exits 1 when a check
-fails. `info` lines give sample values for the Mezmo add-agent form. It never
-prints the token.
+fails; `warn`, `skip` and `info` pass. `info` lines give sample values for the
+Mezmo add-agent form. It never prints the token.
+
+Each line has a stable id, `<group>.<subject>`, such as `codex.codex-hooks`;
+`--check` takes a group or an id and shows only those lines, and `--json`
+prints the lines as one JSON object with those ids.
 """
 
 from __future__ import annotations
@@ -109,9 +115,19 @@ class Smoke(NamedTuple):
     args: tuple = ()
 
 
+def slug(text: str) -> str:
+    """The id part of a subject: "Claude Code plugin" -> "claude-code-plugin"."""
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
 class Report:
-    def __init__(self) -> None:
+    def __init__(self, checks: tuple = (), as_json: bool = False) -> None:
         self.failed = False
+        # The check group the next lines belong to; run() sets it before each step.
+        self.group = ""
+        self.checks = tuple(checks)
+        self.seen: set = set()
+        self.results: Optional[list] = [] if as_json else None
         self.secrets: list = []
         try:
             key = configured("MEZMO_GOVERNANCE_TOKEN")
@@ -121,15 +137,41 @@ class Report:
         bare = re.sub(r"^(token|bearer) +", "", key, flags=re.I)
         self.secrets = [secret for secret in (key, bare) if len(secret) >= 4]
 
-    def line(self, status: str, subject: str, detail: str, fix: str = "") -> None:
-        text = f"{status:<4}  {subject}: {detail}"
-        if fix:
-            text += f" Fix: {fix}"
+    def redact(self, text: str) -> str:
         for secret in self.secrets:
             text = text.replace(secret, "<redacted>")
-        print(text, flush=True)
+        return text
+
+    def wants(self, group: str) -> bool:
+        """Whether --check asked for any line of this group (no --check asks for all)."""
+        return not self.checks or any(check.split(".", 1)[0] == group for check in self.checks)
+
+    def line(self, status: str, subject: str, detail: str, fix: str = "") -> None:
+        check = f"{self.group}.{slug(self.redact(subject))}"
+        matched = [wanted for wanted in self.checks if wanted in (self.group, check)]
+        if self.checks and not matched:
+            return
+        self.seen.update(matched)
+        if self.results is not None:
+            self.results.append(
+                {"id": check, "group": self.group, "status": status, "subject": self.redact(subject),
+                 "detail": self.redact(detail), "fix": self.redact(fix)}
+            )
+        else:
+            text = f"{status:<4}  {subject}: {detail}"
+            if fix:
+                text += f" Fix: {fix}"
+            print(self.redact(text), flush=True)
         if status == "FAIL":
             self.failed = True
+
+    def unmatched(self) -> None:
+        """A skip line for each --check that no line answered, so a typo or an absent check shows."""
+        missing = [check for check in self.checks if check not in self.seen]
+        self.checks = ()
+        for check in missing:
+            self.group, _, rest = check.partition(".")
+            self.line("skip", rest or check, "no such check ran on this machine")
 
 
 def home() -> Path:
@@ -1782,6 +1824,7 @@ def check_binary(report: Report, agent: Agent) -> Optional[tuple]:
 def check_agents(report: Report, agents: tuple = AGENTS) -> list:
     smokes = []
     for agent in agents:
+        report.group = agent.readme
         found = shutil.which(agent.binary) is not None
         version = check_binary(report, agent)
         try:
@@ -1953,20 +1996,73 @@ def agent_forms(report: Report, agents: tuple) -> None:
         )
 
 
-def run(agents: tuple = AGENTS, probe: bool = False) -> int:
-    report = Report()
-    check_mezmo(report, check_settings(report), probe)
-    check_smokes(report, check_agents(report, agents))
+def check_groups(agents: tuple = AGENTS) -> list:
+    """(group, what it checks) in run order; each line's id is its group, a dot and its subject."""
+    return [
+        ("settings", "the MEZMO_GOVERNANCE_* settings the hooks read"),
+        ("mezmo", "Mezmo answers and takes the key; --probe sends one test call"),
+        *((agent.readme, f"{agent.name}: version, user-level install, fail-closed setting") for agent in agents),
+        ("smoke", "python3, and each installed hook denies with Mezmo unreachable"),
+        ("forms", "sample values for the Mezmo add-agent form"),
+        ("libraries", f"{LIBRARIES}, which the doctor does not check"),
+    ]
+
+
+def check_problem(checks: tuple, agents: tuple = AGENTS) -> Optional[str]:
+    """Why a --check value is wrong, or None. Groups match exactly, never by prefix."""
+    every = [group for group, _ in check_groups()]
+    chosen = [group for group, _ in check_groups(agents)]
+    for check in checks:
+        group, dot, rest = check.partition(".")
+        if group not in every or (dot and not slug(rest)) or (dot and slug(rest) != rest):
+            return f"unknown check {check!r}; --list-checks names the groups"
+        if group not in chosen:
+            return f"--check {check}: {group} is not among the agents named"
+    return None
+
+
+def run(agents: tuple = AGENTS, probe: bool = False, checks: tuple = (), as_json: bool = False) -> int:
+    report = Report(checks, as_json)
+    report.group = "settings"
+    ready = check_settings(report)
+    # Each step runs only when --check wants a line of it; settings and agents feed later steps, so they always run.
+    if report.wants("mezmo"):
+        report.group = "mezmo"
+        check_mezmo(report, ready, probe)
+    smokes = check_agents(report, agents)
+    if report.wants("smoke"):
+        report.group = "smoke"
+        check_smokes(report, smokes)
+    report.group = "forms"
     agent_forms(report, agents)
+    report.group = "libraries"
     report.line("skip", "libraries", f"{LIBRARIES} are set up in app code, so the doctor does not check them; run examples/check.sh")
+    report.unmatched()
+    if report.results is not None:
+        print(json.dumps({"ok": not report.failed, "checks": report.results}, indent=2), flush=True)
     return 1 if report.failed else 0
+
+
+def list_checks(agents: tuple = AGENTS) -> int:
+    for group, text in check_groups(agents):
+        print(f"{group:<12} {text}", flush=True)
+    return 0
 
 
 def main(argv: Optional[list] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     text = "send Mezmo one test call (tool doctor:probe) to check that the key belongs to an agent"
     parser.add_argument("--probe", action="store_true", help=text)
-    return run(probe=parser.parse_args(argv).probe)
+    parser.add_argument("--check", action="append", default=[], metavar="ID", help="show only this group or check id; repeat for more")
+    parser.add_argument("--json", action="store_true", help="print the results as one JSON object")
+    parser.add_argument("--list-checks", action="store_true", help="print the check groups and exit")
+    args = parser.parse_args(argv)
+    if args.list_checks:
+        return list_checks()
+    problem = check_problem(tuple(args.check))
+    if problem:
+        parser.error(problem)
+    return run(probe=args.probe, checks=tuple(dict.fromkeys(args.check)), as_json=args.json)
 
 
 if __name__ == "__main__":

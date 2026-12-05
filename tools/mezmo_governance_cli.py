@@ -77,7 +77,9 @@ Commands:
   setup codex              ask for the Mezmo API URL and key, check both, and save them for the Codex
                            hooks (key in the OS key store); --remove deletes them; --no-ledger saves
                            the ledger as off
-  doctor [agent...]        check the settings, Mezmo and each agent; --probe sends Mezmo one test call
+  doctor [agent...]        check the settings, Mezmo and each agent; --probe sends Mezmo one test call;
+                           --check GROUP|ID (repeatable) shows only those checks, --list-checks names
+                           the groups, --json prints one JSON object; warn and skip pass, FAIL exits 1
   mock [--deny PATTERN...] start a local stand-in for Mezmo and print the two export lines
   smoke [agent...] [--live]
                            run each installed hook against its own mock: one call denied, one approved;
@@ -1613,12 +1615,29 @@ def policy(action: str, names: list, yes: bool, url: Optional[str], chosen_agent
         return 1
 
 
+def doctor_checks(args: list) -> tuple:
+    """(the other args, each --check value): --check takes the next word, which is not an agent name."""
+    rest, checks = [], []
+    words = iter(args)
+    for arg in words:
+        if arg == "--check":
+            value = next(words, None)
+            if value is None:
+                raise Usage("doctor: --check needs a group or check id")
+            checks.append(value)
+        elif arg.startswith("--check="):
+            checks.append(arg[len("--check="):])
+        else:
+            rest.append(arg)
+    return rest, checks
+
+
 FLAGS = {
     "agents": set(),
     "status": set(),
     "install": {"--all", "--dry-run"},
     "uninstall": {"--all", "--dry-run"},
-    "doctor": {"--probe"},
+    "doctor": {"--probe", "--json", "--list-checks"},
     "setup": {"--remove", "--no-ledger"},
     "smoke": {"--live"},
 }
@@ -1632,7 +1651,10 @@ def main(argv: Optional[list] = None) -> int:
         return 0
     if verb == "mock":
         return mock_governance.main(args)
+    checks: list = []
     try:
+        if verb == "doctor":
+            args, checks = doctor_checks(args)
         if verb == "policy":
             parsed = policy_args(args)
         else:
@@ -1647,6 +1669,10 @@ def main(argv: Optional[list] = None) -> int:
             if verb in ("install", "uninstall") and not names and "--all" not in flags:
                 raise Usage(f"{verb}: name at least one agent, or pass --all")
             chosen = pick(names, "--all" in flags, verb)
+            if verb == "doctor":
+                problem = doctor.check_problem(tuple(checks), tuple(AGENTS[name] for name in chosen))
+                if problem:
+                    raise Usage(f"doctor: {problem}")
     except Usage as error:
         print(f"mezmo-governance: {error}\n", file=sys.stderr)
         print(HELP, end="", file=sys.stderr)
@@ -1659,7 +1685,9 @@ def main(argv: Optional[list] = None) -> int:
         # In the user's terminal: the key is typed into getpass, never passed as an argument.
         return subprocess.call([sys.executable, str(REPO / "codex" / "mezmo_setup.py"), *flags])
     if verb == "doctor":
-        return doctor.run(tuple(AGENTS[name] for name in chosen), "--probe" in flags)
+        if "--list-checks" in flags:
+            return doctor.list_checks(tuple(AGENTS[name] for name in chosen))
+        return doctor.run(tuple(AGENTS[name] for name in chosen), "--probe" in flags, tuple(dict.fromkeys(checks)), "--json" in flags)
     if verb == "smoke":
         return smoke(chosen, "--live" in flags)
     if not chosen:

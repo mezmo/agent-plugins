@@ -1103,6 +1103,31 @@ class CommandTests(CliTestCase):
         self.assertNotIn("Claude Code", result.stdout)
         self.assertIn("ok    Codex smoke", result.stdout)
 
+    def test_doctor_check_keeps_the_named_agents(self) -> None:
+        self.cli("install", "codex")
+        url = "http://127.0.0.1:9/governance/workflow/authorize"
+        result = self.cli("doctor", "codex", "--check", "smoke", "--json", MEZMO_GOVERNANCE_URL=url)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        data = json.loads(result.stdout)
+        self.assertEqual({check["group"] for check in data["checks"]}, {"smoke"})
+        self.assertIn("smoke.codex-smoke", [check["id"] for check in data["checks"]])
+        # --check=ID works too, and a group outside the named agents is refused.
+        only = self.cli("doctor", "codex", "--check=codex", MEZMO_GOVERNANCE_URL=url)
+        self.assertIn("  Codex hook", only.stdout)
+        self.assertNotIn("Codex smoke", only.stdout)
+        self.assertNotIn("libraries", only.stdout)
+        for args in (("doctor", "codex", "--check", "cursor"), ("doctor", "--check"), ("doctor", "--check", "nope")):
+            with self.subTest(args=args):
+                refused = self.cli(*args)
+                self.assertEqual(refused.returncode, 2, refused.stdout)
+                self.assertIn("doctor:", refused.stderr)
+
+    def test_doctor_list_checks_follows_the_named_agents(self) -> None:
+        result = self.cli("doctor", "codex", "--list-checks")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        groups = [line.split()[0] for line in result.stdout.splitlines()]
+        self.assertEqual(groups, ["settings", "mezmo", "codex", "smoke", "forms", "libraries"])
+
     def test_setup_is_for_codex_and_runs_its_setup_script(self) -> None:
         for args in (("setup",), ("setup", "cursor"), ("setup", "codex", "cursor"), ("setup", "codex", "--force")):
             with self.subTest(args=args):
