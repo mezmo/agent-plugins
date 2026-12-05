@@ -166,6 +166,16 @@ class PlanTests(RulesCase):
         result = self.apply("--rules", self.file(self.with_probe(rule("deny"))))
         self.assertIn(f"--url {self.base} --rules starter.json --yes", result.stdout)
 
+    def test_the_printed_command_never_names_another_file(self) -> None:
+        # The last mask would print rules-****.json: a command for another file. Print none instead.
+        for name in (f"rules-{'0123456789abcdef' * 2}.json", "rules\x1b[2K.json"):
+            with self.subTest(name=name):
+                result = self.apply("--rules", self.file(self.with_probe(rule("deny")), name=name))
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertNotIn("--expect-revision", result.stdout)
+                self.assertIn("the apply command is not shown", result.stdout)
+                self.assertEqual(self.writes(), [])
+
     def test_a_file_edited_after_the_plan_is_refused(self) -> None:
         # Another rule, or the same content in other bytes: the token binds the file the review read.
         for edit in ("rule", "bytes"):

@@ -332,6 +332,9 @@ shows as its length only. The plan refuses when:
   `--channel <hook_id or channel_id>` picks one from the account's channels, and
   `--no-channel` clears every selected channel and holds calls with no notice.
   Approval notices show each held call's arguments in the channel.
+- the rules file's path holds text shaped like a Mezmo key, or a control
+  character: no line shows it, so the apply command cannot be printed;
+  rename the file.
 
 The plan ends with the command to apply it, with `--url` set to the API it
 read and `--yes --expect-revision <revision>@<plan digest>`; for an agent

@@ -893,6 +893,12 @@ def apply(base: str, path: str, http: Http, yes: bool, expect: Optional[str], pi
         if not found.changes:
             out("ok    policy apply: the policy already holds this file, nothing to change")
             return 0
+        if safe(path) != path:
+            # The last mask would print a command for another file, or a control character would reach the terminal.
+            out("FAIL  policy apply: the apply command is not shown: the rules file's path holds text shaped like a"
+                " Mezmo key, or a control character, which no line shows; rename the file, then preview again")
+            out("Nothing changed.")
+            return 1
         flags = "".join(f" --drop {shlex.quote(rule_id)}" for rule_id in drops)
         flags += "".join(f" --channel {shlex.quote(wanted)}" for wanted in picked)
         flags += " --no-channel" if no_channel else ""
