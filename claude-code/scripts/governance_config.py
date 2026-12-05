@@ -275,13 +275,21 @@ def settings_envs(
     return sources
 
 
-def _comparable(value: Any) -> str:
-    """`value` without whitespace, a trailing slash or a pasted "Token " or "Bearer " prefix; "" for a non-string."""
-    value = value.strip().rstrip("/") if isinstance(value, str) else ""
-    for prefix in ("token ", "bearer "):
-        if value.lower().startswith(prefix):
-            return value[len(prefix):].strip()
-    return value
+def _overrides(value: Any, saved: str, *, raw: bool) -> bool:
+    """Whether a settings env `value` is set and its reader would use it in place of `saved`.
+
+    The hooks strip whitespace and treat an empty value as unset, then use the rest as given: a
+    trailing slash is another endpoint, a "Bearer " or "Token " prefix another Authorization
+    header. The plugin's MCP server substitutes its variables raw (raw=True), unset only when empty.
+    A non-string may still be passed on, so it counts as set and different.
+    """
+    if value is None:
+        return False
+    if not isinstance(value, str):
+        return True
+    if raw:
+        return value != "" and value != saved
+    return value.strip() != "" and value.strip() != saved.strip()
 
 
 def settings_overrides(
@@ -292,6 +300,7 @@ def settings_overrides(
     The hooks and the plugin's MCP server read these before the saved options, so such a value wins.
     `mcp_url` is the MCP URL saved in the plugin options, or None when the key isn't saved there.
     Names only, never values. An empty value is no override: setting "" is how a folder drops one.
+    Values are compared as their reader reads them (_overrides), never loosened further.
     """
     saved = {name: key for name in KEY_ENVS + (LEDGER_KEY_ENV,)}
     saved[URL_ENV] = governance_url(api)
@@ -301,8 +310,8 @@ def settings_overrides(
         saved[setup_notice.MCP_URL_ENV] = mcp_url
     warnings = []
     for source, env in sources:
-        names = [name for name in sorted(saved)
-                 if _comparable(env.get(name)) and _comparable(env.get(name)) != _comparable(saved[name])]
+        raw = (setup_notice.MCP_KEY_ENV, setup_notice.MCP_URL_ENV)
+        names = [name for name in sorted(saved) if _overrides(env.get(name), saved[name], raw=name in raw)]
         if not names:
             continue
         listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]

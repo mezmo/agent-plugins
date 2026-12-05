@@ -371,10 +371,10 @@ class CliTest(CliCase):
         self.settings.write_text(json.dumps({"env": {
             "MEZMO_GOVERNANCE_ACCESS_KEY": "sts_other0000000000000000000000000",
             "MEZMO_MCP_URL": "https://mcp.example.test/mcp",
-            "MEZMO_GOVERNANCE_URL": PROD_URL + "/",
-            "MEZMO_LEDGER_KEY": "Token " + KEY,
-            "MEZMO_GOVERNANCE_TOKEN": "",
-            "MEZMO_MCP_KEY": 7,
+            "MEZMO_GOVERNANCE_URL": PROD_URL,
+            "MEZMO_LEDGER_KEY": " " + KEY + "\n",
+            "MEZMO_GOVERNANCE_TOKEN": "  ",
+            "MEZMO_MCP_KEY": "",
         }}))
         code, out, err = self.run_cli("configure", "--key", KEY, managed_files=[managed])
         self.assertEqual(code, 0, err)
@@ -384,10 +384,39 @@ class CliTest(CliCase):
         self.assertIn("MEZMO_LEDGER_URL ", warnings[0])
         self.assertIn(f"user settings ({self.settings})", warnings[1])
         self.assertIn("MEZMO_GOVERNANCE_ACCESS_KEY and MEZMO_MCP_URL ", warnings[1])
-        # The same key or URL, an empty value and a non-string are no override; values never show.
+        # The same key or URL (the hooks strip whitespace) and an empty value are no override; values never show.
         for quiet in ("MEZMO_GOVERNANCE_URL", "MEZMO_LEDGER_KEY", "MEZMO_GOVERNANCE_TOKEN", "MEZMO_MCP_KEY",
                       "sts_other", "example.test"):
             self.assertNotIn(quiet, "\n".join(warnings))
+
+    def test_configure_names_a_value_its_reader_uses_differently(self):
+        # Each value differs from the saved one only in a way the hooks or the MCP server act on.
+        cases = {
+            # The hook posts to the URL as given, so a trailing slash is another endpoint.
+            "MEZMO_GOVERNANCE_URL": PROD_URL + "/",
+            "MEZMO_LEDGER_URL": PROD_LEDGER_URL + "/",
+            # A key naming its scheme is sent as given: Bearer, not the saved key's Token.
+            "MEZMO_GOVERNANCE_ACCESS_KEY": "Bearer " + KEY,
+            "MEZMO_GOVERNANCE_TOKEN": "Token " + KEY,
+            "MEZMO_LEDGER_KEY": "bearer " + KEY,
+            # The MCP server reads its variables raw and adds "Bearer " itself.
+            "MEZMO_MCP_KEY": "Bearer " + KEY,
+            "MEZMO_MCP_URL": "https://mcp.mezmo.com/mcp/",
+        }
+        raw = {
+            # Not stripped: whitespace is part of the header or URL.
+            "MEZMO_MCP_KEY": " " + KEY,
+            "MEZMO_MCP_URL": " ",
+        }
+        for name, value in list(cases.items()) + list(raw.items()) + [("MEZMO_MCP_KEY", 7), ("MEZMO_GOVERNANCE_URL", 7)]:
+            with self.subTest(name=name, value=value):
+                self.settings.write_text(json.dumps({"env": {name: value}}))
+                code, out, err = self.run_cli("configure", "--key", KEY)
+                self.assertEqual(code, 0, err)
+                warnings = [line for line in out.splitlines() if line.startswith("Warning:")]
+                self.assertEqual(len(warnings), 1, out)
+                self.assertIn(f"Warning: {name} in the env of user settings", warnings[0])
+                self.assertNotIn(KEY, warnings[0])
 
     def test_configure_into_the_settings_file_names_a_managed_override_only(self):
         managed = self.dir / "managed-settings.json"
