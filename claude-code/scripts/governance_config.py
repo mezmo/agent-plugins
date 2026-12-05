@@ -310,17 +310,23 @@ def env_sources(settings: Mapping[str, Any], environ: Mapping[str, str], managed
 
 
 def settings_envs(
-    settings: Mapping[str, Any], managed_files: Sequence[pathlib.Path], user_label: str = "user settings"
+    settings: Mapping[str, Any], managed_files: Sequence[pathlib.Path], user_label: str = "user settings",
+    unread: Optional[List[str]] = None,
 ) -> List[Tuple[str, Dict[str, Any]]]:
     """The env block of each managed settings file, then of the user settings, highest precedence first.
 
-    A file that can't be read or parsed is skipped; a missing or malformed env block is empty.
+    A file that can't be read or parsed is skipped; a missing or malformed env block is empty. With
+    `unread`, a line is added to it for each managed file that exists but can't be read: it may
+    hold a key, so it is no "none".
     """
     sources: List[Tuple[str, Dict[str, Any]]] = []
     for path in managed_files:
         try:
             document = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, UnicodeDecodeError, ValueError):
+            if unread is not None and path.exists():
+                unread.append(f"any key in managed settings ({path}), which can't be read "
+                              "(only whoever manages that file can fix it)")
             continue
         env = document.get("env") if isinstance(document, dict) else None
         sources.append((f"managed settings ({path})", env if isinstance(env, dict) else {}))
@@ -856,8 +862,15 @@ def main(
                 if warning:
                     print(f"Warning: {warning}")
             # The hooks and the MCP server read settings env before the plugin options, so say what still wins.
+            # A Claude session started in this folder lays its project settings over the user settings.
+            unread: List[str] = []
+            envs = settings_envs(cco.read_settings(settings_file), managed_files,
+                                 f"user settings ({settings_file})", unread=unread)
+            project, project_unread = project_settings_envs(project_dir or pathlib.Path.cwd())
+            for line in unread + project_unread:
+                print(f"Warning: {line}, may override the key or URL just saved.")
             for warning in settings_overrides(
-                settings_envs(cco.read_settings(settings_file), managed_files, f"user settings ({settings_file})"),
+                envs[:-1] + project + envs[-1:],
                 key=key, api=api, mcp_url=(mcp_url or MCP_OFF) if args.store == "plugin" else None,
             ):
                 print(f"Warning: {warning}")
