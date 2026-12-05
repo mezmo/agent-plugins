@@ -451,7 +451,9 @@ class FreshAgentTests(RulesCase):
 
     def test_a_lost_assign_answer_reruns_with_no_write(self) -> None:
         self.governance["lose"].add("PUT")
-        self.assertEqual(self.apply_yes(self.path, "--channel", "hook-example-1").returncode, 1)
+        # The PUT landed: the read-back finds the policy assigned, so the lost answer is no failure.
+        first = self.apply_yes(self.path, "--channel", "hook-example-1")
+        self.assertEqual(first.returncode, 0, first.stdout)
         self.governance["calls"].clear()
         # Now the agent has the policy: the plan reads its revision, and the content is the file's.
         result = self.apply_yes(self.path, "--channel", "hook-example-1")
@@ -513,6 +515,34 @@ class FreshAgentTests(RulesCase):
         self.assertEqual(self.apply_yes(self.path, "--channel", "hook-example-1").returncode, 0)
         self.assertEqual([method for method, _ in self.writes()], ["PUT"])
 
+    def test_a_create_a_gateway_answers_502_is_found_by_the_rerun(self) -> None:
+        self.governance["land"]["POST"] = 502
+        result = self.apply_yes(self.path, "--channel", "hook-example-1")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("it finds a policy it created by its content", result.stdout)
+        self.assertNotIn("unchanged", result.stdout)
+        self.governance["calls"].clear()
+        self.assertEqual(self.apply_yes(self.path, "--channel", "hook-example-1").returncode, 0)
+        self.assertEqual([method for method, _ in self.writes()], ["PUT"])
+        self.assertEqual(len(self.ours()), 1)
+
+    def test_an_assign_a_gateway_answers_502_is_settled_by_the_read_back(self) -> None:
+        # The PUT lands, then a gateway answers 502: the read-back finds the policy assigned.
+        self.governance["land"]["PUT"] = 502
+        result = self.apply_yes(self.path, "--channel", "hook-example-1")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.agent["policy_id"], self.ours()[0]["policy_id"])
+
+    def test_an_assign_refused_by_a_502_or_no_answer_is_unassigned_by_the_read_back(self) -> None:
+        for fail in (502, 0):
+            with self.subTest(fail=fail):
+                self.setUp()
+                self.governance["fail"]["PUT"] = fail
+                result = self.apply_yes(self.path, "--channel", "hook-example-1")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("exists unassigned: run the same command again", result.stdout)
+                self.assertIsNone(self.agent.get("policy_id"))
+
 
 class DraftTests(RulesCase):
     def setUp(self) -> None:
@@ -528,9 +558,59 @@ class DraftTests(RulesCase):
         result = self.apply_yes(self.path)
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("someone published", result.stdout)
+        # The read-back finds the new revision: the policy is not the plan's, so no line calls it unchanged.
+        self.assertNotIn("unchanged", result.stdout)
+        self.assertIn("rev-published-meanwhile", result.stdout)
         methods = [method for method, _ in self.writes()]
         self.assertEqual(methods, ["POST", "DELETE"])
         self.assertIsNone(self.mock_policy["draft"])
+
+    def test_an_accept_a_gateway_answers_502_is_settled_from_the_revision(self) -> None:
+        # The service publishes the draft, then a gateway answers 502: nothing may call the policy unchanged.
+        self.governance["land"]["PATCH"] = 502
+        result = self.apply_yes(self.path)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("accepted (checked revision", result.stdout)
+        self.assertNotIn("unchanged", result.stdout)
+        self.assertNotIn("DELETE", [method for method, _ in self.writes()])
+
+    def test_an_accept_refused_by_a_502_leaves_the_draft_and_claims_nothing(self) -> None:
+        self.governance["fail"]["PATCH"] = 502
+        result = self.apply_yes(self.path)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("left open", result.stdout)
+        self.assertNotIn("unchanged", result.stdout)
+        self.assertNotIn("DELETE", [method for method, _ in self.writes()])
+
+    def test_a_refused_accept_reads_back_before_it_says_unchanged(self) -> None:
+        self.governance["fail"]["PATCH"] = 409
+        result = self.apply_yes(self.path)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("deleted the draft. The published policy is unchanged", result.stdout)
+        self.assertEqual(self.mock_policy["rules"], [self.seeded])
+
+    def test_a_delete_reported_by_the_read_back_not_the_reply(self) -> None:
+        # A delete that lands behind a 502 is done; one refused by a 502 leaves the draft open.
+        for table, done in (("land", "deleted the draft"), ("fail", "is still open; delete it in Mezmo")):
+            with self.subTest(table=table):
+                self.setUp()
+                self.governance["fail"]["PUT"] = 400
+                self.governance[table]["DELETE"] = 502
+                result = self.apply_yes(self.path)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(done, result.stdout)
+                self.assertIn("The published policy is unchanged", result.stdout)
+
+    def test_a_draft_open_a_gateway_answers_502_is_unknown(self) -> None:
+        for table in ("land", "fail"):
+            with self.subTest(table=table):
+                self.setUp()
+                self.governance[table]["POST"] = 502
+                result = self.apply_yes(self.path)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("open a draft: HTTP 502", result.stdout)
+                self.assertIn("its result is unknown", result.stdout)
+                self.assertNotIn("unchanged", result.stdout)
 
     def test_an_open_draft_stops_the_next_run(self) -> None:
         self.governance["fail"]["PUT"] = 0

@@ -2038,18 +2038,64 @@ class PolicyTests(CliTestCase):
         stop, = [json.loads(line) for line in result.stdout.splitlines()]
         self.assertIn("codex", stop["failed"])
 
-    def test_an_accept_with_no_answer_is_unknown_and_the_draft_is_deleted(self) -> None:
+    def test_an_accept_with_no_answer_is_unknown_and_the_draft_is_left_open(self) -> None:
+        # No revision has the draft's id: the accept may still land, so the draft stays for a person.
         self.cli("install", "claude-code")
         self.governance["fail"] = {"PATCH": 0}
         result = self.policy("apply", "--yes")
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn("FAIL  Mock policy: accept the draft: PATCH /v3/governance/policy/", result.stdout)
-        self.assertIn("got no answer", result.stdout)
-        self.assertIn("its result is unknown", result.stdout)
-        self.assertIn("deleted the draft", result.stdout)
+        self.assertIn("FAIL  Mock policy: accept the draft: its result is unknown", result.stdout)
+        self.assertIn("left open", result.stdout)
         # The recovery reads the server the apply wrote to, not the default one.
-        self.assertIn(f"Run ./mezmo-governance policy show --url {self.base} to see", result.stdout)
+        self.assertIn(f"Run ./mezmo-governance policy show --url {self.base}, then", result.stdout)
+        self.assertNotIn("DELETE", [method for method, _ in self.writes()])
         self.assertEqual(self.mock_policy["rules"], [self.seeded])
+
+    def test_an_accept_a_gateway_answers_502_is_settled_from_the_revision(self) -> None:
+        # The service publishes the draft, then a gateway answers 502: the read-back proves the rules landed.
+        self.cli("install", "claude-code")
+        self.governance["land"] = {"PATCH": 502}
+        result = self.policy("apply", "--yes")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("ok    Mock policy: 1 rule added, 1 kept", result.stdout)
+        self.assertNotIn("DELETE", [method for method, _ in self.writes()])
+        self.assertEqual(len(self.mock_policy["rules"]), 2)
+
+    def test_an_accept_refused_by_a_502_leaves_the_draft_and_claims_nothing(self) -> None:
+        self.cli("install", "claude-code")
+        self.governance["fail"] = {"PATCH": 502}
+        result = self.policy("apply", "--yes")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("left open", result.stdout)
+        self.assertNotIn("deleted the draft", result.stdout)
+        self.assertNotIn("DELETE", [method for method, _ in self.writes()])
+
+    def test_a_delete_is_reported_by_the_read_back_not_the_reply(self) -> None:
+        self.cli("install", "claude-code")
+        for table, done in (("land", "deleted the draft"), ("fail", "is still open; delete it in Mezmo")):
+            with self.subTest(table=table):
+                self.governance["calls"].clear()
+                self.governance["fail"] = {"PUT": 400}
+                self.governance[table]["DELETE"] = 502
+                result = self.policy("apply", "--yes")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"{done}. The published policy is unchanged", result.stdout)
+                self.governance["fail"] = {}
+                self.governance["drafts"].clear()
+                self.mock_policy["draft"] = None
+
+    def test_a_draft_open_a_gateway_answers_502_is_unknown(self) -> None:
+        self.cli("install", "claude-code")
+        for table in ("land", "fail"):
+            with self.subTest(table=table):
+                self.governance[table] = {"POST": 502}
+                result = self.policy("apply", "--yes")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("open a draft: HTTP 502", result.stdout)
+                self.assertIn("its result is unknown", result.stdout)
+                self.governance["fail"] = {}
+                self.governance["drafts"].clear()
+                self.mock_policy["draft"] = None
 
     def test_apply_writes_only_to_the_policy_of_the_agents_runtime(self) -> None:
         self.cli("install", "claude-code")
@@ -2071,7 +2117,7 @@ class PolicyTests(CliTestCase):
         result = self.policy("apply", "--yes")
         self.assertEqual(result.returncode, 1, result.stdout)
         (draft,) = self.governance["drafts"]
-        self.assertIn(f"could not delete draft {draft} (HTTP 500); delete it in Mezmo", result.stdout)
+        self.assertIn(f"draft {draft} is still open; delete it in Mezmo", result.stdout)
         self.assertEqual(self.mock_policy["rules"], [self.seeded])
 
     def test_a_failed_read_is_a_failure_not_an_empty_policy(self) -> None:

@@ -109,6 +109,8 @@ def governance_state() -> dict:
         "fail": {},
         "lose": set(),
         "cut": set(),
+        # A write that lands, then a gateway answers with this status instead of the service's.
+        "land": {},
         "on": {},
         "raw": {},
         "calls": [],
@@ -190,6 +192,8 @@ def make_handler(deny: list[str], hold: list[str], governance: dict | None = Non
                 state["lose"].discard(method)
                 self.close_connection = True
                 return None
+            if method in state["land"]:
+                return self.reply(state["land"].pop(method), {"code": "EGATEWAY", "message": "mock: bad gateway"})
             if status == 204:
                 self.send_response(204)
                 self.end_headers()

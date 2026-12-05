@@ -1602,11 +1602,18 @@ def write_rules(base: str, key: str, policy: dict, names: list, show: str = "./m
     """Open a draft, write the kept rules plus the starter rules, accept it; on a failure, delete the draft.
 
     Returns (added, kept). A run stopped between steps leaves the draft open, and the next run stops on it.
+    A reply that is no wanted status and no 4xx, such as a gateway's 502, is read back like no answer at all.
     """
-    root = f"{base}/policy/{quote(str(policy.get('policy_id')), safe='')}"
+    http = rules_http(base, key)
+    path = f"/policy/{quote(str(policy.get('policy_id')), safe='')}"
+    root = base + path
     if draft_of(policy):
         raise Failure(f"draft {draft_of(policy)} is already open on this policy; finish or delete it in Mezmo, then run this again")
-    status, body = api("open a draft", key, "POST", f"{root}/draft", {})
+    status, body, lost = policy_rules.sent(http, "open a draft", "POST", f"{path}/draft", {})
+    if not policy_rules.settled(status, (200, 201)):
+        raise Failure(f"{policy_rules.unknown_text(status, body, lost, 'open a draft')}; its result is unknown, so a"
+                      f" draft may be open. Run {show}, and delete an open draft in Mezmo before you run this again")
+    body = as_dict(body)
     if status == 200:
         raise Failure(
             f"Mezmo handed back draft {as_dict(body.get('data')).get('draft_id')}, which was already open;"
@@ -1629,14 +1636,21 @@ def write_rules(base: str, key: str, policy: dict, names: list, show: str = "./m
         if draft.get("description"):
             content["description"] = draft["description"]
         answer(api("write the draft", key, "PUT", f"{root}/draft/{quote(draft_id, safe='')}", content), 200, "write the draft")
-        answer(api("accept the draft", key, "PATCH", root, {"draft_id": draft_id}), 200, "accept the draft")
+        status, body, _ = policy_rules.sent(http, "accept the draft", "PATCH", path, {"draft_id": draft_id})
+        unknown = not policy_rules.settled(status, (200,))
+        if not unknown:
+            answer((status, as_dict(body)), 200, "accept the draft")
     except Failure as error:
+        # Any reply to the delete, even none, is checked by a read-back: it alone says the draft and the policy now.
+        policy_rules.sent(http, "delete the draft", "DELETE", f"{path}/draft/{quote(draft_id, safe='')}")
+        parent = str(policy.get("revision_id") or "none")
+        raise Failure(f"{error}; {policy_rules.standing(http, parent, path, draft_id, show)}") from error
+    if unknown:
+        # The accept may have landed: only the revision read-back certifies it, and the draft stays open otherwise.
         try:
-            status, _ = api("delete the draft", key, "DELETE", f"{root}/draft/{quote(draft_id, safe='')}")
-            undone = "deleted the draft" if status in (200, 204) else f"could not delete draft {draft_id} (HTTP {status}); delete it in Mezmo"
-        except Failure as cause:
-            undone = f"could not delete draft {draft_id} ({cause}); delete it in Mezmo"
-        raise Failure(f"{error}; {undone}. Run {show} to see the rules now") from error
+            policy_rules.settle_accept(http, str(policy.get("revision_id") or "none"), path, draft_id, content, show)
+        except policy_rules.Refused as error:
+            raise Failure(str(error)) from error
     return added, kept
 
 
@@ -1720,7 +1734,8 @@ def policy_args(args: list) -> tuple:
     return action, names, "--yes" in flags, one.get("--url"), one.get("--agent"), rules
 
 
-def apply_rules(base: str, key: str, yes: bool, rules: dict) -> int:
+def rules_http(base: str, key: str) -> policy_rules.Http:
+    """The admin key's calls as policy_rules takes them: paths under base, no answer raised as Refused."""
     def call(what: str, method: str, path: str, body: Any = None) -> tuple:
         try:
             return api(what, key, method, base + path, body)
@@ -1733,9 +1748,13 @@ def apply_rules(base: str, key: str, yes: bool, rules: dict) -> int:
         except Failure as error:
             raise policy_rules.Refused(str(error)) from error
 
+    return policy_rules.Http(call, every)
+
+
+def apply_rules(base: str, key: str, yes: bool, rules: dict) -> int:
     try:
         return policy_rules.apply(
-            base, rules["path"], policy_rules.Http(call, every), yes, rules["expect"], rules["channels"], rules["drops"],
+            base, rules["path"], rules_http(base, key), yes, rules["expect"], rules["channels"], rules["drops"],
             rules["no_channel"], lambda line: print(line, flush=True),
         )
     except policy_rules.Refused as error:

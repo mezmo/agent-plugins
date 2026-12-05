@@ -285,7 +285,9 @@ gets the deny rule only, and `smoke --live` sends it the shell call only. It lea
 each tool a rule already covers and prints every rule it keeps, with its
 `rule_id`. Without `--yes` it stops there. With `--yes` it opens a draft,
 writes your rules back unchanged plus the new ones, and accepts the draft. If
-the write or the accept fails, it deletes the draft. If the policy already has
+the write fails or Mezmo refuses the accept, it deletes the draft and reads
+the policy back to report it. If the accept gets no answer or a 5xx, it reads
+the accepted revision, as `--rules` does below. If the policy already has
 an open draft, it changes nothing: finish or delete that draft in Mezmo first.
 
 #### Apply a rules file
@@ -337,8 +339,10 @@ unassigned policy by its name, `<file name> apply <8 hex digits>`, its
 content and no approver role, and assigns it. An agent with a policy gets
 the file through a draft opened on the planned revision; a rule the policy
 already has keeps its `rule_id`, so applying the same file twice changes
-nothing. If the accept gets no answer, apply reads the accepted revision to
-tell whether it landed, and leaves the draft open when it cannot tell.
+nothing. If a write gets no answer or a 5xx, such as a gateway's 502, apply
+reads back what it wrote: the accepted revision tells whether the accept
+landed, and the draft stays open when it cannot tell; the agent tells
+whether the assign landed.
 Mezmo has no call that tells a key's own rights, so a key that may create
 policies but not update agents leaves the new policy unassigned: rerun with a
 key that may, and it reuses that policy.

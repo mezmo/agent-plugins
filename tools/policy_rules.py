@@ -600,6 +600,25 @@ def checked(call: tuple, want: tuple, what: str) -> dict:
     return as_dict(body)
 
 
+def settled(status: int, want: tuple) -> bool:
+    """A write's reply that says what happened: the wanted status or a 4xx refusal. Any other, such as a gateway's
+    502, may come after the write landed, so it goes through the same read-back as no answer at all."""
+    return status in want or 400 <= status < 500
+
+
+def sent(http: Http, what: str, method: str, path: str, body: Any = None) -> tuple:
+    """(status, body, error) of one write: no answer or a cut-off one gives status 0 and the error."""
+    try:
+        status, reply = http.call(what, method, path, body)
+    except Refused as error:
+        return 0, {}, error
+    return status, reply, None
+
+
+def unknown_text(status: int, body: Any, error: Optional[Refused], what: str) -> str:
+    return str(error) if error else checked_text(status, body, what)
+
+
 def checked_text(status: int, body: Any, what: str) -> str:
     """A failed call by status and code only; a code that is not a plain name is left out."""
     code = as_dict(body).get("code")
@@ -627,12 +646,22 @@ def assign(http: Http, plan_: Plan, policy_id: str) -> None:
     # A PUT replaces the agent, so it carries every field the read gave.
     body = {key: agent[key] for key in fields if agent.get(key) is not None}
     body["policy_id"] = policy_id
+    rerun = (f"policy {policy_id} exists unassigned: run the same command again, with a key that may update agents"
+             " if this one may not, and it assigns that policy")
+    status, reply, lost = sent(http, "assign the policy", "PUT", path, body)
+    failed = unknown_text(status, reply, lost, "assign the policy")
+    if status != 200 and settled(status, (200,)):
+        raise Refused(f"{failed}; {rerun}")
+    # A 200, a 5xx or no answer: only the read-back says where the agent stands.
     try:
-        checked(http.call("assign the policy", "PUT", path, body), (200,), "assign the policy")
+        agent = own_agent(plan_, checked(http.call("read the agent back", "GET", path), (200,), "read the agent back"))
     except Refused as error:
-        raise Refused(f"{error}; policy {policy_id} exists unassigned: run the same command again, with a key that"
-                      " may update agents if this one may not, and it assigns that policy") from error
-    agent = own_agent(plan_, checked(http.call("read the agent back", "GET", path), (200,), "read the agent back"))
+        if status == 200:
+            raise
+        raise Refused(f"{failed}; its result is unknown and the agent could not be read back ({error})."
+                      " Run policy show") from error
+    if status != 200 and agent.get("policy_id") is None:
+        raise Refused(f"{failed}; the agent reads back no policy, so {rerun}")
     if agent.get("policy_id") != policy_id:
         raise Refused(f"agent {agent.get('name')} reads back policy {agent.get('policy_id')}, not {policy_id}; run policy show")
 
@@ -657,41 +686,60 @@ def create_and_assign(http: Http, plan_: Plan) -> str:
     return policy_id
 
 
-def settle_accept(http: Http, plan_: Plan, root: str, draft_id: str, content: dict) -> str:
-    """After an accept with no answer: certify it only when Mezmo holds the whole content the draft write sent.
+def settle_accept(http: Http, parent: str, root: str, draft_id: str, content: dict, show: str = "policy show") -> str:
+    """After an accept with no answer, or one that is no 200 and no 4xx: certify it only when Mezmo holds the whole
+    content the draft write sent, on the parent revision the writer read.
 
     The accepted revision's id is the draft's, so read that revision: rules, default, description, name and
-    parent. A revision keeps no approval channels, so read the policy too, while it is still at that revision.
+    parent. A revision keeps no approval channels, so read the policy too, while it is still at that revision;
+    a content with no channels, as policy apply without --rules writes, compares none.
     """
     try:
         status, body = http.call("look up the revision", "GET", f"{root}/revision/{quote(draft_id, safe='')}")
     except Refused:
         status, body = 404, {}
     if status == 404:
-        raise Refused(f"accept the draft: its result is unknown; draft {draft_id} is left open. Run policy show, then"
+        raise Refused(f"accept the draft: its result is unknown; draft {draft_id} is left open. Run {show}, then"
                       " accept or delete it in Mezmo")
     revision = server_content("data", checked((status, body), (200,), "look up the revision").get("data"))
     shaped("data.parent_revision_id", revision.get("parent_revision_id"), str)
-    if str(revision.get("parent_revision_id") or "none") != plan_.revision:
-        raise Refused(f"revision {draft_id} is published on another parent than the plan's {plan_.revision};"
-                      " someone else published it. Run policy show")
+    if str(revision.get("parent_revision_id") or "none") != parent:
+        raise Refused(f"revision {draft_id} is published on another parent than the plan's {parent};"
+                      f" someone else published it. Run {show}")
     want = {"rules": bare(content["rules"]), "default_action": content["default_action"],
-            "description": plan_.description, "name": content["name"]}
+            "description": content.get("description"), "name": content["name"]}
+    channels = {"hitl_approval_channels": content["hitl_approval_channels"]} if "hitl_approval_channels" in content else {}
     unread = f"revision {draft_id} is published, but its approval channels could not be checked"
     try:
         status, body = http.call("read the policy", "GET", root)
     except Refused as error:
-        raise Refused(f"{unread} ({error}). Run policy show") from error
+        raise Refused(f"{unread} ({error}). Run {show}") from error
     if status != 200:
-        raise Refused(f"{unread} ({checked_text(status, body, 'read the policy')}). Run policy show")
+        raise Refused(f"{unread} ({checked_text(status, body, 'read the policy')}). Run {show}")
     policy = server_policy("data", checked((status, body), (200,), "read the policy").get("data"))
     if policy.get("revision_id") != draft_id:
-        raise Refused(f"{unread}: the policy is at revision {safe(policy.get('revision_id'))} by now. Run policy show")
-    found = differences(revision, want) or differences(policy, {**want, "hitl_approval_channels": content["hitl_approval_channels"]})
+        raise Refused(f"{unread}: the policy is at revision {safe(policy.get('revision_id'))} by now. Run {show}")
+    found = differences(revision, want) or differences(policy, {**want, **channels})
     if found:
         raise Refused(f"revision {draft_id} is published but its {', '.join(found)} differ from this plan;"
-                      " someone else changed the draft. Run policy show")
+                      f" someone else changed the draft. Run {show}")
     return f"accepted (checked revision {draft_id})"
+
+
+def standing(http: Http, parent: str, root: str, draft_id: str, show: str = "policy show") -> str:
+    """After a failed draft write and its delete, what a read-back of the policy proves: whether the draft is
+    gone, and whether the published policy is still at the revision the writer read. No read, no claim."""
+    try:
+        policy = server_policy("data", checked(http.call("read the policy back", "GET", root), (200,),
+                                               "read the policy back").get("data"))
+    except Refused as error:
+        return f"the policy could not be read back ({error}), so draft {draft_id} may be open. Run {show}"
+    done = (f"draft {draft_id} is still open; delete it in Mezmo" if draft_id_of(policy) == draft_id
+            else "deleted the draft")
+    revision = str(policy.get("revision_id") or "none")
+    if revision == parent:
+        return f"{done}. The published policy is unchanged"
+    return f"{done}. The policy is at revision {safe(revision)} now, not {parent}; run {show}"
 
 
 def through_draft(http: Http, plan_: Plan) -> str:
@@ -700,7 +748,11 @@ def through_draft(http: Http, plan_: Plan) -> str:
     held = draft_id_of(policy)
     if held:
         raise Refused(f"draft {held} is already open on this policy; finish or delete it in Mezmo, then run this again")
-    status, body = http.call("open a draft", "POST", f"{root}/draft", {})
+    status, body, lost = sent(http, "open a draft", "POST", f"{root}/draft", {})
+    if not settled(status, (200, 201)):
+        # A draft may be open now: the next run stops on it, and policy show names it.
+        raise Refused(f"{unknown_text(status, body, lost, 'open a draft')}; its result is unknown, so a draft may be"
+                      " open. Run policy show, and delete an open draft in Mezmo before you run this again")
     if status == 200:
         raise Refused(f"Mezmo handed back draft {as_dict(as_dict(body).get('data')).get('draft_id')}, which was already open;"
                       " finish or delete it in Mezmo, then run this again")
@@ -714,12 +766,9 @@ def through_draft(http: Http, plan_: Plan) -> str:
     path = f"{root}/draft/{quote(draft_id, safe='')}"
 
     def undo(error: Refused) -> Refused:
-        try:
-            gone, _ = http.call("delete the draft", "DELETE", path)
-            done = "deleted the draft" if gone in (200, 204) else f"could not delete draft {draft_id} (HTTP {gone}); delete it in Mezmo"
-        except Refused:
-            done = f"could not delete draft {draft_id}; delete it in Mezmo"
-        return Refused(f"{error}; {done}. The published policy is unchanged")
+        # Any reply to the delete, even none, is checked by a read-back: it alone says the draft and the policy now.
+        sent(http, "delete the draft", "DELETE", path)
+        return Refused(f"{error}; {standing(http, plan_.revision, root, draft_id)}")
 
     try:
         for field in ("base_revision_id", "name"):
@@ -736,10 +785,9 @@ def through_draft(http: Http, plan_: Plan) -> str:
         checked(http.call("write the draft", "PUT", path, content), (200,), "write the draft")
     except Refused as error:
         raise undo(error) from error
-    try:
-        status, body = http.call("accept the draft", "PATCH", root, {"draft_id": draft_id})
-    except Refused:
-        return settle_accept(http, plan_, root, draft_id, content)
+    status, body, _ = sent(http, "accept the draft", "PATCH", root, {"draft_id": draft_id})
+    if not settled(status, (200,)):
+        return settle_accept(http, plan_.revision, root, draft_id, content)
     try:
         checked((status, body), (200,), "accept the draft")
     except Refused as error:
