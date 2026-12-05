@@ -131,7 +131,7 @@ class Report:
         # The check group the next lines belong to; run() sets it before each step.
         self.group = ""
         self.checks = tuple(checks)
-        # (group, id, status, stopped) of every line, in order, shown or hidden by --check:
+        # (group, id, status, stopped, stops) of every line, in order, shown or hidden by --check:
         # finish() reads which checks ran and which failed or warned before a check that did not.
         self.ran: list = []
         # Every line shown, as --json prints it; collected without --json too, for a caller's own object.
@@ -140,6 +140,8 @@ class Report:
         self.secrets: list = []
         # Shell settings left unset because the Claude Code plugin keeps its own key; another agent's hook still needs them.
         self.plugin_only: list = []
+        # Agents whose install never reads those shell settings, such as OpenCode 2.x with plugin options.
+        self.own_settings: set = set()
         try:
             self.secret(configured("MEZMO_GOVERNANCE_TOKEN"))
         except hook.HookContractError:
@@ -151,11 +153,12 @@ class Report:
         """Redact this key from every line: whole, without its Token or Bearer prefix, and each piece of it.
 
         A key with a stray newline makes the request fail with its header quoted, escaped, so the
-        pieces between whitespace and control characters are redacted too.
+        pieces between whitespace and control characters are redacted too; a piece shorter than
+        8 characters, such as "Code", is a word, not a secret, and would redact check names.
         """
         key = str(key or "").strip()
         bare = re.sub(r"^(token|bearer) +", "", key, flags=re.I)
-        pieces = re.split(r"[\s\x00-\x1f\x7f]+", bare)
+        pieces = [piece for piece in re.split(r"[\s\x00-\x1f\x7f]+", bare) if len(piece) >= 8]
         found = {secret for secret in (key, bare, *pieces) if len(secret) >= 4}
         self.secrets = sorted(set(self.secrets) | found, key=len, reverse=True)
 
@@ -164,14 +167,27 @@ class Report:
             text = text.replace(secret, "<redacted>")
         return text
 
+    def detail(self, value: object) -> str:
+        """hook.error_detail of redacted text: its cut at 200 characters would leave a key's prefix."""
+        return hook.error_detail(self.redact(value) if isinstance(value, str) else value)
+
+    def failure(self, status: int, body: dict, when: str = "") -> str:
+        """hook.http_failure of a body with its text redacted first, for the same reason."""
+        return hook.http_failure(status, {name: self.redact(value) if isinstance(value, str) else value
+                                          for name, value in as_dict(body).items()}, when)
+
     def wants(self, group: str) -> bool:
         """Whether --check asked for any line of this group (no --check asks for all)."""
         return not self.checks or any(check.split(".", 1)[0] == group for check in self.checks)
 
-    def line(self, status: str, subject: str, detail: str, fix: str = "", stopped: bool = False) -> None:
-        """Print one line. stopped marks a skip that a FAIL before it caused; any other skip is a result."""
+    def line(self, status: str, subject: str, detail: str, fix: str = "", stopped: bool = False, stops: bool = True) -> None:
+        """Print one line. stopped marks a skip that a FAIL before it caused; any other skip is a result.
+
+        stops=False marks a FAIL or warn after which the doctor still runs every later check, so
+        finish() never names it as the cause of a check that did not run.
+        """
         check = f"{self.group}.{slug(self.redact(subject))}"
-        self.ran.append((self.group, check, status, stopped))
+        self.ran.append((self.group, check, status, stopped, stops))
         if self.checks and not any(wanted in (self.group, check) for wanted in self.checks):
             return
         self.results.append(
@@ -186,12 +202,22 @@ class Report:
         if status == "FAIL":
             self.failed = True
 
+    def verdict(self, status: str, subject: str, detail: str, fix: str = "") -> None:
+        """finish()'s answer for a check. It replaces the lines shown under the same id, so --json gives that check one status.
+
+        It never replaces a FAIL: finish() answers only a check whose lines are skips, or a pass it voids or doubts.
+        """
+        check = f"{self.group}.{slug(self.redact(subject))}"
+        self.results = [result for result in self.results if result["id"] != check]
+        self.line(status, subject, detail, fix)
+
     def finish(self, agents: tuple) -> None:
         """A line for each --check that an earlier check stopped, or that ran nothing.
 
         A check depends on the lines before it in its own group (for an id), on the settings
-        (for mezmo) and on the agent's install (for smoke). When one of those is FAIL, shown
-        or hidden, and the check ran nothing, it fails and names the cause; so does a check
+        (for mezmo) and on the agent's install (for smoke). When one of those is a FAIL that
+        stops later checks (line's stops), shown or hidden, and the check ran nothing, it fails
+        and names the cause; so does a check
         whose lines are all skip and one says a FAIL stopped it, counting only FAILs recorded
         before that line, and so does the smoke group when a failed agent has no smoke line.
         An agent's smoke that passed fails when its hook script or python3 line failed before
@@ -199,7 +225,7 @@ class Report:
         a check that ran nothing else is a skip, so a typo still shows.
         """
         requests, self.checks = self.checks, ()
-        ran, ids = list(self.ran), {check for _, check, _, _ in self.ran}
+        ran, ids = list(self.ran), {check for _, check, *_ in self.ran}
         for check in requests:
             group, dot, rest = check.partition(".")
             before = {group} if dot else set()
@@ -208,7 +234,7 @@ class Report:
             if group == "smoke":
                 # smoke.<agent name>-...; its agent's group feeds it. A group request depends on every agent.
                 before.update(agent.readme for agent in agents if not dot or rest.startswith(slug(agent.name) + "-"))
-            mine = [n for n, (where, found, _, _) in enumerate(ran) if check in (where, found)]
+            mine = [n for n, (where, found, *_) in enumerate(ran) if check in (where, found)]
             statuses = {ran[n][2] for n in mine}
             halted = [n for n in mine if ran[n][3]]
             # A FAIL stops only what comes after it. A check that ran nothing has no place, so any FAIL counts.
@@ -216,38 +242,50 @@ class Report:
 
             def earlier(status: str, groups: set = before, until: int = until) -> list:
                 return list(dict.fromkeys(
-                    found for where, found, was, _ in ran[:until] if where in groups and was == status and found != check
+                    found for where, found, was, _, stops in ran[:until]
+                    if where in groups and was == status and stops and found != check
                 ))
 
             causes = earlier("FAIL")
+            warned = earlier("warn") if not statuses else []
             if group == "smoke" and not dot:
-                # Some smokes ran; an agent whose install failed and that has no smoke line was still stopped.
+                # Some smokes ran; an agent whose install failed or warned and that has no smoke line was still stopped.
                 # ponytail: OpenCode and Pi have no smoke, so their FAIL fails this group too; give Agent a flag if that grates.
                 unsmoked = {agent.readme for agent in agents if f"smoke.{slug(agent.name)}-smoke" not in ids}
                 causes = list(dict.fromkeys(causes + earlier("FAIL", unsmoked, len(ran))))
+                warned = list(dict.fromkeys(warned + earlier("warn", unsmoked, len(ran))))
             # An agent's smoke ran the script and the python3 these lines judge, so their FAIL voids its pass.
             judged = {"smoke.python3", f"{check[:-len('-smoke')]}-hook-script"} if dot and group == "smoke" and rest.endswith("-smoke") else set()
             voids = list(dict.fromkeys(
-                found for _, found, was, _ in ran[:mine[0]] if found in judged and was == "FAIL"
+                found for _, found, was, *_ in ran[:mine[0]] if found in judged and was == "FAIL"
             )) if mine and "FAIL" not in statuses else []
+            # A warn there, such as a script the doctor could not read or place, leaves the pass unconfirmed.
+            doubts = list(dict.fromkeys(
+                found for _, found, was, *_ in ran[:mine[0]] if found in judged and was == "warn"
+            )) if mine and statuses == {"ok"} else []
             self.group = group
             if causes:
-                self.line(
+                self.verdict(
                     "FAIL", rest or check, f"not checked: {', '.join(causes)} failed first",
                     "run the doctor without --check to see that failure",
                 )
             elif voids:
-                self.line(
+                self.verdict(
                     "FAIL", rest, f"its pass does not count: {', '.join(voids)} failed for the script or python3 it ran",
                     "run the doctor with --check smoke to see that failure",
                 )
-            elif not statuses and earlier("warn"):
-                self.line(
-                    "warn", rest or check, f"not checked: {', '.join(earlier('warn'))} warned first",
+            elif doubts:
+                self.verdict(
+                    "warn", rest, f"its pass is not confirmed: {', '.join(doubts)} warned about the script it ran",
+                    "run the doctor with --check smoke to see that warning",
+                )
+            elif warned:
+                self.verdict(
+                    "warn", rest or check, f"not checked: {', '.join(warned)} warned first",
                     "run the doctor without --check to see that warning",
                 )
             elif not statuses:
-                self.line("skip", rest or check, "no such check ran on this machine")
+                self.verdict("skip", rest or check, "no such check ran on this machine")
 
 
 def home() -> Path:
@@ -474,8 +512,15 @@ def shown_url(url: str) -> str:
 
 
 def claude_plugin_has_key() -> bool:
-    """Whether an installed Mezmo plugin for Claude Code has a key saved in its own options."""
-    registry = as_dict(read_json(claude_dir() / "plugins" / "installed_plugins.json"))
+    """Whether an installed Mezmo plugin for Claude Code has a key saved in its own options.
+
+    An unreadable registry counts as no plugin key: the Claude Code check names the file as unknown,
+    and a check of another agent still runs.
+    """
+    try:
+        registry = as_dict(read_json(claude_dir() / "plugins" / "installed_plugins.json"))
+    except Unknown:
+        return False
     for plugin in as_dict(registry.get("plugins")):
         if plugin.startswith(CLAUDE_PLUGINS):
             options = claude_options(plugin)
@@ -539,7 +584,7 @@ def check_settings(report: Report) -> bool:
         try:
             seconds = read()
         except hook.HookContractError as error:
-            report.line("FAIL", name, str(error), "unset it, or set a number of seconds above zero")
+            report.line("FAIL", name, str(error), "unset it, or set a number of seconds above zero", stops=False)
             continue
         raw = os.environ.get(name)
         if raw is None:
@@ -585,7 +630,7 @@ def check_mezmo(report: Report, ready: bool, probe: bool) -> None:
     try:
         status = get_without_key(url)
     except Exception as error:  # noqa: BLE001 - any failure means "not reached"
-        report.line("FAIL", "Mezmo URL", f"not reached: {hook.error_detail(str(error))}", network)
+        report.line("FAIL", "Mezmo URL", f"not reached: {report.detail(str(error))}", network)
         return
     if status != 401:
         report.line(
@@ -600,13 +645,13 @@ def check_mezmo(report: Report, ready: bool, probe: bool) -> None:
     try:
         status, body = hook.http_json("GET", url, None, REQUEST_SECONDS)
     except Exception as error:  # noqa: BLE001
-        report.line("FAIL", "Mezmo token", f"no answer: {hook.error_detail(str(error))}", network)
+        report.line("FAIL", "Mezmo token", f"no answer: {report.detail(str(error))}", network)
         return
     if status == 404:
         report.line("ok", "Mezmo token", "accepted (a made-up decision id gets HTTP 404)")
     else:
         report.line(
-            "FAIL", "Mezmo token", hook.http_failure(status, body),
+            "FAIL", "Mezmo token", report.failure(status, body),
             "check that the agent's service account has Governance permissions, then copy a fresh token from the service account in Mezmo",
         )
         return
@@ -630,13 +675,13 @@ def check_mezmo(report: Report, ready: bool, probe: bool) -> None:
         )
         return
     except Exception as error:  # noqa: BLE001
-        report.line("FAIL", "Mezmo agent", f"no answer: {hook.error_detail(str(error))}", network)
+        report.line("FAIL", "Mezmo agent", f"no answer: {report.detail(str(error))}", network)
         return
     if status == 207 and body.get("approved") is not False:
         report.line(
             "FAIL",
             "Mezmo agent",
-            hook.http_failure(status, body, " without approved: false, which is not how Mezmo answers"),
+            report.failure(status, body, " without approved: false, which is not how Mezmo answers"),
             "check that MEZMO_GOVERNANCE_URL reaches Mezmo Governance, not a proxy or another server",
         )
         return
@@ -659,7 +704,7 @@ def check_mezmo(report: Report, ready: bool, probe: bool) -> None:
         "EINVAL": "Mezmo refused the request format; update these plugins",
     }
     fix = fixes.get(hook.error_detail(body.get("code")), "check the agent and its policy in Mezmo")
-    report.line("FAIL", "Mezmo agent", hook.http_failure(status, body), fix)
+    report.line("FAIL", "Mezmo agent", report.failure(status, body), fix)
 
 
 # --- coding agents ------------------------------------------------------------
@@ -681,7 +726,7 @@ def fail_closed(report: Report, subject: str, ok: bool, setting: str, example: s
             "FAIL",
             subject,
             f"no {setting} on the PreToolUse hook, so a hook crash lets the tool run",
-            f"add it as in {example}",
+            f"add it as in {example}", stops=False,
         )
 
 
@@ -798,7 +843,7 @@ def claude_ledger(report: Report, plugin: str, settings: dict) -> bool:
     except HTTPError as error:
         status, body = error.code, error.read()
     except Exception as error:  # noqa: BLE001 - any failure means "not reached"
-        report.line("FAIL", "Claude Code ledger", f"{shown_url(url)} not reached: {hook.error_detail(str(error))}",
+        report.line("FAIL", "Claude Code ledger", f"{shown_url(url)} not reached: {report.detail(str(error))}",
                     "check the API URL and your network")
         return True
     try:
@@ -857,7 +902,7 @@ def ledger_last_send(report: Report, subject: str, folder: Path, agent: str, fix
     elif status in (401, 403):
         report.line("FAIL", subject, f"{stamp}{host}, HTTP {status}, {events}: the ledger rejected the key, a wrong key or one for another account", fix)
     elif status is None:
-        report.line("FAIL", subject, f"{stamp}{host} failed, {events}: {hook.error_detail(str(last.get('error') or 'no answer'))}",
+        report.line("FAIL", subject, f"{stamp}{host} failed, {events}: {report.detail(str(last.get('error') or 'no answer'))}",
                     "check the API URL and your network")
     else:
         report.line("FAIL", subject, f"{stamp}{host}, HTTP {status}, {events}, not 202", f"check the API URL; production is {DEFAULT_API_URL}")
@@ -979,7 +1024,7 @@ def check_claude_code(report: Report, version: Optional[tuple]) -> Optional[list
             report.line(
                 "FAIL", "Claude Code plugin",
                 f"{shown(only_managed)} sets allowManagedHooksOnly and does not force {key} on, {UNGOVERNED}",
-                f'ask your administrator to set "{key}": true under enabledPlugins in managed settings',
+                f'ask your administrator to set "{key}": true under enabledPlugins in managed settings', stops=False,
             )
         hooks = as_dict(as_dict(read_json(folder / "hooks" / "hooks.json")).get("hooks"))
         # The older plugin ran mezmo_governance_hook.py, the current one governance_hook.py.
@@ -1014,7 +1059,7 @@ def check_claude_code(report: Report, version: Optional[tuple]) -> Optional[list
             switch = "allowManagedHooksOnly" if only_managed else "strictPluginOnlyCustomization"
             report.line(
                 "FAIL", "Claude Code settings", f"{shown(only_managed or strict)} sets {switch}, which drops this hook, {UNGOVERNED}",
-                "install the mezmo plugin instead (claude-code/README.md)",
+                "install the mezmo plugin instead (claude-code/README.md)", stops=False,
             )
     if not plugins and not found:
         return None
@@ -1033,7 +1078,8 @@ def check_claude_code(report: Report, version: Optional[tuple]) -> Optional[list
         # Outside managed settings, disableAllHooks spares plugins that managed enabledPlugins forces on.
         if not source.managed and not found and plugins and set(plugins) <= forced:
             continue
-        report.line("FAIL", "Claude Code hooks", f"{shown(source.path)} sets disableAllHooks, {UNGOVERNED}", "remove disableAllHooks")
+        report.line("FAIL", "Claude Code hooks", f"{shown(source.path)} sets disableAllHooks, {UNGOVERNED}", "remove disableAllHooks",
+                    stops=False)
     return smokes
 
 
@@ -1649,6 +1695,9 @@ def check_opencode(report: Report, version: Optional[tuple]) -> Optional[list]:
             report.line("ok", "OpenCode plugin", f"installed in {shown(plugins)}")
     if (plugins / "client.ts").is_file():
         report.line("warn", "OpenCode plugin", f"{shown(plugins / 'client.ts')} is left from an old install and fails to load", "delete it")
+    # Only the 1.x files in plugins/ read the shell; 2.x takes plugin options and its background service ignores the shell.
+    if not file_install or major2:
+        report.own_settings.add("OpenCode")
     return []
 
 
@@ -1919,10 +1968,11 @@ def check_binary(report: Report, agent: Agent) -> Optional[tuple]:
     if minimum and version < minimum:
         report.line(
             "FAIL" if agent.binary == "claude" else "warn", agent.name, f"{dotted(version)} is older than {agent.minimum}, which the fail-closed setting needs",
-            f"upgrade {agent.binary}",
+            f"upgrade {agent.binary}", stops=False,
         )
     elif version < reference:
-        report.line("warn", agent.name, f"{dotted(version)} is older than the tested {dotted(reference)}", f"upgrade {agent.binary}")
+        report.line("warn", agent.name, f"{dotted(version)} is older than the tested {dotted(reference)}", f"upgrade {agent.binary}",
+                    stops=False)
     else:
         report.line("ok", agent.name, dotted(version))
     return version
@@ -1944,9 +1994,10 @@ def check_agents(report: Report, agents: tuple = AGENTS, installed_names: Option
             if installed_names is not None:
                 installed_names.append(agent.name)
         elif found:
+            # Nothing is installed, so no later check was stopped: a check of this agent that ran nothing stays a skip.
             report.line(
                 "warn", agent.name, "the Mezmo plugin is not installed at user level, so its tool calls are not governed",
-                f"install it as in {agent.readme}/README.md, or ignore this if you do not govern {agent.name}",
+                f"install it as in {agent.readme}/README.md, or ignore this if you do not govern {agent.name}", stops=False,
             )
         else:
             report.line("skip", agent.name, f"{agent.binary} is not on PATH")
@@ -2083,7 +2134,7 @@ def check_smokes(report: Report, smokes: list) -> None:
         if denied(result):
             report.line("ok", subject, f"{shown(smoke.path)} denies a call when Mezmo cannot be reached")
         else:
-            said = hook.error_detail((result.stderr.strip().splitlines() or [""])[-1])
+            said = report.detail((result.stderr.strip().splitlines() or [""])[-1])
             report.line(
                 "FAIL", subject, f"{shown(smoke.path)} did not deny with Mezmo unreachable (exit {result.returncode}) {said}".rstrip(),
                 "reinstall the hook from this repository",
@@ -2160,7 +2211,7 @@ def check_mws(report: Report, chosen: bool) -> None:
         proc.communicate()
         report.line("FAIL", "mws", f"fabric doctor did not finish in {MWS_SECONDS} s", "run fabric doctor to see why")
         return
-    said = ((output or "").strip().splitlines() or [""])[-1][:200]
+    said = report.redact(((output or "").strip().splitlines() or [""])[-1])[:200]
     if proc.returncode != 0:
         report.line("FAIL", "mws", f"fabric doctor failed (exit {proc.returncode}): {said}".rstrip(), "run fabric doctor and follow it")
         return
@@ -2185,12 +2236,13 @@ def run(agents: tuple = AGENTS, probe: bool = False, checks: tuple = (), as_json
     if report.wants("smoke"):
         report.group = "smoke"
         check_smokes(report, smokes)
-    others = [name for name in installed if name != "Claude Code"]
+    others = [name for name in installed if name != "Claude Code" and name not in report.own_settings]
     if report.plugin_only and others:
         report.group = "settings"
         report.line(
             "FAIL", "shell settings", f"{' and '.join(report.plugin_only)} not set in this shell, and the hooks of"
             f" {', '.join(others)} read them", "export them as the lines above say, or use each agent's own setup",
+            stops=False,
         )
     report.group = "forms"
     agent_forms(report, agents)

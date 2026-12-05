@@ -438,19 +438,29 @@ takes a group or an id, repeats, and shows only those lines; it keeps the
 agents you name. A `--check` that matched no line prints a `skip` line,
 or a `FAIL` naming the check that stopped it: an earlier one in its group,
 the settings for `mezmo`, or the agent's install for `smoke`, whether or
-not `--check` shows that check. `--check smoke` also fails when an agent
-with a failed install has no smoke line. A warning that stopped a check
-gives a `warn` naming it. A `skip` a check gives as its own answer, such
+not `--check` shows that check. A failure after which the doctor still
+runs every later check, such as a bad timeout, `disableAllHooks` or a hook
+without its fail-closed setting, is never named as that cause.
+`--check smoke` also fails when an agent
+with a failed install has no smoke line, and warns when a warning, such
+as a config it could not read, kept an agent's smoke from running. A
+warning that stopped a check gives a `warn` naming it. A `skip` a check gives as its own answer, such
 as `claude-code.claude-code-ledger` with no key, stays a `skip`; a later
 failure never counts as its cause. An agent's smoke, such as
 `smoke.droid-smoke`, fails even when it denied, if its hook script is for
 another agent or `python3` failed: those lines judge what the smoke ran.
+When the doctor could not read the script or tell its agent, the smoke
+gives a `warn`.
 `--json` prints the lines as one object, `{"ok": ..., "checks": [...]}`,
-each with `id`, `group`, `status`, `subject`, `detail` and `fix`; through
+each with `id`, `group`, `status`, `subject`, `detail` and `fix`; a
+check that `--check` found stopped keeps only the line naming the cause.
+Through
 `./mezmo-governance doctor --json`, `checks` joins the stop or ok object
 above. The
 doctor exits 1 when a line shown is `FAIL`; `warn`, `skip` and `info` pass.
-An unknown group or id exits 2.
+An unknown group, or an id whose subject is not lower case with dashes,
+exits 2 from both `doctor` and `tools/doctor.py`; a well-formed id that
+matched no line is the `skip` above, which passes.
 
 #### smoke
 
