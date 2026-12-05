@@ -182,9 +182,12 @@ token (see [Set up rules](#set-up-rules)):
 ```bash
 API=https://api.mezmo.com/v3/governance
 AUTH="Authorization: Token $MEZMO_GOVERNANCE_ADMIN_KEY"
-# 1. A policy. The answer's data.policy_id names it.
+# 1. A policy. The answer's data.policy_id names it. The rule allows the
+#    test call doctor:probe; without it the fallthrough holds that call.
 curl -sS -X POST "$API/policy" -H "$AUTH" -H 'Content-Type: application/json' \
-  -d '{"name": "Claude Code", "default_action": {"recourse": "approval_required"}, "rules": []}'
+  -d '{"name": "Claude Code", "default_action": {"recourse": "approval_required"},
+       "rules": [{"recourse": "allow", "namespace": {"op": "eq", "value": "doctor"},
+                  "tool": {"op": "eq", "value": "probe"}}]}'
 # 2. The agent, on the service account whose token the plugin uses.
 curl -sS -X POST "$API/agent" -H "$AUTH" -H 'Content-Type: application/json' \
   -d '{"name": "Claude Code on my-laptop", "instance_id": "claude-code-my-laptop",
@@ -192,7 +195,8 @@ curl -sS -X POST "$API/agent" -H "$AUTH" -H 'Content-Type: application/json' \
 ```
 
 Both answer HTTP 201. Then run `./mezmo-governance doctor --probe`: its
-`Mezmo agent` line is `ok`.
+`Mezmo agent` line is `ok`. A policy that holds `doctor:probe` for approval
+gives `warn` instead, with the call pending in Mezmo until someone decides.
 
 ### Create a policy
 
