@@ -725,6 +725,19 @@ class ClaudeCodeTests(DoctorTestCase):
                 self.assertEqual(self.stub.requests, [])
                 self.assertEqual(self.lines(result, "shell settings"), [])
 
+    def test_an_unreadable_plugin_registry_does_not_stop_another_agents_check(self) -> None:
+        self.write(".claude/plugins/installed_plugins.json", "{not json")
+
+        result = self.doctor("--check", "codex", MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertStatus(result, "Codex", "skip")
+        # A full run names the unreadable file once, as the Claude Code check's unknown.
+        result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
+        self.assertStatus(result, "MEZMO_GOVERNANCE_TOKEN", "FAIL")
+        self.assertIn("could not parse", self.assertStatus(result, "Claude Code", "warn"))
+
     def test_a_plugin_key_does_not_cover_another_agent_that_reads_the_shell(self) -> None:
         # Another agent's hook reads the shell's variables: with them unset it runs ungoverned.
         self.fake_claude()

@@ -484,8 +484,15 @@ def shown_url(url: str) -> str:
 
 
 def claude_plugin_has_key() -> bool:
-    """Whether an installed Mezmo plugin for Claude Code has a key saved in its own options."""
-    registry = as_dict(read_json(claude_dir() / "plugins" / "installed_plugins.json"))
+    """Whether an installed Mezmo plugin for Claude Code has a key saved in its own options.
+
+    An unreadable registry counts as no plugin key: the Claude Code check names the file as unknown,
+    and a check of another agent still runs.
+    """
+    try:
+        registry = as_dict(read_json(claude_dir() / "plugins" / "installed_plugins.json"))
+    except Unknown:
+        return False
     for plugin in as_dict(registry.get("plugins")):
         if plugin.startswith(CLAUDE_PLUGINS):
             options = claude_options(plugin)
