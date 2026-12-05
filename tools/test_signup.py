@@ -1003,6 +1003,15 @@ class OddReplyTests(SignupCase):
                 self.assertIn("list service accounts", stop["failed"])
                 self.assertNotIn("DELETE", [m for m, _, _, _ in self.app.calls])
 
+    def test_a_reply_body_cut_short_is_a_stop(self) -> None:
+        for status in (200, 500):
+            with self.subTest(status=status):
+                self.app.short = {("POST", "/ext/account-signup/log-analysis"): status}
+                code, stop, _ = self.signup("--email", "operator@example.test")
+                self.assertEqual((code, stop["ok"]), (1, False))
+                self.assertIn("POST /ext/account-signup/log-analysis", stop["failed"])
+                self.assertEqual(stop["nextStep"], "./mezmo-governance signup")
+
     def test_a_malformed_308_location_urllib_leaves_unread_is_a_stop(self) -> None:
         # Python 3.9 and 3.10 urllib follows no 308 itself, so its Location reaches signup unread.
         saved = urllib.request.HTTPRedirectHandler.__dict__["http_error_308"]

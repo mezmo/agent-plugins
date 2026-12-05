@@ -202,11 +202,15 @@ class Session:
             headers["Cookie"] = "; ".join("%s=%s" % kv for kv in self.cookies.items())
         req = urllib.request.Request(self.app + path, data=data, method=method, headers=headers)
         try:
-            resp = self.opener.open(req, timeout=TIMEOUT_S)
-            status, hdrs, raw = resp.status, resp.headers, resp.read()
-        except urllib.error.HTTPError as e:
-            status, hdrs, raw = e.code, e.headers, e.read()
-            e.close()
+            try:
+                resp = self.opener.open(req, timeout=TIMEOUT_S)
+                status, hdrs, raw = resp.status, resp.headers, resp.read()
+            except urllib.error.HTTPError as e:
+                # An error's body is read here too: a cut connection must stop like any other.
+                try:
+                    status, hdrs, raw = e.code, e.headers, e.read()
+                finally:
+                    e.close()
         except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as e:
             raise Stop(f"{method} {shown or path}: no answer from {self.app} ({clean(e)})",
                        "the Mezmo web app to answer: check the network, then run signup again",
