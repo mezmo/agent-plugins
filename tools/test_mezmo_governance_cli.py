@@ -28,6 +28,8 @@ CANARY = "canary-key-5d1c8e40"
 ADMIN = "admin-key-9b27f6d3"
 sys.path.insert(0, str(TOOLS))
 import mock_governance  # noqa: E402
+import mezmo_governance_cli as cli  # noqa: E402
+from test_setup_output import command_problem  # noqa: E402
 AGENTS = ("claude-code", "codex", "cursor", "gemini-cli", "copilot", "goose", "opencode", "pi", "droid", "windsurf", "antigravity")
 VERSIONS = {
     "claude": "2.1.300 (Claude Code)",
@@ -1083,6 +1085,17 @@ class CommandTests(CliTestCase):
         self.assertEqual(stop["nextStep"], "./mezmo-governance help")
         self.assertIn("unknown agent: nope", stop["userMessage"])
 
+    def test_every_next_step_the_cli_prints_is_a_command_line(self) -> None:
+        stops = [cli.json_default(verb) for verb in (*cli.FLAGS, "policy")]
+        stops.append(cli.policy_stop(cli.Failure("x")))
+        with mock.patch.dict(os.environ, {cli.ADMIN_KEY: ""}), mock.patch.object(sys.stdin, "isatty", lambda: False):
+            with self.assertRaises(cli.Failure) as caught:
+                cli.admin_key()
+        stops.append(cli.policy_stop(caught.exception))
+        for stop in stops:
+            with self.subTest(next_step=stop.next_step):
+                self.assertIsNone(command_problem(stop.next_step))
+
     def test_json_gives_one_object_on_stdout_for_every_command(self) -> None:
         # Progress goes to stderr; stdout is the one object, a stop or ok, whatever the command does.
         no_key = {"MEZMO_GOVERNANCE_URL": "", "MEZMO_GOVERNANCE_TOKEN": ""}
@@ -1869,12 +1882,13 @@ class PolicyTests(CliTestCase):
         result = self.policy("show", MEZMO_GOVERNANCE_ADMIN_KEY="")
         self.assertIn("need  MEZMO_GOVERNANCE_ADMIN_KEY set, in a plain terminal", result.stdout)
         self.assertIn("who   a Mezmo account owner or admin", result.stdout)
-        self.assertIn("next  in a plain terminal: export MEZMO_GOVERNANCE_ADMIN_KEY=<key>", result.stdout)
+        self.assertIn("next  read -rs MEZMO_GOVERNANCE_ADMIN_KEY && export MEZMO_GOVERNANCE_ADMIN_KEY && ",
+                      result.stdout)
         result = self.policy("show", "--json", MEZMO_GOVERNANCE_ADMIN_KEY="")
         self.assertEqual(result.returncode, 1, result.stdout)
         stop = json.loads(result.stdout)
         self.assertEqual((stop["ok"], stop["command"], stop["who"]), (False, "policy show", "a Mezmo account owner or admin"))
-        self.assertIn("export MEZMO_GOVERNANCE_ADMIN_KEY=<key>", stop["nextStep"])
+        self.assertIsNone(command_problem(stop["nextStep"]))
         self.assertTrue(stop["userMessage"].endswith("(a Mezmo account owner or admin)."), stop["userMessage"])
 
     def test_a_terminal_is_asked_for_the_key(self) -> None:

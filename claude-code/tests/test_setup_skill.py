@@ -79,6 +79,16 @@ class GuidedSetupTests(unittest.TestCase):
         self.assertIn("`Ledger` line", account)
         self.assertIn("`ENOAGENT`", account)
 
+    def test_with_mcp_off_the_proof_skips_mcp_and_names_what_stands_in(self) -> None:
+        # Sign-up with MEZMO_APP_URL alone wires --no-mcp: the MCP tools do not exist then.
+        prove = self.guided[self.guided.index("### G4."):self.guided.index("### G5.")]
+        policy = self.guided[self.guided.index("### G5."):self.guided.index("### G6.")]
+        self.assertIn("When MCP is off", prove)
+        self.assertIn("skip both MCP calls", prove)
+        self.assertIn("governance_config.py\" status", prove)
+        self.assertIn("`last send`", prove)
+        self.assertIn("with MCP off, the status `last send` stands in", policy)
+
     def test_no_internal_environment_host_is_named(self) -> None:
         self.assertIsNone(re.search(r"\.dev\.|\buse\.", " ".join(SKILL.read_text(encoding="utf-8").split())))
 

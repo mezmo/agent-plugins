@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import shlex
 import subprocess
 import sys
 import unittest
@@ -77,6 +78,37 @@ def handler():
     return 0
 sys.exit(so.run_json("x", handler, so.Stop("x failed", "each FAIL fixed", so.WHO_YOU, "again")))
 """
+
+
+def command_problem(text: str):
+    """Why TEXT is not a command line a person can paste, or None: it must parse in bash, and each line
+    or &&-joined part must be one command, with no prose words or ; inside."""
+    parsed = subprocess.run(["bash", "-n"], input=text, capture_output=True, text=True, check=False)
+    if parsed.returncode != 0:
+        return parsed.stderr.strip()
+    for line in text.splitlines():
+        for part in line.split(" && "):
+            words = shlex.split(part)
+            if not words:
+                return "an empty command"
+            first = Path(words[0]).name
+            if first not in ("mezmo-governance", "rm", "rmdir", "read", "export") and not first.startswith("python"):
+                return f"{words[0]!r} is not a command"
+            prose = [w for w in words if w.endswith((",", ":", ";"))]
+            if prose:
+                return f"prose or ; inside: {prose[0]!r}"
+    return None
+
+
+class CommandLineTests(unittest.TestCase):
+    def test_the_checker_takes_commands_and_refuses_prose(self) -> None:
+        for good in ("./mezmo-governance signup", "./mezmo-governance install claude-code && /usr/bin/python3 x.py",
+                     "read -rs K && export K && ./mezmo-governance policy show"):
+            self.assertIsNone(command_problem(good), good)
+        for bad in ("./mezmo-governance install claude-code; then ./mezmo-governance signup",
+                    "fix X, then run signup again", "./mezmo-governance signup --email <address>",
+                    "the same command again", "./mezmo-governance policy show, once it is fixed"):
+            self.assertIsNotNone(command_problem(bad), bad)
 
 
 class SecretTests(unittest.TestCase):

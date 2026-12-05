@@ -11,6 +11,7 @@ import getpass
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -20,7 +21,7 @@ import time
 import uuid
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable, NamedTuple, Optional
+from typing import Any, Callable, NamedTuple, Optional, Sequence
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, quote, urlparse, urlunparse
 from urllib.request import Request, build_opener
@@ -1318,7 +1319,8 @@ def admin_key() -> str:
             " and with policy rights an agent could remove its own rules",
             need=f"{ADMIN_KEY} set, in a plain terminal, to a key that may write Governance policies",
             who=setup_output.WHO_ADMIN,
-            next_step=f"in a plain terminal: export {ADMIN_KEY}=<key>, then run this command again",
+            # A command to paste: read keeps the key off the screen and out of the shell history.
+            next_step=f"read -rs {ADMIN_KEY} && export {ADMIN_KEY} && ./mezmo-governance policy show",
         )
     return key
 
@@ -1634,14 +1636,16 @@ def policy(action: str, names: list, yes: bool, url: Optional[str], chosen_agent
         return 1
 
 
-def json_default(verb: str) -> setup_output.Stop:
-    """What a --json stop says when the command printed only FAIL lines: those lines are what failed."""
+def json_default(verb: str, args: Sequence[str] = ()) -> setup_output.Stop:
+    """What a --json stop says when the command printed only FAIL lines: those lines are what failed. The
+    next step is a command a person can paste: the same one again, with ARGS, for install and uninstall."""
     if verb == "policy":
         return policy_stop(Failure("policy failed"))
     if verb == "setup":
         return setup_output.Stop("setup codex failed; its FAIL line is on stderr", "setup codex run again in a plain terminal, where it can ask"
                                  " for the key", setup_output.WHO_YOU, "./mezmo-governance setup codex")
-    again = "the same command again" if verb in ("install", "uninstall") else "./mezmo-governance doctor"
+    again = (" ".join(["./mezmo-governance", verb, *(shlex.quote(a) for a in args)]) if verb in ("install", "uninstall")
+             else "./mezmo-governance doctor")
     return setup_output.Stop(f"{verb} failed", "each FAIL line on stderr fixed, as it says", setup_output.WHO_YOU, again)
 
 
@@ -1651,7 +1655,7 @@ def policy_stop(error: Failure) -> setup_output.Stop:
         str(error),
         error.need or "the cause above fixed in Mezmo Governance",
         error.who or setup_output.WHO_ADMIN,
-        error.next_step or "./mezmo-governance policy show, once it is fixed",
+        error.next_step or "./mezmo-governance policy show",
     )
 
 
@@ -1721,7 +1725,7 @@ def main(argv: Optional[list] = None) -> int:
         handler = lambda: run_verb(verb, chosen, flags)  # noqa: E731
     if as_json:
         # Progress goes to stderr: stdout is one object, the stop or ok, whatever the command prints.
-        return setup_output.run_json(command, handler, json_default(verb))
+        return setup_output.run_json(command, handler, json_default(verb, args))
     return handler()
 
 
