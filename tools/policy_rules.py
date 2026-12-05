@@ -773,11 +773,17 @@ def settle_accept(http: Http, parent: str, root: str, draft_id: str, content: di
     """
     try:
         status, body = http.call("look up the revision", "GET", f"{root}/revision/{quote(draft_id, safe='')}")
-    except Refused:
-        status, body = 404, {}
+    except Refused as error:
+        status, body, lost = 0, {}, error
+    else:
+        lost = None
     if status == 404:
         raise Refused(f"accept the draft: its result is unknown; draft {safe(draft_id)} is left open. Run {show}, then"
                       " accept or delete it in Mezmo")
+    if status != 200:
+        # No answer or another error is no proof either way: the accept may have landed.
+        raise Refused(f"accept the draft: its result is unknown, and {unknown_text(status, body, lost, 'look up the revision')};"
+                      f" draft {safe(draft_id)} may be open or published. Run {show}")
     revision = server_content("data", checked((status, body), (200,), "look up the revision").get("data"))
     shaped("data.parent_revision_id", revision.get("parent_revision_id"), str)
     if str(revision.get("parent_revision_id") or "none") != parent:

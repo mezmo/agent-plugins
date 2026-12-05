@@ -885,6 +885,21 @@ class DraftTests(RulesCase):
         self.assertNotIn("DELETE", [method for method, _ in self.writes()])
         self.assertIsNotNone(self.mock_policy["draft"])
 
+    def test_an_accept_whose_revision_lookup_fails_claims_nothing(self) -> None:
+        # The accept lands with no answer, then the lookup gets none, or a 500: the draft may be published.
+        for fail in (0, 500):
+            with self.subTest(fail=fail):
+                self.setUp()
+                self.governance["lose"].add("PATCH")
+                self.governance["on"][("PATCH", self.root)] = lambda state, fail=fail: state["fail"].update(GET=fail)
+                result = self.apply_yes(self.path)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertNotIn("left open", result.stdout)
+                self.assertNotIn("accepted (checked", result.stdout)
+                self.assertIn("its result is unknown", result.stdout)
+                self.assertIn("may be open or published", result.stdout)
+                self.assertNotIn("DELETE", [method for method, _ in self.writes()])
+
     def test_yes_writes_kept_rules_with_ids_and_the_files_rules(self) -> None:
         kept = mock_governance.compiled(rule("deny", {"op": "eq", "value": "Write"}))
         self.mock_policy["rules"] = [self.seeded, kept]

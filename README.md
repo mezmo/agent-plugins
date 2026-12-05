@@ -351,8 +351,9 @@ the file through a draft opened on the planned revision; a rule the policy
 already has keeps its `rule_id`, so applying the same file twice changes
 nothing. If a write gets no answer or a 5xx, such as a gateway's 502, apply
 reads back what it wrote: the accepted revision tells whether the accept
-landed, and the draft stays open when it cannot tell; the agent tells
-whether the assign landed.
+landed; when that revision cannot be read, apply says the result is
+unknown and leaves the draft for you to check; the agent tells whether
+the assign landed.
 Mezmo has no call that tells a key's own rights, so a key that may create
 policies but not update agents leaves the new policy unassigned: rerun with a
 key that may, and it reuses that policy.
