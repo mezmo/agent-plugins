@@ -578,10 +578,17 @@ def write_key_file(key: str) -> Path:
 
 def wire_command(key_file: Path, api: str, mcp_url: Optional[str]) -> List[str]:
     """configure with the key file, and no --delete-key-file: configure deletes with it even when it
-    fails, and the key cannot be shown again. The file goes only after a save."""
-    command = [sys.executable, str(CONFIG_SCRIPT), "configure", "--key-file", str(key_file), "--governance-off"]
-    if api != PROD_API:
-        command += ["--api-url", api] + (["--mcp-url", mcp_url] if mcp_url else ["--no-mcp"])
+    fails, and the key cannot be shown again. The file goes only after a save.
+
+    The API URL always goes: without it configure takes a governance_url an older install saved.
+    A set MCP URL goes on any API; with none, production's own is configure's default, and
+    another environment's MCP stays off."""
+    command = [sys.executable, str(CONFIG_SCRIPT), "configure", "--key-file", str(key_file), "--governance-off",
+               "--api-url", api]
+    if mcp_url:
+        command += ["--mcp-url", mcp_url]
+    elif api != PROD_API:
+        command.append("--no-mcp")
     return command
 
 

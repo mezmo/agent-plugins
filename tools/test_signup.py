@@ -224,8 +224,11 @@ class NewTrialTests(SignupCase):
         self.assertEqual((written, mode, folder), (KEY + "\n", 0o600, 0o700))
         self.assertIn("--governance-off", command)
         self.assertNotIn(KEY, " ".join(command))
-        # A loopback app with no API settings is production's API, so the wiring keeps production.
-        self.assertNotIn("--api-url", command)
+        # A loopback app with no API settings is production's API, and the wiring names it: left out,
+        # configure would take a governance_url an older install saved.
+        self.assertEqual(command[command.index("--api-url") + 1], "https://api.mezmo.com")
+        self.assertNotIn("--mcp-url", command)
+        self.assertNotIn("--no-mcp", command)
 
     def test_an_address_with_an_account_signs_in_and_adds_only_this_runs_agent(self) -> None:
         self.app.users["operator@example.test"] = (PASSWORD, OLD_ACCT)
@@ -254,7 +257,7 @@ class NewTrialTests(SignupCase):
         # configure deletes with --delete-key-file even when it fails: the line removes the file only
         # after a save, so a second failure leaves the key for a third try.
         self.assertNotIn("--delete-key-file", stop["nextStep"])
-        self.assertIn(f"--key-file {path} --governance-off && rm {path} && rmdir {path.parent}", stop["nextStep"])
+        self.assertIn(f"--key-file {path} --governance-off --api-url https://api.mezmo.com && rm {path} && rmdir {path.parent}", stop["nextStep"])
         self.assertIn("signup again", stop["needs"])
 
     def test_an_interrupted_wiring_keeps_the_key_file_and_names_it(self) -> None:
@@ -265,7 +268,7 @@ class NewTrialTests(SignupCase):
         path = Path(command[command.index("--key-file") + 1])
         self.assertEqual(path.read_text(), KEY + "\n")
         self.assertNotIn("--delete-key-file", stop["nextStep"])
-        self.assertIn(f"--key-file {path} --governance-off && rm {path}", stop["nextStep"])
+        self.assertIn(f"--key-file {path} --governance-off --api-url https://api.mezmo.com && rm {path}", stop["nextStep"])
 
     def test_a_wiring_that_cannot_start_keeps_the_key_file_and_names_it(self) -> None:
         self.wire_code = "no python"
@@ -533,6 +536,18 @@ class EnvironmentTests(SignupCase):
         command = self.wired[0][0]
         self.assertEqual(command[command.index("--api-url") + 1], "https://api.example.test")
         self.assertEqual(command[command.index("--mcp-url") + 1], "https://mcp.example.test/mcp")
+
+    def test_production_wires_its_api_and_a_set_mcp_url(self) -> None:
+        # An older install may still hold a non-production governance_url; configure takes it unless
+        # --api-url names the API. A set MEZMO_MCP_URL goes through on production too.
+        env = {**self.env, "MEZMO_MCP_URL": "https://mcp.example.test/mcp"}
+        code, result, err = self.signup("--email", "operator@example.test", env=env)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(result["api"], "https://api.mezmo.com")
+        command = self.wired[0][0]
+        self.assertEqual(command[command.index("--api-url") + 1], "https://api.mezmo.com")
+        self.assertEqual(command[command.index("--mcp-url") + 1], "https://mcp.example.test/mcp")
+        self.assertNotIn("--no-mcp", command)
 
 
 class CommandTests(unittest.TestCase):
