@@ -438,7 +438,10 @@ takes a group or an id, repeats, and shows only those lines; it keeps the
 agents you name. A `--check` that matched no line prints a `skip` line,
 or a `FAIL` naming the check that stopped it: an earlier one in its group,
 the settings for `mezmo`, or the agent's install for `smoke`, whether or
-not `--check` shows that check. `--check smoke` also fails when an agent
+not `--check` shows that check. A failure after which the doctor still
+runs every later check, such as a bad timeout, `disableAllHooks` or a hook
+without its fail-closed setting, is never named as that cause.
+`--check smoke` also fails when an agent
 with a failed install has no smoke line. A warning that stopped a check
 gives a `warn` naming it. A `skip` a check gives as its own answer, such
 as `claude-code.claude-code-ledger` with no key, stays a `skip`; a later

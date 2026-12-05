@@ -715,7 +715,7 @@ def fail_closed(report: Report, subject: str, ok: bool, setting: str, example: s
             "FAIL",
             subject,
             f"no {setting} on the PreToolUse hook, so a hook crash lets the tool run",
-            f"add it as in {example}",
+            f"add it as in {example}", stops=False,
         )
 
 
@@ -1013,7 +1013,7 @@ def check_claude_code(report: Report, version: Optional[tuple]) -> Optional[list
             report.line(
                 "FAIL", "Claude Code plugin",
                 f"{shown(only_managed)} sets allowManagedHooksOnly and does not force {key} on, {UNGOVERNED}",
-                f'ask your administrator to set "{key}": true under enabledPlugins in managed settings',
+                f'ask your administrator to set "{key}": true under enabledPlugins in managed settings', stops=False,
             )
         hooks = as_dict(as_dict(read_json(folder / "hooks" / "hooks.json")).get("hooks"))
         # The older plugin ran mezmo_governance_hook.py, the current one governance_hook.py.
@@ -1048,7 +1048,7 @@ def check_claude_code(report: Report, version: Optional[tuple]) -> Optional[list
             switch = "allowManagedHooksOnly" if only_managed else "strictPluginOnlyCustomization"
             report.line(
                 "FAIL", "Claude Code settings", f"{shown(only_managed or strict)} sets {switch}, which drops this hook, {UNGOVERNED}",
-                "install the mezmo plugin instead (claude-code/README.md)",
+                "install the mezmo plugin instead (claude-code/README.md)", stops=False,
             )
     if not plugins and not found:
         return None
@@ -1067,7 +1067,8 @@ def check_claude_code(report: Report, version: Optional[tuple]) -> Optional[list
         # Outside managed settings, disableAllHooks spares plugins that managed enabledPlugins forces on.
         if not source.managed and not found and plugins and set(plugins) <= forced:
             continue
-        report.line("FAIL", "Claude Code hooks", f"{shown(source.path)} sets disableAllHooks, {UNGOVERNED}", "remove disableAllHooks")
+        report.line("FAIL", "Claude Code hooks", f"{shown(source.path)} sets disableAllHooks, {UNGOVERNED}", "remove disableAllHooks",
+                    stops=False)
     return smokes
 
 
@@ -1956,10 +1957,11 @@ def check_binary(report: Report, agent: Agent) -> Optional[tuple]:
     if minimum and version < minimum:
         report.line(
             "FAIL" if agent.binary == "claude" else "warn", agent.name, f"{dotted(version)} is older than {agent.minimum}, which the fail-closed setting needs",
-            f"upgrade {agent.binary}",
+            f"upgrade {agent.binary}", stops=False,
         )
     elif version < reference:
-        report.line("warn", agent.name, f"{dotted(version)} is older than the tested {dotted(reference)}", f"upgrade {agent.binary}")
+        report.line("warn", agent.name, f"{dotted(version)} is older than the tested {dotted(reference)}", f"upgrade {agent.binary}",
+                    stops=False)
     else:
         report.line("ok", agent.name, dotted(version))
     return version
