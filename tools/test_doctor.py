@@ -361,9 +361,11 @@ class HiddenPrerequisiteTests(DoctorTestCase):
                 self.assertBlocked(result, subject, "goose.goose-plugin")
 
     def test_json_names_the_cause(self) -> None:
+        # One status per id: the FAIL that names the cause replaces the skip the stopped check printed.
         data = json.loads(self.doctor("--check", "mezmo", "--json", MEZMO_GOVERNANCE_URL=None).stdout)
         self.assertFalse(data["ok"])
-        self.assertEqual([check["status"] for check in data["checks"]], ["skip", "FAIL"])
+        self.assertEqual([(check["id"], check["status"]) for check in data["checks"]], [("mezmo.mezmo", "FAIL")])
+        self.assertIn("settings.mezmo-governance-url", data["checks"][0]["detail"])
 
     def test_a_shown_prerequisite_fail_still_fails_the_target(self) -> None:
         # The cause is itself asked for, so --check does not hide it; the target must not read as skip.
@@ -436,7 +438,7 @@ class StoppedOrderTests(unittest.TestCase):
         return [(check["id"], check["status"]) for check in report.results]
 
     def test_a_fail_before_the_stopped_skip_is_its_cause(self) -> None:
-        self.assertEqual(self.finish(True), [("mezmo.mezmo", "skip"), ("mezmo.mezmo", "FAIL")])
+        self.assertEqual(self.finish(True), [("mezmo.mezmo", "FAIL")])
 
     def test_a_fail_after_the_stopped_skip_is_not(self) -> None:
         self.assertEqual(self.finish(False), [("mezmo.mezmo", "skip")])
@@ -2160,6 +2162,8 @@ class SmokeTests(DoctorTestCase):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertStatus(result, "Claude Code smoke", "ok")
         self.assertIn("smoke.python3 failed", self.assertStatus(result, "claude-code-smoke", "FAIL"))
+        data = json.loads(self.doctor("--check", "smoke.claude-code-smoke", "--json").stdout)
+        self.assertEqual([(check["id"], check["status"]) for check in data["checks"]], [("smoke.claude-code-smoke", "FAIL")])
 
     def test_an_old_python_fails(self) -> None:
         self.install()

@@ -198,6 +198,15 @@ class Report:
         if status == "FAIL":
             self.failed = True
 
+    def verdict(self, status: str, subject: str, detail: str, fix: str = "") -> None:
+        """finish()'s answer for a check. It replaces any line shown under the same id, so --json gives one status per id.
+
+        It never replaces a FAIL: finish() answers only a check whose lines are skips, or a pass it voids or doubts.
+        """
+        check = f"{self.group}.{slug(self.redact(subject))}"
+        self.results = [result for result in self.results if result["id"] != check]
+        self.line(status, subject, detail, fix)
+
     def finish(self, agents: tuple) -> None:
         """A line for each --check that an earlier check stopped, or that ran nothing.
 
@@ -244,22 +253,22 @@ class Report:
             )) if mine and "FAIL" not in statuses else []
             self.group = group
             if causes:
-                self.line(
+                self.verdict(
                     "FAIL", rest or check, f"not checked: {', '.join(causes)} failed first",
                     "run the doctor without --check to see that failure",
                 )
             elif voids:
-                self.line(
+                self.verdict(
                     "FAIL", rest, f"its pass does not count: {', '.join(voids)} failed for the script or python3 it ran",
                     "run the doctor with --check smoke to see that failure",
                 )
             elif not statuses and earlier("warn"):
-                self.line(
+                self.verdict(
                     "warn", rest or check, f"not checked: {', '.join(earlier('warn'))} warned first",
                     "run the doctor without --check to see that warning",
                 )
             elif not statuses:
-                self.line("skip", rest or check, "no such check ran on this machine")
+                self.verdict("skip", rest or check, "no such check ran on this machine")
 
 
 def home() -> Path:

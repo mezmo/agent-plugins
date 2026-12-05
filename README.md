@@ -446,7 +446,9 @@ failure never counts as its cause. An agent's smoke, such as
 `smoke.droid-smoke`, fails even when it denied, if its hook script is for
 another agent or `python3` failed: those lines judge what the smoke ran.
 `--json` prints the lines as one object, `{"ok": ..., "checks": [...]}`,
-each with `id`, `group`, `status`, `subject`, `detail` and `fix`; through
+each with `id`, `group`, `status`, `subject`, `detail` and `fix`, one per
+id: a check that `--check` found stopped shows only the line naming the
+cause. Through
 `./mezmo-governance doctor --json`, `checks` joins the stop or ok object
 above. The
 doctor exits 1 when a line shown is `FAIL`; `warn`, `skip` and `info` pass.
