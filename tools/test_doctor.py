@@ -546,6 +546,17 @@ class ClaudeCodeTests(DoctorTestCase):
         result = self.doctor(MEZMO_LEDGER_INCIDENT_KEY="pagerduty:TEST-1", MEZMO_LEDGER_LAUNCHED=LAUNCH_MARKER)
         self.assertIn("set by ledger_investigation.py launch", self.assertStatus(result, "Claude Code incident key", "info"))
 
+    def test_a_malformed_ledger_key_never_appears_in_the_output(self) -> None:
+        # A pasted key with a stray newline makes the request itself fail; the error names the header.
+        ledger_canary = "ledger-canary-4d8a1c66"
+        self.fake_claude()
+        self.install_plugin()
+
+        result = self.doctor(MEZMO_LEDGER_KEY=f"{ledger_canary}\nX")
+
+        self.assertStatus(result, "Claude Code ledger", "FAIL")
+        self.assertNotIn(ledger_canary, result.stdout + result.stderr)
+
     def test_the_plugins_ledger_gets_an_empty_batch(self) -> None:
         # (plugin options, environment, ledger answer, status, words)
         cases = [
