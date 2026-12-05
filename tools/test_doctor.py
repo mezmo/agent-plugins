@@ -1184,6 +1184,19 @@ class CodexTests(DoctorTestCase):
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertTrue(any(line.startswith("FAIL") and words in line for line in self.lines(result, subject)), result.stdout)
 
+    def test_a_ledger_skip_for_no_url_is_not_blamed_on_a_codex_fail(self) -> None:
+        # Only the key is set, so the ledger check gives its own skip; hooks = false fails before it but did not stop it.
+        self.install(extra="\n[features]\nhooks = false\n")
+        no_url = {"MEZMO_GOVERNANCE_URL": None, "MEZMO_LEDGER_URL": None}
+        full = self.doctor(**no_url)
+        self.assertIn("no URL is set", self.assertStatus(full, "Codex ledger", "skip"))
+        self.assertStatus(full, "Codex hooks", "FAIL")
+
+        result = self.doctor("--check", "codex.codex-ledger", **no_url)
+
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual([line.split(":")[0] for line in result.stdout.splitlines()], ["skip  Codex ledger"])
+
     def mcp(self, table: str, answer: tuple = (200, {"jsonrpc": "2.0", "id": 1, "result": {}})) -> None:
         """A Codex install with a mezmo MCP server on the stub, at /mcp."""
         self.install(extra="\n" + table.replace("MCP_URL", self.stub.url.rsplit("/governance/", 1)[0] + "/mcp"))
