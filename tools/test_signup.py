@@ -762,6 +762,30 @@ class StrandedKeyTests(SignupCase):
         code, result, err = self.signup("--email", "operator@example.test", "--test-run", "run1")
         self.assertEqual((code, result.get("account")), (0, NEW_ACCT), err)
 
+    def test_a_lost_service_account_answer_says_one_may_exist_and_names_its_tag(self) -> None:
+        # A ruled limit (sd:12552): no recovery, but the stop says plainly what may be left and where.
+        cases = (("dropped", {"drops": (("POST", "/v3/auth/service-account"),)}),
+                 ("5xx after commit", {"svc_reply": (502, {"error": "bad gateway"}, True)}))
+        for label, app in cases:
+            with self.subTest(label=label):
+                self.app.users.pop("operator+run1@example.test", None)
+                self.app.objects[NEW_ACCT] = {"svc": [], "agent": []}
+                self.app.svc_reply, self.app.drops = None, ()
+                for k, v in app.items():
+                    setattr(self.app, k, v)
+                code, stop, _ = self.signup("--email", EMAIL, "--test-run", "run1")
+                self.assertEqual(code, 1)
+                self.assertIn(f"service account mezmo-setup-run1 may exist in account {NEW_ACCT}", stop["failed"])
+                self.assertIn(f"service account mezmo-setup-run1 removed from account {NEW_ACCT} in the Mezmo web "
+                              "app if it is listed", stop["needs"])
+                self.assert_plain_retry(stop, "--test-run", "run1")
+        # A refusal that makes nothing says nothing of the kind.
+        self.app.users.pop("operator+run1@example.test", None)
+        self.app.svc_reply, self.app.drops = (400, {"error": "bad role"}, False), ()
+        code, stop, _ = self.signup("--email", EMAIL, "--test-run", "run1")
+        self.assertEqual(code, 1)
+        self.assertNotIn("may exist", stop["failed"])
+
     def test_a_refused_service_account_names_the_retry(self) -> None:
         self.app.svc_reply = (500, {"error": "try later"}, False)
         code, stop, _ = self.signup("--email", "operator@example.test", "--test-run", "run1")

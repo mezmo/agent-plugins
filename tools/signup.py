@@ -687,11 +687,20 @@ def make_key(s: Session, run: str, account: str, out: Output, trial: bool,
     says the run also made the account, and the agent's description records it. The key goes to a
     private file before the agent is asked for; any stop after the service account names the cleanup."""
     name = so.run_tag(run)
-    status, raw = make_service_account(s, name, account, out)
+    # A lost answer (none, or a 5xx) may follow a service account Mezmo made: no id came back, so signup
+    # cannot remove it (a ruled limit, sd:12552), and the stop says so and names its tag.
+    maybe = f"; service account {name} may exist in account {account} all the same"
+    look = (f"; before the retry, service account {name} removed from account {account} in the Mezmo web app if "
+            "it is listed")
+    try:
+        status, raw = make_service_account(s, name, account, out)
+    except Stop as e:
+        raise Stop(e.stop.failed + maybe, e.stop.need + look, e.stop.who, e.stop.next_step) from None
     if status != 201:
-        raise Stop(f"service account: HTTP {status}{why(raw)}", "an owner or admin sign-in for this account; signup "
-                   f"run again then signs in and adds the key to account {account}",
-                   so.WHO_ADMIN, AGAIN)
+        lost = status >= 500
+        raise Stop(f"service account: HTTP {status}{why(raw)}{maybe if lost else ''}", "an owner or admin sign-in "
+                   f"for this account; signup run again then signs in and adds the key to account {account}"
+                   f"{look if lost else ''}", so.WHO_ADMIN, AGAIN)
     key_file: Optional[Path] = None
     svc: Optional[str] = None
 
