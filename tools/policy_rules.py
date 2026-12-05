@@ -329,17 +329,40 @@ def within(inner: Optional[Names], outer: Optional[Names]) -> bool:
     return outer.negative and outer.names <= inner.names
 
 
-def outcomes(kept: dict, file_rules: list, default: str) -> set:
-    """The outcomes the file alone gives the calls a kept rule matches, from tool and namespace only.
+def chosen_values(args: Any) -> dict:
+    """Each field an eq or in check of args names, with the values it allows, in a loose form: 1, "1" and
+    true are one value, so two rules are apart only when no comparison could match both."""
+    found: dict = {}
+    for arg in args if isinstance(args, list) else []:
+        arg = as_dict(arg)
+        if arg.get("op", "eq") in ("eq", "in"):
+            value = arg.get("value")
+            values = {str(item).lower() for item in (value if isinstance(value, list) else [value])}
+            field = str(arg.get("field"))
+            # The service joins a rule's checks with and: two checks of one field allow only what both do.
+            found[field] = found[field] & values if field in found else values
+    return found
 
-    A kept rule's argument checks narrow its calls, so ignoring them can only list more outcomes, never fewer.
+
+def apart(a: Any, b: Any) -> bool:
+    """Whether two rules' argument checks can match no call together: one field each allows a value of,
+    by eq or in, with no value in common. Any other check is taken to overlap, so a conflict is never hidden."""
+    mine, theirs = chosen_values(a), chosen_values(b)
+    return any(not (mine[field] & theirs[field]) for field in mine.keys() & theirs.keys())
+
+
+def outcomes(kept: dict, file_rules: list, default: str) -> set:
+    """The outcomes the file alone gives the calls a kept rule matches, from tool, namespace and the
+    argument checks that set two rules apart.
+
+    Ignoring an argument check can only list more outcomes, never fewer.
     """
     tool, space = names_of(kept.get("tool")), names_of(kept.get("namespace"))
     found = set()
     covered = False
     for rule in file_rules:
         rule_tool, rule_space = names_of(rule.get("tool")), names_of(rule.get("namespace"))
-        if overlap(tool, rule_tool) and overlap(space, rule_space):
+        if overlap(tool, rule_tool) and overlap(space, rule_space) and not apart(kept.get("args"), rule.get("args")):
             found.add(rule["recourse"])
             if not rule.get("args") and within(tool, rule_tool) and within(space, rule_space):
                 covered = True

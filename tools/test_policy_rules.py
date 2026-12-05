@@ -345,6 +345,26 @@ class PlanTests(RulesCase):
         self.assertIn(f"  keep     deny claude_code tool eq Write (rule_id {kept['rule_id']})", result.stdout)
         self.assertNotIn("conflict", result.stdout)
 
+    def test_a_kept_rule_on_disjoint_arguments_is_no_conflict(self) -> None:
+        # A kept deny of rm and the file's allow of ls never match one call: the file's deny default agrees.
+        def program(op: str, value: object) -> list:
+            return [{"field": "program", "op": op, "value": value}]
+        cases = (
+            (program("eq", "ls"), False),
+            (program("in", ["ls", "cat"]), False),
+            # Arguments that can match one call: in shares rm, another field says nothing of program.
+            (program("in", ["ls", "rm"]), True),
+            ([{"field": "path", "op": "eq", "value": "/tmp"}], True),
+            (program("neq", "ls"), True),
+        )
+        for args, conflict in cases:
+            with self.subTest(args=args):
+                kept = mock_governance.compiled(rule("deny", args=program("eq", "rm")))
+                self.mock_policy["rules"] = [self.seeded, kept]
+                result = self.apply("--rules", self.file(self.with_probe(rule("allow", args=args)), default="deny"))
+                self.assertEqual(result.returncode, 1 if conflict else 0, result.stdout)
+                self.assertEqual(f"conflict rule_id {kept['rule_id']}" in result.stdout, conflict, result.stdout)
+
     def test_the_files_default_is_written_with_no_drop_needed(self) -> None:
         self.mock_policy["default_action"] = {"recourse": "allow"}
         self.mock_policy["rules"] = []
