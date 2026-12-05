@@ -893,19 +893,21 @@ def apply(base: str, path: str, http: Http, yes: bool, expect: Optional[str], pi
         if not found.changes:
             out("ok    policy apply: the policy already holds this file, nothing to change")
             return 0
-        if safe(path) != path:
-            # The last mask would print a command for another file, or a control character would reach the terminal.
-            out("FAIL  policy apply: the apply command is not shown: the rules file's path holds text shaped like a"
-                " Mezmo key, or a control character, which no line shows; rename the file, then preview again")
-            out("Nothing changed.")
-            return 1
         flags = "".join(f" --drop {shlex.quote(rule_id)}" for rule_id in drops)
         flags += "".join(f" --channel {shlex.quote(wanted)}" for wanted in picked)
         flags += " --no-channel" if no_channel else ""
         # --url pins the environment the plan read: the shell's MEZMO_GOVERNANCE_URL may name another by then.
-        out(f"Nothing changed. To apply this plan, run: ./mezmo-governance policy apply --url {shlex.quote(base)}"
-            f" --rules {shlex.quote(path)} --yes"
-            f" --expect-revision {shlex.quote(safe(found.revision) + '@' + found.digest)}{flags}")
+        command = (f"./mezmo-governance policy apply --url {shlex.quote(base)} --rules {shlex.quote(path)} --yes"
+                   f" --expect-revision {shlex.quote(found.revision + '@' + found.digest)}{flags}")
+        if safe(command) != command:
+            # The last mask would print a command for another file or another plan, or a control character would
+            # reach the terminal: print none.
+            out("FAIL  policy apply: the apply command is not shown: its URL, rules file path, revision or a flag"
+                " value holds text shaped like a Mezmo key, or a control character, which no line shows;"
+                " rename the file or change that value, then preview again")
+            out("Nothing changed.")
+            return 1
+        out(f"Nothing changed. To apply this plan, run: {command}")
         return 0
     revision, _, digest = (expect or "").rpartition("@") if "@" in (expect or "") else (expect or "", "", "")
     if revision != found.revision:

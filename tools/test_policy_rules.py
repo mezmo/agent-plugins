@@ -176,6 +176,23 @@ class PlanTests(RulesCase):
                 self.assertIn("the apply command is not shown", result.stdout)
                 self.assertEqual(self.writes(), [])
 
+    def test_the_printed_command_is_never_broken_by_the_mask(self) -> None:
+        # A masked revision or flag value would print a command whose token or plan no longer matches.
+        hexed = "0123456789abcdef" * 2
+        for case in ("revision", "drop"):
+            with self.subTest(case=case):
+                self.setUp()
+                args: tuple = ()
+                if case == "revision":
+                    self.mock_policy["revision_id"] = hexed
+                else:
+                    args = ("--drop", hexed)
+                result = self.apply("--rules", self.file(self.with_probe(rule("deny"))), *args)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertNotIn("--expect-revision", result.stdout)
+                self.assertIn("the apply command is not shown", result.stdout)
+                self.assertEqual(self.writes(), [])
+
     def test_a_file_edited_after_the_plan_is_refused(self) -> None:
         # Another rule, or the same content in other bytes: the token binds the file the review read.
         for edit in ("rule", "bytes"):
