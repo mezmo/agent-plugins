@@ -1,11 +1,14 @@
 import contextlib
+import http.client
 import io
 import json
 import os
 import pathlib
 import sys
 import tempfile
+import threading
 import unittest
+from http.server import ThreadingHTTPServer
 from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
@@ -21,12 +24,13 @@ PROD_LEDGER_URL = "https://api.mezmo.com/v1/audit/events"
 
 
 class FakeHttp:
-    """Governance answers a GET with `status`; the ledger answers a POST with `ledger`."""
+    """Governance answers a GET with `status` and a POST with `authorize`; the ledger answers a POST with `ledger`."""
 
     def __init__(self, status=404, body='{"status":404,"code":"ENOENT","message":"workflow not found"}', error=None,
-                 ledger=(202, '{"accepted":0}'), mcp=(200, "{}")):
+                 ledger=(202, '{"accepted":0}'), mcp=(200, "{}"), authorize=(200, '{"approved":true}')):
         self.calls = []
         self.status, self.body, self.error, self.ledger, self.mcp = status, body, error, ledger, mcp
+        self.authorize = authorize
 
     def __call__(self, method, url, headers, body=None, timeout=15.0):
         self.calls.append({"method": method, "url": url, "headers": dict(headers), "body": body})
@@ -34,6 +38,10 @@ class FakeHttp:
             raise self.error
         if url.endswith("/mcp"):
             return self.mcp
+        if method == "POST" and url.endswith("/authorize"):
+            if isinstance(self.authorize, Exception):
+                raise self.authorize
+            return self.authorize
         return self.ledger if method == "POST" else (self.status, self.body)
 
 
@@ -296,7 +304,7 @@ class CliTest(CliCase):
                                       claude=claude, http=http)
         self.assertEqual(code, 0, err)
         self.assertEqual([(call["method"], call["url"].split("?")[0]) for call in http.calls],
-                         [("GET", OTHER_URL), ("POST", OTHER_LEDGER_URL)])
+                         [("GET", OTHER_URL), ("POST", OTHER_LEDGER_URL), ("POST", OTHER_URL)])
         save = [call for call in claude.calls if "--values-stdin" in call["args"]][-1]
         self.assertEqual(save["args"][:4], ["plugin", "configure", "mezmo@mezmo", "--values-stdin"])
         self.assertEqual(json.loads(save["stdin"]), {
@@ -308,6 +316,61 @@ class CliTest(CliCase):
         self.assertIn(f"recorded at {OTHER_LEDGER_URL}", out)
         self.assertIn("ledger_enabled", out)
         self.assertNotIn("Warning", out)
+
+    def test_configure_warns_before_saving_a_key_mezmo_has_no_agent_for(self):
+        # The real mock server: the key works, but no agent uses it, or the agent has no policy.
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "tools"))
+        import mock_governance
+
+        cases = {
+            "ENOAGENT": [],
+            "EPOLICYUNASSIGNED": [{"agent_id": "a1", "name": "Claude Code on example.test", "policy_id": None}],
+        }
+        for code, agents in cases.items():
+            with self.subTest(code=code):
+                state = mock_governance.governance_state()
+                state["agents"] = agents
+                server = ThreadingHTTPServer(("127.0.0.1", 0), mock_governance.make_handler([], [], state))
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+                self.addCleanup(server.server_close)
+                self.addCleanup(server.shutdown)
+                claude = FakeClaude()
+                code_, out, err = self.run_cli("configure", "--key", KEY, "--api-url",
+                                               f"http://127.0.0.1:{server.server_port}", "--no-mcp",
+                                               claude=claude, http=gc.mc.http_request)
+                self.assertEqual(code_, 0, err)
+                self.assertIn(f"Warning: Mezmo Governance returned HTTP 403 {code}", out)
+                self.assertIn("blocks every Bash and MCP tool call", out)
+                self.assertIn("Register an agent", out)
+                self.assertLess(out.index("Warning: Mezmo Governance"), out.index("Saved Mezmo service account token"))
+                self.assertTrue(claude.key_set)
+
+    def test_configure_names_an_agent_check_it_could_not_finish(self):
+        for authorize, said in (
+            ((200, '{"approved":true}'), "found the service account's agent and its policy"),
+            ((207, '{"approved":false}'), "waits for a person"),
+            ((500, "<html>\nboom</html>"), "Couldn't check the service account's Governance agent: Mezmo Governance returned HTTP 500."),
+            ((403, '{"code":"EAUTH","message":"x"}'), "Couldn't check the service account's Governance agent"),
+            ((200, "[]"), "Couldn't check"),
+            # A reply cut off mid-body, or no status line: http.client raises these, not OSError.
+            (http.client.IncompleteRead(b'{"appr', 40), "Couldn't check the service account's Governance agent"),
+            (http.client.BadStatusLine(""), "Couldn't check the service account's Governance agent"),
+            (ConnectionResetError("reset"), "Couldn't check the service account's Governance agent: reset"),
+        ):
+            with self.subTest(authorize=authorize):
+                claude = FakeClaude()
+                code, out, err = self.run_cli("configure", "--key", KEY, "--no-mcp", claude=claude,
+                                              http=FakeHttp(authorize=authorize))
+                self.assertEqual(code, 0, err)
+                self.assertIn(said, out)
+                self.assertNotIn("Warning: Mezmo Governance", out)
+                self.assertTrue(claude.key_set)
+
+    def test_configure_skip_check_sends_no_test_call(self):
+        http = FakeHttp()
+        code, _, err = self.run_cli("configure", "--key", KEY, "--no-mcp", "--skip-check", http=http)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(http.calls, [])
 
     def test_configure_saves_when_only_the_ledger_check_fails(self):
         claude = FakeClaude()

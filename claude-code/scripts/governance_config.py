@@ -6,8 +6,8 @@ environment variables first, then the plugin's options: one Mezmo API URL, from 
 endpoints are derived, and the service account token, which Claude Code keeps as a sensitive
 option (the macOS Keychain, else ~/.claude/.credentials.json).
 
-  configure  check the token against governance and the ledger, save it (plugin options, or the
-             settings file), then connect Mezmo's MCP server with it (mcp_config.py)
+  configure  check the token against governance and the ledger, warn when it has no agent, save it
+             (plugin options, or the settings file), then connect Mezmo's MCP server (mcp_config.py)
   remove     clear the plugin options and the settings-file variables
   status     where the configuration comes from, the hook's last result, and the ledger's last send
   check      ask governance and the ledger whether they accept the token; records nothing
@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import datetime
+import http.client
 import json
 import os
 import pathlib
@@ -30,6 +31,7 @@ import uuid
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import claude_code_otel as cco
+import governance_hook as gh
 import ledger as mezmo_ledger
 import mcp_config
 import mezmo_common as mc
@@ -179,6 +181,48 @@ def check_access(key: str, url: str, send: Transport = mc.http_request) -> Check
     if status == 402:
         return CheckResult(False, status, "The Mezmo plan doesn't include governance (HTTP 402).")
     return CheckResult(False, status, f"Unexpected answer from Mezmo Governance (HTTP {status}): {body.strip()[:200]}")
+
+
+# What an administrator does about each answer that means the key works but its agent doesn't.
+AGENT_FIXES = {
+    "ENOAGENT": "register an agent for this service account in Mezmo Governance and assign it a policy",
+    "EAGENTINACTIVE": "activate the agent for this service account in Mezmo Governance",
+    "EPOLICYUNASSIGNED": "assign a policy to the agent for this service account in Mezmo Governance",
+}
+
+
+def check_agent(key: str, url: str, send: Transport = mc.http_request) -> CheckResult:
+    """POST the test call doctor:probe, as `doctor --probe` does: only an authorize call names a missing agent.
+
+    Mezmo logs it like any call, and a policy may send it to a person. ok means Mezmo found the agent
+    and its policy; the detail says what else it answered. Never stops a save: it only warns.
+    """
+    run = str(uuid.uuid4())
+    payload = gh.approval_payload({
+        "hook_event_name": "PreToolUse", "session_id": f"setup-{run}", "tool_use_id": f"probe-{run}",
+        "tool_name": "mcp__doctor__probe", "tool_input": {},
+    })
+    headers = {"Authorization": authorization(key), "Accept": "application/json", "Content-Type": "application/json"}
+    try:
+        status, text = send("POST", url, headers, json.dumps(payload).encode(), 20.0)
+    except (OSError, http.client.HTTPException) as err:
+        # http.client raises IncompleteRead or BadStatusLine for a cut-off reply: a note, never a stopped save.
+        return CheckResult(False, None, f"Couldn't check the service account's Governance agent: {err}")
+    try:
+        body = json.loads(text)
+    except ValueError:
+        body = None
+    body = body if isinstance(body, dict) else {}
+    if status in (200, 207) and isinstance(body.get("approved"), bool):
+        held = " It waits for a person: decide or ignore the doctor:probe call in Mezmo." if status == 207 else ""
+        return CheckResult(True, status, "Mezmo Governance found the service account's agent and its policy "
+                                         f"(test call doctor:probe).{held}")
+    fix = AGENT_FIXES.get(gh.error_detail(body.get("code"))) if status == 403 else None
+    if fix:
+        return CheckResult(False, status, f"Warning: {gh.http_failure(status, body)}. With this key, the plugin "
+                                          f"blocks every Bash and MCP tool call until an administrator fixes it: {fix}. "
+                                          "The README's \"Register an agent\" shows how.")
+    return CheckResult(False, status, f"Couldn't check the service account's Governance agent: {gh.http_failure(status, body)}.")
 
 
 def plugin_options(claude: ClaudeRunner, plugin_id: str) -> Optional[Dict[str, Any]]:
@@ -582,6 +626,7 @@ def main(
                 print(result.detail)
                 ledger_result = check_ledger(key, ledger, send)
                 print(ledger_result.detail)
+                print(check_agent(key, url, send).detail)
             if args.store == "plugin":
                 try:
                     values = {
