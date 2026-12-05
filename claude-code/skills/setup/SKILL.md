@@ -2,7 +2,6 @@
 name: setup
 description: Set up Mezmo for Claude Code - check Bash and MCP tool calls with Mezmo Governance and record every tool call in the Mezmo ledger (which also connects Mezmo's MCP server, so Claude can read the ledger), send telemetry (metrics, events and traces) to Mezmo, or connect only Mezmo's MCP server, in any combination - for this user or, for governance and telemetry, as a managed-settings file for an organization.
 argument-hint: "[governance|telemetry|mcp|all]"
-disable-model-invocation: true
 allowed-tools:
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_config.py" *)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/claude_code_otel.py" *)
@@ -22,6 +21,10 @@ The plugin does three independent things:
 Installing the plugin with a token in its options dialog turns on governance, the ledger and MCP in that session; this setup isn't needed for them. It checks a token against Mezmo before saving it, sets up telemetry, and writes an organization's managed settings. Options it saves apply after `/reload-plugins`, or in a new session; telemetry applies in a new session.
 
 Arguments: $ARGUMENTS
+
+When you start this setup yourself, without the person typing /mezmo:setup, say so and ask the
+person before you save a key or write any settings. Never save a key, or use a saved one, without
+their yes.
 
 ## 1. Check prerequisites before looking at configuration
 

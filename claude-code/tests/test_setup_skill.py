@@ -16,6 +16,12 @@ class SetupSkillTests(unittest.TestCase):
         self.assertIn("`mcp__plugin_mezmo_mezmo__<tool>`", self.text)
         self.assertNotIn("mcp__mezmo__", self.text)
 
+    def test_the_agent_may_start_setup_but_the_person_says_yes_before_a_save(self) -> None:
+        front = SKILL.read_text(encoding="utf-8").split("---")[1]
+        self.assertNotIn("disable-model-invocation", front)
+        self.assertIn("When you start this setup yourself, without the person typing /mezmo:setup, say so and "
+                      "ask the person before you save a key or write any settings.", self.text)
+
     def test_keeping_governance_needs_nothing_more(self) -> None:
         kept = self.text[self.text.index("#### Already configured"):self.text.index("#### Reuse a saved key")]
         self.assertIn("governance, the ledger and Mezmo MCP already work with it", kept)

@@ -21,8 +21,11 @@ working.
    /plugin install mezmo@mezmo
    ```
 
+   If Claude Code's auto mode refuses to let Claude install the plugin, type these two lines
+   yourself: a plugin that brings hooks is yours to install.
+
    The options dialog asks for the **Mezmo service key** (the token of the service account
-   registered for Claude Code in Mezmo Governance), the **Mezmo API URL** (empty means
+   registered for Claude Code in Mezmo Governance), the one required option, the **Mezmo API URL** (empty means
    `https://api.mezmo.com`) and the **Mezmo MCP URL** (production's by default). That's all:
    in the same session, every Bash and MCP tool call is checked by Mezmo Governance, every tool
    call is recorded in the [ledger](#ledger), and the plugin's [Mezmo MCP](#mezmo-mcp) server connects with the
@@ -33,8 +36,10 @@ working.
    `/reload-plugins`), or a `mezmo` MCP server an earlier setup added, which duplicates the
    plugin's tools, with how to remove it. It reads only local config, and says nothing when the
    `governance_enabled` option is off and no key is set. The shell's `claude plugin install` never
-   prompts, so after it run `/plugin configure mezmo@mezmo`.
-2. **Optional: `/mezmo:setup`**. It checks a key against Mezmo Governance, the ledger and MCP
+   prompts and counts the key as `(1 required)`, so after it run `/plugin configure mezmo@mezmo`,
+   or ask Claude to set up Mezmo.
+2. **Optional: `/mezmo:setup`**. Claude can start it too, when you ask it to set up Mezmo; it
+   asks you before it saves a key. It checks a key against Mezmo Governance, the ledger and MCP
    before saving it, and sets up [telemetry](#telemetry) or an organization's managed settings.
    On a Mac where the Codex plugin's setup already saved a Mezmo key, it offers to use that key.
 3. **Check it**: `/mezmo:test`. It shows the ledger's last send, such as
@@ -77,8 +82,10 @@ claude plugin marketplace add mezmo/agent-plugins
 claude plugin install mezmo@mezmo
 ```
 
-The shell install never asks for the plugin's options, so run `/mezmo:setup governance` (or
-`claude plugin configure mezmo@mezmo`) afterwards.
+The shell install never asks for the plugin's options. It reports them as not yet set, with the
+service key as the one required option, so run `/mezmo:setup governance` (or
+`claude plugin configure mezmo@mezmo`) afterwards. If auto mode refuses to let Claude run the
+install, run these lines yourself.
 
 Or, from a clone of this repository, run `./mezmo-governance install claude-code`
 (add `--dry-run` to see the change first). It removes the older

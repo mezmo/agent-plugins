@@ -1,0 +1,13 @@
+feat(claude-code): let the agent start setup; require the key
+
+The setup skill set disable-model-invocation, so an agent could not
+run the plugin's own setup (baseline walk F04). It may now start it,
+and the skill tells it to say so and ask the person before it saves a
+key or writes settings.
+
+The service key is now the plugin's one required option, so the
+shell install counts it as "(1 required)" and the options dialog asks
+for it (F05). The README says the person types the install lines when
+auto mode refuses to let Claude install a hook plugin (F03).
+
+Closes: sd:12346

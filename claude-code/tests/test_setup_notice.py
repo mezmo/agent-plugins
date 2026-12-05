@@ -220,6 +220,12 @@ class ManifestTests(unittest.TestCase):
         # The install dialog says what the key turns on.
         self.assertIn("Mezmo MCP", options["governance_access_key"]["description"])
 
+    def test_the_key_is_the_one_required_option(self) -> None:
+        # `claude plugin install` counts required options among the unset ones, and the dialog asks for them.
+        manifest = json.loads((SCRIPT.parent.parent / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+        required = [name for name, option in manifest["userConfig"].items() if option.get("required") is True]
+        self.assertEqual(required, ["governance_access_key"])
+
 
 if __name__ == "__main__":
     unittest.main()
