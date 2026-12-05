@@ -755,6 +755,30 @@ class ClaudeCodeTests(DoctorTestCase):
         self.assertStatus(result, "MEZMO_GOVERNANCE_TOKEN", "skip")
         self.assertIn("Gemini CLI read them", self.assertStatus(result, "shell settings", "FAIL"))
 
+    def test_a_plugin_key_beside_opencode_2_with_its_own_options_passes(self) -> None:
+        # OpenCode 2.x reads its key from the plugin options, never the shell; OpenCode 1.x files read the shell.
+        self.fake_claude()
+        self.install_plugin()
+        shutil.copytree(REPO / "opencode", self.home / ".config/opencode/mezmo-governance")
+        options = {"MEZMO_GOVERNANCE_URL": "https://api.example.test/governance/workflow/authorize",
+                   "MEZMO_GOVERNANCE_TOKEN": "{file:~/.config/mezmo/governance-key}"}
+        self.write(".config/mezmo/governance-key", "opencode-key\n")
+        self.write(".config/opencode/opencode.json", {"plugins": [{"package": "./mezmo-governance", "options": options}]})
+        no_shell = {"MEZMO_GOVERNANCE_URL": None, "MEZMO_GOVERNANCE_TOKEN": None, "MEZMO_LEDGER_URL": None}
+        self.agent("opencode", "opencode v2.0.25")
+
+        result = self.doctor(**no_shell)
+
+        self.assertEqual(self.lines(result, "shell settings"), [])
+        self.assertEqual(result.returncode, 0, result.stdout)
+        # The same machine on OpenCode 1.x loads the plugins/ files, which read the shell.
+        shutil.rmtree(self.home / ".config/opencode")
+        self.write(".config/opencode/plugins/mezmo-governance.ts", "")
+        self.write(".config/opencode/plugins/mezmo-governance/client.ts", "")
+        self.agent("opencode", "opencode 1.19.0")
+        result = self.doctor(**no_shell)
+        self.assertIn("OpenCode read them", self.assertStatus(result, "shell settings", "FAIL"))
+
     def test_a_plugin_that_no_key_reaches_does_not_fail_closed(self) -> None:
         # governance_hook.py allows every call when no key reaches it, unless MEZMO_GOVERNANCE_REQUIRED=1.
         no_shell = {"MEZMO_GOVERNANCE_TOKEN": None}

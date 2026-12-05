@@ -140,6 +140,8 @@ class Report:
         self.secrets: list = []
         # Shell settings left unset because the Claude Code plugin keeps its own key; another agent's hook still needs them.
         self.plugin_only: list = []
+        # Agents whose install never reads those shell settings, such as OpenCode 2.x with plugin options.
+        self.own_settings: set = set()
         try:
             self.secret(configured("MEZMO_GOVERNANCE_TOKEN"))
         except hook.HookContractError:
@@ -1666,6 +1668,9 @@ def check_opencode(report: Report, version: Optional[tuple]) -> Optional[list]:
             report.line("ok", "OpenCode plugin", f"installed in {shown(plugins)}")
     if (plugins / "client.ts").is_file():
         report.line("warn", "OpenCode plugin", f"{shown(plugins / 'client.ts')} is left from an old install and fails to load", "delete it")
+    # Only the 1.x files in plugins/ read the shell; 2.x takes plugin options and its background service ignores the shell.
+    if not file_install or major2:
+        report.own_settings.add("OpenCode")
     return []
 
 
@@ -2202,7 +2207,7 @@ def run(agents: tuple = AGENTS, probe: bool = False, checks: tuple = (), as_json
     if report.wants("smoke"):
         report.group = "smoke"
         check_smokes(report, smokes)
-    others = [name for name in installed if name != "Claude Code"]
+    others = [name for name in installed if name != "Claude Code" and name not in report.own_settings]
     if report.plugin_only and others:
         report.group = "settings"
         report.line(
