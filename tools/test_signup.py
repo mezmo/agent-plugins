@@ -38,6 +38,9 @@ class FakeApp:
         self.objects = {NEW_ACCT: {"svc": [], "agent": []}, OLD_ACCT: {"svc": [], "agent": []}}
         self.next_id = 0
         self.signin_status = 200
+        self.current = None  # the address the session signed in as
+        self.org_status = 200
+        self.activate_status = 200
 
     def oid(self) -> str:
         self.next_id += 1
@@ -73,10 +76,11 @@ class FakeApp:
             user = self.users.get(form["email"])
             if not user or user[0] != form["password"] or form.get("_csrf") != "tok":
                 return send(302, headers={"Location": "/account/signin"})
+            self.current = form["email"]
             landed = f"/{user[1]}/logs" if user[1] else "/"
             return send(302, headers={"Location": landed, "Set-Cookie": "sid=s1; Path=/"})
         if method == "GET" and url.path == "/" and signed:
-            email = next(e for e, u in self.users.items())
+            email = self.current
             if self.users[email][1]:
                 return send(302, headers={"Location": f"/{self.users[email][1]}/logs"})
             return send(200, html=page)
@@ -88,8 +92,13 @@ class FakeApp:
             ok = url.path.rsplit("/", 1)[1] == CODE
             return send(200 if ok else 400, {"verified": True} if ok else {"error": "bad code"})
         if method == "PUT" and url.path == "/account/org/create":
+            if self.org_status != 200:
+                return send(self.org_status, {"error": "try later"})
+            self.users[self.current] = (self.users[self.current][0], NEW_ACCT)
             return send(200, {"account": NEW_ACCT, "key": ACCOUNT_KEY})
         if method == "PUT" and url.path == f"/account/org/activate/{NEW_ACCT}":
+            if self.activate_status != 200:
+                return send(self.activate_status, {"error": "try later"})
             return send(200, {"success": True})
         if acct not in self.objects:
             return send(403, {"error": "no account context"})
@@ -263,7 +272,59 @@ class NewTrialTests(SignupCase):
         code, stop, _ = self.signup("--email", "operator@example.test")
         self.assertEqual(code, 1)
         self.assertIn("no valid code in 3 tries", stop["failed"])
-        self.assertIn("signs in to the account you made", stop["nextStep"])
+        self.assertIn("finishes the sign-up", stop["nextStep"])
+
+
+class ResumeTests(SignupCase):
+    """A run that stopped partway leaves a user, maybe an account: the next run finishes, never skips."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.prompt.answers["Sign-in found no Mezmo account"] = "y"
+
+    def creates(self) -> int:
+        return [path for _, path, _, _ in self.app.calls].count("/account/org/create")
+
+    def test_a_rerun_after_a_failed_code_verifies_and_makes_the_trial(self) -> None:
+        self.prompt.answers["6-digit"] = "000000"
+        self.assertEqual(self.signup("--email", "operator@example.test")[0], 1)
+        self.prompt.answers["6-digit"] = CODE
+        code, result, err = self.signup("--email", "operator@example.test")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(result["account"], NEW_ACCT)
+        self.assertEqual(self.creates(), 1)
+        self.assertEqual(len(self.app.objects[NEW_ACCT]["agent"]), 1)
+
+    def test_a_rerun_after_a_failed_org_create_skips_a_done_verification(self) -> None:
+        self.app.org_status = 500
+        code, stop, _ = self.signup("--email", "operator@example.test")
+        self.assertEqual(code, 1)
+        self.assertIn("finishes the sign-up", stop["nextStep"])
+        self.app.org_status = 200
+        self.prompt.answers["6-digit"] = ""
+        code, result, err = self.signup("--email", "operator@example.test")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(result["account"], NEW_ACCT)
+        self.assertEqual(self.creates(), 2)
+
+    def test_no_account_is_made_without_a_yes(self) -> None:
+        self.app.users["operator@example.test"] = (PASSWORD, None)
+        self.prompt.answers["Sign-in found no Mezmo account"] = "n"
+        code, stop, _ = self.signup("--email", "operator@example.test")
+        self.assertEqual(code, 1)
+        self.assertIn("--account", stop["nextStep"])
+        self.assertEqual(self.creates(), 0)
+
+    def test_a_failed_activate_names_the_account_and_a_rerun_with_it_adds_the_agent(self) -> None:
+        self.app.activate_status = 500
+        code, stop, _ = self.signup("--email", "operator@example.test")
+        self.assertEqual(code, 1)
+        self.assertIn(f"--account {NEW_ACCT}", stop["nextStep"])
+        self.app.activate_status = 200
+        code, result, err = self.signup("--email", "operator@example.test", "--account", NEW_ACCT)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.creates(), 1)
+        self.assertEqual(len(self.app.objects[NEW_ACCT]["agent"]), 1)
 
 
 class TeardownTests(SignupCase):

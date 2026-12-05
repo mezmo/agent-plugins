@@ -360,7 +360,9 @@ no key from the console. It asks for your address, a password and the
 6-digit code Mezmo mails you, then makes the account, a readonly service
 account with `workflow:read`, and a Governance agent with no policy, both
 named `mezmo-setup-<run>`. An address that already has an account signs
-in instead and adds only this run's service account and agent. The key
+in instead and adds only this run's service account and agent. A user
+an earlier run left with no account (a wrong code, a failed step) signs
+in, and after a yes, signup verifies and makes the trial. The key
 goes to a private `0600` file that `governance_config.py configure` reads
 and deletes as it saves the key in the Claude Code plugin's options, with
 the Governance check off until the agent has a policy (with none, Mezmo

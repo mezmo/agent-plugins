@@ -387,11 +387,17 @@ def sign_in(s: Session, email: str, password: str) -> str:
     return landed
 
 
-def verify(s: Session, prompt: Prompt, email: str, environ: Mapping[str, str], out: Output) -> None:
+def verify(s: Session, prompt: Prompt, email: str, environ: Mapping[str, str], out: Output,
+           resume: bool = False) -> None:
+    """Take the mailed code. On a resumed sign-up, an empty answer skips it: an earlier run may have verified."""
     auto = mailed_code(email, environ, out)
+    ask = "6-digit code from the verification mail" + (" (Enter if already verified): " if resume else ": ")
     for i in range(CODE_TRIES):
         # The code is single-use and never printed; it is not masked, so an id that holds its digits stays whole.
-        code = auto if i == 0 and auto else prompt.ask("6-digit code from the verification mail: ").strip()
+        code = auto if i == 0 and auto else prompt.ask(ask).strip()
+        if resume and not code:
+            out.say("info  verification skipped: an earlier run took the code")
+            return
         if not re.fullmatch(r"[0-9]{6}", code):
             out.say("not 6 digits; try again")
             continue
@@ -403,7 +409,7 @@ def verify(s: Session, prompt: Prompt, email: str, environ: Mapping[str, str], o
             raise Stop(f"verify: HTTP {status}{why(raw)}", "the Mezmo web app to take the code", so.WHO_MEZMO)
         out.say(f"verify: the code was refused{why(raw)} (try {i + 1} of {CODE_TRIES})")
     raise Stop(f"verify: no valid code in {CODE_TRIES} tries", "a new code: mail one from the web app",
-               so.WHO_YOU, "./mezmo-governance signup, with a new code: it signs in to the account you made")
+               so.WHO_YOU, "./mezmo-governance signup, with a new code: it signs in and finishes the sign-up")
 
 
 def make_service_account(s: Session, name: str, account: Optional[str], out: Output) -> Tuple[int, bytes]:
@@ -489,10 +495,15 @@ def new_account(s: Session, email: str, password: str, run: str, prompt: Prompt,
     sign_in(s, email, password)
     out.say("ok    signed in")
     verify(s, prompt, email, environ, out)
+    return make_account(s, run, out)
+
+
+def make_account(s: Session, run: str, out: Output) -> Made:
+    """The signed-in, verified user's trial account, activated, with this run's key."""
     status, _, raw = s.call("PUT", "/account/org/create", body={"company": f"Mezmo agent setup {run}"})
     if status != 200:
         raise Stop(f"org create: HTTP {status}{why(raw)}", "the Mezmo web app to make the account", so.WHO_MEZMO,
-                   "./mezmo-governance signup again: it signs in to the user you made")
+                   "./mezmo-governance signup again: it signs in and finishes the sign-up")
     org = answer(raw)
     if isinstance(org.get("key"), str):
         out.keep(org["key"])  # the account's own key: read for the id only, masked if echoed
@@ -501,17 +512,26 @@ def new_account(s: Session, email: str, password: str, run: str, prompt: Prompt,
     status, _, raw = s.call("PUT", "/account/org/activate/" + acct)
     if status != 200 or answer(raw).get("success") is not True:
         raise Stop(f"org activate {acct}: HTTP {status}{why(raw)}", "the Mezmo web app to activate the account",
-                   so.WHO_MEZMO, "./mezmo-governance signup again: it signs in and adds the key to that account")
+                   so.WHO_MEZMO, f"activate account {acct} in the web app, then ./mezmo-governance signup "
+                   f"--account {acct}: it adds the key to that account")
     return make_key(s, run, acct, out)
 
 
-def existing_account(s: Session, email: str, password: str, acct: Optional[str], run: str, out: Output) -> Made:
-    """Sign in to an existing account and add only this run's service account and agent."""
+def existing_account(s: Session, email: str, password: str, acct: Optional[str], run: str, prompt: Prompt,
+                     environ: Mapping[str, str], out: Output) -> Made:
+    """Sign in to an existing account and add only this run's service account and agent. A user with no
+    account is a sign-up an earlier run left unfinished: with a yes, verify and make the trial now."""
     landed = sign_in(s, email, password)
     m = LANDED_ACCT_RE.match(landed)
     if acct is None and not m:
-        raise Stop(f"sign-in landed on {clean(landed, 80)}, which names no account",
-                   "the account id to add the agent to", so.WHO_YOU, "./mezmo-governance signup --account <id>")
+        ok = prompt.ask(f"Sign-in found no Mezmo account for {email}. Finish the sign-up and make one now? [y/N] ")
+        if ok.strip().lower() not in ("y", "yes"):
+            raise Stop(f"sign-in landed on {clean(landed, 80)}, which names no account; nothing was made",
+                       "the account id to add the agent to, or a yes to finish the sign-up", so.WHO_YOU,
+                       "./mezmo-governance signup --account <id>, or signup again and answer y")
+        out.say(f"info  {email} has no account yet: finishing the sign-up an earlier run left")
+        verify(s, prompt, email, environ, out, resume=True)
+        return make_account(s, run, out)
     acct = acct if acct is not None else m.group(1)  # type: ignore[union-attr]
     mine = so.run_tag(run)
     # A twin of the same name would make the run's teardown take both: refuse before anything is made.
@@ -716,8 +736,8 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Dict[str, str]]
         so.emit_stop(e.stop._replace(failed=out.mask(e.stop.failed)), "signup", args.json)
         return 1
     except KeyboardInterrupt:
-        so.emit_stop(so.Stop("interrupted", "signup run again: an address that has an account signs in and "
-                             "adds the agent to it, so no second trial is made", so.WHO_YOU,
+        so.emit_stop(so.Stop("interrupted", "signup run again: it signs in and finishes what is left, a sign-up "
+                             "or the agent, so no second trial is made", so.WHO_YOU,
                              "./mezmo-governance signup"), "signup", args.json)
         return 130
     if args.json:
@@ -741,7 +761,7 @@ def account_and_key(s: Session, args: argparse.Namespace, email: str, run: str, 
         out.say(f"info  {email} already has an account: signing in to add this run's agent")
     else:
         password = out.keep(prompt.ask(f"Password for {email}: ", secret=True)) or ""
-    return existing_account(s, email, password, args.account, run, out)
+    return existing_account(s, email, password, args.account, run, prompt, environ, out)
 
 
 if __name__ == "__main__":
