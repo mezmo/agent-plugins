@@ -638,7 +638,7 @@ class TeardownTests(SignupCase):
     def add(self, name: str, trial: bool = True) -> None:
         """A pair as signup makes it; TRIAL as the run that also made the account records it."""
         run = signup.so.tag_run(name) or "none"
-        note = signup.agent_note(run, trial)
+        note = signup.agent_note(run, trial, "ingest0")
         objs = self.app.objects[OLD_ACCT]
         objs["svc"].append({"service_account_id": self.app.oid(), "name": name})
         objs["agent"].append({"agent_id": self.app.oid(), "name": name, "body": {"description": note}})
@@ -677,13 +677,46 @@ class TeardownTests(SignupCase):
             self.assertIn("did not make", stop["failed"])
         self.assertEqual(self.deleted(), [])
 
-    def test_a_note_an_earlier_build_wrote_still_records_the_account(self) -> None:
-        # Runs made before the note dropped its key clause still tear down fully.
-        self.add("mezmo-setup-run1")
-        agent = self.app.objects[OLD_ACCT]["agent"][0]
-        agent["body"]["description"] = (f"Made by mezmo-governance signup, run run1, {signup.MADE_ACCOUNT}; its key "
-                                        "was kept in a file; the owner assigns its policy")
-        code, _, err = self.full()
+    def test_a_note_with_no_trial_key_id_closes_no_account(self) -> None:
+        # An earlier build's note, or one whose run could not read the trial's key, records no key id:
+        # a key made since cannot be told from the trial's own, so only --keep-account goes on.
+        for note in (f"Made by mezmo-governance signup, run run1, {signup.MADE_ACCOUNT}; its key "
+                     "was kept in a file; the owner assigns its policy", signup.agent_note("run1", True)):
+            with self.subTest(note=note):
+                self.fresh()
+                self.app.objects[OLD_ACCT]["agent"][0]["body"]["description"] = note
+                code, stop, _ = self.full()
+                self.assertEqual(code, 1)
+                self.assertIn("ingestion key", stop["failed"])
+                self.assertIn("--keep-account", stop["nextStep"])
+                self.assertEqual(self.deleted(), [])
+        code, _, err = self.full(OLD_ACCT, "--keep-account")
+        self.assertEqual(code, 0, err)
+
+    def test_a_rotated_or_removed_trial_key_closes_no_account(self) -> None:
+        # A replacement key made and the trial's own removed still counts one key: only the recorded id passes.
+        for keys in ([{"id": "ingest1", "type": "ingestion"}], [], [{"id": "ingest0x", "type": "ingestion"}]):
+            with self.subTest(keys=keys):
+                self.fresh()
+                self.app.config[OLD_ACCT] = {"/v1/config/keys": keys}
+                code, stop, _ = self.full()
+                self.assertEqual(code, 1)
+                self.assertIn("ingestion keys", stop["failed"])
+                self.assertIn("--keep-account", stop["nextStep"])
+                self.assertEqual(self.deleted(), [])
+
+    def test_signup_records_the_trial_key_and_teardown_closes_only_on_it(self) -> None:
+        del self.app.users["operator+run1@example.test"]
+        code, made, err = self.signup("--email", "operator@example.test", "--test-run", "run1")
+        self.assertEqual((code, made["account"]), (0, NEW_ACCT), err)
+        (agent,) = self.app.objects[NEW_ACCT]["agent"]
+        self.assertEqual(agent["body"]["description"], signup.agent_note("run1", True, "ingest0"))
+        self.app.config[NEW_ACCT] = {"/v1/config/keys": [{"id": "ingest1", "type": "ingestion"}]}
+        code, stop, _ = self.full(NEW_ACCT)
+        self.assertEqual(code, 1)
+        self.assertEqual(self.deleted(), [])
+        del self.app.config[NEW_ACCT]["/v1/config/keys"]
+        code, _, err = self.full(NEW_ACCT)
         self.assertEqual(code, 0, err)
 
     def test_a_full_teardown_reads_every_page_and_refuses_what_a_later_one_holds(self) -> None:
