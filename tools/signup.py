@@ -536,16 +536,19 @@ LIST_PAGES = 200  # a list longer than this many pages is not read to its end: i
 MADE_ACCOUNT = "with its trial account"
 
 
-WIRED_HERE = "its key is saved in the Claude Code plugin where it ran"
-
-
-def agent_note(run: str, trial: bool, wired: bool = True) -> str:
+def agent_note(run: str, trial: bool) -> str:
     """The agent's description. It records whether the run also made the account: a full teardown
-    deactivates an account only on that record, never on a name or on where a sign-in lands. It also
-    records whether the run saved its key in Claude Code, which teardown checks before it deletes it."""
+    deactivates an account only on that record, never on a name or on where a sign-in lands. It says
+    nothing of where the key went: a printed step can save it later, so teardown asks the machine."""
     where = MADE_ACCOUNT if trial else "in an existing account"
-    key = WIRED_HERE if wired else "its key was kept in a file"
-    return f"Made by mezmo-governance signup, run {run}, {where}; {key}; the owner assigns its policy"
+    return f"Made by mezmo-governance signup, run {run}, {where}; the owner assigns its policy"
+
+
+def made_account_notes(run: str) -> Tuple[str, ...]:
+    """Every note that records RUN made its account: today's, and the two an earlier build wrote."""
+    head = f"Made by mezmo-governance signup, run {run}, {MADE_ACCOUNT}; "
+    return (agent_note(run, True), head + "its key is saved in the Claude Code plugin where it ran; the owner "
+            "assigns its policy", head + "its key was kept in a file; the owner assigns its policy")
 
 
 def saved_key_state() -> Optional[bool]:
@@ -614,7 +617,7 @@ def make_key(s: Session, run: str, account: str, out: Output, trial: bool) -> Ma
                        "file", so.WHO_YOU) from None
         status, _, raw = s.call("POST", "/v3/governance/agent", account=account, body={
             "name": name, "instance_id": name, "service_account_id": svc,
-            "description": agent_note(run, trial, out.wires)})
+            "description": agent_note(run, trial)})
         if status != 201:
             raise Stop(f"governance agent: HTTP {status}{why(raw)}", "Governance on for this account", so.WHO_MEZMO)
         agent = field(answer(raw), "data.agent_id", "governance agent")
@@ -878,16 +881,16 @@ def teardown(s: Session, email: str, password: str, acct: str, run: str, keep_ac
     landed = sign_in(s, email, password)
     # Read both lists before any delete, so an odd answer changes nothing.
     svcs, agts = service_accounts(s, acct), agents(s, acct)
-    # The run saved its key in Claude Code: deleting it while the plugin may still hold it would leave the
-    # plugin on a dead key. Only a plugin that holds no key, or the person's word, lets the delete go on.
-    wired = any(so.tag_run(x.name) == run and x.note in (agent_note(run, True), agent_note(run, False))
-                for x in agts)
-    if wired and not key_restored and saved_key_state() is not False:
-        raise Stop(f"run {run} saved its key in this machine's Claude Code plugin, and a key is still saved there "
-                   "(or that cannot be checked); teardown changed nothing", "the run's key removed from the plugin "
-                   "first (governance_config.py remove), or your own key saved again and the teardown run with "
-                   "--key-restored", so.WHO_YOU,
-                   f"{shlex.quote(sys.executable)} {shlex.quote(str(CONFIG_SCRIPT))} remove && {again}")
+    # Deleting the run's key while the plugin holds it would leave the plugin on a dead key. The plugin keeps
+    # its key as a sensitive option no script can read back, and a run that kept its key in a file printed
+    # the step that saves it later, so no record here can tell whose key is saved. Only a plugin that holds
+    # no key, or the person's word that it is not this run's, lets a delete go on.
+    if not key_restored and saved_key_state() is not False:
+        raise Stop("a key is saved in this machine's Claude Code plugin (or that cannot be checked), and no script "
+                   f"can read it back to tell whether it is run {run}'s; teardown changed nothing",
+                   "the plugin holding your own key, not this run's (if you saved this run's key, save yours again "
+                   "with /plugin configure mezmo@mezmo, or remove it with governance_config.py remove), then the "
+                   "teardown run again with --key-restored", so.WHO_YOU)
     if keep_account:
         svcs = [x for x in svcs if so.tag_run(x.name) == run]
         agts = [x for x in agts if so.tag_run(x.name) == run]
@@ -915,7 +918,7 @@ def teardown(s: Session, email: str, password: str, acct: str, run: str, keep_ac
                          "make in this run")
         # A run that only added its agent to an account its address already had did not make that account.
         # The whole description must be the record: text that only holds its words proves nothing.
-        if not any(x.note in (agent_note(run, True, w) for w in (True, False)) for x in agts):
+        if not any(x.note in made_account_notes(run) for x in agts):
             raise refuse(f"no agent in account {acct} records that run {run} made the account: signup did not "
                          "make it, or an earlier teardown already removed that agent")
     # Agents first: Mezmo refuses to delete a service account an active agent holds (HTTP 412).
@@ -970,7 +973,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--keep-account", action="store_true", help="with --teardown: keep the account, remove the run's part")
     p.add_argument("--replace-key", action="store_true", help="with --test-run: save this run's key even when "
                    "Claude Code already holds one")
-    p.add_argument("--key-restored", action="store_true", help="with --teardown: the plugin no longer holds the "
+    p.add_argument("--key-restored", action="store_true", help="with --teardown: the plugin does not hold the "
                    "run's key, so teardown may delete it")
     p.add_argument("--json", action="store_true", help="print the result, or the stop, as one JSON object")
     return p
@@ -1087,8 +1090,8 @@ def kept_report(made: Made, run: str, app: str, api: str, mcp_url: Optional[str]
         "nextStep": recovery_line(wire_command(made.key_file, api, mcp_url), made.key_file),
         "userMessage": (f"Mezmo account {made.account} has agent {so.run_tag(run)} and its key, but Claude Code "
                         "already holds a key (or that could not be checked), so this test run did not replace it. "
-                        f"This run's key waits in {made.key_file}; the next step saves it instead, and the run's "
-                        "teardown deletes it."),
+                        f"This run's key waits in {made.key_file}; the next step saves it instead. The run's "
+                        "teardown deletes it once the plugin holds a key other than this run's."),
     }
 
 

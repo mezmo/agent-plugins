@@ -390,9 +390,10 @@ closes an account only when the run's agent records that the run made
 it; an account the run only added its agent to takes `--keep-account`.
 A test run never replaces a key Claude Code already holds: its key
 waits in a private file, and the result names the command that saves
-it; `--replace-key` saves it anyway. Teardown of a run that saved its
-key stops while a key is still saved, so the plugin is never left on a
-deleted key; `--key-restored` says the plugin no longer holds it.
+it; `--replace-key` saves it anyway. No script can read a saved plugin
+key back, so teardown stops before any delete while a key is saved or
+that cannot be checked: the plugin is never left on a deleted key.
+`--key-restored` says the plugin holds your own key, not the run's.
 
 ### Claude Code
 

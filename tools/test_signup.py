@@ -435,19 +435,35 @@ class SavedKeyTests(SignupCase):
                 code, stop, _ = self.signup("--email", "operator@example.test", "--test-run", "run1",
                                             "--teardown", NEW_ACCT, *more)
                 self.assertEqual(code, 1)
-                self.assertIn("saved its key", stop["failed"])
-                self.assertIn("governance_config.py remove && ./mezmo-governance signup", stop["nextStep"])
+                self.assertIn("a key is saved", stop["failed"])
+                self.assertIsNone(stop["nextStep"])
                 self.assertNotIn("DELETE", [m for m, _, _, _ in self.app.calls])
         # Once the plugin holds no key, or the person says it is no longer the run's, it goes on.
         code, _, err = self.signup("--email", "operator@example.test", "--test-run", "run1", "--teardown",
                                    NEW_ACCT, "--key-restored")
         self.assertEqual(code, 0, err)
 
-    def test_teardown_of_a_run_that_did_not_wire_ignores_the_saved_key(self) -> None:
+    def test_teardown_does_not_trust_the_note_once_the_kept_key_may_be_saved(self) -> None:
+        # The run keeps its key in a file, and its result's next step saves that key in the plugin. The
+        # agent's note cannot know that step ran, and no script can read a saved plugin key back: so while
+        # a key is saved, or that cannot be checked, teardown deletes nothing, whatever the note says.
         self.saved = True
         code, result, err = self.signup("--email", "operator@example.test", "--test-run", "run1")
         self.assertEqual((code, self.wired), (0, []), err)
         self.key_file(result)
+        self.assertIn("--key-file", result["nextStep"])  # the person runs it: the plugin now holds this key
+        for state in (True, None):
+            for more in ((), ("--keep-account",)):
+                with self.subTest(state=state, more=more):
+                    self.saved = state
+                    code, stop, _ = self.signup("--email", "operator@example.test", "--test-run", "run1",
+                                                "--teardown", NEW_ACCT, *more)
+                    self.assertEqual(code, 1)
+                    self.assertNotIn("DELETE", [m for m, _, _, _ in self.app.calls])
+                    self.assertIn("--key-restored", stop["needs"])
+                    # Its next step never removes the plugin's key: it may be the person's own.
+                    self.assertIsNone(stop["nextStep"])
+        self.saved = False
         code, _, err = self.signup("--email", "operator@example.test", "--test-run", "run1", "--teardown", NEW_ACCT)
         self.assertEqual(code, 0, err)
 
@@ -618,6 +634,15 @@ class TeardownTests(SignupCase):
             self.assertEqual(code, 1, note)
             self.assertIn("did not make", stop["failed"])
         self.assertEqual(self.deleted(), [])
+
+    def test_a_note_an_earlier_build_wrote_still_records_the_account(self) -> None:
+        # Runs made before the note dropped its key clause still tear down fully.
+        self.add("mezmo-setup-run1")
+        agent = self.app.objects[OLD_ACCT]["agent"][0]
+        agent["body"]["description"] = (f"Made by mezmo-governance signup, run run1, {signup.MADE_ACCOUNT}; its key "
+                                        "was kept in a file; the owner assigns its policy")
+        code, _, err = self.full()
+        self.assertEqual(code, 0, err)
 
     def test_a_full_teardown_reads_every_page_and_refuses_what_a_later_one_holds(self) -> None:
         # Page 1 holds only the run's pair; page 2 holds an agent another person made.
