@@ -984,6 +984,44 @@ class SetupConnectsMcpTest(CliCase):
                 self.assertEqual(self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp", *args)[0],
                                  gc.EXIT_USAGE)
 
+    def test_governance_off_stops_while_an_env_key_keeps_the_check_on(self):
+        # The hook takes a key from its environment, which a settings env block feeds, before it reads
+        # the plugin's switch: with one in effect, the switch turns nothing off, so nothing is saved.
+        other = "sts_" + "envkeydummy0000000000"
+        managed = self.dir / "managed-settings.json"
+        cases = [
+            ("shell env", {"MEZMO_GOVERNANCE_ACCESS_KEY": other}, None, None, "the environment"),
+            ("shell env token", {"MEZMO_GOVERNANCE_TOKEN": " " + KEY + " "}, None, None, "the environment"),
+            ("settings env", {}, {"MEZMO_GOVERNANCE_ACCESS_KEY": other}, None, f"user settings ({self.settings})"),
+            ("same key in settings", {}, {"MEZMO_GOVERNANCE_TOKEN": KEY}, None, f"user settings ({self.settings})"),
+            ("managed env", {}, None, {"MEZMO_GOVERNANCE_ACCESS_KEY": other}, f"managed settings ({managed})"),
+        ]
+        for name, environ, user_env, managed_env, source in cases:
+            with self.subTest(case=name):
+                self.settings.write_text(json.dumps({"env": user_env} if user_env else {}))
+                managed.write_text(json.dumps({"env": managed_env} if managed_env else {}))
+                claude, http = FakeClaude(), FakeHttp(status=403)
+                code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp",
+                                              environ=environ, claude=claude, http=http, managed_files=[managed])
+                self.assertEqual(code, gc.EXIT_KEY_IN_EFFECT, out + err)
+                self.assertNotIn("check is off", out + err)
+                self.assertIn("Not saved.", err)
+                self.assertIn(source, err)
+                self.assertIn(next(iter((environ or user_env or managed_env))), err)
+                self.assertIn("keep the Mezmo Governance check on", err)
+                self.assertFalse(any("--values-stdin" in call["args"] for call in claude.calls))
+                self.assertEqual(http.calls, [])
+                for shown in (KEY, other):
+                    self.assertNotIn(shown, out + err)
+        # An empty value is no key: the hook strips it and reads the plugin's switch.
+        self.settings.write_text(json.dumps({"env": {"MEZMO_GOVERNANCE_ACCESS_KEY": "  "}}))
+        managed.write_text("{}")
+        code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp",
+                                      environ={"MEZMO_GOVERNANCE_TOKEN": ""}, http=FakeHttp(status=403),
+                                      managed_files=[managed])
+        self.assertEqual(code, 0, err)
+        self.assertIn("The Mezmo Governance check is off until this agent has a policy", out)
+
     def test_governance_off_saves_nothing_when_its_one_check_fails(self):
         # With --governance-off the ledger is the only check: a key it rejects, or a ledger it can't
         # reach, must not be saved as if it worked. --skip-check stays the deliberate offline save.

@@ -75,6 +75,8 @@ DEFAULT_STATE_DIR = pathlib.Path.home() / ".mezmo" / "governance" / "sessions"
 DEFAULT_LEDGER_SPOOL = pathlib.Path.home() / ".mezmo" / "ledger-spool.jsonl"
 
 EXIT_ERROR, EXIT_USAGE, EXIT_REJECTED, EXIT_NOT_INSTALLED, EXIT_UNSUPPORTED, EXIT_NO_SAVED_KEY = 1, 2, 3, 4, 5, 6
+# --governance-off saved nothing: a key in the environment or a settings env block keeps the check on.
+EXIT_KEY_IN_EFFECT = 7
 # Where ledger_hook.py keeps its last send in the session state (ledger.LAST_SEND_FIELD).
 LAST_SEND_FIELD = "ledger_last_send"
 # A harmless call that makes the hooks check and record something.
@@ -370,6 +372,25 @@ def settings_overrides(
                else 'Remove them there, or set each to "", then start a new session.')
         warnings.append(f"{listed} in the env of {source} override the key or URL just saved. {fix}")
     return warnings
+
+
+def keys_in_effect(sources: Sequence[Tuple[str, Mapping[str, Any]]]) -> List[str]:
+    """Per source, the governance key variables set in it, which the hook reads before the plugin's switch.
+
+    Any value counts, the saved key too: the hook checks calls with it whatever the switch says. The hook
+    strips a value and takes an empty one as unset; a non-string may still be passed on, so it counts.
+    Names only, never values.
+    """
+    found = []
+    for source, env in sources:
+        names = [name for name in KEY_ENVS if _overrides(env.get(name), "", raw=False)]
+        if names:
+            listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+            fix = ("only whoever manages that file can remove them" if source.startswith("managed settings")
+                   else "unset them in the shell that starts Claude Code" if source == "the environment"
+                   else 'remove them there, or set each to ""')
+            found.append(f"{listed} in {source} ({fix})")
+    return found
 
 
 def default_managed_files(platform: str = sys.platform) -> List[pathlib.Path]:
@@ -708,6 +729,18 @@ def main(
                 print("Error: --governance-off turns off the plugin's Governance switch, so it can't go with "
                       "--mcp-only or --store settings.", file=sys.stderr)
                 return EXIT_USAGE
+            if args.governance_off:
+                # The hook reads these before the switch (governance_hook.load_config): with one set, the
+                # switch turns nothing off, so saving it would claim a check is off that still runs.
+                environment = {name: environ[name] for name in KEY_ENVS if name in environ}
+                held = keys_in_effect(settings_envs(cco.read_settings(settings_file), managed_files,
+                                                    f"user settings ({settings_file})")
+                                      + [("the environment", environment)])
+                if held:
+                    print(f"Not saved. {'; '.join(held)} keep the Mezmo Governance check on: the hook reads a key "
+                          "there before the plugin's Governance switch, so --governance-off turns nothing off. "
+                          "Remove them, then run this again.", file=sys.stderr)
+                    return EXIT_KEY_IN_EFFECT
             ledger_result = None
             if args.governance_off and not args.skip_check:
                 # An agent with no policy answers 403 EPOLICYUNASSIGNED, so only the ledger can check the key.

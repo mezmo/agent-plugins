@@ -380,6 +380,24 @@ class NewTrialTests(SignupCase):
         self.assertIn(f"--key-file {path} --governance-off --api-url {self.origin} --no-mcp && rm {path} && rmdir {path.parent}", stop["nextStep"])
         self.assertIn(f"if the file is gone, {again('--email', EMAIL)} adds a new key", stop["needs"])
 
+    def test_a_key_in_effect_stops_the_wiring_and_names_what_to_remove(self) -> None:
+        # configure --governance-off saves nothing while a key in the environment or a settings env
+        # block keeps the check on; signup says so, not that the save failed for some other cause.
+        # The exit code is configure's own: read it from the script, not a copy here.
+        found = re.search(r"^EXIT_KEY_IN_EFFECT = (\d+)$", signup.CONFIG_SCRIPT.read_text(), re.M)
+        self.assertIsNotNone(found)
+        self.wire_code = int(found.group(1))  # type: ignore[union-attr]
+        self.assertEqual(signup.KEY_IN_EFFECT, self.wire_code)
+        code, stop, _ = self.signup("--email", "operator@example.test")
+        self.assertEqual(code, 1)
+        self.assertIn("a Mezmo Governance key in the environment or a settings env block keeps the check on",
+                      stop["failed"])
+        self.assertIn("the key variables the lines above name removed, then the wiring run again", stop["needs"])
+        command = self.wired[0][0]
+        path = Path(command[command.index("--key-file") + 1])
+        self.assertEqual(path.read_text(), KEY + "\n")
+        self.assertIn(f"--key-file {path} --governance-off", stop["nextStep"])
+
     def test_an_interrupted_wiring_keeps_the_key_file_and_names_it(self) -> None:
         self.wire_code = "interrupt"
         code, stop, _ = self.signup("--email", "operator@example.test")

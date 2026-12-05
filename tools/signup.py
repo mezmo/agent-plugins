@@ -925,6 +925,10 @@ def existing_account(s: Session, email: str, password: str, acct: Optional[str],
 # --- the key handoff ---------------------------------------------------------------------------
 
 
+# configure's exit when --governance-off saves nothing, as a key the hook reads first keeps the check on.
+KEY_IN_EFFECT = 7
+
+
 def write_key_file(key: str) -> Path:
     """A 0600 file in a private 0700 folder, as mezmo_common.py create-key-file makes, holding the key."""
     folder = Path(tempfile.mkdtemp(prefix="mezmo-key-"))
@@ -996,14 +1000,21 @@ def wire(made: Made, api: str, mcp_url: Optional[str], runner: Callable[[List[st
         except OSError:
             out.say(f"warn  the key is saved, but its private file is still there: remove {key_file.parent}")
         return
+    failed = f"saving the key in the plugin's options failed (exit {code})"
     if code == 4:
         need = "the Claude Code plugin installed, then the wiring run again"
         next_step = f"{LAUNCHER} install claude-code && {shown}"
+    elif code == KEY_IN_EFFECT:
+        # The hook would check every call with that key, and a new agent has no policy: each call blocked.
+        failed = ("the key was not saved: a Mezmo Governance key in the environment or a settings env block keeps "
+                  "the check on, so the Governance switch would turn nothing off")
+        need = "the key variables the lines above name removed, then the wiring run again"
+        next_step = shown
     else:
         need = "the wiring run again once the cause above is fixed"
         next_step = shown
-    raise Stop(f"saving the key in the plugin's options failed (exit {code}); the account and key exist, and "
-               f"the key waits in a private file", need + lost, so.WHO_YOU, next_step)
+    raise Stop(f"{failed}; the account and key exist, and the key waits in a private file", need + lost,
+               so.WHO_YOU, next_step)
 
 
 # --- teardown, for test runs -------------------------------------------------------------------
