@@ -1428,6 +1428,25 @@ def answer(call: tuple, want: int, what: str, detail: bool = True) -> dict:
     return body
 
 
+def next_page(body: dict, what: str) -> Optional[str]:
+    """The next page's link, or None at the end. Only an absent or null next ends a list: a meta or page
+    that is not an object, or a next that is not a non-empty string, may hide a later page."""
+    meta = body.get("meta", {})
+    page = meta.get("page", {}) if isinstance(meta, dict) else None
+    link = page.get("next") if isinstance(page, dict) else ""
+    if link is None or (isinstance(link, str) and link):
+        return link
+    raise Failure(f"{what}: the reply's meta.page is malformed, so the list may have another page")
+
+
+def shaped_list(what: str, check: Callable[[str, Any], dict], items: list) -> list:
+    """Every item of a list reply checked by its shape; one of another shape stops the run by its field."""
+    try:
+        return policy_rules.server_list(check, items)
+    except policy_rules.Refused as error:
+        raise Failure(f"{what}: {error}") from error
+
+
 def listed(base: str, key: str, path: str, what: str, detail: bool = True) -> list:
     """Every item of a list, following meta.page.next. A link it cannot follow leaves the list unknown."""
     items = []
@@ -1435,11 +1454,13 @@ def listed(base: str, key: str, path: str, what: str, detail: bool = True) -> li
     seen: set = set()
     while True:
         body = answer(api(what, key, "GET", url), 200, what, detail)
-        items += as_list(body.get("data"))
-        link = as_dict(as_dict(body.get("meta")).get("page")).get("next")
-        if link is None or link == "":
+        if not isinstance(body.get("data"), list):
+            raise Failure(f"{what}: the reply's data is not a list, so the list is unknown")
+        items += body["data"]
+        link = next_page(body, what)
+        if link is None:
             return items
-        after = parse_qs(urlparse(link).query).get("after") if isinstance(link, str) else None
+        after = parse_qs(urlparse(link).query).get("after")
         if not after:
             raise Failure(f"{what}: the next page link {link!r} has no after cursor, so the list is incomplete")
         if after[0] in seen:
@@ -1595,7 +1616,11 @@ def write_rules(base: str, key: str, policy: dict, names: list) -> tuple:
     if not draft_id:
         raise Failure("Mezmo opened a draft but sent no draft_id; finish or delete it in Mezmo")
     try:
-        rules = as_list(draft.get("rules"))
+        try:
+            # The write replaces the draft's rules: a draft read wrong would drop every rule it kept.
+            rules = policy_rules.server_content("data", draft).get("rules")
+        except policy_rules.Refused as error:
+            raise Failure(f"open a draft: {error}") from error
         kept = [{**as_dict(rule.get("definition")), "rule_id": rule.get("rule_id")} for rule in map(as_dict, rules)]
         added = starter_rules(rules, names)
         content = {"name": draft.get("name"), "default_action": draft.get("default_action"), "rules": kept + added}
@@ -1722,8 +1747,8 @@ def policy(action: str, names: list, yes: bool, url: Optional[str], chosen_agent
         key = admin_key()
         if rules and rules["path"]:
             return apply_rules(base, key, yes, rules)
-        records = listed(base, key, "/agent", "read agents")
-        policies = listed(base, key, "/policy", "read policies")
+        records = shaped_list("read agents", policy_rules.server_agent, listed(base, key, "/agent", "read agents"))
+        policies = shaped_list("read policies", policy_rules.server_policy, listed(base, key, "/policy", "read policies"))
         fixed = mezmo_agent(records, chosen_agent)
         if action == "show":
             return policy_show(records, policies, fixed)

@@ -621,5 +621,102 @@ class DraftTests(RulesCase):
         self.assertEqual(self.mock_policy["revision_id"], self.bodies("PATCH")[0]["draft_id"])
 
 
+class ServerReplyTests(RulesCase):
+    """A server reply of another shape stops the run by its field, before any write, never a crash."""
+
+    def refused(self, result: subprocess.CompletedProcess, field: str) -> None:
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("FAIL  policy apply:", result.stdout)
+        self.assertIn(field, result.stdout)
+
+    def test_a_policy_or_agent_of_another_shape_is_refused_by_field(self) -> None:
+        seeded = dict(self.seeded)
+        cases = (
+            ("policies", {"rules": 1}, "data[0].rules"),
+            ("policies", {"rules": None}, "data[0].rules"),
+            ("policies", {"rules": ["x"]}, "data[0].rules[0]"),
+            ("policies", {"rules": [{**seeded, "rule_id": ["x"]}]}, "data[0].rules[0].rule_id"),
+            ("policies", {"rules": [{**seeded, "definition": {**seeded["definition"], "recourse": ["deny"]}}]},
+             "data[0].rules[0].definition.recourse"),
+            ("policies", {"hitl_approval_channels": [None]}, "data[0].hitl_approval_channels[0]"),
+            ("policies", {"hitl_approval_channels": 1}, "data[0].hitl_approval_channels"),
+            ("policies", {"default_action": ["deny"]}, "data[0].default_action"),
+            ("policies", {"policy_id": {"id": 1}}, "data[0].policy_id"),
+            ("policies", {"draft": ["d"]}, "data[0].draft"),
+            ("agents", {"policy_id": ["p"]}, "data[0].policy_id"),
+            ("agents", {"agent_id": None}, "data[0].agent_id"),
+        )
+        for kind, change, field in cases:
+            with self.subTest(kind=kind, change=change):
+                self.setUp()
+                self.governance[kind][0].update(change)
+                self.refused(self.apply_yes(self.file(self.with_probe(rule("deny")))), field)
+                self.assertEqual(self.writes(), [])
+
+    def test_a_list_reply_it_cannot_read_fully_never_creates(self) -> None:
+        # An earlier run's create landed and lost its answer: only a full list finds and reuses that policy.
+        self.fresh_agent()
+        path = self.file([rule("deny")])
+        self.governance["lose"].add("POST")
+        self.apply_yes(path, "--no-channel")
+        self.governance["calls"].clear()
+        bad = ({"data": None}, {"meta": {"page": {"next": None}}}, {"data": {"a": 1}}, {"data": [1]},
+               {"data": [], "meta": {"page": {"next": ""}}}, {"data": [], "meta": {"page": {"next": 7}}},
+               {"data": [], "meta": 1}, {"data": [], "meta": {"page": []}})
+        for body in bad:
+            for route in ("/v3/governance/policy", "/v3/governance/agent", "/v3/governance/hitl/channel"):
+                with self.subTest(body=body, route=route):
+                    self.governance["raw"] = {("GET", route): (200, body)}
+                    result = self.apply_yes(path, "--no-channel")
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertEqual(self.writes(), [])
+                    self.governance["calls"].clear()
+        self.governance["raw"] = {}
+        self.assertEqual(self.apply_yes(path, "--no-channel").returncode, 0)
+        self.assertEqual([method for method, _ in self.writes()], ["PUT"])
+
+    def test_an_agent_or_create_reply_of_another_shape_never_replaces_the_agent(self) -> None:
+        self.fresh_agent()
+        path = self.file([rule("deny")])
+        agent_path = f"/v3/governance/agent/{self.agent['agent_id']}"
+        for body, field in (({"data": None}, "data"), ({"data": {**self.agent, "policy_id": 1}}, "data.policy_id"),
+                            ({"data": {**self.agent, "agent_id": "other"}}, "data.agent_id")):
+            with self.subTest(body=body):
+                self.governance["raw"] = {("GET", agent_path): (200, body)}
+                self.refused(self.apply_yes(path, "--no-channel"), field)
+                self.assertNotIn(("PUT", agent_path), self.writes())
+                self.governance["calls"].clear()
+        self.setUp()
+        self.fresh_agent()
+        path = self.file([rule("deny")])
+        agent_path = f"/v3/governance/agent/{self.agent['agent_id']}"
+        self.governance["raw"] = {("POST", "/v3/governance/policy"): (201, {"data": {"policy_id": ["p"]}})}
+        self.refused(self.apply_yes(path, "--no-channel"), "data.policy_id")
+        self.assertNotIn(("PUT", agent_path), self.writes())
+
+    def test_a_draft_or_revision_of_another_shape_is_refused_by_field(self) -> None:
+        path = self.file(self.with_probe(rule("deny")))
+        root = f"/v3/governance/policy/{self.mock_policy['policy_id']}"
+        self.governance["raw"] = {("POST", f"{root}/draft"): (201, {"data": {"draft_id": "d1", "base_revision_id": ["r"]}})}
+        self.refused(self.apply_yes(path), "data.base_revision_id")
+        self.assertNotIn("PUT", [method for method, _ in self.writes()])
+        self.governance["raw"] = {("POST", f"{root}/draft"): (201, {"data": {"draft_id": {"id": 1}}})}
+        self.refused(self.apply_yes(path), "data.draft_id")
+        for change, field in (({"rules": 1}, "data.rules"), ({"rules": [None]}, "data.rules[0]"),
+                              ({"default_action": "deny"}, "data.default_action")):
+            with self.subTest(change=change):
+                self.setUp()
+                path = self.file(self.with_probe(rule("deny")))
+
+                def other(state: dict, change: dict = change) -> None:
+                    (revision,) = state["revisions"].values()
+                    revision.update(change)
+                self.governance["lose"].add("PATCH")
+                self.governance["on"][("PATCH", f"/v3/governance/policy/{self.mock_policy['policy_id']}")] = other
+                self.refused(self.apply_yes(path), field)
+
+
 if __name__ == "__main__":
     unittest.main()

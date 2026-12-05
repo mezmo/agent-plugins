@@ -74,7 +74,8 @@ def governance_state() -> dict:
     """One agent on one policy with one rule. Tests change it in place.
 
     `fail` maps a method to the status it gets, 0 for no answer; `lose` lists methods that take effect and then
-    drop the connection; `on` maps (method, path) to a function of the state run after that call succeeds.
+    drop the connection; `on` maps (method, path) to a function of the state run after that call succeeds;
+    `raw` maps (method, path) to the (status, body) sent in place of the route's, the state unchanged.
     """
     policy_id = object_id()
     probe = compiled({"recourse": "allow", "namespace": {"op": "eq", "value": "doctor"}, "tool": {"op": "eq", "value": "probe"}})
@@ -107,6 +108,7 @@ def governance_state() -> dict:
         "lose": set(),
         "cut": set(),
         "on": {},
+        "raw": {},
         "calls": [],
     }
 
@@ -177,7 +179,8 @@ def make_handler(deny: list[str], hold: list[str], governance: dict | None = Non
                 return None
             if method in state["fail"]:
                 return self.reply(state["fail"][method], {"code": "EMOCK", "message": f"mock: {method} set to fail"})
-            status, answer = self.route(method, url, parts, body)
+            raw = state.get("raw", {}).get((method, url.path))
+            status, answer = raw if raw else self.route(method, url, parts, body)
             after = state["on"].pop((method, url.path), None)
             if after and status < 300:
                 after(state)

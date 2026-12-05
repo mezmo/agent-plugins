@@ -53,6 +53,74 @@ class Http(NamedTuple):
     listed: Callable[[str, str], list]
 
 
+# --- the server's replies ---------------------------------------------------------
+# Each reply is checked before use: a field of another shape stops the run by its path, never its value.
+
+
+def shaped(where: str, value: Any, kind: type, required: bool = False) -> Any:
+    """value when it is a kind; None when it is absent and may be. Any other shape is Refused, naming where."""
+    if value is None and not required:
+        return None
+    if not isinstance(value, kind) or (required and kind is str and not value):
+        raise Refused(f"Mezmo's reply has {'no' if value is None else 'an unusable'} {where}; the run stops rather than guess")
+    return value
+
+
+def server_rule(where: str, rule: Any) -> dict:
+    """A policy's rule: rule_id is text, and a definition, when it is an object, has a text recourse."""
+    rule = shaped(where, rule, dict, True)
+    shaped(f"{where}.rule_id", rule.get("rule_id"), str, True)
+    definition = rule.get("definition")
+    if isinstance(definition, dict):
+        shaped(f"{where}.definition.recourse", definition.get("recourse"), str)
+    return rule
+
+
+def server_content(where: str, record: Any) -> dict:
+    """What a policy, a draft and a revision share: rules a list, then default action and channels."""
+    record = shaped(where, record, dict, True)
+    for at, rule in enumerate(shaped(f"{where}.rules", record.get("rules"), list, True)):
+        server_rule(f"{where}.rules[{at}]", rule)
+    default = shaped(f"{where}.default_action", record.get("default_action"), dict)
+    shaped(f"{where}.default_action.recourse", (default or {}).get("recourse"), str)
+    for at, channel in enumerate(shaped(f"{where}.hitl_approval_channels", record.get("hitl_approval_channels"), list) or []):
+        shaped(f"{where}.hitl_approval_channels[{at}]", channel, dict, True)
+    for field in ("name", "description"):
+        shaped(f"{where}.{field}", record.get(field), str)
+    return record
+
+
+def server_policy(where: str, policy: Any) -> dict:
+    """A policy from the list: an id, a revision, its content and any open draft by id."""
+    policy = server_content(where, policy)
+    shaped(f"{where}.policy_id", policy.get("policy_id"), str, True)
+    shaped(f"{where}.revision_id", policy.get("revision_id"), str)
+    draft = policy.get("draft")
+    if isinstance(draft, dict):
+        shaped(f"{where}.draft.draft_id", draft.get("draft_id"), str)
+    elif draft is not None:
+        shaped(f"{where}.draft", draft, str)
+    return policy
+
+
+def server_agent(where: str, agent: Any) -> dict:
+    """An agent: an id, and a name, status and policy_id each text when present."""
+    agent = shaped(where, agent, dict, True)
+    shaped(f"{where}.agent_id", agent.get("agent_id"), str, True)
+    for field in ("name", "status", "policy_id", "runtime_name"):
+        shaped(f"{where}.{field}", agent.get(field), str)
+    return agent
+
+
+def server_channel(where: str, channel: Any) -> dict:
+    return shaped(where, channel, dict, True)
+
+
+def server_list(check: Callable[[str, Any], dict], items: list) -> list:
+    """Every item of a list reply checked; the list itself is checked where it is read."""
+    return [check(f"data[{at}]", item) for at, item in enumerate(items)]
+
+
 # --- the file -------------------------------------------------------------------
 
 
@@ -391,8 +459,8 @@ def pick_channels(data: dict, policy: Optional[dict], available: list, picked: l
 
 def plan(path: str, http: Http, picked: list, drops: list, no_channel: bool) -> Plan:
     data = read_file(path)
-    agents = http.listed("/agent", "read agents")
-    policies = http.listed("/policy", "read policies")
+    agents = server_list(server_agent, http.listed("/agent", "read agents"))
+    policies = server_list(server_policy, http.listed("/policy", "read policies"))
     agent = find_agent(agents, data["agent"])
     policy = next((item for item in map(as_dict, policies) if agent.get("policy_id") and item.get("policy_id") == agent.get("policy_id")), None)
     if agent.get("policy_id") and policy is None:
@@ -467,7 +535,7 @@ def plan(path: str, http: Http, picked: list, drops: list, no_channel: bool) -> 
         refusals.append(f"{len(rules)} rules, over Mezmo's {RULES_MAX} for a policy: drop some or merge them")
     lines.append(f"  budget   {len(rules)} of {RULES_MAX} rules")
     approval = default["recourse"] == "approval_required" or any(rule.get("recourse") == "approval_required" for rule in rules)
-    available = http.listed("/hitl/channel", "read approval channels")
+    available = server_list(server_channel, http.listed("/hitl/channel", "read approval channels"))
     channels = pick_channels(data, policy, available, picked, approval, no_channel, lines, refusals)
     bare = [{key: value for key, value in rule.items() if key != "rule_id"} for rule in rules]
     if policy is None:
@@ -517,10 +585,18 @@ def checked_text(status: int, body: Any, what: str) -> str:
     return f"{what}: HTTP {status}{' ' + str(code) if isinstance(code, str) and code.isidentifier() else ''}"
 
 
+def own_agent(plan_: Plan, body: dict) -> dict:
+    """The agent a read sent back, checked, and the plan's own: a PUT built from another would replace it."""
+    agent = server_agent("data", body.get("data"))
+    if agent.get("agent_id") != plan_.agent.get("agent_id"):
+        raise Refused("Mezmo's reply has an unusable data.agent_id, not the plan's agent; the run stops rather than guess")
+    return agent
+
+
 def assign(http: Http, plan_: Plan, policy_id: str) -> None:
     """Assign the new policy to the agent: read it again, PUT name and service account with the policy, read back."""
     path = f"/agent/{quote(str(plan_.agent.get('agent_id')), safe='')}"
-    agent = as_dict(checked(http.call("read the agent", "GET", path), (200,), "read the agent").get("data"))
+    agent = own_agent(plan_, checked(http.call("read the agent", "GET", path), (200,), "read the agent"))
     if agent.get("policy_id") == policy_id:
         return
     if agent.get("policy_id"):
@@ -535,7 +611,7 @@ def assign(http: Http, plan_: Plan, policy_id: str) -> None:
     except Refused as error:
         raise Refused(f"{error}; policy {policy_id} exists unassigned: run the same command again, with a key that"
                       " may update agents if this one may not, and it assigns that policy") from error
-    agent = as_dict(checked(http.call("read the agent back", "GET", path), (200,), "read the agent back").get("data"))
+    agent = own_agent(plan_, checked(http.call("read the agent back", "GET", path), (200,), "read the agent back"))
     if agent.get("policy_id") != policy_id:
         raise Refused(f"agent {agent.get('name')} reads back policy {agent.get('policy_id')}, not {policy_id}; run policy show")
 
@@ -552,9 +628,10 @@ def create_and_assign(http: Http, plan_: Plan) -> str:
             created = checked(http.call("create the policy", "POST", "/policy", body), (201,), "create the policy")
         except Refused as error:
             raise Refused(f"{error}; run the same command again: it finds a policy it created by its content") from error
-        policy_id = str(as_dict(created.get("data")).get("policy_id") or "")
-        if not policy_id:
+        data = as_dict(created.get("data"))
+        if data.get("policy_id") is None:
             raise Refused("Mezmo created the policy but sent no policy_id; run the same command again")
+        policy_id = shaped("data.policy_id", data.get("policy_id"), str, True)
     assign(http, plan_, policy_id)
     return policy_id
 
@@ -568,7 +645,8 @@ def settle_accept(http: Http, plan_: Plan, root: str, draft_id: str) -> str:
     if status == 404:
         raise Refused(f"accept the draft: its result is unknown; draft {draft_id} is left open. Run policy show, then"
                       " accept or delete it in Mezmo")
-    revision = as_dict(checked((status, body), (200,), "look up the revision").get("data"))
+    revision = server_content("data", checked((status, body), (200,), "look up the revision").get("data"))
+    shaped("data.parent_revision_id", revision.get("parent_revision_id"), str)
     bare = [{key: value for key, value in rule.items() if key != "rule_id"} for rule in plan_.rules]
     rules = sorted(canonical(as_dict(rule.get("definition"))) for rule in map(as_dict, revision.get("rules") or []))
     if (rules != sorted(canonical(rule) for rule in bare) or not same_default(revision.get("default_action"), plan_.default)
@@ -589,9 +667,12 @@ def through_draft(http: Http, plan_: Plan) -> str:
         raise Refused(f"Mezmo handed back draft {as_dict(as_dict(body).get('data')).get('draft_id')}, which was already open;"
                       " finish or delete it in Mezmo, then run this again")
     draft = as_dict(checked((status, body), (201,), "open a draft").get("data"))
-    draft_id = str(draft.get("draft_id") or "")
-    if not draft_id:
+    if draft.get("draft_id") is None or draft.get("draft_id") == "":
         raise Refused("Mezmo opened a draft but sent no draft_id; finish or delete it in Mezmo")
+    try:
+        draft_id = shaped("data.draft_id", draft.get("draft_id"), str, True)
+    except Refused as error:
+        raise Refused(f"{error}; finish or delete the open draft in Mezmo") from error
     path = f"{root}/draft/{quote(draft_id, safe='')}"
 
     def undo(error: Refused) -> Refused:
@@ -602,6 +683,11 @@ def through_draft(http: Http, plan_: Plan) -> str:
             done = f"could not delete draft {draft_id}; delete it in Mezmo"
         return Refused(f"{error}; {done}. The published policy is unchanged")
 
+    try:
+        for field in ("base_revision_id", "name"):
+            shaped(f"data.{field}", draft.get(field), str)
+    except Refused as error:
+        raise undo(error) from error
     if str(draft.get("base_revision_id") or "none") != plan_.revision:
         raise undo(Refused(f"someone published revision {draft.get('base_revision_id')} since the plan read {plan_.revision}"))
     content = {"name": draft.get("name") or policy.get("name"), "default_action": plan_.default, "rules": plan_.rules,

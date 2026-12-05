@@ -2043,11 +2043,47 @@ class PolicyTests(CliTestCase):
         for pages, words in (
             ([{"meta": {"page": {"next": "/v3/governance/policy?limit=50&after=a"}}, "data": [{}]}] * 2, "repeats cursor a"),
             ([{"meta": {"page": {"next": "/v3/governance/policy?page=2"}}, "data": [{}]}], "no after cursor"),
-            ([{"meta": {"page": {"next": 7}}, "data": [{}]}], "no after cursor"),
+            ([{"meta": {"page": {"next": 7}}, "data": [{}]}], "meta.page is malformed"),
+            ([{"meta": {"page": {"next": ""}}, "data": [{}]}], "meta.page is malformed"),
+            ([{"meta": {"page": []}, "data": [{}]}], "meta.page is malformed"),
+            ([{"meta": 1, "data": [{}]}], "meta.page is malformed"),
+            ([{"meta": {"page": {"next": None}}, "data": None}], "data is not a list"),
+            ([{"data": {"a": 1}}], "data is not a list"),
+            ([{}], "data is not a list"),
         ):
             with self.subTest(words=words), mock.patch.object(cli, "api", side_effect=[(200, page) for page in pages]):
                 with self.assertRaisesRegex(cli.Failure, words):
                     cli.listed("https://example.test/v3/governance", ADMIN, "/policy", "read policies")
+
+    def test_a_policy_or_agent_of_another_shape_stops_show_and_apply(self) -> None:
+        self.cli("install", "claude-code")
+        for kind, change, field in (("policies", {"rules": ["x"]}, "data[0].rules[0]"), ("policies", {"rules": None}, "data[0].rules"),
+                                    ("policies", {"default_action": "deny"}, "data[0].default_action"),
+                                    ("agents", {"policy_id": ["p"]}, "data[0].policy_id")):
+            for action in ("show", "apply"):
+                with self.subTest(change=change, action=action):
+                    self.setUp()
+                    self.cli("install", "claude-code")
+                    self.governance[kind][0].update(change)
+                    result = self.policy(action, "--yes") if action == "apply" else self.policy(action)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertIn(field, result.stdout)
+                    self.assertEqual(self.writes(), [])
+
+    def test_a_draft_whose_rules_are_not_a_list_is_deleted_never_written(self) -> None:
+        # A draft with no rules list would be written back with the starter rules alone: every kept rule gone.
+        self.cli("install", "claude-code")
+        root = f"/v3/governance/policy/{self.mock_policy['policy_id']}"
+        for rules in (None, 1, ["x"]):
+            with self.subTest(rules=rules):
+                self.governance["calls"].clear()
+                self.governance["raw"] = {("POST", f"{root}/draft"): (201, {"data": {"draft_id": "d1", "name": "Mock policy", "rules": rules}})}
+                result = self.policy("apply", "--yes")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertIn("data.rules", result.stdout)
+                self.assertEqual([method for method, _ in self.writes()], ["POST", "DELETE"])
 
     def test_the_admin_key_is_sent_and_never_the_hook_token(self) -> None:
         self.cli("install", "claude-code")
