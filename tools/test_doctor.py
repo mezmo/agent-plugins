@@ -402,6 +402,28 @@ class HiddenPrerequisiteTests(DoctorTestCase):
                 self.assertEqual(self.doctor("--check", check).returncode, 0)
 
 
+class StoppedOrderTests(unittest.TestCase):
+    """finish() blames only a FAIL recorded before the skip that says it was stopped."""
+
+    def finish(self, fail_first: bool) -> list:
+        sys.path.insert(0, str(DOCTOR.parent))
+        import doctor
+
+        report = doctor.Report(("mezmo",), as_json=True)
+        steps = [("settings", "FAIL", {}), ("mezmo", "skip", {"stopped": True})]
+        for group, status, extra in steps if fail_first else steps[::-1]:
+            report.group = group
+            report.line(status, "Mezmo" if group == "mezmo" else "MEZMO_GOVERNANCE_URL", "detail", **extra)
+        report.finish(())
+        return [(check["id"], check["status"]) for check in report.results]
+
+    def test_a_fail_before_the_stopped_skip_is_its_cause(self) -> None:
+        self.assertEqual(self.finish(True), [("mezmo.mezmo", "skip"), ("mezmo.mezmo", "FAIL")])
+
+    def test_a_fail_after_the_stopped_skip_is_not(self) -> None:
+        self.assertEqual(self.finish(False), [("mezmo.mezmo", "skip")])
+
+
 class ReportJsonTests(unittest.TestCase):
     def test_json_fields_are_redacted(self) -> None:
         sys.path.insert(0, str(DOCTOR.parent))
@@ -642,6 +664,28 @@ class ClaudeCodeTests(DoctorTestCase):
                 if status != "ok":
                     self.assertIn('"MEZMO_GOVERNANCE_REQUIRED": "1"', line)
                     self.assertIn("Dock", line)
+
+    def test_a_completed_ledger_skip_survives_other_fails(self) -> None:
+        # The ledger check ran and gave its own skip. disableAllHooks fails after it, and with no
+        # key at all the key check fails before it; neither stopped it, so --check keeps the skip.
+        cases = [({}, "sensitive plugin option", []), ({"key_set": False}, "no key reaches it", ["Claude Code key"])]
+        for options, words, before in cases:
+            with self.subTest(options=options):
+                shutil.rmtree(self.home / ".claude", ignore_errors=True)
+                self.fake_claude(**options)
+                self.install_plugin()
+                self.write(".claude/settings.json", {"enabledPlugins": {"mezmo@mezmo": True}, "disableAllHooks": True})
+                full = self.doctor(MEZMO_GOVERNANCE_TOKEN=None).stdout.splitlines()
+                failed = [line.split(":")[0][6:] for line in full if line.startswith("FAIL  Claude Code")]
+                ledger = next(n for n, line in enumerate(full) if "  Claude Code ledger:" in line)
+                self.assertEqual(failed, [*before, "Claude Code hooks"], full)
+                self.assertTrue(full[ledger].startswith("skip") and words in full[ledger], full)
+                self.assertGreater(next(n for n, line in enumerate(full) if "  Claude Code hooks:" in line), ledger)
+
+                result = self.doctor("--check", "claude-code.claude-code-ledger", MEZMO_GOVERNANCE_TOKEN=None)
+
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertEqual([line.split(":")[0] for line in result.stdout.splitlines()], ["skip  Claude Code ledger"])
 
     def test_the_plugins_ledger_hook_reports_its_last_send(self) -> None:
         sessions = self.home / ".mezmo" / "governance" / "sessions"

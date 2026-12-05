@@ -126,10 +126,8 @@ class Report:
         # The check group the next lines belong to; run() sets it before each step.
         self.group = ""
         self.checks = tuple(checks)
-        # Each --check value and the statuses of the lines it matched.
-        self.seen: dict = {}
-        # (group, id, status) of every line, shown or hidden by --check: finish() reads
-        # which checks ran and which failed or warned before a check that did not.
+        # (group, id, status, stopped) of every line, in order, shown or hidden by --check:
+        # finish() reads which checks ran and which failed or warned before a check that did not.
         self.ran: list = []
         self.results: Optional[list] = [] if as_json else None
         self.secrets: list = []
@@ -150,14 +148,12 @@ class Report:
         """Whether --check asked for any line of this group (no --check asks for all)."""
         return not self.checks or any(check.split(".", 1)[0] == group for check in self.checks)
 
-    def line(self, status: str, subject: str, detail: str, fix: str = "") -> None:
+    def line(self, status: str, subject: str, detail: str, fix: str = "", stopped: bool = False) -> None:
+        """Print one line. stopped marks a skip that a FAIL before it caused; any other skip is a result."""
         check = f"{self.group}.{slug(self.redact(subject))}"
-        matched = [wanted for wanted in self.checks if wanted in (self.group, check)]
-        self.ran.append((self.group, check, status))
-        if self.checks and not matched:
+        self.ran.append((self.group, check, status, stopped))
+        if self.checks and not any(wanted in (self.group, check) for wanted in self.checks):
             return
-        for wanted in matched:
-            self.seen.setdefault(wanted, []).append(status)
         if self.results is not None:
             self.results.append(
                 {"id": check, "group": self.group, "status": status, "subject": self.redact(subject),
@@ -176,12 +172,14 @@ class Report:
 
         A check depends on the lines before it in its own group (for an id), on the settings
         (for mezmo) and on the agent's install (for smoke). When one of those is FAIL, shown
-        or hidden, and the check ran nothing or only skip lines, it fails and names the
-        cause; so does the smoke group when a failed agent has no smoke line. A warn there
-        gives a warn. Else a check that ran nothing is a skip, so a typo still shows.
+        or hidden, and the check ran nothing, it fails and names the cause; so does a check
+        whose lines are all skip and one says a FAIL stopped it, counting only FAILs recorded
+        before that line, and so does the smoke group when a failed agent has no smoke line.
+        A warn there gives a warn. A skip the check gave as its own result stays a skip, and
+        a check that ran nothing else is a skip, so a typo still shows.
         """
         requests, self.checks = self.checks, ()
-        ran, ids = list(self.ran), {check for _, check, _ in self.ran}
+        ran, ids = list(self.ran), {check for _, check, _, _ in self.ran}
         for check in requests:
             group, dot, rest = check.partition(".")
             before = {group} if dot else set()
@@ -190,17 +188,23 @@ class Report:
             if group == "smoke":
                 # smoke.<agent name>-...; its agent's group feeds it. A group request depends on every agent.
                 before.update(agent.readme for agent in agents if not dot or rest.startswith(slug(agent.name) + "-"))
+            mine = [n for n, (where, found, _, _) in enumerate(ran) if check in (where, found)]
+            statuses = {ran[n][2] for n in mine}
+            halted = [n for n in mine if ran[n][3]]
+            # A FAIL stops only what comes after it. A check that ran nothing has no place, so any FAIL counts.
+            until = len(ran) if not mine else halted[0] if halted and statuses <= {"skip"} else 0
 
-            def earlier(status: str, groups: set = before) -> list:
-                return list(dict.fromkeys(found for where, found, was in ran if where in groups and was == status and found != check))
+            def earlier(status: str, groups: set = before, until: int = until) -> list:
+                return list(dict.fromkeys(
+                    found for where, found, was, _ in ran[:until] if where in groups and was == status and found != check
+                ))
 
-            statuses = set(self.seen.get(check, []))
-            causes = earlier("FAIL") if statuses <= {"skip"} else []
+            causes = earlier("FAIL")
             if group == "smoke" and not dot:
                 # Some smokes ran; an agent whose install failed and that has no smoke line was still stopped.
                 # ponytail: OpenCode and Pi have no smoke, so their FAIL fails this group too; give Agent a flag if that grates.
-                stopped = {agent.readme for agent in agents if f"smoke.{slug(agent.name)}-smoke" not in ids}
-                causes = list(dict.fromkeys(causes + earlier("FAIL", stopped)))
+                unsmoked = {agent.readme for agent in agents if f"smoke.{slug(agent.name)}-smoke" not in ids}
+                causes = list(dict.fromkeys(causes + earlier("FAIL", unsmoked, len(ran))))
             self.group = group
             if causes:
                 self.line(
@@ -514,7 +518,7 @@ def probe_payload() -> dict:
 
 def check_mezmo(report: Report, ready: bool, probe: bool) -> None:
     if not ready:
-        report.line("skip", "Mezmo", "not checked: fix the settings above first")
+        report.line("skip", "Mezmo", "not checked: fix the settings above first", stopped=True)
         return
     url = hook.status_url(str(uuid.uuid4()))
     network = "check MEZMO_GOVERNANCE_URL and your network"
