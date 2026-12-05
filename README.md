@@ -364,11 +364,12 @@ in instead and adds only this run's service account and agent. A user
 an earlier run left with no account (a wrong code, a failed step) signs
 in, and after a yes, signup verifies and makes the trial. The key
 goes to a private `0600` file that `governance_config.py configure` reads
-and deletes as it saves the key in the Claude Code plugin's options, with
-the Governance check off until the agent has a policy (with none, Mezmo
+as it saves the key in the Claude Code plugin's options, with the
+Governance check off until the agent has a policy (with none, Mezmo
 answers `EPOLICYUNASSIGNED` and the hook would block every call). The key
-is never printed. If saving fails, the stop names the one command that
-finishes it, so you never need a second trial.
+is never printed. Signup removes the file only after the key is saved.
+If saving fails, the stop names the one line that finishes it; that line
+keeps the file until it succeeds, so you never need a second trial.
 
 It targets production unless configuration says otherwise; it has no
 environment flag. `MEZMO_APP_URL` names the web app origin and is used as
@@ -378,7 +379,9 @@ given (https only). Without it, `MEZMO_GOVERNANCE_URL` or
 otherwise it stops and asks for `MEZMO_APP_URL`. `MEZMO_MCP_URL` names
 that environment's MCP URL. Each check runs before a password is sent.
 `--test-run RUN` (address `you+RUN@domain`) and `--teardown ACCOUNT
---test-run RUN [--keep-account]` are for test runs only.
+--test-run RUN [--keep-account]` are for test runs only. A full teardown
+closes an account only when the run's agent records that the run made
+it; an account the run only added its agent to takes `--keep-account`.
 
 ### Claude Code
 

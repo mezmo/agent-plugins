@@ -41,6 +41,8 @@ class FakeApp:
         self.current = None  # the address the session signed in as
         self.org_status = 200
         self.activate_status = 200
+        self.svc_delete_sticks = False  # a service account delete that changes nothing
+        self.deactivate_status = 200
 
     def oid(self) -> str:
         self.next_id += 1
@@ -116,15 +118,20 @@ class FakeApp:
         if method == "GET" and url.path == "/v3/auth/service-account":
             return send(200, {"data": [{"service_account_id": o["service_account_id"], "name": o["name"]} for o in objs["svc"]]})
         if method == "GET" and url.path == "/v3/governance/agent":
-            return send(200, {"data": [{"agent_id": o["agent_id"], "name": o["name"]} for o in objs["agent"]]})
+            return send(200, {"data": [{"agent_id": o["agent_id"], "name": o["name"],
+                                       "description": o.get("body", {}).get("description")}
+                                      for o in objs["agent"]]})
         if method == "DELETE" and url.path.startswith("/v3/governance/agent/"):
             objs["agent"] = [o for o in objs["agent"] if o["agent_id"] != url.path.rsplit("/", 1)[1]]
             return send(204)
         if method == "DELETE" and url.path.startswith("/v3/auth/service-account/"):
+            if self.svc_delete_sticks:
+                return send(500, {"error": "try later"})
             objs["svc"] = [o for o in objs["svc"] if o["service_account_id"] != url.path.rsplit("/", 1)[1]]
             return send(204)
         if method == "DELETE" and url.path == f"/manage/profile/account/{acct}":
-            return send(200, {"success": True})
+            ok = self.deactivate_status == 200
+            return send(self.deactivate_status, {"success": True} if ok else {"error": "try later"})
         return send(404, {"error": "no route"})
 
 
@@ -187,6 +194,8 @@ class SignupCase(unittest.TestCase):
             path.parent.rmdir()
         if self.wire_code == "interrupt":
             raise KeyboardInterrupt
+        if self.wire_code == "no python":
+            raise FileNotFoundError("no such interpreter")
         return self.wire_code
 
     def signup(self, *args: str, env: dict = None) -> tuple:
@@ -241,8 +250,12 @@ class NewTrialTests(SignupCase):
         # The file the next step names still holds the key, and that step deletes it once it is saved.
         path = Path(command[command.index("--key-file") + 1])
         self.assertEqual(path.read_text(), KEY + "\n")
-        self.assertIn(f"--key-file {path} --delete-key-file", stop["nextStep"])
         self.assertNotIn("--delete-key-file", command)
+        # configure deletes with --delete-key-file even when it fails: the line removes the file only
+        # after a save, so a second failure leaves the key for a third try.
+        self.assertNotIn("--delete-key-file", stop["nextStep"])
+        self.assertIn(f"--key-file {path} --governance-off && rm {path} && rmdir {path.parent}", stop["nextStep"])
+        self.assertIn("signup again", stop["needs"])
 
     def test_an_interrupted_wiring_keeps_the_key_file_and_names_it(self) -> None:
         self.wire_code = "interrupt"
@@ -251,7 +264,25 @@ class NewTrialTests(SignupCase):
         command = self.wired[0][0]
         path = Path(command[command.index("--key-file") + 1])
         self.assertEqual(path.read_text(), KEY + "\n")
-        self.assertIn(f"--key-file {path} --delete-key-file", stop["nextStep"])
+        self.assertNotIn("--delete-key-file", stop["nextStep"])
+        self.assertIn(f"--key-file {path} --governance-off && rm {path}", stop["nextStep"])
+
+    def test_a_wiring_that_cannot_start_keeps_the_key_file_and_names_it(self) -> None:
+        self.wire_code = "no python"
+        code, stop, _ = self.signup("--email", "operator@example.test")
+        self.assertEqual(code, 1)
+        command = self.wired[0][0]
+        path = Path(command[command.index("--key-file") + 1])
+        self.assertEqual(path.read_text(), KEY + "\n")
+        self.assertIn(f"--key-file {path} --governance-off", stop["nextStep"])
+
+    def test_a_key_file_that_cannot_be_written_stops_with_a_next_step(self) -> None:
+        with mock.patch.object(signup, "write_key_file", side_effect=OSError("disk full")):
+            code, stop, _ = self.signup("--email", "operator@example.test")
+        self.assertEqual(code, 1)
+        self.assertIn("private file", stop["failed"])
+        self.assertIn("./mezmo-governance signup", stop["nextStep"])
+        self.assertEqual(self.wired, [])
 
     def test_a_saved_key_leaves_no_key_file_behind(self) -> None:
         code, _, err = self.signup("--email", "operator@example.test")
@@ -332,10 +363,65 @@ class TeardownTests(SignupCase):
         super().setUp()
         self.app.users["operator+run1@example.test"] = (PASSWORD, OLD_ACCT)
 
-    def add(self, name: str) -> None:
+    def add(self, name: str, trial: bool = True) -> None:
+        """A pair as signup makes it; TRIAL as the run that also made the account records it."""
+        run = signup.so.tag_run(name) or "none"
+        note = signup.agent_note(run, trial)
         objs = self.app.objects[OLD_ACCT]
         objs["svc"].append({"service_account_id": self.app.oid(), "name": name})
-        objs["agent"].append({"agent_id": self.app.oid(), "name": name})
+        objs["agent"].append({"agent_id": self.app.oid(), "name": name, "body": {"description": note}})
+
+    def full(self, acct: str = OLD_ACCT, *more: str) -> tuple:
+        return self.signup("--email", "operator@example.test", "--test-run", "run1", "--teardown", acct, *more)
+
+    def test_a_full_teardown_removes_the_trial_the_run_made(self) -> None:
+        del self.app.users["operator+run1@example.test"]
+        code, made, err = self.signup("--email", "operator@example.test", "--test-run", "run1")
+        self.assertEqual((code, made["account"]), (0, NEW_ACCT), err)
+        code, _, err = self.full(NEW_ACCT)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.deleted()[-1], ("DELETE", f"/manage/profile/account/{NEW_ACCT}"))
+
+    def test_a_full_teardown_refuses_an_account_the_run_only_added_its_agent_to(self) -> None:
+        # The run's address had an account before signup: signup added its pair there, and made no account.
+        code, made, err = self.signup("--email", "operator@example.test", "--test-run", "run1")
+        self.assertEqual((code, made["account"]), (0, OLD_ACCT), err)
+        code, stop, _ = self.full()
+        self.assertEqual(code, 1)
+        self.assertIn("did not make", stop["failed"])
+        self.assertIn("--keep-account", stop["nextStep"])
+        self.assertEqual(self.deleted(), [])
+        self.assertEqual(len(self.app.objects[OLD_ACCT]["agent"]), 1)
+
+    def test_a_full_teardown_refuses_a_full_page_of_agents(self) -> None:
+        # A full page may hide more agents, another run's among them: none can be ruled out.
+        for _ in range(signup.AGENT_PAGE):
+            self.add("mezmo-setup-run1")
+        code, stop, _ = self.full()
+        self.assertEqual(code, 1)
+        self.assertIn("may hold more", stop["failed"])
+        self.assertEqual(self.deleted(), [])
+
+    def test_a_service_account_that_stays_names_a_command_that_still_works(self) -> None:
+        self.add("mezmo-setup-run1")
+        self.app.svc_delete_sticks = True
+        code, stop, _ = self.full()
+        self.assertEqual(code, 1)
+        self.assertIn("--keep-account", stop["nextStep"])
+        self.assertNotIn("the same teardown command", stop["nextStep"])
+        # The run's agent, the record that it made the account, is gone: the named command needs none.
+        self.app.svc_delete_sticks = False
+        code, _, err = self.full(OLD_ACCT, "--keep-account")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.app.objects[OLD_ACCT], {"svc": [], "agent": []})
+
+    def test_a_failed_account_deactivate_names_a_step_that_still_works(self) -> None:
+        self.add("mezmo-setup-run1")
+        self.app.deactivate_status = 500
+        code, stop, _ = self.full()
+        self.assertEqual(code, 1)
+        self.assertIn("in the web app", stop["nextStep"])
+        self.assertNotIn("the same teardown command", stop["nextStep"])
 
     def test_keep_account_removes_only_the_runs_exact_tag(self) -> None:
         for name in ("mezmo-setup-run1", "mezmo-setup-run10", "my-mezmo-setup-run1", "ci-bot"):

@@ -13,9 +13,10 @@ The environment comes from configuration only, never a flag, and production is t
 Every check runs before the password is sent anywhere.
 
 The key never goes to the screen or a command line: it goes to a private 0600 file, which
-governance_config.py configure reads and deletes as it saves the key in the plugin's options, with
-the Governance check off while the agent has no policy. If that step fails, the file stays and the
-stop names the one command that finishes the wiring, so no second trial is needed.
+governance_config.py configure reads as it saves the key in the plugin's options, with the
+Governance check off while the agent has no policy. Signup removes the file only after a save. If
+that step fails, the file stays and the stop names the one line that finishes the wiring; that line
+keeps the file until it succeeds, so no second trial is needed.
 
 --test-run RUN tags the address (you+RUN@domain) for test runs; --teardown ACCOUNT --test-run RUN
 removes what that run made.
@@ -41,7 +42,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import setup_output as so  # noqa: E402
@@ -428,13 +429,25 @@ def make_service_account(s: Session, name: str, account: Optional[str], out: Out
     raise AssertionError("unreachable")
 
 
+AGENT_PAGE = 50  # the most agents one list call answers
+MADE_ACCOUNT = "with its trial account"
+
+
+def agent_note(run: str, trial: bool) -> str:
+    """The agent's description. It records whether the run also made the account: a full teardown
+    deactivates an account only on that record, never on a name or on where a sign-in lands."""
+    where = MADE_ACCOUNT if trial else "in an existing account"
+    return f"Made by mezmo-governance signup, run {run}, {where}; the owner assigns its policy"
+
+
 class Made:
     def __init__(self, account: str, service_account: str, agent: str, key: str) -> None:
         self.account, self.service_account, self.agent, self.key = account, service_account, agent, key
 
 
-def make_key(s: Session, run: str, account: str, out: Output) -> Made:
-    """This run's readonly service account and its Governance agent, both tagged with the run."""
+def make_key(s: Session, run: str, account: str, out: Output, trial: bool) -> Made:
+    """This run's readonly service account and its Governance agent, both tagged with the run. TRIAL
+    says the run also made the account, and the agent's description records it."""
     name = so.run_tag(run)
     status, raw = make_service_account(s, name, account, out)
     if status != 201:
@@ -446,7 +459,7 @@ def make_key(s: Session, run: str, account: str, out: Output) -> Made:
     out.say(f"ok    service account {name} ({svc}), role readonly + workflow:read")
     status, _, raw = s.call("POST", "/v3/governance/agent", account=account, body={
         "name": name, "instance_id": name, "service_account_id": svc,
-        "description": f"Made by mezmo-governance signup, run {run}; the owner assigns its policy"})
+        "description": agent_note(run, trial)})
     if status != 201:
         raise Stop(f"governance agent: HTTP {status}{why(raw)}", "Governance on for this account", so.WHO_MEZMO)
     agent = field(answer(raw), "data.agent_id", "governance agent")
@@ -454,8 +467,14 @@ def make_key(s: Session, run: str, account: str, out: Output) -> Made:
     return Made(account, svc, agent, key)
 
 
-def list_tagged(s: Session, acct: str, path: str, id_field: str, label: str) -> List[Tuple[str, str]]:
-    """(id, name) for each item a list route answers, each id checked."""
+class Item(NamedTuple):
+    id: str
+    name: str
+    note: str  # the description, "" when the list answers none
+
+
+def list_tagged(s: Session, acct: str, path: str, id_field: str, label: str) -> List[Item]:
+    """Each item a list route answers, each id checked."""
     status, _, raw = s.call("GET", path, account=acct)
     if status != 200:
         raise Stop(f"list {label} in {acct}: HTTP {status}{why(raw)}", "an owner or admin sign-in for this account",
@@ -466,17 +485,18 @@ def list_tagged(s: Session, acct: str, path: str, id_field: str, label: str) -> 
     found = []
     for i in items:
         i = i if isinstance(i, dict) else {}
-        name = i.get("name")
-        found.append((field(i, id_field, "list " + label, SVC_ID_RE), name if isinstance(name, str) else ""))
+        name, note = i.get("name"), i.get("description")
+        found.append(Item(field(i, id_field, "list " + label, SVC_ID_RE), name if isinstance(name, str) else "",
+                          note if isinstance(note, str) else ""))
     return found
 
 
-def service_accounts(s: Session, acct: str) -> List[Tuple[str, str]]:
+def service_accounts(s: Session, acct: str) -> List[Item]:
     return list_tagged(s, acct, "/v3/auth/service-account", "service_account_id", "service accounts")
 
 
-def agents(s: Session, acct: str) -> List[Tuple[str, str]]:
-    return list_tagged(s, acct, "/v3/governance/agent?limit=50", "agent_id", "governance agents")
+def agents(s: Session, acct: str) -> List[Item]:
+    return list_tagged(s, acct, f"/v3/governance/agent?limit={AGENT_PAGE}", "agent_id", "governance agents")
 
 
 def new_account(s: Session, email: str, password: str, run: str, prompt: Prompt, environ: Mapping[str, str],
@@ -514,7 +534,7 @@ def make_account(s: Session, run: str, out: Output) -> Made:
         raise Stop(f"org activate {acct}: HTTP {status}{why(raw)}", "the Mezmo web app to activate the account",
                    so.WHO_MEZMO, f"activate account {acct} in the web app, then ./mezmo-governance signup "
                    f"--account {acct}: it adds the key to that account")
-    return make_key(s, run, acct, out)
+    return make_key(s, run, acct, out, trial=True)
 
 
 def existing_account(s: Session, email: str, password: str, acct: Optional[str], run: str, prompt: Prompt,
@@ -535,11 +555,11 @@ def existing_account(s: Session, email: str, password: str, acct: Optional[str],
     acct = acct if acct is not None else m.group(1)  # type: ignore[union-attr]
     mine = so.run_tag(run)
     # A twin of the same name would make the run's teardown take both: refuse before anything is made.
-    if any(n == mine for _, n in service_accounts(s, acct) + agents(s, acct)):
+    if any(x.name == mine for x in service_accounts(s, acct) + agents(s, acct)):
         raise Stop(f"account {acct} already holds {mine}", "another run name", so.WHO_YOU,
                    "./mezmo-governance signup, without --test-run or with a new one")
     out.say(f"ok    signed in to account {acct}; adding this run's service account and agent")
-    return make_key(s, run, acct, out)
+    return make_key(s, run, acct, out, trial=False)
 
 
 # --- the key handoff ---------------------------------------------------------------------------
@@ -556,14 +576,19 @@ def write_key_file(key: str) -> Path:
     return path
 
 
-def wire_command(key_file: Path, api: str, mcp_url: Optional[str], delete: bool) -> List[str]:
-    """configure with the key file. DELETE only for the recovery line: configure deletes the file even when
-    it fails, so signup's own run leaves it in place for that line and deletes it after a save."""
-    command = [sys.executable, str(CONFIG_SCRIPT), "configure", "--key-file", str(key_file)]
-    command += ["--delete-key-file", "--governance-off"] if delete else ["--governance-off"]
+def wire_command(key_file: Path, api: str, mcp_url: Optional[str]) -> List[str]:
+    """configure with the key file, and no --delete-key-file: configure deletes with it even when it
+    fails, and the key cannot be shown again. The file goes only after a save."""
+    command = [sys.executable, str(CONFIG_SCRIPT), "configure", "--key-file", str(key_file), "--governance-off"]
     if api != PROD_API:
         command += ["--api-url", api] + (["--mcp-url", mcp_url] if mcp_url else ["--no-mcp"])
     return command
+
+
+def recovery_line(command: List[str], key_file: Path) -> str:
+    """One shell line that finishes the wiring, and removes the key file only once the key is saved."""
+    quoted = " ".join(shlex.quote(part) for part in command)
+    return f"{quoted} && rm {shlex.quote(str(key_file))} && rmdir {shlex.quote(str(key_file.parent))}"
 
 
 def run_wire(command: List[str]) -> int:
@@ -571,16 +596,29 @@ def run_wire(command: List[str]) -> int:
 
 
 def wire(made: Made, api: str, mcp_url: Optional[str], runner: Callable[[List[str]], int], out: Output) -> None:
-    """Save the key in the plugin's options with the Governance check off; a failure leaves the key file
-    and names the command that finishes the wiring."""
-    key_file = write_key_file(made.key)
-    shown = " ".join(shlex.quote(part) for part in wire_command(key_file, api, mcp_url, delete=True))
-    out.say(f"info  if this stops, finish the wiring with: {shown}")
+    """Save the key in the plugin's options with the Governance check off. Every failure leaves the key
+    file and names the line that finishes the wiring; that line may fail and run again."""
+    again = "./mezmo-governance signup"
     try:
-        code = runner(wire_command(key_file, api, mcp_url, delete=False))
+        key_file = write_key_file(made.key)
+    except OSError as e:
+        raise Stop(f"the key could not be put in a private file ({clean(e)}); account {made.account} and agent "
+                   f"{made.agent} exist, the key is not saved", "room for a private temporary file, then signup "
+                   "again: it adds a new key (a test run needs a new --test-run name)", so.WHO_YOU, again) from None
+    command = wire_command(key_file, api, mcp_url)
+    shown = recovery_line(command, key_file)
+    out.say(f"info  if this stops, finish the wiring with: {shown}")
+    # The file is temporary and the system may clear it: every stop also names the way on without it.
+    lost = f"; if the file is gone, {again} again adds a new key (a test run needs a new --test-run name)"
+    try:
+        code = runner(command)
     except KeyboardInterrupt:
         raise Stop("interrupted while saving the key in the plugin's options; the account and key exist, and the "
-                   "key waits in a private file", "the wiring run again", so.WHO_YOU, shown) from None
+                   "key waits in a private file", "the wiring run again" + lost, so.WHO_YOU, shown) from None
+    except OSError as e:
+        raise Stop(f"saving the key in the plugin's options did not start ({clean(e)}); the account and key "
+                   "exist, and the key waits in a private file", "the wiring run again" + lost, so.WHO_YOU,
+                   shown) from None
     if code == 0:
         try:
             key_file.unlink()
@@ -595,50 +633,64 @@ def wire(made: Made, api: str, mcp_url: Optional[str], runner: Callable[[List[st
         need = "the wiring run again once the cause above is fixed"
         next_step = shown
     raise Stop(f"saving the key in the plugin's options failed (exit {code}); the account and key exist, and "
-               f"the key waits in a private file", need, so.WHO_YOU, next_step)
+               f"the key waits in a private file", need + lost, so.WHO_YOU, next_step)
 
 
 # --- teardown, for test runs -------------------------------------------------------------------
 
 
 def teardown(s: Session, email: str, password: str, acct: str, run: str, keep_account: bool, out: Output) -> None:
+    """Remove what RUN made in ACCT. Nothing is deleted on an inference: a service account or agent goes
+    only under the run's exact tag, and the account only when the run's agent records that the run made
+    it, the run's user lands in it, and nothing else is in it."""
     if not ID_RE.fullmatch(acct):
         raise Stop(f"--teardown {clean(acct, 80)} is not an account id", "the account id signup printed")
+    keep = f"./mezmo-governance signup --test-run {run} --teardown {acct} --keep-account"
     landed = sign_in(s, email, password)
-    if not keep_account:
-        # Only the trial this run's own user lands in may be deactivated: a +run user reaches no other
-        # account of its own, so any other id is someone else's account.
-        m = LANDED_ACCT_RE.match(landed)
-        if not m or m.group(1) != acct:
-            raise Stop(f"{email} lands in {m.group(1) if m else 'no account'}, not the account {acct}; teardown "
-                       "changed nothing", "the account this run's sign-up made, or --keep-account", so.WHO_YOU)
     # Read both lists before any delete, so an odd answer changes nothing.
     svcs, agts = service_accounts(s, acct), agents(s, acct)
     if keep_account:
-        svcs = [x for x in svcs if so.tag_run(x[1]) == run]
-        agts = [x for x in agts if so.tag_run(x[1]) == run]
+        svcs = [x for x in svcs if so.tag_run(x.name) == run]
+        agts = [x for x in agts if so.tag_run(x.name) == run]
     else:
+        def refuse(why_not: str) -> Stop:
+            return Stop(f"{why_not}; teardown changed nothing", "--keep-account, to remove only this run's part, "
+                        "and the account closed in the web app if it is yours to close", so.WHO_YOU, keep)
+
+        m = LANDED_ACCT_RE.match(landed)
+        if not m or m.group(1) != acct:
+            raise refuse(f"{email} lands in {m.group(1) if m else 'no account'}, not the account {acct}")
+        if len(agts) >= AGENT_PAGE:
+            raise refuse(f"account {acct} lists {len(agts)} governance agents and may hold more, which signup "
+                         "cannot rule out as another run's")
         # Every object must be this run's: another run's tag is still not this run's to delete.
-        foreign = [n or i for i, n in svcs + agts if so.tag_run(n) != run]
+        foreign = [x.name or x.id for x in svcs + agts if so.tag_run(x.name) != run]
         if foreign:
-            raise Stop(f"account {acct} holds {', '.join(clean(f, 80) for f in foreign)}, which signup did not "
-                       "make in this run; teardown changed nothing", "--keep-account, to remove only this run's part",
-                       so.WHO_YOU)
+            raise refuse(f"account {acct} holds {', '.join(clean(f, 80) for f in foreign)}, which signup did not "
+                         "make in this run")
+        # A run that only added its agent to an account its address already had did not make that account.
+        if not any(f"run {run}, {MADE_ACCOUNT}" in x.note for x in agts):
+            raise refuse(f"no agent in account {acct} records that run {run} made the account: signup did not "
+                         "make it, or an earlier teardown already removed that agent")
     # Agents first: Mezmo refuses to delete a service account an active agent holds (HTTP 412).
-    for aid, _ in agts:
-        status, _, raw = s.call("DELETE", "/v3/governance/agent/" + aid, account=acct)
+    for agent in agts:
+        status, _, raw = s.call("DELETE", "/v3/governance/agent/" + agent.id, account=acct)
         if status not in (204, 404):
-            raise Stop(f"deactivate governance agent {aid}: HTTP {status}{why(raw)}",
+            raise Stop(f"deactivate governance agent {agent.id}: HTTP {status}{why(raw)}; nothing else changed",
                        "the teardown run again", so.WHO_YOU, "the same teardown command")
-        out.say(f"ok    governance agent {aid} deactivated")
-    ids = [i for i, _ in svcs]
+        out.say(f"ok    governance agent {agent.id} deactivated")
+    # From here the record that this run made the account is gone with its agent, so no stop below names
+    # the full teardown again: each names a step that still works.
+    close = f"close account {acct} in the web app, signed in as {email}"
+    ids = [x.id for x in svcs]
     for sid in ids:
         s.call("DELETE", "/v3/auth/service-account/" + sid, account=acct)
     # A delete is settled by listing again: one answered 403 yet deleted the account.
-    left = [i for i, _ in service_accounts(s, acct) if i in ids]
+    left = [x.id for x in service_accounts(s, acct) if x.id in ids]
     if left:
-        raise Stop(f"account {acct} still lists {', '.join(left)} after the delete", "the teardown run again",
-                   so.WHO_YOU, "the same teardown command")
+        raise Stop(f"account {acct} still lists {', '.join(left)} after the delete; the run's agent is gone",
+                   "the run's service accounts removed" + ("" if keep_account else ", then the account closed"),
+                   so.WHO_YOU, keep if keep_account else f"{keep}; then {close}")
     out.say(f"ok    {len(ids)} service account(s) deleted, and so their keys")
     if keep_account:
         out.say(f"ok    account {acct} kept; run {run}'s part is removed")
@@ -646,8 +698,8 @@ def teardown(s: Session, email: str, password: str, acct: str, run: str, keep_ac
     q = urllib.parse.urlencode({"validation": acct})
     status, _, raw = s.call("DELETE", f"/manage/profile/account/{acct}?{q}", account=acct)
     if status != 200 or answer(raw).get("success") is not True:
-        raise Stop(f"deactivate account {acct}: HTTP {status}{why(raw)}", "the teardown run again", so.WHO_YOU,
-                   "the same teardown command")
+        raise Stop(f"deactivate account {acct}: HTTP {status}{why(raw)}; the run's agent and keys are gone",
+                   "the account closed by hand: it holds nothing of this run", so.WHO_YOU, close)
     out.say(f"ok    account {acct} deactivated")
 
 
