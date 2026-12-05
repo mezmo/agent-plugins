@@ -58,6 +58,7 @@ class FakeApp:
         self.locations = {}  # (method, path) -> the Location a 302, or (status, Location), answers instead
         self.verify_status = None  # a status the code check answers, its error echoing the code
         self.verify_pad = 0  # characters before the echoed code
+        self.drops = ()  # (method, path prefix) pairs the connection drops on, unanswered
         self.short = {}  # (method, path) -> a status whose body the connection cuts short
 
     def oid(self) -> str:
@@ -96,6 +97,9 @@ class FakeApp:
             where = self.locations[(method, url.path)]
             status, where = where if isinstance(where, tuple) else (302, where)
             return send(status, headers={"Location": where})
+        if any(method == m and url.path.startswith(prefix) for m, prefix in self.drops):
+            h.close_connection = True  # the network drops: no answer at all
+            return None
         if (method, url.path) in self.short:
             h.send_response(self.short[(method, url.path)])
             h.send_header("Content-Length", "100")
@@ -761,6 +765,41 @@ class TeardownTests(SignupCase):
         code, _, err = self.full(OLD_ACCT, "--keep-account")
         self.assertEqual(code, 0, err)
         self.assertEqual(self.app.objects[OLD_ACCT], {"svc": [], "agent": []})
+
+    def test_a_network_drop_once_a_delete_began_names_a_step_that_still_works(self) -> None:
+        keep = f"./mezmo-governance signup --test-run run1 --teardown {OLD_ACCT} --keep-account"
+        for drop in ("/v3/governance/agent/", "/v3/auth/service-account/", "/manage/profile/account/",
+                     "interrupt"):
+            for more in ((), ("--keep-account",)):
+                if drop == "/manage/profile/account/" and more:
+                    continue  # --keep-account never closes the account
+                with self.subTest(drop=drop, more=more):
+                    self.fresh()
+                    real = signup.Session.call
+
+                    def interrupted(session, method, path, *a, **k):  # type: ignore[no-untyped-def]
+                        if method == "DELETE" and path.startswith("/v3/auth/service-account/"):
+                            raise KeyboardInterrupt
+                        return real(session, method, path, *a, **k)
+
+                    with mock.patch.object(signup.Session, "call", interrupted if drop == "interrupt" else real):
+                        self.app.drops = (("DELETE", drop),)
+                        code, stop, _ = self.full(OLD_ACCT, *more)
+                    self.assertEqual(code, 1)
+                    if not more:
+                        self.assertIn("closed in the web app", stop["needs"])
+                    if drop == "/manage/profile/account/":
+                        # Only the web app step is left: the run's part is gone.
+                        self.assertIsNone(stop["nextStep"])
+                        self.assertIn("agent and keys are gone", stop["failed"])
+                        continue
+                    self.assertEqual(stop["nextStep"], keep)
+                    self.assertIn("partway", stop["failed"])
+                    # The step it names finishes the run's part.
+                    self.app.drops = ()
+                    code, _, err = self.full(OLD_ACCT, "--keep-account")
+                    self.assertEqual(code, 0, err)
+                    self.assertEqual(self.app.objects[OLD_ACCT], {"svc": [], "agent": []})
 
     def test_a_failed_account_deactivate_names_a_step_that_still_works(self) -> None:
         self.add("mezmo-setup-run1")

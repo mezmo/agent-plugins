@@ -936,21 +936,42 @@ def teardown(s: Session, email: str, password: str, acct: str, run: str, keep_ac
         if not any(x.note in made_account_notes(run) for x in agts):
             raise refuse(f"no agent in account {acct} records that run {run} made the account: signup did not "
                          "make it, or an earlier teardown already removed that agent")
-    # Agents first: Mezmo refuses to delete a service account an active agent holds (HTTP 412).
-    for agent in agts:
-        status, _, raw = s.call("DELETE", "/v3/governance/agent/" + agent.id, account=acct)
-        if status not in (204, 404):
-            raise Stop(f"deactivate governance agent {agent.id}: HTTP {status}{why(raw)}; nothing else changed",
-                       "the teardown run again", so.WHO_YOU, again)
-        out.say(f"ok    governance agent {agent.id} deactivated")
+    close = f"account {acct} closed in the web app, signed in as {email}"
+
+    def partway(failed: str) -> Stop:
+        # A delete may have gone through, and with the run's agent the record that it made the account:
+        # only the step that removes the run's part still works.
+        return Stop(f"{failed}; teardown stopped partway, once a delete began", "the run's part removed"
+                    + ("" if keep_account else f", then {close}"), so.WHO_YOU, keep)
+
+    refused: Optional[Stop] = None
+    left: List[str] = []
+    ids = [x.id for x in svcs]
+    try:
+        # Agents first: Mezmo refuses to delete a service account an active agent holds (HTTP 412).
+        for n, agent in enumerate(agts):
+            status, _, raw = s.call("DELETE", "/v3/governance/agent/" + agent.id, account=acct)
+            if status not in (204, 404):
+                failed = f"deactivate governance agent {agent.id}: HTTP {status}{why(raw)}"
+                if n:
+                    raise Stop(failed, "")
+                # A refusal of the first delete changed nothing, so the same teardown still works.
+                refused = Stop(f"{failed}; nothing else changed", "the teardown run again", so.WHO_YOU, again)
+                break
+            out.say(f"ok    governance agent {agent.id} deactivated")
+        else:
+            for sid in ids:
+                s.call("DELETE", "/v3/auth/service-account/" + sid, account=acct)
+            # A delete is settled by listing again: one answered 403 yet deleted the account.
+            left = [x.id for x in service_accounts(s, acct) if x.id in ids]
+    except Stop as e:
+        raise partway(e.stop.failed) from None
+    except KeyboardInterrupt:
+        raise partway("interrupted") from None
+    if refused is not None:
+        raise refused
     # From here the record that this run made the account is gone with its agent, so no stop below names
     # the full teardown again: each names a step that still works.
-    close = f"account {acct} closed in the web app, signed in as {email}"
-    ids = [x.id for x in svcs]
-    for sid in ids:
-        s.call("DELETE", "/v3/auth/service-account/" + sid, account=acct)
-    # A delete is settled by listing again: one answered 403 yet deleted the account.
-    left = [x.id for x in service_accounts(s, acct) if x.id in ids]
     if left:
         raise Stop(f"account {acct} still lists {', '.join(left)} after the delete; the run's agent is gone",
                    "the run's service accounts removed" + ("" if keep_account else f", then {close}"),
@@ -960,9 +981,17 @@ def teardown(s: Session, email: str, password: str, acct: str, run: str, keep_ac
         out.say(f"ok    account {acct} kept; run {run}'s part is removed")
         return
     q = urllib.parse.urlencode({"validation": acct})
-    status, _, raw = s.call("DELETE", f"/manage/profile/account/{acct}?{q}", account=acct)
+    gone = "the run's agent and keys are gone"
+    try:
+        status, _, raw = s.call("DELETE", f"/manage/profile/account/{acct}?{q}", account=acct)
+    except Stop as e:
+        raise Stop(f"{e.stop.failed}; {gone}", f"{close}, if it is still open: it holds nothing of this run",
+                   so.WHO_YOU) from None
+    except KeyboardInterrupt:
+        raise Stop(f"interrupted; {gone}", f"{close}, if it is still open: it holds nothing of this run",
+                   so.WHO_YOU) from None
     if status != 200 or answer(raw).get("success") is not True:
-        raise Stop(f"deactivate account {acct}: HTTP {status}{why(raw)}; the run's agent and keys are gone",
+        raise Stop(f"deactivate account {acct}: HTTP {status}{why(raw)}; {gone}",
                    f"{close}: it holds nothing of this run", so.WHO_YOU)
     out.say(f"ok    account {acct} deactivated")
 
