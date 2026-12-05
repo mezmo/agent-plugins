@@ -68,8 +68,11 @@ Ask for one yes before anything changes.
 
 You may skip G2 and G3 only when status shows a key the live hook reads and the doctor's
 credential, environment and Governance lines pass: run in a plain terminal,
-`<clone>/mezmo-governance doctor --probe` must print no `FAIL`. An agent with no policy yet passes
-here. A key whose agent is not registered (`ENOAGENT`) does not: it gets G2 and G3.
+`<clone>/mezmo-governance doctor --probe` must print no `FAIL`, but for one. A shell key whose agent
+is registered but has no policy yet passes: its one `FAIL` is the `Mezmo agent` line saying
+`EPOLICYUNASSIGNED`. That key needs only a policy, never a second sign-up. Until it has one, the
+hook blocks every Bash and MCP call, so go to G5 first, then prove first value as G4 says. A key
+whose agent is not registered (`ENOAGENT`) does not pass: it gets G2 and G3.
 
 A key kept only in the plugin's options, as sign-up saves it, passes another way: the doctor's
 `MEZMO_GOVERNANCE_*` lines say `skip`, and it cannot send the probe. Status must show no `FAIL`
