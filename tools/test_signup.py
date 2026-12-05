@@ -43,10 +43,23 @@ class FakeApp:
         self.activate_status = 200
         self.svc_delete_sticks = False  # a service account delete that changes nothing
         self.deactivate_status = 200
+        self.page_size = None  # list routes answer this many a page, with meta.page.next
+        self.next_link = None  # a next link every list page answers, for a broken cursor
+        self.pipelines = {NEW_ACCT: [], OLD_ACCT: []}
+        self.pipeline_status = 200
 
     def oid(self) -> str:
         self.next_id += 1
         return f"{self.next_id:024x}"
+
+    def listing(self, url, items: list) -> dict:
+        """One page of ITEMS from the after cursor, and the next page's link while more are left."""
+        start = int(parse_qs(url.query).get("after", ["0"])[0])
+        size = self.page_size or max(len(items), 1)
+        more = start + size < len(items)
+        link = self.next_link if self.next_link is not None else (
+            f"{url.path}?after={start + size}" if more else None)
+        return {"data": items[start:start + size], "meta": {"page": {"next": link}}}
 
     def handle(self, h: BaseHTTPRequestHandler, method: str) -> None:
         url = urlsplit(h.path)
@@ -116,11 +129,16 @@ class FakeApp:
             objs["agent"].append({"agent_id": aid, "name": d["name"], "body": d})
             return send(201, {"data": {"agent_id": aid}})
         if method == "GET" and url.path == "/v3/auth/service-account":
-            return send(200, {"data": [{"service_account_id": o["service_account_id"], "name": o["name"]} for o in objs["svc"]]})
+            return send(200, self.listing(url, [{"service_account_id": o["service_account_id"], "name": o["name"]}
+                                                for o in objs["svc"]]))
         if method == "GET" and url.path == "/v3/governance/agent":
-            return send(200, {"data": [{"agent_id": o["agent_id"], "name": o["name"],
-                                       "description": o.get("body", {}).get("description")}
-                                      for o in objs["agent"]]})
+            return send(200, self.listing(url, [{"agent_id": o["agent_id"], "name": o["name"],
+                                                 "description": o.get("body", {}).get("description")}
+                                                for o in objs["agent"]]))
+        if method == "GET" and url.path == "/v3/pipeline":
+            if self.pipeline_status != 200:
+                return send(self.pipeline_status, {"error": "try later"})
+            return send(200, self.listing(url, self.pipelines[acct]))
         if method == "DELETE" and url.path.startswith("/v3/governance/agent/"):
             objs["agent"] = [o for o in objs["agent"] if o["agent_id"] != url.path.rsplit("/", 1)[1]]
             return send(204)
@@ -229,6 +247,17 @@ class NewTrialTests(SignupCase):
         self.assertEqual(command[command.index("--api-url") + 1], "https://api.mezmo.com")
         self.assertNotIn("--mcp-url", command)
         self.assertNotIn("--no-mcp", command)
+
+    def test_a_twin_on_a_later_page_stops_before_anything_is_made(self) -> None:
+        self.app.users["operator+run1@example.test"] = (PASSWORD, OLD_ACCT)
+        objs = self.app.objects[OLD_ACCT]
+        objs["agent"] += [{"agent_id": self.app.oid(), "name": "ci-bot", "body": {}},
+                          {"agent_id": self.app.oid(), "name": "mezmo-setup-run1", "body": {}}]
+        self.app.page_size = 1
+        code, stop, _ = self.signup("--email", "operator@example.test", "--test-run", "run1")
+        self.assertEqual(code, 1)
+        self.assertIn("already holds mezmo-setup-run1", stop["failed"])
+        self.assertNotIn("POST /v3/auth/service-account", [f"{m} {p}" for m, p, _, _ in self.app.calls])
 
     def test_an_address_with_an_account_signs_in_and_adds_only_this_runs_agent(self) -> None:
         self.app.users["operator@example.test"] = (PASSWORD, OLD_ACCT)
@@ -408,14 +437,56 @@ class TeardownTests(SignupCase):
             self.assertIn("did not make", stop["failed"])
         self.assertEqual(self.deleted(), [])
 
-    def test_a_full_teardown_refuses_a_full_page_of_agents(self) -> None:
-        # A full page may hide more agents, another run's among them: none can be ruled out.
-        for _ in range(signup.AGENT_PAGE):
-            self.add("mezmo-setup-run1")
+    def test_a_full_teardown_reads_every_page_and_refuses_what_a_later_one_holds(self) -> None:
+        # Page 1 holds only the run's pair; page 2 holds an agent another person made.
+        self.add("mezmo-setup-run1")
+        self.app.objects[OLD_ACCT]["agent"].append({"agent_id": self.app.oid(), "name": "ci-bot", "body": {}})
+        self.app.page_size = 1
         code, stop, _ = self.full()
         self.assertEqual(code, 1)
-        self.assertIn("may hold more", stop["failed"])
+        self.assertIn("ci-bot", stop["failed"])
         self.assertEqual(self.deleted(), [])
+        # With every page its own, the same reads find nothing foreign and the teardown runs.
+        self.app.objects[OLD_ACCT]["agent"].pop()
+        self.add("mezmo-setup-run1")
+        code, _, err = self.full()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.app.objects[OLD_ACCT], {"svc": [], "agent": []})
+
+    def test_a_next_link_it_cannot_follow_stops_before_any_delete(self) -> None:
+        self.add("mezmo-setup-run1")
+        for link in ("/v3/governance/agent", "/v3/governance/agent?after=0"):
+            for more in ((), ("--keep-account",)):
+                with self.subTest(link=link, more=more):
+                    self.app.next_link = link
+                    code, stop, _ = self.full(OLD_ACCT, *more)
+                    self.assertEqual(code, 1)
+                    self.assertIn("incomplete", stop["failed"])
+                    self.assertEqual(self.deleted(), [])
+
+    def test_a_full_teardown_refuses_an_account_with_a_pipeline(self) -> None:
+        # Work done in the trial after signup is not signup's to remove.
+        self.add("mezmo-setup-run1")
+        self.app.pipelines[OLD_ACCT].append({"id": "6f9c2a1e-0b7d-4c55-9a3e-2d8f1b6c7e40", "title": "prod logs"})
+        code, stop, _ = self.full()
+        self.assertEqual(code, 1)
+        self.assertIn("pipeline", stop["failed"])
+        self.assertIn("--keep-account", stop["nextStep"])
+        self.assertEqual(self.deleted(), [])
+        # --keep-account still removes only the run's part, and leaves the pipeline.
+        code, _, err = self.full(OLD_ACCT, "--keep-account")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.app.pipelines[OLD_ACCT]), 1)
+
+    def test_a_pipeline_list_it_cannot_read_stops_a_full_teardown(self) -> None:
+        self.add("mezmo-setup-run1")
+        for status in (404, 500):
+            with self.subTest(status=status):
+                self.app.pipeline_status = status
+                code, stop, _ = self.full()
+                self.assertEqual(code, 1)
+                self.assertIn("pipelines", stop["failed"])
+                self.assertEqual(self.deleted(), [])
 
     def test_a_service_account_that_stays_names_a_command_that_still_works(self) -> None:
         self.add("mezmo-setup-run1")

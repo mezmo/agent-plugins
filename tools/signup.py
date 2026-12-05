@@ -19,7 +19,8 @@ that step fails, the file stays and the stop names the one line that finishes th
 keeps the file until it succeeds, so no second trial is needed.
 
 --test-run RUN tags the address (you+RUN@domain) for test runs; --teardown ACCOUNT --test-run RUN
-removes what that run made.
+removes what that run made. It reads every page of each list first, and closes the account only when
+it holds nothing else: no other service account or agent, and no pipeline.
 """
 
 from __future__ import annotations
@@ -430,6 +431,7 @@ def make_service_account(s: Session, name: str, account: Optional[str], out: Out
 
 
 AGENT_PAGE = 50  # the most agents one list call answers
+LIST_PAGES = 200  # a list longer than this many pages is not read to its end: it stops as incomplete
 MADE_ACCOUNT = "with its trial account"
 
 
@@ -473,17 +475,44 @@ class Item(NamedTuple):
     note: str  # the description, "" when the list answers none
 
 
+def list_all(s: Session, acct: str, path: str, label: str) -> list:
+    """Every item of a list route, following meta.page.next to the end. Teardown and the duplicate check
+    decide on the whole list, so a page it cannot read or a link it cannot follow is a stop, never a
+    shorter list."""
+    items: list = []
+    url, seen = path, set()
+    for _ in range(LIST_PAGES):
+        status, _, raw = s.call("GET", url, account=acct)
+        if status != 200:
+            raise Stop(f"list {label} in {acct}: HTTP {status}{why(raw)}", "an owner or admin sign-in for this "
+                       "account", so.WHO_ADMIN)
+        d = answer(raw)
+        page = d.get("data")
+        if not isinstance(page, list):
+            raise Stop(f"list {label}: the answer lacks a usable data", "Mezmo to answer as it documents",
+                       so.WHO_MEZMO)
+        items += page
+        meta = d.get("meta") if isinstance(d.get("meta"), dict) else {}
+        link = meta.get("page", {}).get("next") if isinstance(meta.get("page"), dict) else None
+        if link is None or link == "":
+            return items
+        after = urllib.parse.parse_qs(urllib.parse.urlsplit(link).query).get("after") if isinstance(link, str) else None
+        if not after:
+            raise Stop(f"list {label}: a next page link has no after cursor, so the list is incomplete",
+                       "Mezmo to answer as it documents", so.WHO_MEZMO)
+        if after[0] in seen:
+            raise Stop(f"list {label}: a next page link repeats its cursor, so the list is incomplete",
+                       "Mezmo to answer as it documents", so.WHO_MEZMO)
+        seen.add(after[0])
+        url = f"{path}{'&' if '?' in path else '?'}after={urllib.parse.quote(after[0], safe='')}"
+    raise Stop(f"list {label}: more than {LIST_PAGES} pages, so the list is incomplete",
+               "the list made shorter in the web app", so.WHO_YOU)
+
+
 def list_tagged(s: Session, acct: str, path: str, id_field: str, label: str) -> List[Item]:
-    """Each item a list route answers, each id checked."""
-    status, _, raw = s.call("GET", path, account=acct)
-    if status != 200:
-        raise Stop(f"list {label} in {acct}: HTTP {status}{why(raw)}", "an owner or admin sign-in for this account",
-                   so.WHO_ADMIN)
-    items = answer(raw).get("data")
-    if not isinstance(items, list):
-        raise Stop(f"list {label}: the answer lacks a usable data", "Mezmo to answer as it documents", so.WHO_MEZMO)
+    """Each item of a list route, every page, each id checked."""
     found = []
-    for i in items:
+    for i in list_all(s, acct, path, label):
         i = i if isinstance(i, dict) else {}
         name, note = i.get("name"), i.get("description")
         found.append(Item(field(i, id_field, "list " + label, SVC_ID_RE), name if isinstance(name, str) else "",
@@ -497,6 +526,16 @@ def service_accounts(s: Session, acct: str) -> List[Item]:
 
 def agents(s: Session, acct: str) -> List[Item]:
     return list_tagged(s, acct, f"/v3/governance/agent?limit={AGENT_PAGE}", "agent_id", "governance agents")
+
+
+def pipelines(s: Session, acct: str) -> List[str]:
+    """The name or id of each pipeline: signup makes none, so any one is work done after it."""
+    names = []
+    for i in list_all(s, acct, "/v3/pipeline", "pipelines"):
+        i = i if isinstance(i, dict) else {}
+        name = next((i[k] for k in ("title", "name", "id") if isinstance(i.get(k), str) and i[k]), "a pipeline")
+        names.append(name)
+    return names
 
 
 def new_account(s: Session, email: str, password: str, run: str, prompt: Prompt, environ: Mapping[str, str],
@@ -667,9 +706,15 @@ def teardown(s: Session, email: str, password: str, acct: str, run: str, keep_ac
         m = LANDED_ACCT_RE.match(landed)
         if not m or m.group(1) != acct:
             raise refuse(f"{email} lands in {m.group(1) if m else 'no account'}, not the account {acct}")
-        if len(agts) >= AGENT_PAGE:
-            raise refuse(f"account {acct} lists {len(agts)} governance agents and may hold more, which signup "
-                         "cannot rule out as another run's")
+        # Work done in the trial after signup, such as a pipeline, is not signup's to remove; an account
+        # whose pipelines cannot be read may hold some.
+        try:
+            pipes = pipelines(s, acct)
+        except Stop as e:
+            raise refuse(f"{e.stop.failed}, so its pipelines cannot be ruled out") from None
+        if pipes:
+            raise refuse(f"account {acct} holds pipeline {', '.join(clean(p, 80) for p in pipes[:5])}"
+                         f"{' and more' if len(pipes) > 5 else ''}, which signup did not make")
         # Every object must be this run's: another run's tag is still not this run's to delete.
         foreign = [x.name or x.id for x in svcs + agts if so.tag_run(x.name) != run]
         if foreign:
