@@ -706,6 +706,24 @@ class SetupConnectsMcpTest(CliCase):
         self.assertEqual((code, self.mcp_calls(claude, "remove")), (0, []), err)
         self.assertIn("Remove it there to avoid duplicate tools", out)
 
+    def test_a_failed_mcp_check_keeps_the_earlier_user_scope_server(self):
+        # The plugin's server is not proven to work, so the one that may still work stays.
+        def cut_off(method, url, headers, body=None, timeout=15.0):
+            if url == PROD_MCP_URL:
+                raise http.client.IncompleteRead(b"")
+            return (404, "{}") if method == "GET" else (202, '{"accepted":0}')
+
+        for name, send in (("cut off", cut_off), ("rejected", FakeHttp(mcp=(401, "{}")))):
+            with self.subTest(name):
+                claude = FakeClaude()
+                claude.mcp = {"scope": "user", "url": PROD_MCP_URL}
+                code, out, err = self.run_cli("configure", "--key", KEY, claude=claude, http=send)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.mcp_calls(claude, "remove"), [])
+                self.assertEqual(claude.mcp, {"scope": "user", "url": PROD_MCP_URL})
+                self.assertIn("Kept the user-scope mezmo MCP server", out)
+                self.assertIn("claude mcp remove mezmo -s user", out)
+
     def test_no_mcp_turns_the_plugins_server_off_so_the_key_goes_nowhere(self):
         # The plugin's server always sends the saved key; an empty URL would mean production's.
         for args in ((), ("--api-url", OTHER_API)):

@@ -632,12 +632,19 @@ def main(
             if mcp_url and args.store == "plugin":
                 # The plugin declares the server from these options, so there's nothing to add, and a
                 # user-scope server an earlier setup added would only duplicate its tools.
+                mcp_ok = True
                 if not args.skip_check:
                     mcp_check = mcp_config.check_key(mcp_config.clean_key(key), send, mcp_url)
-                    if not mcp_check.ok:
+                    mcp_ok = mcp_check.ok
+                    if not mcp_ok:
                         print(f"Warning: Mezmo MCP at {mcp_url} didn't accept the key: {mcp_check.detail}")
                 existing = mcp_config.server_info(claude)
-                if existing is not None and existing.get("scope") == "user":
+                if existing is not None and existing.get("scope") == "user" and not mcp_ok:
+                    # The plugin's server isn't proven to work, so keep the one that may still work.
+                    print(f"Kept the user-scope {mcp_config.SERVER} MCP server an earlier setup added "
+                          f"({existing.get('url')}), as the MCP check failed. Once the plugin's server connects, "
+                          f"remove it: claude mcp remove {mcp_config.SERVER} -s user")
+                elif existing is not None and existing.get("scope") == "user":
                     if _remove_user_server(claude, existing):
                         print(f"Removed the user-scope {mcp_config.SERVER} MCP server an earlier setup added "
                               f"({existing.get('url')}): the plugin brings its own.")
