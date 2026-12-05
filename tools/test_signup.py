@@ -398,6 +398,40 @@ class NewTrialTests(SignupCase):
         self.assertEqual(path.read_text(), KEY + "\n")
         self.assertIn(f"--key-file {path} --governance-off", stop["nextStep"])
 
+    def test_a_key_in_the_project_settings_stops_the_real_wiring(self) -> None:
+        # Run from a plain terminal: the shell and the user settings hold no key, but the project's
+        # settings.local.json does, and the Claude session started here puts it in the hook's environment.
+        # The real configure runs, with a stand-in claude CLI, in this folder.
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        (folder / ".claude").mkdir()
+        local = folder / ".claude" / "settings.local.json"
+        local.write_text(json.dumps({"env": {"MEZMO_GOVERNANCE_TOKEN": "sts_" + "expiredkeydummy000000"}}))
+        (folder / "config").mkdir()
+        fake = folder / "claude"
+        fake.write_text(f"#!{sys.executable}\nimport sys\n"
+                        "if sys.argv[1:] == ['--version']:\n    print('2.1.301 (Claude Code)')\n"
+                        "elif sys.argv[1:3] == ['plugin', 'configure'] and '--json' in sys.argv:\n"
+                        "    print('{\"configured\": [], \"inputs\": {}}')\n"
+                        "else:\n    sys.exit(1)\n")
+        fake.chmod(0o755)
+        here = os.getcwd()
+        os.chdir(folder)
+        self.addCleanup(os.chdir, here)
+        shell = {name: value for name, value in os.environ.items()
+                 if name not in ("MEZMO_GOVERNANCE_ACCESS_KEY", "MEZMO_GOVERNANCE_TOKEN")}
+        shell.update(CLAUDE_CONFIG_DIR=str(folder / "config"), CLAUDE_CODE_EXECPATH=str(fake))
+        env = mock.patch.dict(os.environ, shell, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+        self.runner = lambda command: (SignupCase.runner(self, command), signup.run_wire(command))[1]
+        code, stop, err = self.signup("--email", "operator@example.test")
+        self.assertEqual(code, 1, err)
+        self.assertIn("keeps the check on", stop["failed"])
+        self.assertIn(f"MEZMO_GOVERNANCE_TOKEN in local project settings ({local.resolve()})", err)
+        command = self.wired[0][0]
+        self.assertEqual(Path(command[command.index("--key-file") + 1]).read_text(), KEY + "\n")
+
     def test_an_interrupted_wiring_keeps_the_key_file_and_names_it(self) -> None:
         self.wire_code = "interrupt"
         code, stop, _ = self.signup("--email", "operator@example.test")

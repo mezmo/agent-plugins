@@ -328,6 +328,27 @@ def settings_envs(
     return sources
 
 
+def project_settings_envs(project_dir: pathlib.Path) -> Tuple[List[Tuple[str, Dict[str, Any]]], List[str]]:
+    """The env block of the project's local, then shared, settings file in `project_dir`, which a Claude
+    session started there lays over the user settings; signup checks the same files. Also a line for each
+    file that exists but can't be read: it may hold a key, so it is no "none". A missing file is skipped."""
+    sources: List[Tuple[str, Dict[str, Any]]] = []
+    unread: List[str] = []
+    folder = project_dir / ".claude"
+    for name, label in (("settings.local.json", "local project settings"), ("settings.json", "project settings")):
+        path = folder / name
+        if not path.exists():
+            continue
+        try:
+            document = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            unread.append(f"any key in {path}, which can't be read (make it readable JSON)")
+            continue
+        env = document.get("env") if isinstance(document, dict) else None
+        sources.append((f"{label} ({path})", env if isinstance(env, dict) else {}))
+    return sources, unread
+
+
 def _overrides(value: Any, saved: str, *, raw: bool) -> bool:
     """Whether a settings env `value` is set and its reader would use it in place of `saved`.
 
@@ -694,6 +715,7 @@ def main(
     send: Transport = mc.http_request,
     claude: ClaudeRunner = run_claude,
     managed_files: Optional[Sequence[pathlib.Path]] = None,
+    project_dir: Optional[pathlib.Path] = None,
 ) -> int:
     environ = os.environ if environ is None else environ
     args = _build_parser().parse_args(argv)
@@ -732,10 +754,14 @@ def main(
             if args.governance_off:
                 # The hook reads these before the switch (governance_hook.load_config): with one set, the
                 # switch turns nothing off, so saving it would claim a check is off that still runs.
+                # The project's files too: a Claude session started in this folder applies them, though a
+                # plain terminal's shell holds none of their keys.
                 environment = {name: environ[name] for name in KEY_ENVS if name in environ}
-                held = keys_in_effect(settings_envs(cco.read_settings(settings_file), managed_files,
-                                                    f"user settings ({settings_file})")
-                                      + [("the environment", environment)])
+                settings = settings_envs(cco.read_settings(settings_file), managed_files,
+                                         f"user settings ({settings_file})")
+                project, unread = project_settings_envs(project_dir or pathlib.Path.cwd())
+                held = unread + keys_in_effect(settings[:-1] + project + settings[-1:]
+                                               + [("the environment", environment)])
                 if held:
                     print(f"Not saved. {'; '.join(held)} keep the Mezmo Governance check on: the hook reads a key "
                           "there before the plugin's Governance switch, so --governance-off turns nothing off. "

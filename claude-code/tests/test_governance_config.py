@@ -233,7 +233,7 @@ class CliCase(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def run_cli(self, *args, environ=None, http=None, claude=None, managed_files=()):
+    def run_cli(self, *args, environ=None, http=None, claude=None, managed_files=(), project_dir=None):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = gc.main(
@@ -242,6 +242,8 @@ class CliCase(unittest.TestCase):
                 send=http or FakeHttp(),
                 claude=claude or FakeClaude(),
                 managed_files=list(managed_files),
+                # No test reads the project settings of the folder the tests run in.
+                project_dir=project_dir or self.dir,
             )
         return code, out.getvalue(), err.getvalue()
 
@@ -1021,6 +1023,40 @@ class SetupConnectsMcpTest(CliCase):
                                       managed_files=[managed])
         self.assertEqual(code, 0, err)
         self.assertIn("The Mezmo Governance check is off until this agent has a policy", out)
+
+    def test_governance_off_stops_on_a_key_in_the_project_settings(self):
+        # Claude Code started in this folder puts the project's settings env in the hook's
+        # environment: a key there keeps the check on, though the shell and user settings hold none.
+        folder = self.dir / "project"
+        project = folder / ".claude"
+        project.mkdir(parents=True)
+        expired = "sts_" + "expiredkeydummy000000"
+        for name, label in (("settings.local.json", "local project settings"), ("settings.json", "project settings")):
+            with self.subTest(file=name):
+                for old in project.iterdir():
+                    old.unlink()
+                (project / name).write_text(json.dumps({"env": {"MEZMO_GOVERNANCE_TOKEN": expired}}))
+                claude, http = FakeClaude(), FakeHttp(status=403)
+                code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp",
+                                              claude=claude, http=http, project_dir=folder)
+                self.assertEqual(code, gc.EXIT_KEY_IN_EFFECT, out + err)
+                self.assertIn(f"MEZMO_GOVERNANCE_TOKEN in {label} ({project / name})", err)
+                self.assertFalse(any("--values-stdin" in call["args"] for call in claude.calls))
+                self.assertEqual(http.calls, [])
+                self.assertNotIn(expired, out + err)
+        # A project file that can't be read may hold a key: an unknown is no "none".
+        for old in project.iterdir():
+            old.unlink()
+        (project / "settings.local.json").write_text("{not json")
+        code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp",
+                                      http=FakeHttp(status=403), project_dir=folder)
+        self.assertEqual(code, gc.EXIT_KEY_IN_EFFECT, out + err)
+        self.assertIn(f"{project / 'settings.local.json'}, which can't be read", err)
+        # An empty value there is no key: the hook strips it and reads the plugin's switch.
+        (project / "settings.local.json").write_text(json.dumps({"env": {"MEZMO_GOVERNANCE_TOKEN": " "}}))
+        code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp",
+                                      http=FakeHttp(status=403), project_dir=folder)
+        self.assertEqual(code, 0, err)
 
     def test_governance_off_saves_nothing_when_its_one_check_fails(self):
         # With --governance-off the ledger is the only check: a key it rejects, or a ledger it can't
