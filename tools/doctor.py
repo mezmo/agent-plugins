@@ -126,7 +126,10 @@ class Report:
         # The check group the next lines belong to; run() sets it before each step.
         self.group = ""
         self.checks = tuple(checks)
-        self.seen: set = set()
+        # Each --check value and the statuses of the lines it matched.
+        self.seen: dict = {}
+        # (group, id) of each FAIL that --check hid: a later check it stopped must not pass as skip.
+        self.hidden: list = []
         self.results: Optional[list] = [] if as_json else None
         self.secrets: list = []
         try:
@@ -150,8 +153,11 @@ class Report:
         check = f"{self.group}.{slug(self.redact(subject))}"
         matched = [wanted for wanted in self.checks if wanted in (self.group, check)]
         if self.checks and not matched:
+            if status == "FAIL":
+                self.hidden.append((self.group, check))
             return
-        self.seen.update(matched)
+        for wanted in matched:
+            self.seen.setdefault(wanted, []).append(status)
         if self.results is not None:
             self.results.append(
                 {"id": check, "group": self.group, "status": status, "subject": self.redact(subject),
@@ -165,13 +171,32 @@ class Report:
         if status == "FAIL":
             self.failed = True
 
-    def unmatched(self) -> None:
-        """A skip line for each --check that no line answered, so a typo or an absent check shows."""
-        missing = [check for check in self.checks if check not in self.seen]
-        self.checks = ()
-        for check in missing:
-            self.group, _, rest = check.partition(".")
-            self.line("skip", rest or check, "no such check ran on this machine")
+    def finish(self, agents: tuple) -> None:
+        """A line for each --check that ran nothing or only skip lines.
+
+        It fails when a hidden FAIL it depends on stopped it: one earlier in its own group
+        (for an id), the settings (for mezmo), or the agent's install (for smoke). Else it
+        is a skip, so a typo or an absent check still shows.
+        """
+        requests, self.checks = self.checks, ()
+        for check in requests:
+            group, dot, rest = check.partition(".")
+            before = {group} if dot else set()
+            if group == "mezmo":
+                before.add("settings")
+            if group == "smoke":
+                # smoke.<agent name>-...; its agent's group feeds it. A group request depends on every agent.
+                before.update(agent.readme for agent in agents if not dot or rest.startswith(slug(agent.name) + "-"))
+            causes = list(dict.fromkeys(hidden for where, hidden in self.hidden if where in before))
+            statuses = set(self.seen.get(check, []))
+            self.group = group
+            if causes and statuses <= {"skip"}:
+                self.line(
+                    "FAIL", rest or check, f"not checked: {', '.join(causes)} failed first",
+                    "run the doctor without --check to see that failure",
+                )
+            elif not statuses:
+                self.line("skip", rest or check, "no such check ran on this machine")
 
 
 def home() -> Path:
@@ -2037,7 +2062,7 @@ def run(agents: tuple = AGENTS, probe: bool = False, checks: tuple = (), as_json
     agent_forms(report, agents)
     report.group = "libraries"
     report.line("skip", "libraries", f"{LIBRARIES} are set up in app code, so the doctor does not check them; run examples/check.sh")
-    report.unmatched()
+    report.finish(agents)
     if report.results is not None:
         print(json.dumps({"ok": not report.failed, "checks": report.results}, indent=2), flush=True)
     return 1 if report.failed else 0

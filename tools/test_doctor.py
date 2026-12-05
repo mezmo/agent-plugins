@@ -322,6 +322,54 @@ class SelectionTests(DoctorTestCase):
         self.assertTrue(all(line[:4].strip() in {"ok", "warn", "FAIL", "skip", "info"} for line in result.stdout.splitlines()))
 
 
+class HiddenPrerequisiteTests(DoctorTestCase):
+    """A --check whose target an earlier, hidden FAIL stopped fails; it never passes as skip."""
+
+    def assertBlocked(self, result: subprocess.CompletedProcess[str], subject: str, cause: str) -> None:
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(cause, self.assertStatus(result, subject, "FAIL"))
+
+    def test_mezmo_group_after_failed_settings(self) -> None:
+        result = self.doctor("--check", "mezmo", MEZMO_GOVERNANCE_URL=None)
+        self.assertBlocked(result, "mezmo", "settings.mezmo-governance-url")
+
+    def test_mezmo_id_after_failed_settings(self) -> None:
+        result = self.doctor("--check", "mezmo.mezmo-url", MEZMO_GOVERNANCE_URL=None)
+        self.assertBlocked(result, "mezmo-url", "settings.mezmo-governance-url")
+
+    def test_mezmo_token_after_an_unreached_url(self) -> None:
+        url = f"http://127.0.0.1:{closed_port()}/governance/workflow/authorize"
+        for check in ("mezmo.mezmo-token", "mezmo.mezmo-agent"):
+            with self.subTest(check=check):
+                result = self.doctor("--check", check, "--probe", MEZMO_GOVERNANCE_URL=url)
+                self.assertBlocked(result, check.split(".")[1], "mezmo.mezmo-url")
+
+    def test_mezmo_agent_after_a_rejected_token(self) -> None:
+        self.stub.answers[("GET", True)] = (401, {"code": "EAUTH", "message": "Unauthorized"})
+        result = self.doctor("--check", "mezmo.mezmo-agent", "--probe")
+        self.assertBlocked(result, "mezmo-agent", "mezmo.mezmo-token")
+
+    def test_agent_and_smoke_ids_after_a_failed_install(self) -> None:
+        self.agent("goose", " 1.54.0")
+        (self.home / ".agents/plugins/mezmo-governance").mkdir(parents=True)
+        for check, subject in (("goose.goose-hook-copy", "goose-hook-copy"), ("smoke.goose-smoke", "goose-smoke")):
+            with self.subTest(check=check):
+                result = self.doctor("--check", check)
+                self.assertBlocked(result, subject, "goose.goose-plugin")
+
+    def test_json_names_the_cause(self) -> None:
+        data = json.loads(self.doctor("--check", "mezmo", "--json", MEZMO_GOVERNANCE_URL=None).stdout)
+        self.assertFalse(data["ok"])
+        self.assertEqual([check["status"] for check in data["checks"]], ["skip", "FAIL"])
+
+    def test_an_unrelated_hidden_fail_does_not_block(self) -> None:
+        self.agent("goose", " 1.54.0")
+        (self.home / ".agents/plugins/mezmo-governance").mkdir(parents=True)
+        for check in ("mezmo", "settings", "codex.no-such-line"):
+            with self.subTest(check=check):
+                self.assertEqual(self.doctor("--check", check).returncode, 0)
+
+
 class ReportJsonTests(unittest.TestCase):
     def test_json_fields_are_redacted(self) -> None:
         sys.path.insert(0, str(DOCTOR.parent))
