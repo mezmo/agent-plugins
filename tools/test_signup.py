@@ -1290,6 +1290,43 @@ class SecretTests(SignupCase):
                 self.assertNotIn(URL_CANARY, json.dumps(stop) + err)
                 self.assertNotIn(URL_CANARY[:6], json.dumps(stop) + err)
 
+    def test_a_same_environment_mcp_url_with_a_secret_stops_before_any_write(self) -> None:
+        # The MCP URL is copied whole into the wiring command, which signup prints before wiring, names
+        # after a failure, and returns for a test run that keeps the key: a credential in it would leak.
+        base = {"MEZMO_APP_URL": "https://app.example.test"}
+        real = signup.Session
+        for mcp in (f"https://mcp.example.test/mcp?token={URL_CANARY}",
+                    f"https://mcp.example.test/mcp?x=1&token={URL_CANARY}",
+                    f"https://mcp.example.test/mcp#{URL_CANARY}",
+                    f"https://user:{URL_CANARY}@mcp.example.test/mcp"):
+            for args in ((), ("--test-run", "run1")):
+                with self.subTest(mcp=mcp, args=args):
+                    self.wired = []
+                    with mock.patch.object(signup, "Session", lambda app: real(self.origin)):
+                        code, stop, err = self.signup("--email", "operator@example.test", *args,
+                                                      env={**base, "MEZMO_MCP_URL": mcp})
+                    self.assertEqual(code, 1, err)
+                    self.assertIn("MEZMO_MCP_URL", stop["failed"])
+                    self.assertEqual(self.wired, [])
+                    self.assertEqual(self.prompt.asked, [])
+                    for line in (json.dumps(stop) + "\n" + err).splitlines():
+                        self.assertNotIn(URL_CANARY[:6], line)
+        self.assertEqual(self.app.calls, [])
+
+    def test_an_api_url_query_never_reaches_a_printed_command(self) -> None:
+        # The API and ledger URLs reach the wiring command only as their origin.
+        real = signup.Session
+        for name, path in (("MEZMO_GOVERNANCE_URL", "/governance/workflow/authorize"),
+                           ("MEZMO_LEDGER_URL", "/v1/audit/events")):
+            with self.subTest(name=name):
+                self.wired = []
+                env = {"MEZMO_APP_URL": "https://app.example.test",
+                       name: f"https://api.example.test{path}?token={URL_CANARY}"}
+                with mock.patch.object(signup, "Session", lambda app: real(self.origin)):
+                    code, result, err = self.signup("--email", "operator@example.test", env=env)
+                shown = json.dumps(result) + err + " ".join(part for wired in self.wired for part in wired[0])
+                self.assertNotIn(URL_CANARY[:6], shown)
+
     def test_a_reply_that_echoes_the_password_at_the_cut_shows_none_of_it(self) -> None:
         for pad in (190, 195, 199, 300 - len("sign up operator@example.test: HTTP 500: ") - 3):
             with self.subTest(pad=pad):

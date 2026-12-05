@@ -383,6 +383,12 @@ def resolve_env(environ: Mapping[str, str], serves_signin: Callable[[str], bool]
     mcp = (environ.get(MCP_ENV) or "").strip() or None
     if mcp is not None:
         mcp_origin = origin(mcp, MCP_ENV)[0]
+        # The whole URL goes into the wiring command, which signup prints: a query or fragment may hold
+        # a credential (origin() already refuses a user or password), so neither goes, and none is shown.
+        parts = urllib.parse.urlsplit(mcp)
+        if parts.query or parts.fragment or "?" in mcp or "#" in mcp:
+            raise Stop(f"{MCP_ENV} {shown_url(mcp)} has a query or fragment, which may hold a credential",
+                       f"{MCP_ENV} set to the MCP URL with no query or fragment", so.WHO_YOU, AGAIN)
         if mcp_origin != sibling(api, "api", "mcp", "API"):
             raise Stop(f"{MCP_ENV} {shown_url(mcp)} is not of the environment of API {shown_url(api)}",
                        f"{MCP_ENV} unset, or set to this environment's mcp. host", so.WHO_YOU,
