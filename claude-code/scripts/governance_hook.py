@@ -278,8 +278,13 @@ def state_dir() -> Path:
     return Path(configured).expanduser() if configured else DEFAULT_STATE_DIR
 
 
+def session_state_name(session_id: str) -> str:
+    """The file name a session's state is kept under, in state_dir()."""
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", session_id)[:128] + ".json"
+
+
 def session_state_path(session_id: str) -> Path:
-    return state_dir() / (re.sub(r"[^A-Za-z0-9_.-]", "_", session_id)[:128] + ".json")
+    return state_dir() / session_state_name(session_id)
 
 
 # Claude Code names a plugin's MCP server plugin_<plugin>_<server> in its tool names. This plugin's

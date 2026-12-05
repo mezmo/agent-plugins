@@ -103,28 +103,44 @@ class GuidedSetupTests(unittest.TestCase):
         self.assertIn("the last send alone is the proof", prove)
         self.assertNotIn("a `ledger.last_send` with `status` 202 after the noted time", policy)
 
-    def g5_passes(self, last_send: object, last: object) -> bool:
-        """G5's rule, by the fields it names, over what status --json reports for a state file."""
-        import contextlib, io, json, sys, tempfile
+    NOTED = "2026-12-05T10:00:00"
+
+    def status_report(self, states: dict, sid: object) -> dict:
+        """What status --json reports for these sessions' state files, called from session `sid`."""
+        import contextlib, io, json, os, sys, tempfile
+        from unittest.mock import patch
         sys.path.insert(0, str(ROOT / "scripts"))
         import governance_config as gc
         from test_governance_config import FakeClaude, FakeHttp
         with tempfile.TemporaryDirectory() as tmp:
             sessions = Path(tmp) / "sessions"
-            sessions.mkdir()
-            state = {"session_id": "s-1", "counts": {}, "pending": {}, "ledger_last_send": last_send}
-            if last is not None:
-                state["last"] = last
-            (sessions / "s-1.json").write_text(json.dumps(state))
+            for age, (name, (last_send, last)) in enumerate(states.items()):
+                fields = {"ledger_last_send": last_send, **({"last": last} if last is not None else {})}
+                # Written by the hooks' own path, so the lookup must match the name they write.
+                with patch.dict(os.environ, {"MEZMO_GOVERNANCE_STATE_DIR": str(sessions)}):
+                    gc.gh.update_session_state({"session_id": name}, lambda s: s.update(fields))
+                    path = gc.gh.session_state_path(name)
+                stamp = 2_000_000_000 + age * 60  # Later entries are newer files.
+                os.utime(path, (stamp, stamp))
             out = io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
                 gc.main(["--settings-file", str(Path(tmp) / "settings.json"), "status", "--json",
-                         "--state-dir", str(sessions)], environ={}, send=FakeHttp(),
+                         "--state-dir", str(sessions)],
+                        environ={} if sid is None else {"CLAUDE_CODE_SESSION_ID": sid}, send=FakeHttp(),
                         claude=FakeClaude(key_set=True, enabled=True), managed_files=[])
-        report = json.loads(out.getvalue())
-        result = report.get("last_result") or {}
-        return (report["configured"] is True and result.get("outcome") == "allowed"
-                and str(result.get("ts", "")) > "2026-12-05T10:00:00")
+        return json.loads(out.getvalue())
+
+    def g4_passes(self, report: dict) -> bool:
+        """G4's rule, by the fields it names: this session's own ledger send, 202, after the noted time."""
+        sent = report["ledger"].get("this_session_last_send") or {}
+        return (report["this_session"] is not None and sent.get("status") == 202
+                and str(sent.get("ts", "")) > self.NOTED)
+
+    def g5_passes(self, report: dict) -> bool:
+        """G5's rule, by the fields it names: this session's own Governance answer, allowed, after the noted time."""
+        result = report.get("this_session_last_result") or {}
+        return (report["configured"] is True and report["this_session"] is not None
+                and result.get("outcome") == "allowed" and str(result.get("ts", "")) > self.NOTED)
 
     def test_g5_proves_governance_itself_and_a_ledger_send_alone_fails(self) -> None:
         # Sign-up saves governance_enabled=false, and a live session that still holds it skips
@@ -132,27 +148,50 @@ class GuidedSetupTests(unittest.TestCase):
         policy = self.guided[self.guided.index("### G5."):self.guided.index("### G6.")]
         self.assertIn("governance_config.py\" status --json", policy)
         self.assertIn("Before the reload, `configured` must be true", policy)
-        self.assertIn("After the reload, `configured` must be true again, and `last_result.outcome` must be"
-                      " `allowed` with its `ts` after the noted time", policy)
-        self.assertIn("A `ledger.last_send` alone never passes G5", policy)
+        self.assertIn("After the reload, `configured` must be true again, and"
+                      " `this_session_last_result.outcome` must be `allowed` with its `ts` after the noted time",
+                      policy)
+        self.assertIn("A `ledger.this_session_last_send` alone never passes G5", policy)
         sent = {"ts": "2026-12-05T10:05:00+00:00", "status": 202, "events": 1}
         allowed = {"ts": "2026-12-05T10:05:00+00:00", "tool": "claude_code/Bash", "outcome": "allowed"}
-        self.assertFalse(self.g5_passes(sent, None))
-        self.assertFalse(self.g5_passes(sent, {**allowed, "ts": "2026-12-05T09:00:00+00:00"}))
-        self.assertFalse(self.g5_passes(sent, {**allowed, "outcome": "denied"}))
-        self.assertTrue(self.g5_passes(sent, allowed))
+        for last in (None, {**allowed, "ts": "2026-12-05T09:00:00+00:00"}, {**allowed, "outcome": "denied"}):
+            self.assertFalse(self.g5_passes(self.status_report({"s-1": (sent, last)}, "s-1")))
+        self.assertTrue(self.g5_passes(self.status_report({"s-1": (sent, allowed)}, "s-1")))
+
+    def test_g4_and_g5_pass_only_on_this_sessions_own_state(self) -> None:
+        # The person runs several Claude Code sessions at once. Another, newer session holds a 202
+        # and an allowed result while this session's hooks wrote nothing: G4 and G5 must stop.
+        prove = self.guided[self.guided.index("### G4."):self.guided.index("### G5.")]
+        policy = self.guided[self.guided.index("### G5."):self.guided.index("### G6.")]
+        for section in (prove, policy):
+            self.assertIn("never `ledger.last_send` or `last_result`", section)
+            self.assertIn("A null `this_session` is a stop", section)
+        self.assertIn("A null `ledger.this_session_last_send` is a stop", prove)
+        self.assertIn("A null `this_session_last_result` is a stop", policy)
+        sent = {"ts": "2026-12-05T10:05:00+00:00", "status": 202, "events": 1}
+        allowed = {"ts": "2026-12-05T10:05:00+00:00", "tool": "claude_code/Bash", "outcome": "allowed"}
+        other = {"other:1": (sent, allowed)}
+        for sid in ("this:1", None):
+            report = self.status_report(other, sid)
+            self.assertEqual(report["ledger"]["last_send"]["status"], 202)
+            self.assertFalse(self.g4_passes(report))
+            self.assertFalse(self.g5_passes(report))
+        # This session's own send and answer pass, even with the other session's file newer.
+        own = {"this:1": (sent, allowed), **other}
+        report = self.status_report(own, "this:1")
+        self.assertTrue(self.g4_passes(report))
+        self.assertTrue(self.g5_passes(report))
 
     def test_on_a_clean_install_the_proof_needs_no_governance_state_file(self) -> None:
-        # Sign-up leaves the Governance check off, and the Governance hook then writes no state file:
-        # a clean install has none, and an old one names another session. The ledger hook's last send
-        # is the proof, by its status and time, with no session id.
+        # Sign-up leaves the Governance check off, and the Governance hook then writes no state file,
+        # but the ledger hook still writes this session's own. Its last send is the proof, by its
+        # status and time.
         prove = self.guided[self.guided.index("### G4."):self.guided.index("### G5.")]
         self.assertNotIn("governance/sessions", prove)
-        self.assertNotIn("session's id", prove)
         self.assertIn("governance_config.py\" status --json", prove)
-        self.assertIn("`ledger.last_send`", prove)
+        self.assertIn("`ledger.this_session_last_send`", prove)
         self.assertIn("`status` is 202 and its `ts` is after the noted time", prove)
-        self.assertIn("needs no session id", prove)
+        self.assertIn("the ledger hook still writes this session's state file", prove)
 
     def test_no_internal_environment_host_is_named(self) -> None:
         self.assertIsNone(re.search(r"\.dev\.|\buse\.", " ".join(SKILL.read_text(encoding="utf-8").split())))

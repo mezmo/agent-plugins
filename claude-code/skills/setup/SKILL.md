@@ -105,11 +105,16 @@ options as the key's source and the API URL sign-up used.
 
 Note the UTC time, then run one marker call: `printf 'mezmo-setup-check-<time>\n'`. Then run
 `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_config.py" status --json` and read
-`ledger.last_send`. Pass when its `status` is 202 and its `ts` is after the noted time: the
-ledger hook sent the marker call to the Mezmo ledger. This needs no session id. While the
-Governance check is off, as sign-up leaves it, the Governance hook writes no state file, so a
-clean install has none and an old one names another session. Any other `status`, or no send
-after the noted time, is a stop: read its `error` to the person.
+`this_session` and `ledger.this_session_last_send`. Pass when its `status` is 202 and its `ts`
+is after the noted time: the ledger hook sent this session's marker call to the Mezmo ledger.
+Read only this session's fields, never `ledger.last_send` or `last_result`: those come from
+the newest session of any, and another session open at the same time can pass them. While
+the Governance check is off, as sign-up leaves it, the Governance hook writes no state file,
+but the ledger hook still writes this session's state file. A null `this_session` is a stop:
+Claude Code gave no session id, so ask for `/reload-plugins` or a new session. A null
+`ledger.this_session_last_send` is a stop: this session's ledger hook sent nothing, so ask
+for `/reload-plugins` or a new session, then run the marker call again. Any other `status`,
+or no send after the noted time, is a stop: read its `error` to the person.
 
 When MCP is on, also call `mcp__plugin_mezmo_mezmo__mezmo_memory_search` once; any answer without
 an error passes. A `tenant_not_enabled` answer is a stop for Mezmo. When MCP is off, no
@@ -127,13 +132,17 @@ Governance. When they say it is done, ask them to set `governance_enabled` to tr
 `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_config.py" status --json`. Before the reload,
 `configured` must be true: the switch is saved. Ask them to run `/reload-plugins`. Note the UTC
 time, run one call the policy allows, `printf 'mezmo-setup-policy-<time>\n'`, and run status
-again. After the reload, `configured` must be true again, and `last_result.outcome` must be
-`allowed` with its `ts` after the noted time: the Governance hook asked Mezmo, and Mezmo allowed
-the call. A `ledger.last_send` alone never passes G5: a session that still holds the switch off
-skips Governance, and the ledger still answers 202. Anything else is a stop: no `last_result`
-after the noted time means the session still runs with the check off, so ask for
-`/reload-plugins` again or a new session; a `denied` outcome means the policy needs a rule for
-that call. If they stop before assigning, G7 says the check is still off.
+again. After the reload, `configured` must be true again, and
+`this_session_last_result.outcome` must be `allowed` with its `ts` after the noted time: the
+Governance hook asked Mezmo for this session's call, and Mezmo allowed it. Read only this
+session's fields, never `ledger.last_send` or `last_result`: another session open at the same
+time can pass them. A `ledger.this_session_last_send` alone never passes G5: a session that
+still holds the switch off skips Governance, and the ledger still answers 202. A null
+`this_session` is a stop: Claude Code gave no session id, so ask for `/reload-plugins` or a new
+session. A null `this_session_last_result` is a stop, as is one from before the noted time:
+this session still runs with the check off, so ask for `/reload-plugins` again or a new
+session. A `denied` outcome means the policy needs a rule for that call. Anything else is a
+stop. If they stop before assigning, G7 says the check is still off.
 
 ### G6. Extras
 

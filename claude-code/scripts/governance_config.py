@@ -531,6 +531,22 @@ def latest_session(state_dir: pathlib.Path) -> Optional[Dict[str, Any]]:
     return None
 
 
+def session_state(state_dir: pathlib.Path, session_id: Optional[str]) -> Dict[str, Any]:
+    """Session `session_id`'s own state file, under the name the hooks write it, or {} when the id
+    is unknown or the file is missing or unreadable: never another session's state."""
+    if not session_id:
+        return {}
+    try:
+        state = json.loads((state_dir / gh.session_state_name(session_id)).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def _dict_or_none(value: Any) -> Optional[Dict[str, Any]]:
+    return value if isinstance(value, dict) else None
+
+
 def latest_ledger_send(state_dir: pathlib.Path) -> Optional[Dict[str, Any]]:
     """The newest last send ledger_hook.py kept in any session, by the send's own time, or None.
     Governance rewrites session files too, so a file's modification time says nothing about its send."""
@@ -901,9 +917,13 @@ def main(
             }
             report["last_result"] = (session or {}).get("last")
             report["this_session"] = this_session(environ)
+            # Other sessions run at the same time: the fields above may be theirs, these never are.
+            own = session_state(pathlib.Path(state_dir).expanduser(), report["this_session"])
+            report["this_session_last_result"] = _dict_or_none(own.get("last"))
             ledger = ledger_report(sources, options, environ)
             ledger.pop("readable_key")
             ledger["last_send"] = latest_ledger_send(pathlib.Path(state_dir).expanduser())
+            ledger["this_session_last_send"] = _dict_or_none(own.get(LAST_SEND_FIELD))
             ledger["last_send_ok"], last_send_line = describe_last_send(ledger["last_send"])
             report["ledger"] = ledger
             report["warnings"] = ledger_leftovers(settings, environ, managed_files)

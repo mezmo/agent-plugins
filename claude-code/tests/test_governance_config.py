@@ -1115,6 +1115,47 @@ class LedgerLastSendTest(CliCase):
         self.session("s-1", self.last(404))
         self.assertIn("HTTP 404, 2 events, not 202", self.status())
 
+    def hook_writes(self, session_id, change):
+        """Write a session's state the way the hooks do, through governance_hook's own path."""
+        with patch.dict(os.environ, {"MEZMO_GOVERNANCE_STATE_DIR": str(self.sessions)}):
+            gc.gh.update_session_state({"session_id": session_id}, change)
+
+    def this_session_report(self, sid):
+        code, out, err = self.run_cli("status", "--json", "--state-dir", str(self.sessions),
+                                      claude=FakeClaude(key_set=True),
+                                      environ={"MEZMO_LEDGER_SPOOL": str(self.dir / "spool.jsonl"),
+                                               **({"CLAUDE_CODE_SESSION_ID": sid} if sid else {})})
+        self.assertEqual(code, 0, err)
+        return json.loads(out)
+
+    def test_this_sessions_fields_read_only_this_sessions_state_file(self):
+        # Several sessions run at once: another, newer session's 202 and allowed result must not
+        # stand in for this session, whose hooks wrote nothing yet.
+        allowed = {"ts": "2026-11-18T16:14:41+00:00", "tool": "claude_code/Bash", "outcome": "allowed"}
+        self.hook_writes("other:1", lambda s: s.update(ledger_last_send=self.last(202), last=allowed))
+        report = self.this_session_report("this:1")
+        self.assertEqual((report["ledger"]["last_send"]["status"], report["last_result"]["outcome"]),
+                         (202, "allowed"))
+        self.assertIsNone(report["ledger"]["this_session_last_send"])
+        self.assertIsNone(report["this_session_last_result"])
+        # Unknown session: nothing is this session's.
+        report = self.this_session_report(None)
+        self.assertIsNone(report["ledger"]["this_session_last_send"])
+        self.assertIsNone(report["this_session_last_result"])
+        # This session's own send and result, in the file its hooks name, are reported.
+        own = {**self.last(401, events=1), "ts": "2026-11-18T16:00:00+00:00"}
+        denied = {**allowed, "outcome": "denied"}
+        self.hook_writes("this:1", lambda s: s.update(ledger_last_send=own, last=denied))
+        report = self.this_session_report("this:1")
+        self.assertEqual(report["ledger"]["this_session_last_send"], own)
+        self.assertEqual(report["this_session_last_result"], denied)
+        self.assertEqual(report["ledger"]["last_send"]["status"], 202)
+        # A file that cannot be read gives nothing, never another session's answer.
+        (self.sessions / "this_1.json").write_text("{not json")
+        report = self.this_session_report("this:1")
+        self.assertIsNone(report["ledger"]["this_session_last_send"])
+        self.assertIsNone(report["this_session_last_result"])
+
     def test_no_send_yet_suggests_a_harmless_command(self):
         out = self.status()
         self.assertIn("Ledger: no send recorded yet", out)
