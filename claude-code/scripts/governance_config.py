@@ -75,7 +75,8 @@ DEFAULT_STATE_DIR = pathlib.Path.home() / ".mezmo" / "governance" / "sessions"
 DEFAULT_LEDGER_SPOOL = pathlib.Path.home() / ".mezmo" / "ledger-spool.jsonl"
 
 EXIT_ERROR, EXIT_USAGE, EXIT_REJECTED, EXIT_NOT_INSTALLED, EXIT_UNSUPPORTED, EXIT_NO_SAVED_KEY = 1, 2, 3, 4, 5, 6
-# --governance-off saved nothing: a key in the environment or a settings env block keeps the check on.
+# --governance-off saved nothing: a key in the environment or a settings env block keeps the check on,
+# or MEZMO_GOVERNANCE_REQUIRED there makes the hook deny every call once the switch is off.
 EXIT_KEY_IN_EFFECT = 7
 # Where ledger_hook.py keeps its last send in the session state (ledger.LAST_SEND_FIELD).
 LAST_SEND_FIELD = "ledger_last_send"
@@ -539,11 +540,33 @@ def drop_legacy_url_option(settings_file: pathlib.Path, plugin_id: str) -> None:
         cco.write_settings(settings_file, settings)
 
 
-def is_required(sources: Sequence[Tuple[str, Mapping[str, str]]]) -> Optional[str]:
+def required_on(value: Any) -> bool:
+    """Whether the hook would read this MEZMO_GOVERNANCE_REQUIRED value as on.
+
+    A non-string settings value reaches the hook as its JSON text, so true and 1 count.
+    """
+    if value is None:
+        return False
+    return gh.required_value(value if isinstance(value, str) else json.dumps(value))
+
+
+def is_required(sources: Sequence[Tuple[str, Mapping[str, Any]]]) -> Optional[str]:
     for name, values in sources:
-        if values.get(REQUIRED_ENV, "").lower() in ("1", "true", "yes"):
+        if required_on(values.get(REQUIRED_ENV)):
             return name
     return None
+
+
+def required_in_effect(sources: Sequence[Tuple[str, Mapping[str, Any]]]) -> List[str]:
+    """Per source that turns MEZMO_GOVERNANCE_REQUIRED on, a line naming it and its fix. Names only."""
+    found = []
+    for source, env in sources:
+        if required_on(env.get(REQUIRED_ENV)):
+            fix = ("only whoever manages that file can unset it" if source.startswith("managed settings")
+                   else "unset it in the shell that starts Claude Code" if source == "the environment"
+                   else 'unset it there, or set it to ""')
+            found.append(f"{REQUIRED_ENV} in {source} ({fix})")
+    return found
 
 
 # Claude Code gives hooks and Bash the session's id, the one the ledger records each call under.
@@ -756,16 +779,23 @@ def main(
                 # switch turns nothing off, so saving it would claim a check is off that still runs.
                 # The project's files too: a Claude session started in this folder applies them, though a
                 # plain terminal's shell holds none of their keys.
-                environment = {name: environ[name] for name in KEY_ENVS if name in environ}
+                environment = {name: environ[name] for name in KEY_ENVS + (REQUIRED_ENV,) if name in environ}
                 settings = settings_envs(cco.read_settings(settings_file), managed_files,
                                          f"user settings ({settings_file})")
                 project, unread = project_settings_envs(project_dir or pathlib.Path.cwd())
-                held = unread + keys_in_effect(settings[:-1] + project + settings[-1:]
-                                               + [("the environment", environment)])
+                sources_off = settings[:-1] + project + settings[-1:] + [("the environment", environment)]
+                held = unread + keys_in_effect(sources_off)
+                required = required_in_effect(sources_off)
                 if held:
                     print(f"Not saved. {'; '.join(held)} keep the Mezmo Governance check on: the hook reads a key "
                           "there before the plugin's Governance switch, so --governance-off turns nothing off. "
                           "Remove them, then run this again.", file=sys.stderr)
+                if required:
+                    # With the switch off and no key, the hook denies every governed call while this is on.
+                    print(f"Not saved. {'; '.join(required)} requires Mezmo Governance: with the Governance "
+                          "switch off, the hook would deny every Bash and MCP tool call. Unset it, or turn "
+                          "Governance on, then run this again.", file=sys.stderr)
+                if held or required:
                     return EXIT_KEY_IN_EFFECT
             ledger_result = None
             if args.governance_off and not args.skip_check:

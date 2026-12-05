@@ -1024,6 +1024,60 @@ class SetupConnectsMcpTest(CliCase):
         self.assertEqual(code, 0, err)
         self.assertIn("The Mezmo Governance check is off until this agent has a policy", out)
 
+    def test_governance_off_stops_while_governance_is_required(self):
+        # With MEZMO_GOVERNANCE_REQUIRED on and no key, the hook denies every governed call
+        # (governance_hook.handle_event), so the switch turned off would block, not open, them.
+        managed = self.dir / "managed-settings.json"
+        folder = self.dir / "project"
+        project = folder / ".claude"
+        project.mkdir(parents=True)
+        local = project / "settings.local.json"
+        cases = [
+            ("shell", {"MEZMO_GOVERNANCE_REQUIRED": "1"}, None, None, None, "the environment"),
+            ("shell padded", {"MEZMO_GOVERNANCE_REQUIRED": " TRUE "}, None, None, None, "the environment"),
+            ("user", {}, {"MEZMO_GOVERNANCE_REQUIRED": "yes"}, None, None, f"user settings ({self.settings})"),
+            ("user bool", {}, {"MEZMO_GOVERNANCE_REQUIRED": True}, None, None, f"user settings ({self.settings})"),
+            ("managed", {}, None, {"MEZMO_GOVERNANCE_REQUIRED": "1"}, None, f"managed settings ({managed})"),
+            ("project", {}, None, None, {"MEZMO_GOVERNANCE_REQUIRED": "true"}, f"local project settings ({local})"),
+        ]
+        for name, environ, user_env, managed_env, project_env, source in cases:
+            with self.subTest(case=name):
+                self.settings.write_text(json.dumps({"env": user_env} if user_env else {}))
+                managed.write_text(json.dumps({"env": managed_env} if managed_env else {}))
+                local.write_text(json.dumps({"env": project_env} if project_env else {}))
+                claude, http = FakeClaude(), FakeHttp(status=403)
+                code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp",
+                                              environ=environ, claude=claude, http=http, managed_files=[managed],
+                                              project_dir=folder)
+                self.assertEqual(code, gc.EXIT_KEY_IN_EFFECT, out + err)
+                self.assertIn("Not saved.", err)
+                self.assertIn(f"MEZMO_GOVERNANCE_REQUIRED in {source}", err)
+                self.assertIn("unset it", err)
+                self.assertIn("turn Governance on", err)
+                self.assertNotIn("check is off", out + err)
+                self.assertFalse(any("--values-stdin" in call["args"] for call in claude.calls))
+                self.assertEqual(http.calls, [])
+                self.assertNotIn(KEY, out + err)
+        # A value the hook reads as off is no requirement.
+        managed.write_text("{}")
+        local.write_text("{}")
+        for value in ("0", "false", "", " ", "no", "on"):
+            with self.subTest(value=value):
+                self.settings.write_text(json.dumps({"env": {"MEZMO_GOVERNANCE_REQUIRED": value}}))
+                code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp",
+                                              environ={"MEZMO_GOVERNANCE_REQUIRED": value},
+                                              http=FakeHttp(status=403), managed_files=[managed],
+                                              project_dir=folder)
+                self.assertEqual(code, 0, err)
+
+    def test_required_reads_as_the_hook_reads_it(self):
+        for value in ("1", "true", "TRUE", " yes ", "Yes", "0", "false", "", " ", "no", "on", "2", "y"):
+            with self.subTest(value=value):
+                with patch.dict(os.environ, {"MEZMO_GOVERNANCE_REQUIRED": value}):
+                    expected = gc.gh.governance_required()
+                self.assertEqual(gc.required_on(value), expected)
+                self.assertEqual(bool(gc.is_required([("here", {"MEZMO_GOVERNANCE_REQUIRED": value})])), expected)
+
     def test_governance_off_stops_on_a_key_in_the_project_settings(self):
         # Claude Code started in this folder puts the project's settings env in the hook's
         # environment: a key there keeps the check on, though the shell and user settings hold none.

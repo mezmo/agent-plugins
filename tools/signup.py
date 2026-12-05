@@ -925,7 +925,8 @@ def existing_account(s: Session, email: str, password: str, acct: Optional[str],
 # --- the key handoff ---------------------------------------------------------------------------
 
 
-# configure's exit when --governance-off saves nothing, as a key the hook reads first keeps the check on.
+# configure's exit when --governance-off saves nothing: a key the hook reads first keeps the check on,
+# or MEZMO_GOVERNANCE_REQUIRED makes the hook deny every call once the switch is off.
 KEY_IN_EFFECT = 7
 
 
@@ -1006,9 +1007,12 @@ def wire(made: Made, api: str, mcp_url: Optional[str], runner: Callable[[List[st
         next_step = f"{LAUNCHER} install claude-code && {shown}"
     elif code == KEY_IN_EFFECT:
         # The hook would check every call with that key, and a new agent has no policy: each call blocked.
+        # With MEZMO_GOVERNANCE_REQUIRED on, it denies every call while the switch is off.
         failed = ("the key was not saved: a Mezmo Governance key in the environment or a settings env block keeps "
-                  "the check on, so the Governance switch would turn nothing off")
-        need = "the key variables the lines above name removed, then the wiring run again"
+                  "the check on, or MEZMO_GOVERNANCE_REQUIRED there requires it, so the Governance switch "
+                  "cannot be turned off")
+        need = ("the key variables the lines above name removed, or MEZMO_GOVERNANCE_REQUIRED unset (or "
+                "Governance turned on once the agent has a policy), then the wiring run again")
         next_step = shown
     else:
         need = "the wiring run again once the cause above is fixed"

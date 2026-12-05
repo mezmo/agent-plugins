@@ -177,8 +177,13 @@ def option_key() -> Optional[str]:
     return None if key is None or key.lower() == REMOVED_KEY else key
 
 
+def required_value(value: Optional[str]) -> bool:
+    """Whether a MEZMO_GOVERNANCE_REQUIRED value turns the requirement on; setup reads it the same way."""
+    return (value or "").strip().lower() in ("1", "true", "yes")
+
+
 def governance_required() -> bool:
-    return (_setting(REQUIRED_ENV) or "").lower() in ("1", "true", "yes")
+    return required_value(_setting(REQUIRED_ENV))
 
 
 def required_config() -> Config:
