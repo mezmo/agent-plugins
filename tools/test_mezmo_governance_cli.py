@@ -1324,6 +1324,66 @@ class CommandTests(CliTestCase):
         self.assertEqual(stop["nextStep"], "./mezmo-governance setup codex")
 
     def test_setup_codex_json_after_the_key_is_saved_does_not_ask_for_it_again(self) -> None:
+        stop = self.setup_fails_after_the_save()
+        self.assertNotIn("ask for the key", stop["needs"])
+        self.assertEqual(stop["nextStep"], "./mezmo-governance setup codex --keep-key")
+        self.assertIsNone(command_problem(stop["nextStep"]))
+
+    def test_setup_codex_retry_after_the_save_keeps_the_ledger_off(self) -> None:
+        # Without --no-ledger the retry would save the ledger as on, and send tool calls after the opt-out.
+        stop = self.setup_fails_after_the_save("--no-ledger")
+        self.assertFalse(json.loads((self.tmp / "home/.mezmo/codex.json").read_text())["ledger_enabled"])
+        self.assertEqual(stop["nextStep"], "./mezmo-governance setup codex --no-ledger --keep-key")
+        self.assertIsNone(command_problem(stop["nextStep"]))
+
+    def test_setup_codex_retry_before_the_save_keeps_the_options_given(self) -> None:
+        result = self.cli("setup", "codex", "--no-ledger", "--json", stdin="")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        stop = self.one_object(result.stdout)
+        self.assertIn("no key to save", stop["failed"])
+        self.assertEqual(stop["nextStep"], "./mezmo-governance setup codex --no-ledger")
+        self.assertIsNone(command_problem(stop["nextStep"]))
+
+    def test_every_retry_keeps_the_options_that_change_what_the_command_does(self) -> None:
+        url = "http://example.test/v3/governance/api"
+        saved = "kept the key in a file, and the settings in x\nFAIL  could not write config.toml\n"
+        unsaved = "FAIL  no Mezmo key is saved yet. Nothing was saved.\n"
+        cases = [
+            # Only --keep-key is the retry's own: kept once the key is saved, dropped so a run can ask for it.
+            (cli.setup_stop(saved, ["--no-ledger", "--keep-key"]), "setup codex --no-ledger --keep-key"),
+            (cli.setup_stop(saved, ["--no-ledger"]), "setup codex --no-ledger --keep-key"),
+            (cli.setup_stop(unsaved, ["--keep-key", "--no-ledger"]), "setup codex --no-ledger"),
+            (cli.setup_stop("FAIL  could not remove the key\n", ["--remove"]), "setup codex --remove"),
+            (cli.json_default("setup", ["codex", "--no-ledger"]), "setup codex --no-ledger"),
+            (cli.json_default("doctor", ["codex", "--mws", "--check", "G5"]), "doctor codex --mws --check G5"),
+            (cli.json_default("smoke", ["codex", "--live"]), "doctor codex"),
+            (cli.json_default("status", ["codex"]), "doctor codex"),
+            (cli.json_default("install", ["codex", "--dry-run"]), "install codex --dry-run"),
+            (cli.json_default("policy", ["apply", "claude-code", "--url", url, "--agent", "a1"]),
+             f"policy show --url {url} --agent a1"),
+            (cli.policy_stop(cli.Failure("x"), cli.policy_show_line(url, None)), f"policy show --url {url}"),
+        ]
+        for stop, retry in cases:
+            with self.subTest(retry=retry):
+                self.assertEqual(stop.next_step, f"./mezmo-governance {retry}")
+                self.assertIsNone(command_problem(stop.next_step))
+        self.assertNotIn("ask for the key", cases[3][0].need)
+
+    def test_policy_key_step_keeps_the_url(self) -> None:
+        url = "http://127.0.0.1:9/v3/governance/api"
+        result = self.cli("policy", "show", "--url", url, "--json", stdin="")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        stop = self.one_object(result.stdout)
+        self.assertEqual(stop["nextStep"], f"read -rs {cli.ADMIN_KEY} && export {cli.ADMIN_KEY}"
+                                           f" && ./mezmo-governance policy show --url {url}")
+        self.assertIsNone(command_problem(stop["nextStep"]))
+
+    def test_mock_ctrl_c_step_keeps_the_mock_options(self) -> None:
+        with mock.patch.object(cli, "run_json", return_value=0) as run:
+            self.assertEqual(cli.main(["mock", "--port", "0", "--deny", "Bash", "--json"]), 0)
+        self.assertEqual(run.call_args.args[3], "./mezmo-governance mock --port 0 --deny Bash")
+
+    def setup_fails_after_the_save(self, *flags: str) -> dict:
         class Mezmo(BaseHTTPRequestHandler):
             def do_GET(self) -> None:  # governance: a made-up decision is unknown, so the key is accepted
                 self.send_response(404)
@@ -1353,14 +1413,12 @@ class CommandTests(CliTestCase):
                                                       "ledger_enabled": True, "key_store": "file"}))
         # A folder where Codex's config.toml goes: the MCP step after the save fails.
         (self.tmp / "codex/config.toml").mkdir(parents=True)
-        result = self.cli("setup", "codex", "--keep-key", "--json", stdin="")
+        result = self.cli("setup", "codex", *flags, "--keep-key", "--json", stdin="")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("kept the key in", result.stderr)
         stop = self.one_object(result.stdout)
         self.assertIn("could not remove the Mezmo MCP", stop["failed"])
-        self.assertNotIn("ask for the key", stop["needs"])
-        self.assertEqual(stop["nextStep"], "./mezmo-governance setup codex --keep-key")
-        self.assertIsNone(command_problem(stop["nextStep"]))
+        return stop
 
     def test_mock_prints_the_export_lines(self) -> None:
         process = subprocess.Popen(
@@ -1989,7 +2047,8 @@ class PolicyTests(CliTestCase):
         self.assertIn("got no answer", result.stdout)
         self.assertIn("its result is unknown", result.stdout)
         self.assertIn("deleted the draft", result.stdout)
-        self.assertIn("policy show", result.stdout)
+        # The recovery reads the server the apply wrote to, not the default one.
+        self.assertIn(f"Run ./mezmo-governance policy show --url {self.base} to see", result.stdout)
         self.assertEqual(self.mock_policy["rules"], [self.seeded])
 
     def test_apply_writes_only_to_the_policy_of_the_agents_runtime(self) -> None:
