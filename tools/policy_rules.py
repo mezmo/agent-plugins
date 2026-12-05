@@ -883,10 +883,10 @@ def apply(base: str, path: str, http: Http, yes: bool, expect: Optional[str], pi
     if found.refusals:
         out("Nothing changed.")
         return 1
-    if not found.changes:
-        out("ok    policy apply: the policy already holds this file, nothing to change")
-        return 0
     if not yes:
+        if not found.changes:
+            out("ok    policy apply: the policy already holds this file, nothing to change")
+            return 0
         flags = "".join(f" --drop {shlex.quote(rule_id)}" for rule_id in drops)
         flags += "".join(f" --channel {shlex.quote(wanted)}" for wanted in picked)
         flags += " --no-channel" if no_channel else ""
@@ -902,6 +902,10 @@ def apply(base: str, path: str, http: Http, yes: bool, expect: Optional[str], pi
     if digest != found.digest:
         out("FAIL  policy apply: the plan differs from the one reviewed; preview again")
         return 1
+    # Only after the token: --yes reports success only for the plan a person reviewed.
+    if not found.changes:
+        out("ok    policy apply: the policy already holds this file, nothing to change")
+        return 0
     if found.policy is None:
         policy_id = create_and_assign(http, found)
         out(f"ok    policy apply: policy {safe(policy_id)} assigned to {safe(found.agent.get('name'))}")
