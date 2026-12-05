@@ -188,6 +188,22 @@ class RunJsonTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("RuntimeError: boom", stop["failed"])
 
+    def test_extra_fields_keep_their_names_and_mask_only_values(self) -> None:
+        # A key typed as "checks" masks the doctor's lines, never the field that holds them.
+        script = (
+            "import sys; sys.path.insert(0, sys.argv[1]); import setup_output as so\n"
+            "so.keep_secret('checks')\n"
+            "extra = {'checks': [{'id': 'mezmo.key', 'detail': 'saw checks', 'n': 1, 'ok': True}]}\n"
+            "sys.exit(so.run_json('x', lambda: 0, so.Stop('x failed', 'fixed'), extra))\n"
+        )
+        result = subprocess.run([sys.executable, "-c", script, str(Path(so.__file__).parent)],
+                                capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {
+            "ok": True, "command": "x",
+            "checks": [{"id": "mezmo.key", "detail": "saw ***", "n": 1, "ok": True}],
+        })
+
 
 if __name__ == "__main__":
     unittest.main()

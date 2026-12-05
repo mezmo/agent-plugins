@@ -77,6 +77,17 @@ def mask(text: str) -> str:
     return text
 
 
+def mask_values(value: object) -> object:
+    """VALUE with every string in it masked; a dict's keys stay as they are, so no field is renamed."""
+    if isinstance(value, str):
+        return mask(value)
+    if isinstance(value, dict):
+        return {name: mask_values(item) for name, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [mask_values(item) for item in value]
+    return value
+
+
 def one_line(text: object, limit: int = 300) -> str:
     """Text made safe for one output line: secrets masked, no control characters, then cut at LIMIT."""
     flat = "".join(c if c.isprintable() else " " for c in mask(str(text)))
@@ -138,7 +149,7 @@ def run_json(command: str, handler: Callable[[], int], default: Stop, extra: Opt
     """Run HANDLER for --json: its output, and every child's, on stderr; then one object on stdout.
 
     A failure gives the stop HANDLER printed, else DEFAULT with the FAIL lines as what failed.
-    EXTRA, which HANDLER may fill, adds its fields to the object, masked like every line.
+    EXTRA, which HANDLER may fill, adds its fields to the object, each value masked like every line.
     """
     sys.stdout.flush()
     saved = os.dup(1)
@@ -157,7 +168,7 @@ def run_json(command: str, handler: Callable[[], int], default: Stop, extra: Opt
         sys.stderr.flush()
         os.dup2(saved, 1)
         os.close(saved)
-    more = json.loads(mask(json.dumps(extra or {}, ensure_ascii=False)))
+    more = mask_values(extra or {})
     if code == 0:
         print(json.dumps({"ok": True, "command": command, **more}), flush=True)
         return 0
