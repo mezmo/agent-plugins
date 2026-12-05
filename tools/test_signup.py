@@ -58,6 +58,8 @@ class FakeApp:
         self.locations = {}  # (method, path) -> the Location a 302, or (status, Location), answers instead
         self.verify_status = None  # a status the code check answers, its error echoing the code
         self.verify_pad = 0  # characters before the echoed code
+        self.config = {NEW_ACCT: {}, OLD_ACCT: {}}  # config list path -> the items it answers instead
+        self.config_status = {}  # config list path -> a status it answers instead, as for a route not served
         self.drops = ()  # (method, path prefix) pairs the connection drops on, unanswered
         self.short = {}  # (method, path) -> a status whose body the connection cuts short
 
@@ -178,6 +180,16 @@ class FakeApp:
             return send(200, self.listing(url, [{"agent_id": o["agent_id"], "name": o["name"],
                                                  "description": o.get("body", {}).get("description")}
                                                 for o in objs["agent"]]))
+        if method == "GET" and url.path.startswith("/v1/config/"):
+            if url.path in self.config_status:
+                return send(self.config_status[url.path], {"error": "no route"})
+            items = self.config[acct].get(url.path)
+            if items is None and url.path == "/v1/config/members":
+                items = [{"email": e, "role": "owner"} for e, (_, a) in self.users.items() if a == acct]
+            if items is None and url.path == "/v1/config/keys":
+                # A trial comes with one ingestion key.
+                items = [{"id": "ingest0", "type": "ingestion"}] if parse_qs(url.query).get("type") == ["ingestion"] else []
+            return send(200, items if items is not None else [])
         if method == "GET" and url.path == "/v3/pipeline":
             if self.pipeline_status != 200:
                 return send(self.pipeline_status, {"error": "try later"})
@@ -742,6 +754,38 @@ class TeardownTests(SignupCase):
         code, _, err = self.full(OLD_ACCT, "--keep-account")
         self.assertEqual(code, 0, err)
         self.assertEqual(len(self.app.pipelines[OLD_ACCT]), 1)
+
+    def test_a_full_teardown_refuses_views_alerts_members_and_keys_signup_did_not_make(self) -> None:
+        cases = (("/v1/config/view", [{"viewid": "v1", "name": "prod errors"}], "prod errors"),
+                 ("/v1/config/presetalert", [{"presetid": "p1", "name": "pager"}], "pager"),
+                 ("/v1/config/members", [{"email": "operator+run1@example.test"}, {"email": "pat@example.test"}],
+                  "pat@example.test"),
+                 ("/v1/config/keys", [{"id": "ingest0", "type": "ingestion"}, {"id": "ingest1", "type": "ingestion"}],
+                  "ingest"))
+        for path, items, shown in cases:
+            with self.subTest(path=path):
+                self.fresh()
+                self.app.config[OLD_ACCT] = {path: items}
+                code, stop, _ = self.full()
+                self.assertEqual(code, 1)
+                self.assertIn(shown, stop["failed"])
+                self.assertIn("--keep-account", stop["nextStep"])
+                self.assertEqual(self.deleted(), [])
+        # A list it cannot read, as from a route the web app does not serve, refuses too: unknown is not empty.
+        for path in ("/v1/config/view", "/v1/config/presetalert", "/v1/config/members", "/v1/config/keys"):
+            for how in ("404", "not a list"):
+                with self.subTest(path=path, how=how):
+                    self.fresh()
+                    self.app.config[OLD_ACCT] = {path: {"data": []}} if how == "not a list" else {}
+                    self.app.config_status = {path: 404} if how == "404" else {}
+                    code, stop, _ = self.full()
+                    self.assertEqual(code, 1)
+                    self.assertIn("cannot be ruled out", stop["failed"])
+                    self.assertEqual(self.deleted(), [])
+        # --keep-account removes the run's part and reads none of these.
+        self.fresh()
+        code, _, err = self.full(OLD_ACCT, "--keep-account")
+        self.assertEqual(code, 0, err)
 
     def test_a_pipeline_list_it_cannot_read_stops_a_full_teardown(self) -> None:
         self.add("mezmo-setup-run1")

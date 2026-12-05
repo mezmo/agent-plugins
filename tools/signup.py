@@ -24,7 +24,8 @@ keeps the file until it succeeds, so no second trial is needed.
 
 --test-run RUN tags the address (you+RUN@domain) for test runs; --teardown ACCOUNT --test-run RUN
 removes what that run made. It reads every page of each list first, and closes the account only when
-it holds nothing else: no other service account or agent, and no pipeline.
+it holds nothing else: no other service account or agent, no pipeline, view or alert, no member but the
+run's user, and no ingestion key past the one a trial comes with. A list it cannot read refuses the close.
 """
 
 from __future__ import annotations
@@ -735,6 +736,37 @@ def pipelines(s: Session, acct: str) -> List[str]:
     return names
 
 
+# What else a full teardown must rule out, by the config API's documented list routes. The web app may
+# not serve one: any answer but 200 with a JSON list refuses the close, since unknown is not empty.
+OTHER_KINDS = (("views", "/v1/config/view"), ("alerts", "/v1/config/presetalert"),
+               ("members", "/v1/config/members"), ("ingestion keys", "/v1/config/keys?type=ingestion"))
+
+
+def not_made(s: Session, acct: str, email: str, label: str, path: str) -> List[str]:
+    """The name of each item of a config list that signup did not make: every view and alert, each
+    member but the run's own user, and each ingestion key past the one a trial comes with."""
+    status, _, raw = s.call("GET", path, account=acct)
+    try:
+        items = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        items = None
+    if status != 200 or not isinstance(items, list):
+        shape = f"HTTP {status}{why(raw)}" if status != 200 else "the answer is not a list"
+        raise Stop(f"list {label} in {acct}: {shape}", "Mezmo to answer as it documents", so.WHO_MEZMO)
+
+    def name(i: object) -> str:
+        i = i if isinstance(i, dict) else {}
+        return next((i[k] for k in ("name", "email", "id", "viewid", "presetid") if isinstance(i.get(k), str)
+                     and i[k]), f"one of its {label}")
+
+    if label == "members":
+        return [name(i) for i in items if not (isinstance(i, dict) and isinstance(i.get("email"), str)
+                                               and i["email"].lower() == email.lower())]
+    if label == "ingestion keys":
+        return [name(i) for i in items] if len(items) > 1 else []
+    return [name(i) for i in items]
+
+
 def new_account(s: Session, email: str, password: str, run: str, prompt: Prompt, environ: Mapping[str, str],
                 out: Output) -> Optional[Made]:
     """Sign up and make the trial; None when the address already has an account."""
@@ -926,6 +958,14 @@ def teardown(s: Session, email: str, password: str, acct: str, run: str, keep_ac
         if pipes:
             raise refuse(f"account {acct} holds pipeline {', '.join(clean(p, 80) for p in pipes[:5])}"
                          f"{' and more' if len(pipes) > 5 else ''}, which signup did not make")
+        for label, path in OTHER_KINDS:
+            try:
+                extra = not_made(s, acct, email, label, path)
+            except Stop as e:
+                raise refuse(f"{e.stop.failed}, so its {label} cannot be ruled out") from None
+            if extra:
+                raise refuse(f"account {acct} holds {label} {', '.join(clean(x, 80) for x in extra[:5])}"
+                             f"{' and more' if len(extra) > 5 else ''}, which signup did not make")
         # Every object must be this run's: another run's tag is still not this run's to delete.
         foreign = [x.name or x.id for x in svcs + agts if so.tag_run(x.name) != run]
         if foreign:
