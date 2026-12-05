@@ -11,6 +11,8 @@ import json
 import os
 import re
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -1097,6 +1099,44 @@ class CommandTests(CliTestCase):
         for stop in stops:
             with self.subTest(next_step=stop.next_step):
                 self.assertIsNone(command_problem(stop.next_step))
+
+    def one_object(self, stdout: str) -> dict:
+        lines = stdout.splitlines()
+        self.assertEqual(len(lines), 1, stdout)
+        return json.loads(lines[0])
+
+    def test_help_under_json_gives_one_object_with_the_text_on_stderr(self) -> None:
+        for args in (("help", "--json"), ("--json", "help"), ("--json",), ("--help", "--json")):
+            with self.subTest(args=args):
+                result = self.cli(*args)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(self.one_object(result.stdout), {"ok": True, "command": "help"})
+                self.assertIn("Usage: ./mezmo-governance", result.stderr)
+
+    def test_ctrl_c_under_json_gives_one_stop_object(self) -> None:
+        # A server that takes the connection and never answers: the command waits until Ctrl-C.
+        with socket.socket() as server:
+            server.bind(("127.0.0.1", 0))
+            server.listen(1)
+            server.settimeout(60)
+            url = f"http://127.0.0.1:{server.getsockname()[1]}/v3/governance"
+            process = subprocess.Popen(
+                [str(WRAPPER), "policy", "show", "--json", "--url", url], env={**self.env, "MEZMO_GOVERNANCE_ADMIN_KEY": ADMIN},
+                cwd=self.tmp, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                start_new_session=True,
+            )
+            self.addCleanup(lambda: process.poll() is None and process.kill())
+            connection, _ = server.accept()
+            with connection:
+                os.killpg(process.pid, signal.SIGINT)
+                stdout, stderr = process.communicate(timeout=60)
+        self.assertEqual(process.returncode, 130, stdout + stderr)
+        stop = self.one_object(stdout)
+        self.assertEqual((stop["ok"], stop["command"], stop["who"]), (False, "policy show", "you"))
+        self.assertIn("Ctrl-C", stop["failed"])
+        self.assertEqual(stop["nextStep"], f"./mezmo-governance policy show --url {url}")
+        self.assertIsNone(command_problem(stop["nextStep"]))
+        self.assertNotIn("Traceback", stderr)
 
     def test_json_gives_one_object_on_stdout_for_every_command(self) -> None:
         # Progress goes to stderr; stdout is the one object, a stop or ok, whatever the command does.

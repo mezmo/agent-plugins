@@ -1780,10 +1780,30 @@ FLAGS = {
 }
 
 
+def interrupted(command: str, again: str) -> setup_output.Stop:
+    """A --json stop for Ctrl-C: a step the command started may be half done, so the next step runs it again."""
+    return setup_output.Stop(f"{command} was stopped by Ctrl-C before it finished", "the command run again to the end",
+                             setup_output.WHO_YOU, again)
+
+
+def run_json(command: str, handler: Callable[[], int], default: setup_output.Stop, again: str, extra: Optional[dict] = None) -> int:
+    """setup_output.run_json, and one stop object when Ctrl-C ends the command."""
+    try:
+        return setup_output.run_json(command, handler, default, extra)
+    except KeyboardInterrupt:
+        setup_output.emit_stop(interrupted(command, again), command, True)
+        return 130
+
+
 def main(argv: Optional[list] = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    verb = args.pop(0) if args else "help"
+    # --json may come first, as in ./mezmo-governance --json help.
+    if args[:1] == ["--json"]:
+        args = args[1:] + ["--json"]
+    verb = args.pop(0) if args and args[0] != "--json" else "help"
     if verb in ("help", "-h", "--help"):
+        if "--json" in args:
+            return run_json("help", lambda: print(HELP, end="") or 0, json_default("help"), "./mezmo-governance help")
         print(HELP, end="")
         return 0
     if verb == "mock":
@@ -1798,6 +1818,8 @@ def main(argv: Optional[list] = None) -> int:
     for name in SECRET_ENVS:
         setup_output.keep_secret(os.environ.get(name))
     args = [arg for arg in args if arg != "--json"]
+    # The command as given, for a Ctrl-C stop's next step: parsing below takes options out of args.
+    again = " ".join(["./mezmo-governance", verb, *(shlex.quote(arg) for arg in args)])
     checks: list = []
     # Fields a command adds to its --json object, such as the doctor's checks.
     extra: dict = {}
@@ -1842,7 +1864,7 @@ def main(argv: Optional[list] = None) -> int:
         handler = lambda: run_verb(verb, chosen, flags, checks, extra if as_json else None)  # noqa: E731
     if as_json:
         # Progress goes to stderr: stdout is one object, the stop or ok, whatever the command prints.
-        return setup_output.run_json(command, handler, json_default(verb, args), extra)
+        return run_json(command, handler, json_default(verb, args), again, extra)
     return handler()
 
 
