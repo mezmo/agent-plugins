@@ -405,14 +405,29 @@ class HiddenPrerequisiteTests(DoctorTestCase):
                 self.assertEqual(self.doctor("--check", check).returncode, 0)
 
 
+def isolated_report(checks: tuple = (), as_json: bool = True) -> Any:
+    """A doctor.Report built in this process, but with an empty HOME and no Mezmo key from the shell.
+
+    Report() reads the token as the hooks do, and with setup codex run that reaches the
+    developer's keychain or secret tool; a test has no business there.
+    """
+    sys.path.insert(0, str(DOCTOR.parent))
+    import doctor
+
+    home = tempfile.mkdtemp()
+    try:
+        shell = {key: value for key, value in os.environ.items() if not key.startswith(SHELL_SETTINGS)}
+        with mock.patch.dict(os.environ, {**shell, "HOME": home}, clear=True):
+            return doctor.Report(checks, as_json=as_json)
+    finally:
+        shutil.rmtree(home)
+
+
 class StoppedOrderTests(unittest.TestCase):
     """finish() blames only a FAIL recorded before the skip that says it was stopped."""
 
     def finish(self, fail_first: bool) -> list:
-        sys.path.insert(0, str(DOCTOR.parent))
-        import doctor
-
-        report = doctor.Report(("mezmo",), as_json=True)
+        report = isolated_report(("mezmo",))
         steps = [("settings", "FAIL", {}), ("mezmo", "skip", {"stopped": True})]
         for group, status, extra in steps if fail_first else steps[::-1]:
             report.group = group
@@ -429,16 +444,39 @@ class StoppedOrderTests(unittest.TestCase):
 
 class ReportJsonTests(unittest.TestCase):
     def test_json_fields_are_redacted(self) -> None:
-        sys.path.insert(0, str(DOCTOR.parent))
-        import doctor
-
-        report = doctor.Report((), as_json=True)
+        report = isolated_report()
         report.secrets = [CANARY]
         report.group = "mezmo"
         report.line("FAIL", f"key {CANARY}", f"saw {CANARY}", f"drop {CANARY}\nnow")
         self.assertNotIn(CANARY, json.dumps(report.results))
         self.assertEqual(report.results[0]["id"], "mezmo.key-redacted")
         self.assertEqual(report.results[0]["fix"], "drop <redacted>\nnow")
+
+
+class ReporterIsolationTests(unittest.TestCase):
+    """The in-process Report tests read no settings of the developer who runs them."""
+
+    def test_reporter_tests_never_read_the_developers_key_store(self) -> None:
+        sys.path.insert(0, str(DOCTOR.parent))
+        import doctor
+
+        home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home)
+        # The developer ran setup codex, which keeps the key in the login keychain.
+        (home / ".mezmo").mkdir()
+        (home / ".mezmo" / "codex.json").write_text(json.dumps({"key_store": "keychain"}))
+        reads: list = []
+        shell = {key: value for key, value in os.environ.items() if not key.startswith(SHELL_SETTINGS)}
+        suite = unittest.TestSuite([
+            StoppedOrderTests("test_a_fail_before_the_stopped_skip_is_its_cause"),
+            ReportJsonTests("test_json_fields_are_redacted"),
+        ])
+        result = unittest.TestResult()
+        with mock.patch.dict(os.environ, {**shell, "HOME": str(home)}, clear=True), \
+                mock.patch.object(doctor.codex_settings, "_read_store", lambda *args: reads.append(args) or "dev-key"):
+            suite.run(result)
+        self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
+        self.assertEqual(reads, [])
 
 
 class MezmoTests(DoctorTestCase):
