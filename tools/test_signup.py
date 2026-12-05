@@ -1055,7 +1055,10 @@ class CommandTests(unittest.TestCase):
     def test_signup_shows_what_leaves_the_machine_before_it_asks_anything(self) -> None:
         err = io.StringIO()
         prompt = Prompt({})
-        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+        # No settings file of this machine's: the user's own Claude settings may name another
+        # environment, and signup would stop on them before the notice.
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(signup, "agent_settings_files", lambda environ: []):
             signup.main([], environ={"MEZMO_APP_URL": "https://app.example.test"}, prompt=prompt)
         self.assertIn("what leaves this machine and why", err.getvalue())
         self.assertEqual(prompt.asked, ["Your email address for Mezmo: "])
