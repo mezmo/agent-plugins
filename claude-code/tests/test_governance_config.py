@@ -38,7 +38,7 @@ class FakeHttp:
             raise self.error
         if url.endswith("/mcp"):
             return self.mcp
-        if method == "POST" and url.endswith("/authorize"):
+        if method == "POST" and url.split("?")[0].endswith("/authorize"):
             if isinstance(self.authorize, Exception):
                 raise self.authorize
             return self.authorize
@@ -176,6 +176,16 @@ class CheckTest(unittest.TestCase):
         result = gc.check_ledger(KEY, OTHER_LEDGER_URL, send=FakeHttp(error=OSError("refused")))
         self.assertFalse(result.ok)
         self.assertIn("Couldn't reach the Mezmo ledger", result.detail)
+
+    def test_the_agent_check_posts_to_the_poll_url_so_a_held_call_does_not_wait(self):
+        # Without response_type=poll, Mezmo holds the POST open while a person decides: setup waited 20 s.
+        http = FakeHttp(authorize=(207, '{"approved":false,"reason":"held"}'))
+        result = gc.check_agent(KEY, OTHER_URL, send=http)
+        (call,) = http.calls
+        self.assertEqual(call["method"], "POST")
+        self.assertEqual(call["url"], OTHER_URL + "?response_type=poll")
+        self.assertTrue(result.ok, result.detail)
+        self.assertIn("waits for a person", result.detail)
 
     def test_the_api_url_is_the_scheme_and_host_of_any_url_on_it(self):
         for url in (OTHER_API, OTHER_API + "/", OTHER_URL, f" {OTHER_LEDGER_URL}?x=1 "):
