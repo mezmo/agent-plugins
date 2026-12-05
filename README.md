@@ -458,7 +458,9 @@ Through
 `./mezmo-governance doctor --json`, `checks` joins the stop or ok object
 above. The
 doctor exits 1 when a line shown is `FAIL`; `warn`, `skip` and `info` pass.
-An unknown group or id exits 2.
+An unknown group, or an id whose subject is not lower case with dashes,
+exits 2 from both `doctor` and `tools/doctor.py`; a well-formed id that
+matched no line is the `skip` above, which passes.
 
 #### smoke
 
