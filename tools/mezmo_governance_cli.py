@@ -70,7 +70,8 @@ Usage: ./mezmo-governance <command> [agent...] [options]
 
 Commands:
   help                     show this text (also -h, --help, or no command)
-  agents                   one line per agent: binary, version, installed, fails closed (also: status)
+  agents                   one line per agent: binary, version, installed, fails closed (also: status),
+                           and the agent this shell runs in, or unknown
   install <agent...>|--all add the Mezmo hook to each agent's user config; --dry-run shows the changes only
   uninstall <agent...>|--all
                            remove only what install added; --dry-run shows the changes only
@@ -1028,7 +1029,34 @@ class Quiet(doctor.Report):
             self.failed = True
 
 
+# The variables each harness sets in the shell it runs commands in, with the exact value it sets; None takes any
+# value but empty. From each harness's docs, read 2026-12-04. Codex, OpenCode, Pi, Droid, Windsurf and Antigravity
+# document none. CLAUDE_PLUGIN_ROOT and CLAUDE_PROJECT_DIR are no signal: Codex, Cursor and Gemini set them too.
+HARNESS_SIGNALS = (
+    ("CLAUDECODE", "1", "claude-code"),
+    ("GEMINI_CLI", "1", "gemini-cli"),
+    # Cursor shows it in a snippet, not a reference page.
+    ("CURSOR_AGENT", "1", "cursor"),
+    ("AGENT", "goose", "goose"),
+    ("GOOSE_TERMINAL", "1", "goose"),
+    # Copilot's cloud agent only; the Copilot CLI sets none.
+    ("COPILOT_AGENT_PROMPT", None, "copilot"),
+)
+
+
+def running_harness(env: Any) -> list:
+    """The agents whose signal this environment carries, each once, in the order of AGENTS."""
+    found = {
+        name
+        for variable, value, name in HARNESS_SIGNALS
+        if (env.get(variable) == value if value is not None else bool((env.get(variable) or "").strip()))
+    }
+    return [name for name in AGENTS if name in found]
+
+
 def agents(names: list) -> int:
+    running = running_harness(os.environ)
+    here = running[0] if len(running) == 1 else None
     for name in names:
         agent = AGENTS[name]
         path = shutil.which(agent.binary)
@@ -1050,7 +1078,13 @@ def agents(names: list) -> int:
         problems = sum(status == "FAIL" for status, _ in report.lines)
         state = f"yes ({where})" if where else "no"
         extra = f"  problems: {problems}, run ./mezmo-governance doctor {name}" if problems and where else ""
-        print(f"{name:<12} {binary:<24} installed: {state}  fails closed: {closed if where else '-'}{extra}", flush=True)
+        mark = "  running here" if name == here else ""
+        print(f"{name:<12} {binary:<24} installed: {state}  fails closed: {closed if where else '-'}{extra}{mark}", flush=True)
+    if here:
+        print(f"running in: {here}", flush=True)
+    else:
+        claims = f"{', '.join(running)} all claim this session" if running else "no harness signal in this shell"
+        print(f"running in: unknown ({claims}); ask the person which agent this is, then name it", flush=True)
     return 0
 
 

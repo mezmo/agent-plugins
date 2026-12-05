@@ -135,7 +135,11 @@ deny. `--port` sets the port (default 8787).
    Name one or more agents, or pass `--all` for every agent on your `PATH`.
    The names are `claude-code`, `codex`, `cursor`, `gemini-cli`, `copilot`,
    `goose`, `opencode`, `pi`, `droid`, `windsurf` and `antigravity`.
-   `./mezmo-governance agents` lists them; [the table below](#the-mezmo-governance-command)
+   `./mezmo-governance agents` lists them and marks the one this shell runs
+   in, from the variable that agent sets (`CLAUDECODE`, `GEMINI_CLI`,
+   `CURSOR_AGENT`, `AGENT=goose` or `GOOSE_TERMINAL`, `COPILOT_AGENT_PROMPT`);
+   with no signal, or two, it prints `running in: unknown`, so ask.
+   [The table below](#the-mezmo-governance-command)
    says what `install` does for each.
 6. Check your setup. `doctor` reads the two environment variables, even
    where the agent keeps its own copy, so export them in this shell first:
