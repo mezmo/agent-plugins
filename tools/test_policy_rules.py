@@ -63,7 +63,7 @@ class RulesCase(CliTestCase):
     def revision(self) -> str:
         """The revision the plan prints: the agent's policy's, or none."""
         found = [item for item in self.governance["policies"] if item["policy_id"] == self.agent["policy_id"]]
-        return found[0]["revision_id"] if found else "none"
+        return found[0]["revision_id"] if found else f"none:{self.agent['agent_id']}"
 
     def apply_yes(self, path: str, *args: str) -> subprocess.CompletedProcess:
         return self.apply("--rules", path, "--yes", "--expect-revision", self.revision(), *args)
@@ -125,6 +125,60 @@ class PlanTests(RulesCase):
         self.assertIn("  default  approval_required (was approval_required)", result.stdout)
         self.assertIn(f"--expect-revision {self.mock_policy['revision_id']}", result.stdout)
         self.assertEqual(self.writes(), [])
+
+    def test_the_printed_command_names_the_environment_the_plan_read(self) -> None:
+        result = self.apply("--rules", self.file(self.with_probe(rule("deny"))))
+        self.assertIn(f"--url {self.base} --rules starter.json --yes", result.stdout)
+
+    def test_every_file_string_is_checked_for_a_key(self) -> None:
+        key = "sts_" + "a1b2c3d4e5f6a7b8"
+        cases = {
+            "rules[1].tool.value": rule("deny", {"op": "eq", "value": key}),
+            "rules[1].tool.value[1]": rule("deny", {"op": "in", "value": ["Bash", key]}),
+            "rules[1].namespace.value": {**rule("deny"), "namespace": {"op": "eq", "value": key}},
+            "rules[1].args[0].field": rule("deny", args=[{"field": key, "op": "eq", "value": "x"}]),
+            "rules[1].code": rule("deny", code=key),
+            "rules[1].name": rule("deny", name=key),
+        }
+        for where, bad in cases.items():
+            with self.subTest(where=where):
+                result = self.apply("--rules", self.file(self.with_probe(bad)))
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"{where} looks like a Mezmo key", result.stdout)
+                self.assertNotIn(key, result.stdout)
+        top = {
+            "default_action.error_message": {"default_action": {"recourse": "deny", "error_message": key}},
+            "default_action.code": {"default_action": {"recourse": "deny", "code": key}},
+            "description": {"description": key},
+            "hitl_approval_channels[0].hook_id": {"hitl_approval_channels": [{"type": "slack", "hook_id": key}]},
+        }
+        for where, more in top.items():
+            with self.subTest(where=where):
+                content = {"agent": self.agent["name"], "default_action": {"recourse": "deny"}, "rules": [], **more}
+                (self.tmp / "top.json").write_text(json.dumps(content))
+                result = self.apply("--rules", "top.json")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"{where} looks like a Mezmo key", result.stdout)
+                self.assertNotIn(key, result.stdout)
+        self.assertEqual(self.writes(), [])
+
+    def test_no_channel_writes_no_channel(self) -> None:
+        # The policy has hook-example-1 selected: --no-channel must clear it, not keep sending notices there.
+        result = self.apply_yes(self.file(self.with_probe(rule("deny"))), "--no-channel")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("no approval notice is sent", result.stdout)
+        self.assertNotIn("  channel  ", result.stdout)
+        (body,) = self.bodies("PUT")
+        self.assertEqual(body["hitl_approval_channels"], [])
+        self.assertEqual(self.mock_policy["hitl_approval_channels"], [])
+
+    def test_no_channel_with_a_channel_is_refused(self) -> None:
+        path = self.file(self.with_probe(), hitl_approval_channels=[{"type": "slack", "hook_id": "hook-example-1"}])
+        for args in (("--no-channel",), ("--no-channel", "--channel", "hook-example-1")):
+            with self.subTest(args=args):
+                result = self.apply("--rules", path, *args)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("--no-channel cannot go with a selected channel", result.stdout)
 
     def test_a_drop_that_already_landed_is_a_note_on_the_rerun(self) -> None:
         result = self.apply("--rules", self.file(self.with_probe()), "--drop", "rule-gone")
@@ -212,7 +266,7 @@ class PlanTests(RulesCase):
                 path = self.file(self.with_probe(rule("deny", args=[{"field": "token", "op": "eq", "value": value}])))
                 result = self.apply("--rules", path)
                 self.assertEqual(result.returncode, 1, result.stdout)
-                self.assertIn("rules[1].args[0].value looks like a Mezmo key", result.stdout)
+                self.assertRegex(result.stdout, r"rules\[1\]\.args\[0\]\.value(\[1\])? looks like a Mezmo key")
                 self.assertNotIn(str(value[-1] if isinstance(value, list) else value), result.stdout)
 
     def test_the_same_file_twice_keeps_rule_ids_and_writes_nothing(self) -> None:
@@ -251,11 +305,11 @@ class PlanTests(RulesCase):
         result = self.apply_yes(path)
         self.assertIn("slack channel hook-removed no longer exists", result.stdout)
         self.assertEqual(self.writes(), [])
-        self.assertEqual(self.apply_yes(path, "--no-channel").returncode, 1)
-        self.mock_policy["hitl_approval_channels"] = []
+        # --no-channel clears the selection, the removed hook with it.
         result = self.apply_yes(path, "--no-channel")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("no approval notice is sent", result.stdout)
+        self.assertEqual(self.mock_policy["hitl_approval_channels"], [])
 
     def test_an_unknown_channel_option_is_refused(self) -> None:
         result = self.apply("--rules", self.file(self.with_probe()), "--channel", "hook-missing")
@@ -322,7 +376,10 @@ class FreshAgentTests(RulesCase):
         result = self.apply("--rules", self.path, "--channel", "hook-example-1")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("no policy yet: apply creates policy \"starter apply ", result.stdout)
-        self.assertIn("--expect-revision none", result.stdout)
+        self.assertIn(f"--expect-revision none:{self.agent['agent_id']}", result.stdout)
+        refused = self.apply("--rules", self.path, "--yes", "--expect-revision", "none", "--channel", "hook-example-1")
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertEqual(self.writes(), [])
         self.assertEqual(self.writes(), [])
 
     def test_a_lost_create_answer_reruns_as_assign_only(self) -> None:
@@ -346,12 +403,26 @@ class FreshAgentTests(RulesCase):
         self.assertIn("nothing to change", result.stdout)
         self.assertEqual(self.writes(), [])
 
+    def test_a_lookalike_policy_is_never_reused(self) -> None:
+        self.governance["lose"].add("POST")
+        self.apply_yes(self.path, "--channel", "hook-example-1")
+        (lost,) = self.ours()
+        # Same name pattern and rules, but someone set an approver role, or the name is not this tool's.
+        for name, more in (("starter apply 0000beef", {"approver_role_id": "role-1"}),
+                           ("starter apply by hand", {}), ("starter apply 0000beefX", {})):
+            self.governance["policies"].append({**lost, "policy_id": mock_governance.object_id(), "name": name, **more})
+        lost["approver_role_id"] = "role-2"
+        self.governance["calls"].clear()
+        result = self.apply_yes(self.path, "--channel", "hook-example-1")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual([method for method, _ in self.writes()], ["POST", "PUT"])
+
     def test_two_earlier_matches_stop(self) -> None:
         self.governance["lose"].add("POST")
         self.apply_yes(self.path, "--channel", "hook-example-1")
         self.governance["lose"].add("POST")
         self.governance["policies"].append({**self.ours()[0], "policy_id": mock_governance.object_id(),
-                                            "name": "starter apply 0000other"})
+                                            "name": "starter apply 0000beef"})
         self.governance["calls"].clear()
         result = self.apply_yes(self.path, "--channel", "hook-example-1")
         self.assertEqual(result.returncode, 1, result.stdout)

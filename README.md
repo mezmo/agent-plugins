@@ -282,19 +282,21 @@ shows as its length only. The plan refuses when:
 - a rule the policy has and the file does not gives some call another
   outcome than the file would: add it to the file, or pass `--drop <rule_id>`;
 - a rule has no definition (an old rule): `--drop <rule_id>`;
-- a value looks like a Mezmo key: Mezmo stores and audits every rule, so never
-  put a secret in one;
+- any text in the file but `agent` looks like a Mezmo key: Mezmo stores and
+  audits every policy, so never put a secret in one;
 - calls can be held for approval and no existing approval channel is selected:
   `--channel <hook_id or channel_id>` picks one from the account's channels, and
-  `--no-channel` holds calls with no notice. Approval notices show each held
-  call's arguments in the channel.
+  `--no-channel` clears every selected channel and holds calls with no notice.
+  Approval notices show each held call's arguments in the channel.
 
-The plan ends with the command to apply it, with
-`--yes --expect-revision <revision>`. Apply refuses when the policy has moved
-to another revision since. An agent with no policy, as on a fresh trial, gets a
+The plan ends with the command to apply it, with `--url` set to the API it
+read and `--yes --expect-revision <revision>`; for an agent with no policy the
+revision is `none:<agent_id>`. Apply refuses when the policy has moved to
+another revision since. An agent with no policy, as on a fresh trial, gets a
 new policy named `<file name> apply <id>` with the file's rules, then is
 assigned it. If that stops halfway, run the same command again: it finds the
-unassigned policy by its content and assigns it. An agent with a policy gets
+unassigned policy by its name, `<file name> apply <8 hex digits>`, its
+content and no approver role, and assigns it. An agent with a policy gets
 the file through a draft opened on the planned revision; a rule the policy
 already has keeps its `rule_id`, so applying the same file twice changes
 nothing. If the accept gets no answer, apply reads the accepted revision to

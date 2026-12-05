@@ -104,15 +104,21 @@ def check_rule(where: str, rule: Any) -> None:
             raise Refused(f"{spot}.value must be text, a number, true, false, null or a list of them")
 
 
-def key_shaped(where: str, rule: dict) -> None:
-    """Refuse a value shaped like a Mezmo key; name its field, never its text."""
-    spots = [(f"{where}.{field}", rule.get(field)) for field in ("name", "error_message")]
-    for at, arg in enumerate(rule.get("args", [])):
-        spots.append((f"{where}.args[{at}].value", arg.get("value")))
-    for spot, value in spots:
-        for item in value if isinstance(value, list) else [value]:
-            if isinstance(item, str) and KEY_SHAPE.search(item):
-                raise Refused(f"{spot} looks like a Mezmo key or token; never put a secret in a rule: Mezmo keeps and audits every rule")
+def key_shaped(where: str, value: Any) -> None:
+    """Refuse any string in the file shaped like a Mezmo key, by its path, never its text.
+
+    Every field but agent is printed by the plan or published in the policy, which Mezmo keeps and audits.
+    """
+    if isinstance(value, dict):
+        for key, item in value.items():
+            key_shaped(f"{where}.{key}" if where else str(key), item)
+            if isinstance(key, str) and KEY_SHAPE.search(key):
+                raise Refused(f"{where or 'the file'} has a field name that looks like a Mezmo key or token")
+    elif isinstance(value, list):
+        for at, item in enumerate(value):
+            key_shaped(f"{where}[{at}]", item)
+    elif isinstance(value, str) and KEY_SHAPE.search(value):
+        raise Refused(f"{where} looks like a Mezmo key or token; never put a secret in a policy: Mezmo keeps and audits it")
 
 
 def read_file(path: str) -> dict:
@@ -148,7 +154,6 @@ def read_file(path: str) -> dict:
         raise Refused("rules must be a list")
     for at, rule in enumerate(rules):
         check_rule(f"rules[{at}]", rule)
-        key_shaped(f"rules[{at}]", rule)
     if "description" in data and not isinstance(data["description"], str):
         raise Refused("description must be text")
     if "hitl_approval_channels" in data:
@@ -159,6 +164,7 @@ def read_file(path: str) -> dict:
             fields = CHANNEL_FIELDS.get(as_dict(channel).get("type"))
             if fields is None or set(channel) - {"type", *fields} or not all(isinstance(channel.get(f), str) and channel[f] for f in fields):
                 raise Refused(f"hitl_approval_channels[{at}] must be a slack channel with hook_id or a teams channel with team_id and channel_id")
+    key_shaped("", {key: value for key, value in data.items() if key != "agent"})
     return {**data, "agent": data["agent"].strip(), "rules": rules}
 
 
@@ -298,7 +304,7 @@ def channel_text(channel: dict) -> str:
 class Plan(NamedTuple):
     agent: dict
     policy: Optional[dict]  # None: the agent has no policy yet
-    revision: str  # the policy's revision_id, "none" for no policy
+    revision: str  # the policy's revision_id; "none:<agent_id>" for an agent with no policy
     rules: list  # what the write sends: kept rules with rule_id, then the file's, same ones with theirs
     default: dict
     channels: list
@@ -339,6 +345,12 @@ def stem_of(path: str) -> str:
 
 def pick_channels(data: dict, policy: Optional[dict], available: list, picked: list, approval: bool, no_channel: bool,
                   lines: list, refusals: list) -> list:
+    if no_channel:
+        # No channel means none: the policy's own selection is cleared, never kept to receive held calls' arguments.
+        if picked or data.get("hitl_approval_channels"):
+            refusals.append("--no-channel cannot go with a selected channel: leave out --channel and the file's hitl_approval_channels")
+        lines.append("  notice   no approval notice is sent: decide held calls in Mezmo, before the plugin's deadline")
+        return []
     selected = list(data["hitl_approval_channels"]) if "hitl_approval_channels" in data else list(as_dict(policy).get("hitl_approval_channels") or [])
     by_id: dict = {}
     for option in map(as_dict, available):
@@ -362,11 +374,8 @@ def pick_channels(data: dict, policy: Optional[dict], available: list, picked: l
     if selected:
         lines.append("  notice   approval notices show each held call's arguments in these channels")
     if approval and not selected:
-        if no_channel:
-            lines.append("  notice   no approval notice is sent: decide held calls in Mezmo, before the plugin's deadline")
-        else:
-            options = ", ".join(f"--channel {key}" for key in by_id) or "none available; connect Slack or Teams in Mezmo"
-            refusals.append(f"a rule or the default holds calls for approval, and no approval channel is selected: {options}, or --no-channel")
+        options = ", ".join(f"--channel {key}" for key in by_id) or "none available; connect Slack or Teams in Mezmo"
+        refusals.append(f"a rule or the default holds calls for approval, and no approval channel is selected: {options}, or --no-channel")
     return selected
 
 
@@ -381,7 +390,8 @@ def plan(path: str, http: Http, picked: list, drops: list, no_channel: bool) -> 
     lines: list = []
     refusals: list = []
     default = {key: value for key, value in data["default_action"].items() if value is not None}
-    revision = str(policy.get("revision_id") or "none") if policy else "none"
+    # A fresh agent's token names the agent, so it matches no other agent or environment.
+    revision = str(policy.get("revision_id") or "none") if policy else f"none:{agent.get('agent_id')}"
     target = f"target   {safe(agent.get('name'))} ({safe(agent.get('agent_id'))})"
     name = ""
     reuse = None
@@ -451,8 +461,11 @@ def plan(path: str, http: Http, picked: list, drops: list, no_channel: bool) -> 
     channels = pick_channels(data, policy, available, picked, approval, no_channel, lines, refusals)
     bare = [{key: value for key, value in rule.items() if key != "rule_id"} for rule in rules]
     if policy is None:
-        matches = [item for item in map(as_dict, policies) if str(item.get("name", "")).startswith(f"{stem_of(path)} apply ")
+        ours = re.compile(re.escape(stem_of(path)) + r" apply [0-9a-f]{8}")
+        # Every field the create sets, and approver_role_id it leaves unset: a lookalike someone edited is not ours.
+        matches = [item for item in map(as_dict, policies) if ours.fullmatch(str(item.get("name", "")))
                    and not any(record.get("policy_id") == item.get("policy_id") for record in map(as_dict, agents))
+                   and item.get("approver_role_id") is None and (item.get("description") or None) == (data.get("description") or None)
                    and content_matches(item, bare, default, channels)]
         if len(matches) > 1:
             refusals.append(f"{len(matches)} policies from earlier runs match this file: "
@@ -591,7 +604,7 @@ def through_draft(http: Http, plan_: Plan) -> str:
     return "accepted"
 
 
-def apply(path: str, http: Http, yes: bool, expect: Optional[str], picked: list, drops: list, no_channel: bool,
+def apply(base: str, path: str, http: Http, yes: bool, expect: Optional[str], picked: list, drops: list, no_channel: bool,
           out: Callable[[str], None]) -> int:
     """Print the plan; with --yes and the plan's revision, write it. 0 when done or nothing to do, else 1."""
     found = plan(path, http, picked, drops, no_channel)
@@ -609,7 +622,9 @@ def apply(path: str, http: Http, yes: bool, expect: Optional[str], picked: list,
         flags = "".join(f" --drop {shlex.quote(rule_id)}" for rule_id in drops)
         flags += "".join(f" --channel {shlex.quote(wanted)}" for wanted in picked)
         flags += " --no-channel" if no_channel else ""
-        out(f"Nothing changed. To apply this plan, run: ./mezmo-governance policy apply --rules {shlex.quote(path)} --yes"
+        # --url pins the environment the plan read: the shell's MEZMO_GOVERNANCE_URL may name another by then.
+        out(f"Nothing changed. To apply this plan, run: ./mezmo-governance policy apply --url {shlex.quote(base)}"
+            f" --rules {shlex.quote(path)} --yes"
             f" --expect-revision {shlex.quote(found.revision)}{flags}")
         return 0
     if expect != found.revision:

@@ -1670,7 +1670,7 @@ def apply_rules(base: str, key: str, yes: bool, rules: dict) -> int:
 
     try:
         return policy_rules.apply(
-            rules["path"], policy_rules.Http(call, every), yes, rules["expect"], rules["channels"], rules["drops"],
+            base, rules["path"], policy_rules.Http(call, every), yes, rules["expect"], rules["channels"], rules["drops"],
             rules["no_channel"], lambda line: print(line, flush=True),
         )
     except policy_rules.Refused as error:
