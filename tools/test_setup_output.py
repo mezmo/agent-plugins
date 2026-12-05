@@ -40,6 +40,30 @@ class StopTests(unittest.TestCase):
         self.assertLessEqual(len(first), len("FAIL  signup: ") + 300)
 
 
+class NextStepTests(unittest.TestCase):
+    """A next step is a command to paste: printed whole, never cut or changed, or not printed at all."""
+
+    def outputs(self, step: str) -> tuple:
+        stop = so.Stop("failed", "need", so.WHO_YOU, step)
+        out = io.StringIO()
+        so.emit_stop(stop, "c", False, out)
+        nexts = [line[len("next  "):] for line in out.getvalue().split("\n") if line.startswith("next  ")]
+        return so.stop_json(stop, "c")["nextStep"], nexts
+
+    def test_a_long_command_is_never_cut(self) -> None:
+        step = "./mezmo-governance signup && rm /tmp/" + "d" * 2100 + "/key"
+        self.assertEqual(self.outputs(step), (step, [step]))
+
+    def test_a_command_holding_a_kept_secret_is_not_printed_rather_than_changed(self) -> None:
+        so.keep_secret("pathsecret-77")
+        self.assertEqual(self.outputs("rm /tmp/pathsecret-77/key"), (None, []))
+
+    def test_a_command_with_a_character_a_line_cannot_hold_stays_whole_in_json_only(self) -> None:
+        for step in ("rm '/tmp/a\nb/key'", "rm '/tmp/a\tb/key'", "rm '/tmp/a\x1bb/key'"):
+            with self.subTest(step=step):
+                self.assertEqual(self.outputs(step), (step, []))
+
+
 class NoticeTests(unittest.TestCase):
     def test_the_notice_is_short_and_points_at_the_readme_section(self) -> None:
         self.assertLessEqual(len(so.NOTICE.splitlines()), 14)

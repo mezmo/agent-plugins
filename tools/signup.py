@@ -884,7 +884,8 @@ def wire(made: Made, api: str, mcp_url: Optional[str], runner: Callable[[List[st
     key_file = made.key_file
     command = wire_command(key_file, api, mcp_url)
     shown = recovery_line(command, key_file)
-    out.say(f"info  if this stops, finish the wiring with: {shown}")
+    if so.whole_command(shown, line=True):
+        out.say(f"info  if this stops, finish the wiring with: {shown}")
     # The file is temporary and the system may clear it: every stop also names the way on without it.
     lost = f"; if the file is gone, {again} again adds a new key (a test run needs a new --test-run name)"
     try:
