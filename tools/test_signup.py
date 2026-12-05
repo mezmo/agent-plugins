@@ -1090,6 +1090,59 @@ class TeardownTests(SignupCase):
                         self.app.objects[OLD_ACCT]["svc"] = []  # removed in the web app
                     self.assertEqual(self.app.objects[OLD_ACCT], {"svc": [], "agent": []})
 
+    def test_a_refused_second_agent_delete_stops_partway_and_its_step_finishes(self) -> None:
+        # Two agents hold the run's note. The first delete went through, so the refusal of the second
+        # is not "nothing changed": it stops partway, and its step removes what the second still records.
+        keep = again("--email", EMAIL, "--test-run", "run1", "--teardown", OLD_ACCT, "--keep-account")
+        self.fresh()
+        objs = self.app.objects[OLD_ACCT]
+        objs["agent"].append({**objs["agent"][0], "agent_id": self.app.oid()})
+        second = objs["agent"][1]["agent_id"]
+        real = signup.Session.call
+
+        def refuse(session, method, path, *a, **k):  # type: ignore[no-untyped-def]
+            if method == "DELETE" and path == "/v3/governance/agent/" + second:
+                return 409, {}, b'{"error": "busy"}'
+            return real(session, method, path, *a, **k)
+
+        with mock.patch.object(signup.Session, "call", refuse):
+            code, stop, _ = self.full(OLD_ACCT, "--keep-account")
+        self.assertEqual(code, 1)
+        self.assertIn(f"deactivate governance agent {second}: HTTP 409", stop["failed"])
+        self.assertIn("partway", stop["failed"])
+        self.assertNotIn("nothing else changed", stop["failed"])
+        self.assertEqual(stop["nextStep"], keep)
+        self.assertEqual([o["agent_id"] for o in objs["agent"]], [second])
+        self.assertEqual(len(objs["svc"]), 1)  # no service account delete began
+        code, _, err = self.full(OLD_ACCT, "--keep-account")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.app.objects[OLD_ACCT], {"svc": [], "agent": []})
+
+    def test_a_drop_on_the_list_after_the_deletes_stops_partway_and_its_step_finishes(self) -> None:
+        # The re-list settles the deletes: with no answer, teardown cannot say what is left.
+        keep = again("--email", EMAIL, "--test-run", "run1", "--teardown", OLD_ACCT, "--keep-account")
+        for more in ((), ("--keep-account",)):
+            with self.subTest(more=more):
+                self.fresh()
+                real = signup.Session.call
+
+                def drop(session, method, path, *a, **k):  # type: ignore[no-untyped-def]
+                    if method == "GET" and path.startswith("/v3/auth/service-account") and self.deleted():
+                        raise signup.Stop(f"GET {path}: no answer", "the network", "you", signup.AGAIN)
+                    return real(session, method, path, *a, **k)
+
+                with mock.patch.object(signup.Session, "call", drop):
+                    code, stop, _ = self.full(OLD_ACCT, *more)
+                self.assertEqual(code, 1)
+                self.assertIn("partway", stop["failed"])
+                self.assertEqual(stop["nextStep"], keep)
+                if not more:
+                    self.assertIn("closed in the web app", stop["needs"])
+                self.assertNotIn(("DELETE", f"/manage/profile/account/{OLD_ACCT}"), self.deleted())
+                code, _, err = self.full(OLD_ACCT, "--keep-account")
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.app.objects[OLD_ACCT], {"svc": [], "agent": []})
+
     def test_a_failed_account_deactivate_names_a_step_that_still_works(self) -> None:
         self.add("mezmo-setup-run1")
         self.app.deactivate_status = 500
