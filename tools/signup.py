@@ -154,11 +154,12 @@ def answer(raw: bytes) -> dict:
     return d if isinstance(d, dict) else {}
 
 
-def why(raw: bytes) -> str:
+def why(raw: bytes, hide: Optional[str] = None) -> str:
+    """The reply's error or message, one line; HIDE, when given, becomes <code> before the cut."""
     d = answer(raw)
     for f in ("error", "message"):
         if isinstance(d.get(f), str):
-            return ": " + clean(d[f])
+            return ": " + clean(d[f].replace(hide, "<code>") if hide else d[f])
     return ""
 
 
@@ -516,9 +517,11 @@ def verify(s: Session, prompt: Prompt, email: str, environ: Mapping[str, str], o
         if status == 200 and answer(raw).get("verified") is True:
             out.say("ok    email verified")
             return
+        # A reply may echo the code: only this message hides it, so an id elsewhere keeps its digits.
+        said = why(raw, hide=code)
         if status != 400:
-            raise Stop(f"verify: HTTP {status}{why(raw)}", "the Mezmo web app to take the code", so.WHO_MEZMO)
-        out.say(f"verify: the code was refused{why(raw)} (try {i + 1} of {CODE_TRIES})")
+            raise Stop(f"verify: HTTP {status}{said}", "the Mezmo web app to take the code", so.WHO_MEZMO)
+        out.say(f"verify: the code was refused{said} (try {i + 1} of {CODE_TRIES})")
     raise Stop(f"verify: no valid code in {CODE_TRIES} tries", "a new code: mail one from the web app",
                so.WHO_YOU, AGAIN)
 

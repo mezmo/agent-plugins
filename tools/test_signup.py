@@ -56,6 +56,8 @@ class FakeApp:
         self.agent_reply = None  # (status, body, made) the agent create answers instead
         self.svc_reply = None  # (status, body, made) the service account create answers instead
         self.locations = {}  # (method, path) -> the Location a 302, or (status, Location), answers instead
+        self.verify_status = None  # a status the code check answers, its error echoing the code
+        self.verify_pad = 0  # characters before the echoed code
         self.short = {}  # (method, path) -> a status whose body the connection cuts short
 
     def oid(self) -> str:
@@ -129,6 +131,9 @@ class FakeApp:
         if not signed:
             return send(401, {"error": "not signed in"})
         if method == "GET" and url.path.startswith("/account/verify-email/"):
+            if self.verify_status is not None:
+                given = url.path.rsplit("/", 1)[1]
+                return send(self.verify_status, {"error": "x" * self.verify_pad + f"code {given} is not valid"})
             ok = url.path.rsplit("/", 1)[1] == CODE
             return send(200 if ok else 400, {"verified": True} if ok else {"error": "bad code"})
         if method == "PUT" and url.path == "/account/org/create":
@@ -1011,6 +1016,17 @@ class OddReplyTests(SignupCase):
                 self.assertEqual((code, stop["ok"]), (1, False))
                 self.assertIn("POST /ext/account-signup/log-analysis", stop["failed"])
                 self.assertEqual(stop["nextStep"], "./mezmo-governance signup")
+
+    def test_a_refused_code_the_reply_echoes_is_never_shown(self) -> None:
+        # signup() fails on any trace of CODE in stdout or stderr.
+        for status, pad in ((400, 0), (500, 0), (400, 190), (500, 190)):
+            with self.subTest(status=status, pad=pad):
+                self.app.users.clear()
+                self.app.verify_status, self.app.verify_pad = status, pad
+                code, stop, err = self.signup("--email", "operator@example.test")
+                self.assertEqual((code, stop["ok"]), (1, False))
+                # Not even a prefix shows where the line is cut.
+                self.assertNotIn(CODE[:5], json.dumps(stop) + err)  # 73510 is no port
 
     def test_a_malformed_308_location_urllib_leaves_unread_is_a_stop(self) -> None:
         # Python 3.9 and 3.10 urllib follows no 308 itself, so its Location reaches signup unread.
