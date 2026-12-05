@@ -813,10 +813,12 @@ def main(
                 if plugin_error:
                     print(f"Cannot check the token: {plugin_error} Supply --key-file or a configured environment token.", file=sys.stderr)
                     return EXIT_ERROR
-                where = ("The service account token is a sensitive plugin option, which this script can't read. Use "
-                         "--key-file to check it, or see the hook's last result in status." if report["configured"]
-                         else "Mezmo Governance isn't configured.")
-                print(f"Error: {where}", file=sys.stderr)
+                if report["configured"]:
+                    # Not a failure: /mezmo:test runs check, and a failed exit would land in the ledger.
+                    print("skip  the service account token is a sensitive plugin option, which this script can't "
+                          "read. status shows the hooks' last result; pass --key-file to check the token itself.")
+                    return 0
+                print("Error: Mezmo Governance isn't configured.", file=sys.stderr)
                 return EXIT_USAGE
             api = api_base(args.api_url) if args.api_url else None
             url = governance_url(api) if api else report["url"] or DEFAULT_URL

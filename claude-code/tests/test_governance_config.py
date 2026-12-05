@@ -594,10 +594,19 @@ class CliTest(CliCase):
         self.assertIn(f"Warning: Mezmo MCP at {PROD_MCP_URL} didn't accept the key", out)
         self.assertTrue(saved(claude))
 
-    def test_check_without_a_readable_key(self):
-        code, _, err = self.run_cli("check", claude=FakeClaude(key_set=True))
-        self.assertEqual(code, 2)
-        self.assertIn("sensitive plugin option", err)
+    def test_check_skips_a_key_kept_as_a_sensitive_option(self):
+        # /mezmo:test runs check; an unreadable key is not a failure, so it exits 0 and sends nothing.
+        http = FakeHttp()
+        code, out, err = self.run_cli("check", claude=FakeClaude(key_set=True), http=http)
+        self.assertEqual(code, 0, err)
+        self.assertIn("skip  the service account token is a sensitive plugin option", out)
+        self.assertIn("--key-file", out)
+        self.assertEqual((err, http.calls), ("", []))
+
+    def test_check_without_any_key_still_fails(self):
+        code, _, err = self.run_cli("check")
+        self.assertEqual(code, gc.EXIT_USAGE)
+        self.assertIn("isn't configured", err)
 
     def test_managed_merges_into_an_existing_document(self):
         doc = self.dir / "managed.json"

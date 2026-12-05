@@ -29,7 +29,7 @@ Arguments: $ARGUMENTS
    python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_config.py" check
    ```
 
-   A key saved as a sensitive plugin option (in the macOS Keychain, or `~/.claude/.credentials.json`) can't be read back. In that case the last result shows whether the hook is working, or the user can supply a private `--key-file` to check a token directly. Never put token text in Bash arguments. Follow setup's private-file procedure: create with `mezmo_common.py create-key-file`, fill via local user entry or Write (not Bash), and pass `--key-file "<KEY_FILE>" --delete-key-file`. If interrupted or parsing/cleanup fails, use `mezmo_common.py delete-key-file "<KEY_FILE>"`. File input protects Bash arguments, not past chat or all filesystem/process exposure.
+   A key saved as a sensitive plugin option (in the macOS Keychain, or `~/.claude/.credentials.json`) can't be read back. In that case `check` prints `skip`, sends nothing and exits 0; the last result shows whether the hook is working, or the user can supply a private `--key-file` to check a token directly. Never put token text in Bash arguments. Follow setup's private-file procedure: create with `mezmo_common.py create-key-file`, fill via local user entry or Write (not Bash), and pass `--key-file "<KEY_FILE>" --delete-key-file`. If interrupted or parsing/cleanup fails, use `mezmo_common.py delete-key-file "<KEY_FILE>"`. File input protects Bash arguments, not past chat or all filesystem/process exposure.
 
 3. Explain the results using this table:
 
