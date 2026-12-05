@@ -15,6 +15,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Union
+from unittest import mock
 
 DOCTOR = Path(__file__).resolve().with_name("doctor.py")
 REPO = DOCTOR.parent.parent
@@ -27,6 +28,8 @@ ENOAGENT = {
     "message": "no agent is registered for these credentials",
 }
 Answer = Union[tuple, Callable[[dict], tuple]]
+# The shell settings a run never inherits: each one the doctor reads or redacts.
+SHELL_SETTINGS = ("MEZMO_GOVERNANCE_", "MEZMO_LEDGER_", "MEZMO_MCP_KEY", "MEZMO_SERVICE_KEY", "CLAUDE_PLUGIN_OPTION_")
 CONFIG_OVERRIDES = {
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
@@ -163,7 +166,7 @@ class DoctorTestCase(unittest.TestCase):
         base = {
             key: value
             for key, value in os.environ.items()
-            if not key.startswith(("MEZMO_GOVERNANCE_", "MEZMO_LEDGER_", "CLAUDE_PLUGIN_OPTION_"))
+            if not key.startswith(SHELL_SETTINGS)
             and key not in CONFIG_OVERRIDES
             and key.lower() not in {"http_proxy", "https_proxy", "all_proxy"}
         }
@@ -582,6 +585,29 @@ class MezmoTests(DoctorTestCase):
         result = self.doctor(MEZMO_GOVERNANCE_TOKEN=f"Bearer {CANARY}")
 
         self.assertIn("<redacted>", self.assertStatus(result, "Mezmo token", "FAIL"))
+
+    def test_a_key_echoed_across_the_cut_leaves_no_prefix(self) -> None:
+        # Mezmo's message is cut at 200 characters; the key it echoes starts just before the cut.
+        self.stub.answers[("GET", True)] = (401, {"code": "EAUTH", "message": "a " * 97 + CANARY})
+
+        result = self.doctor()
+
+        line = self.assertStatus(result, "Mezmo token", "FAIL")
+        self.assertNotIn(CANARY[:4], line)
+        self.assertIn("<redac", line)
+
+    def test_a_short_piece_of_a_pasted_key_redacts_no_words(self) -> None:
+        # A paste with a stray newline: "Code" alone is no secret, and a check named Claude Code keeps its name.
+        result = self.doctor("--json", MEZMO_GOVERNANCE_TOKEN=f"{CANARY}\nCode")
+
+        ids = {check["id"]: check["subject"] for check in json.loads(result.stdout)["checks"]}
+        self.assertEqual(ids.get("claude-code.claude-code"), "Claude Code", ids)
+
+    def test_no_key_in_the_developers_shell_reaches_a_run(self) -> None:
+        with mock.patch.dict(os.environ, {"MEZMO_MCP_KEY": "skip", "MEZMO_SERVICE_KEY": "Mezmo"}):
+            result = self.doctor()
+
+        self.assertNotIn("<redacted>", result.stdout)
 
 
 CLAUDE_SETTINGS_HOOK = {

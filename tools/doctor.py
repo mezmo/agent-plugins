@@ -151,11 +151,12 @@ class Report:
         """Redact this key from every line: whole, without its Token or Bearer prefix, and each piece of it.
 
         A key with a stray newline makes the request fail with its header quoted, escaped, so the
-        pieces between whitespace and control characters are redacted too.
+        pieces between whitespace and control characters are redacted too; a piece shorter than
+        8 characters, such as "Code", is a word, not a secret, and would redact check names.
         """
         key = str(key or "").strip()
         bare = re.sub(r"^(token|bearer) +", "", key, flags=re.I)
-        pieces = re.split(r"[\s\x00-\x1f\x7f]+", bare)
+        pieces = [piece for piece in re.split(r"[\s\x00-\x1f\x7f]+", bare) if len(piece) >= 8]
         found = {secret for secret in (key, bare, *pieces) if len(secret) >= 4}
         self.secrets = sorted(set(self.secrets) | found, key=len, reverse=True)
 
@@ -163,6 +164,15 @@ class Report:
         for secret in self.secrets:
             text = text.replace(secret, "<redacted>")
         return text
+
+    def detail(self, value: object) -> str:
+        """hook.error_detail of redacted text: its cut at 200 characters would leave a key's prefix."""
+        return hook.error_detail(self.redact(value) if isinstance(value, str) else value)
+
+    def failure(self, status: int, body: dict, when: str = "") -> str:
+        """hook.http_failure of a body with its text redacted first, for the same reason."""
+        return hook.http_failure(status, {name: self.redact(value) if isinstance(value, str) else value
+                                          for name, value in as_dict(body).items()}, when)
 
     def wants(self, group: str) -> bool:
         """Whether --check asked for any line of this group (no --check asks for all)."""
@@ -585,7 +595,7 @@ def check_mezmo(report: Report, ready: bool, probe: bool) -> None:
     try:
         status = get_without_key(url)
     except Exception as error:  # noqa: BLE001 - any failure means "not reached"
-        report.line("FAIL", "Mezmo URL", f"not reached: {hook.error_detail(str(error))}", network)
+        report.line("FAIL", "Mezmo URL", f"not reached: {report.detail(str(error))}", network)
         return
     if status != 401:
         report.line(
@@ -600,13 +610,13 @@ def check_mezmo(report: Report, ready: bool, probe: bool) -> None:
     try:
         status, body = hook.http_json("GET", url, None, REQUEST_SECONDS)
     except Exception as error:  # noqa: BLE001
-        report.line("FAIL", "Mezmo token", f"no answer: {hook.error_detail(str(error))}", network)
+        report.line("FAIL", "Mezmo token", f"no answer: {report.detail(str(error))}", network)
         return
     if status == 404:
         report.line("ok", "Mezmo token", "accepted (a made-up decision id gets HTTP 404)")
     else:
         report.line(
-            "FAIL", "Mezmo token", hook.http_failure(status, body),
+            "FAIL", "Mezmo token", report.failure(status, body),
             "check that the agent's service account has Governance permissions, then copy a fresh token from the service account in Mezmo",
         )
         return
@@ -630,13 +640,13 @@ def check_mezmo(report: Report, ready: bool, probe: bool) -> None:
         )
         return
     except Exception as error:  # noqa: BLE001
-        report.line("FAIL", "Mezmo agent", f"no answer: {hook.error_detail(str(error))}", network)
+        report.line("FAIL", "Mezmo agent", f"no answer: {report.detail(str(error))}", network)
         return
     if status == 207 and body.get("approved") is not False:
         report.line(
             "FAIL",
             "Mezmo agent",
-            hook.http_failure(status, body, " without approved: false, which is not how Mezmo answers"),
+            report.failure(status, body, " without approved: false, which is not how Mezmo answers"),
             "check that MEZMO_GOVERNANCE_URL reaches Mezmo Governance, not a proxy or another server",
         )
         return
@@ -659,7 +669,7 @@ def check_mezmo(report: Report, ready: bool, probe: bool) -> None:
         "EINVAL": "Mezmo refused the request format; update these plugins",
     }
     fix = fixes.get(hook.error_detail(body.get("code")), "check the agent and its policy in Mezmo")
-    report.line("FAIL", "Mezmo agent", hook.http_failure(status, body), fix)
+    report.line("FAIL", "Mezmo agent", report.failure(status, body), fix)
 
 
 # --- coding agents ------------------------------------------------------------
@@ -798,7 +808,7 @@ def claude_ledger(report: Report, plugin: str, settings: dict) -> bool:
     except HTTPError as error:
         status, body = error.code, error.read()
     except Exception as error:  # noqa: BLE001 - any failure means "not reached"
-        report.line("FAIL", "Claude Code ledger", f"{shown_url(url)} not reached: {hook.error_detail(str(error))}",
+        report.line("FAIL", "Claude Code ledger", f"{shown_url(url)} not reached: {report.detail(str(error))}",
                     "check the API URL and your network")
         return True
     try:
@@ -857,7 +867,7 @@ def ledger_last_send(report: Report, subject: str, folder: Path, agent: str, fix
     elif status in (401, 403):
         report.line("FAIL", subject, f"{stamp}{host}, HTTP {status}, {events}: the ledger rejected the key, a wrong key or one for another account", fix)
     elif status is None:
-        report.line("FAIL", subject, f"{stamp}{host} failed, {events}: {hook.error_detail(str(last.get('error') or 'no answer'))}",
+        report.line("FAIL", subject, f"{stamp}{host} failed, {events}: {report.detail(str(last.get('error') or 'no answer'))}",
                     "check the API URL and your network")
     else:
         report.line("FAIL", subject, f"{stamp}{host}, HTTP {status}, {events}, not 202", f"check the API URL; production is {DEFAULT_API_URL}")
@@ -2083,7 +2093,7 @@ def check_smokes(report: Report, smokes: list) -> None:
         if denied(result):
             report.line("ok", subject, f"{shown(smoke.path)} denies a call when Mezmo cannot be reached")
         else:
-            said = hook.error_detail((result.stderr.strip().splitlines() or [""])[-1])
+            said = report.detail((result.stderr.strip().splitlines() or [""])[-1])
             report.line(
                 "FAIL", subject, f"{shown(smoke.path)} did not deny with Mezmo unreachable (exit {result.returncode}) {said}".rstrip(),
                 "reinstall the hook from this repository",
@@ -2160,7 +2170,7 @@ def check_mws(report: Report, chosen: bool) -> None:
         proc.communicate()
         report.line("FAIL", "mws", f"fabric doctor did not finish in {MWS_SECONDS} s", "run fabric doctor to see why")
         return
-    said = ((output or "").strip().splitlines() or [""])[-1][:200]
+    said = report.redact(((output or "").strip().splitlines() or [""])[-1])[:200]
     if proc.returncode != 0:
         report.line("FAIL", "mws", f"fabric doctor failed (exit {proc.returncode}): {said}".rstrip(), "run fabric doctor and follow it")
         return
