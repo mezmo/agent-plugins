@@ -81,7 +81,8 @@ Commands:
                            remove only what install added; --dry-run shows the changes only
   setup codex              ask for the Mezmo API URL and key, check both, and save them for the Codex
                            hooks (key in the OS key store); --remove deletes them; --no-ledger saves
-                           the ledger as off; --keep-key uses the key saved before, asking for none
+                           the ledger as off; --keep-key uses the key saved before, asking for none;
+                           --replace-mcp replaces a Codex MCP server named mezmo that setup did not write
   doctor [agent...]        check the settings, Mezmo and each agent; --probe sends Mezmo one test call;
                            --check GROUP|ID (repeatable) shows only those checks, --list-checks names
                            the groups, --json adds the lines shown as checks, --mws runs fabric doctor
@@ -1865,7 +1866,7 @@ FLAGS = {
     "install": {"--all", "--dry-run"},
     "uninstall": {"--all", "--dry-run"},
     "doctor": {"--probe", "--list-checks", "--mws"},
-    "setup": {"--remove", "--no-ledger", "--keep-key"},
+    "setup": {"--remove", "--no-ledger", "--keep-key", "--replace-mcp"},
     "smoke": {"--live"},
 }
 

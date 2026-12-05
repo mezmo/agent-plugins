@@ -1344,6 +1344,16 @@ class CommandTests(CliTestCase):
         self.assertEqual(stop["nextStep"], "./mezmo-governance setup codex --no-ledger")
         self.assertIsNone(command_problem(stop["nextStep"]))
 
+    def test_setup_codex_takes_the_replace_mcp_its_fail_line_names(self) -> None:
+        # codex/mezmo_setup.py's FAIL for a hand-written mezmo MCP says to run setup again with --replace-mcp.
+        source = (REPO / "codex" / "mezmo_setup.py").read_text(encoding="utf-8")
+        self.assertIn("run setup again with --replace-mcp", source)
+        result = self.cli("setup", "codex", "--replace-mcp", "--json", stdin="")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        stop = self.one_object(result.stdout)
+        self.assertIn("no key to save", stop["failed"])
+        self.assertTrue(stop["nextStep"].endswith("setup codex --replace-mcp"), stop["nextStep"])
+
     def test_every_retry_keeps_the_options_that_change_what_the_command_does(self) -> None:
         url = "http://example.test/v3/governance/api"
         saved = "kept the key in a file, and the settings in x\nFAIL  could not write config.toml\n"
