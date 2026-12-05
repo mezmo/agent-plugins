@@ -478,9 +478,13 @@ def plan(path: str, http: Http, picked: list, drops: list, no_channel: bool) -> 
             lines[0] = f"{target} no policy yet: apply assigns policy \"{reuse.get('name')}\" ({reuse.get('policy_id')}), an earlier run's"
         if any(item.get("name") == name for item in map(as_dict, policies)):
             refusals.append(f"a policy is already named \"{name}\"; run again for another name")
-    # The write would hold the same rules, default and channels: nothing to change.
-    changes = policy is None or not content_matches(policy, bare, default, channels)
     description = data.get("description", (policy or {}).get("description"))
+    # A file without a description keeps the policy's; an empty one clears it.
+    described = policy is not None and (description or None) != (policy.get("description") or None)
+    if described:
+        lines.append("  describe " + ("replaced from the file" if description else "cleared"))
+    # The write would hold the same rules, default, channels and description: nothing to change.
+    changes = policy is None or described or not content_matches(policy, bare, default, channels)
     return Plan(agent, policy, revision, data["digest"], rules, default, channels, description, reuse, name, changes, lines, refusals)
 
 

@@ -298,6 +298,24 @@ class PlanTests(RulesCase):
         self.assertEqual(self.writes(), [])
         self.assertEqual(sorted(item["rule_id"] for item in self.mock_policy["rules"]), ids)
 
+    def test_a_description_only_change_is_written(self) -> None:
+        rules = self.with_probe()
+        channels = [{"type": "slack", "hook_id": "hook-example-1"}]
+        result = self.apply_yes(self.file(rules, name="plain.json", hitl_approval_channels=channels))
+        self.assertIn("nothing to change", result.stdout)
+        for wanted, stored in (("A new description", "A new description"), ("", None)):
+            with self.subTest(description=wanted):
+                self.governance["calls"].clear()
+                path = self.file(rules, name="described.json", description=wanted, hitl_approval_channels=channels)
+                result = self.apply_yes(path)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertNotIn("nothing to change", result.stdout)
+                self.assertIn("  describe ", result.stdout)
+                self.assertEqual(self.mock_policy["description"], stored)
+                self.governance["calls"].clear()
+                self.assertIn("nothing to change", self.apply_yes(path).stdout)
+                self.assertEqual(self.writes(), [])
+
     def test_more_than_250_rules_is_refused_before_any_write(self) -> None:
         self.mock_policy["rules"] = [self.seeded] + [mock_governance.compiled(rule("deny", {"op": "eq", "value": f"t{n}"}))
                                                      for n in range(248)]
