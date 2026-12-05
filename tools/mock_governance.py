@@ -66,8 +66,10 @@ def compiled(rule: dict) -> dict:
 def revision_of(policy: dict, parent: str | None) -> dict:
     """The revision a policy's current content is, as Mezmo keeps it: rules hold only rule_id and definition."""
     rules = [{"rule_id": rule["rule_id"], "definition": rule.get("definition")} for rule in policy["rules"]]
+    # Like Mezmo: a revision holds the name and description, never the approval channels.
     return {"revision_id": policy["revision_id"], "policy_id": policy["policy_id"], "name": policy["name"],
-            "default_action": policy["default_action"], "rules": rules, "parent_revision_id": parent}
+            "description": policy.get("description"), "default_action": policy["default_action"], "rules": rules,
+            "parent_revision_id": parent}
 
 
 def governance_state() -> dict:
@@ -218,6 +220,8 @@ def make_handler(deny: list[str], hold: list[str], governance: dict | None = Non
             if policy is None:
                 return (404, {"code": "ENOENT", "message": "policy or draft not found"})
             draft = state["drafts"].get(parts[3]) if len(parts) == 4 and parts[2] == "draft" else None
+            if method == "GET" and len(parts) == 2:
+                return 200, {"data": policy}
             if method == "GET" and len(parts) == 4 and parts[2] == "revision":
                 found = state["revisions"].get(parts[3])
                 if found is None or found["policy_id"] != policy["policy_id"]:

@@ -597,7 +597,53 @@ class DraftTests(RulesCase):
         self.governance["on"][("PATCH", self.root)] = other
         result = self.apply_yes(self.path)
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn("holds other rules than this file", result.stdout)
+        self.assertIn("its rules differ from this plan", result.stdout)
+
+    def test_an_accept_with_no_answer_certifies_only_the_whole_planned_content(self) -> None:
+        # Someone edits the draft between the write and the accept: each planned field is checked.
+        def revision_and_policy(**changed: object):
+            def edit(state: dict) -> None:
+                (revision,) = state["revisions"].values()
+                revision.update({key: value for key, value in changed.items() if key != "hitl_approval_channels"})
+                state["policies"][0].update(changed)
+            return edit
+
+        message = {"recourse": "approval_required", "error_message": "Ask the platform team."}
+        cases = (
+            ("hitl_approval_channels", {"hitl_approval_channels": [{"type": "slack", "hook_id": "other"}]}, None),
+            ("description", {"description": "Edited by someone else"}, None),
+            ("name", {"name": "Renamed by someone else"}, None),
+            ("default_action", {"default_action": {**message, "error_message": "Another message."}}, message),
+        )
+        for field, changed, default in cases:
+            with self.subTest(field=field):
+                self.setUp()
+                path = self.file(self.with_probe(rule("deny")))
+                if default:
+                    content = json.loads((self.tmp / path).read_text())
+                    (self.tmp / path).write_text(json.dumps({**content, "default_action": default}))
+                self.governance["lose"].add("PATCH")
+                self.governance["on"][("PATCH", self.root)] = revision_and_policy(**changed)
+                result = self.apply_yes(path)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertNotIn("accepted", result.stdout)
+                self.assertIn(f"its {field} differ", result.stdout)
+
+    def test_an_accept_with_no_answer_and_unreadable_channels_is_not_certified(self) -> None:
+        def moved(state: dict) -> None:
+            state["policies"][0]["revision_id"] = "rev-published-after"
+        for case in ("moved", "unread"):
+            with self.subTest(case=case):
+                self.setUp()
+                self.governance["lose"].add("PATCH")
+                if case == "moved":
+                    self.governance["on"][("PATCH", self.root)] = moved
+                else:
+                    self.governance["raw"] = {("GET", self.root): (500, {"code": "EMOCK"})}
+                result = self.apply_yes(self.path)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertNotIn("accepted", result.stdout)
+                self.assertIn("approval channels", result.stdout)
 
     def test_an_accept_with_no_answer_and_no_revision_keeps_the_draft(self) -> None:
         self.governance["fail"]["PATCH"] = 0

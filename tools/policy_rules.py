@@ -407,13 +407,34 @@ def find_agent(records: list, wanted: str) -> dict:
     return by_name[0]
 
 
-def content_matches(policy: dict, rules: list, default: dict, channels: list) -> bool:
-    current = sorted(canonical(as_dict(rule.get("definition"))) for rule in map(as_dict, policy.get("rules") or []))
-    return (
-        current == sorted(canonical(rule) for rule in rules)
-        and same_default(policy.get("default_action"), default)
-        and sorted(map(channel_key, policy.get("hitl_approval_channels") or [])) == sorted(map(channel_key, channels))
-    )
+def bare(rules: list) -> list:
+    """Rules as a write sends them for a new policy, and as a comparison reads them: without rule_id."""
+    return [{key: value for key, value in rule.items() if key != "rule_id"} for rule in rules]
+
+
+def differences(record: Any, want: dict) -> list:
+    """The fields of want a server's policy, draft or revision holds otherwise, by name; empty when it holds all.
+
+    want holds what the plan sets: rules (without rule_id), default_action, hitl_approval_channels, description
+    and name. A field want leaves out is not compared, and a default_action field the plan leaves out is the
+    server's. Every check of a server's content against a plan goes through here, so none forgets a field.
+    """
+    record = as_dict(record)
+    found = []
+    if "rules" in want:
+        current = sorted(canonical(as_dict(as_dict(rule).get("definition"))) for rule in record.get("rules") or [])
+        if current != sorted(canonical(rule) for rule in want["rules"]):
+            found.append("rules")
+    if "default_action" in want and not same_default(record.get("default_action"), want["default_action"]):
+        found.append("default_action")
+    if "hitl_approval_channels" in want:
+        current = sorted(channel_key(as_dict(channel)) for channel in record.get("hitl_approval_channels") or [])
+        if current != sorted(channel_key(as_dict(channel)) for channel in want["hitl_approval_channels"]):
+            found.append("hitl_approval_channels")
+    for field in ("description", "name"):
+        if field in want and (record.get(field) or None) != (want[field] or None):
+            found.append(field)
+    return found
 
 
 def stem_of(path: str) -> str:
@@ -537,14 +558,14 @@ def plan(path: str, http: Http, picked: list, drops: list, no_channel: bool) -> 
     approval = default["recourse"] == "approval_required" or any(rule.get("recourse") == "approval_required" for rule in rules)
     available = server_list(server_channel, http.listed("/hitl/channel", "read approval channels"))
     channels = pick_channels(data, policy, available, picked, approval, no_channel, lines, refusals)
-    bare = [{key: value for key, value in rule.items() if key != "rule_id"} for rule in rules]
+    want = {"rules": bare(rules), "default_action": default, "hitl_approval_channels": channels}
     if policy is None:
         ours = re.compile(re.escape(stem_of(path)) + r" apply [0-9a-f]{8}")
         # Every field the create sets, and approver_role_id it leaves unset: a lookalike someone edited is not ours.
         matches = [item for item in map(as_dict, policies) if ours.fullmatch(str(item.get("name", "")))
                    and not any(record.get("policy_id") == item.get("policy_id") for record in map(as_dict, agents))
-                   and item.get("approver_role_id") is None and (item.get("description") or None) == (data.get("description") or None)
-                   and content_matches(item, bare, default, channels)]
+                   and item.get("approver_role_id") is None
+                   and not differences(item, {**want, "description": data.get("description")})]
         if len(matches) > 1:
             refusals.append(f"{len(matches)} policies from earlier runs match this file: "
                             f"{', '.join(str(item.get('policy_id')) for item in matches)}; delete all but one in Mezmo")
@@ -559,7 +580,7 @@ def plan(path: str, http: Http, picked: list, drops: list, no_channel: bool) -> 
     if described:
         lines.append("  describe " + ("replaced from the file" if description else "cleared"))
     # The write would hold the same rules, default, channels and description: nothing to change.
-    changes = policy is None or described or not content_matches(policy, bare, default, channels)
+    changes = policy is None or bool(differences(policy, {**want, "description": description}))
     return Plan(agent, policy, revision, data["digest"], rules, default, channels, description, reuse, name, changes, lines, refusals)
 
 
@@ -621,7 +642,7 @@ def create_and_assign(http: Http, plan_: Plan) -> str:
         policy_id = str(plan_.reuse.get("policy_id"))
     else:
         body = {"name": plan_.name, "default_action": plan_.default, "hitl_approval_channels": plan_.channels,
-                "rules": [{key: value for key, value in rule.items() if key != "rule_id"} for rule in plan_.rules]}
+                "rules": bare(plan_.rules)}
         if plan_.description:
             body["description"] = plan_.description
         try:
@@ -636,8 +657,12 @@ def create_and_assign(http: Http, plan_: Plan) -> str:
     return policy_id
 
 
-def settle_accept(http: Http, plan_: Plan, root: str, draft_id: str) -> str:
-    """After an accept with no answer: the accepted revision's id is the draft's, so read that revision."""
+def settle_accept(http: Http, plan_: Plan, root: str, draft_id: str, content: dict) -> str:
+    """After an accept with no answer: certify it only when Mezmo holds the whole content the draft write sent.
+
+    The accepted revision's id is the draft's, so read that revision: rules, default, description, name and
+    parent. A revision keeps no approval channels, so read the policy too, while it is still at that revision.
+    """
     try:
         status, body = http.call("look up the revision", "GET", f"{root}/revision/{quote(draft_id, safe='')}")
     except Refused:
@@ -647,12 +672,25 @@ def settle_accept(http: Http, plan_: Plan, root: str, draft_id: str) -> str:
                       " accept or delete it in Mezmo")
     revision = server_content("data", checked((status, body), (200,), "look up the revision").get("data"))
     shaped("data.parent_revision_id", revision.get("parent_revision_id"), str)
-    bare = [{key: value for key, value in rule.items() if key != "rule_id"} for rule in plan_.rules]
-    rules = sorted(canonical(as_dict(rule.get("definition"))) for rule in map(as_dict, revision.get("rules") or []))
-    if (rules != sorted(canonical(rule) for rule in bare) or not same_default(revision.get("default_action"), plan_.default)
-            or str(revision.get("parent_revision_id") or "none") != plan_.revision):
-        raise Refused(f"revision {draft_id} is published but holds other rules than this file, or another parent;"
+    if str(revision.get("parent_revision_id") or "none") != plan_.revision:
+        raise Refused(f"revision {draft_id} is published on another parent than the plan's {plan_.revision};"
                       " someone else published it. Run policy show")
+    want = {"rules": bare(content["rules"]), "default_action": content["default_action"],
+            "description": plan_.description, "name": content["name"]}
+    unread = f"revision {draft_id} is published, but its approval channels could not be checked"
+    try:
+        status, body = http.call("read the policy", "GET", root)
+    except Refused as error:
+        raise Refused(f"{unread} ({error}). Run policy show") from error
+    if status != 200:
+        raise Refused(f"{unread} ({checked_text(status, body, 'read the policy')}). Run policy show")
+    policy = server_policy("data", checked((status, body), (200,), "read the policy").get("data"))
+    if policy.get("revision_id") != draft_id:
+        raise Refused(f"{unread}: the policy is at revision {safe(policy.get('revision_id'))} by now. Run policy show")
+    found = differences(revision, want) or differences(policy, {**want, "hitl_approval_channels": content["hitl_approval_channels"]})
+    if found:
+        raise Refused(f"revision {draft_id} is published but its {', '.join(found)} differ from this plan;"
+                      " someone else changed the draft. Run policy show")
     return f"accepted (checked revision {draft_id})"
 
 
@@ -701,7 +739,7 @@ def through_draft(http: Http, plan_: Plan) -> str:
     try:
         status, body = http.call("accept the draft", "PATCH", root, {"draft_id": draft_id})
     except Refused:
-        return settle_accept(http, plan_, root, draft_id)
+        return settle_accept(http, plan_, root, draft_id, content)
     try:
         checked((status, body), (200,), "accept the draft")
     except Refused as error:
