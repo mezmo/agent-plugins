@@ -1379,6 +1379,24 @@ class CommandTests(CliTestCase):
                 self.assertIsNone(command_problem(stop.next_step))
         self.assertNotIn("ask for the key", cases[3][0].need)
 
+    def test_a_retry_before_the_save_keeps_an_explicit_keep_key(self) -> None:
+        # Governance refused the saved key: the retry keeps it, not asking for a new one the user did not choose.
+        refused = "FAIL  governance answered HTTP 503. Nothing was saved.\n"
+        unsaved = "FAIL  no Mezmo key is saved yet, so there is none to keep; give a key file instead. Nothing was saved.\n"
+        cases = [
+            (cli.setup_stop(refused, ["--keep-key", "--no-ledger"]), "setup codex --no-ledger --keep-key"),
+            (cli.json_default("setup", ["codex", "--keep-key"]), "setup codex --keep-key"),
+            # The one pre-save failure that drops it: no key is saved, so the run must ask for one.
+            (cli.setup_stop(unsaved, ["--keep-key", "--no-ledger"]), "setup codex --no-ledger"),
+        ]
+        for stop, retry in cases:
+            with self.subTest(retry=retry):
+                self.assertEqual(stop.next_step.split(" ", 1)[1], retry)
+                self.assertEqual("ask for the key" in stop.need, "--keep-key" not in retry)
+        # The FAIL the retry reads is the one codex/mezmo_setup.py raises.
+        source = (REPO / "codex" / "mezmo_setup.py").read_text(encoding="utf-8")
+        self.assertIn(cli.NO_KEY_TO_KEEP[len("FAIL  "):], source)
+
     def test_policy_key_step_keeps_the_url(self) -> None:
         url = "http://127.0.0.1:9/v3/governance/api"
         result = self.cli("policy", "show", "--url", url, "--json", stdin="")

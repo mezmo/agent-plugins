@@ -1816,7 +1816,7 @@ def policy_show_line(url: Optional[str], agent: Optional[str]) -> str:
 
 def setup_line(flags: Sequence[str], keep_key: bool) -> str:
     """setup codex again with every option given: --no-ledger left out would save the ledger as on.
-    Only --keep-key is the retry's own, there once the key is saved and gone so a run can ask for it."""
+    Only --keep-key is the retry's own: there once the key is saved, gone when no key is saved so a run can ask for one."""
     given = [flag for flag in dict.fromkeys(flags) if flag != "--keep-key"]
     return command_line("setup", "codex", *given, *(["--keep-key"] if keep_key else []))
 
@@ -1836,10 +1836,11 @@ def json_default(verb: str, args: Sequence[str] = ()) -> setup_output.Stop:
                                  setup_output.WHO_YOU, "./mezmo-governance mock --help")
     if verb == "setup":
         flags = [arg for arg in args if arg.startswith("-")]
-        need = ("the cause the FAIL line names fixed" if "--remove" in flags
-                else "setup codex run again in a plain terminal, where it can ask for the key")
+        # An explicit --keep-key stays: without it the retry would ask for a key the user chose not to give.
+        keep = "--keep-key" in flags
+        need = "the cause the FAIL line names fixed" if "--remove" in flags or keep else ASK_FOR_KEY
         return setup_output.Stop("setup codex failed; its FAIL line is on stderr", need, setup_output.WHO_YOU,
-                                 setup_line(flags, False))
+                                 setup_line(flags, keep))
     if verb in ("install", "uninstall", "doctor"):
         again = command_line(verb, *args)
     else:
@@ -1973,6 +1974,9 @@ def main(argv: Optional[list] = None) -> int:
 
 # The setup's line once the key is in its store: a later step's failure leaves it saved.
 KEY_SAVED = ("saved the key in ", "kept the key in ")
+# Its FAIL for --keep-key with no key saved: the retry drops --keep-key so the run asks for one.
+NO_KEY_TO_KEEP = "FAIL  no Mezmo key is saved yet"
+ASK_FOR_KEY = "setup codex run again in a plain terminal, where it can ask for the key"
 
 
 def setup_codex(flags: list, as_json: bool) -> int:
@@ -2007,6 +2011,8 @@ def setup_stop(output: str, flags: Sequence[str] = ()) -> setup_output.Stop:
     if any(line.startswith(KEY_SAVED) for line in lines):
         return stop._replace(need="the cause the FAIL line names fixed; the key is saved, and --keep-key uses it",
                              next_step=setup_line(flags, True))
+    if any(line.startswith(NO_KEY_TO_KEEP) for line in lines):
+        return stop._replace(need=ASK_FOR_KEY, next_step=setup_line(flags, False))
     return stop
 
 
