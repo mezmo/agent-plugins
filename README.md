@@ -261,6 +261,13 @@ agents. The API is `https://api.mezmo.com/v3/governance`, or the host of
 `uninstall`, `doctor`, `mock`, `smoke` and `policy`. It needs Python 3.9 or later, and
 Node 22.18+ for the OpenCode and Pi smoke tests.
 
+Every stop prints what failed, what is needed, who can give it and the
+next step (`FAIL`, `need`, `who`, `next`). With `--json`, a stop is one JSON
+object on stdout (`ok`, `failed`, `needs`, `who`, `nextStep`,
+`userMessage`), so an agent can tell its person what to do. `install` and
+`setup` first print a short notice of what leaves the machine and why
+([below](#what-leaves-your-machine)).
+
 `install` writes into each agent's user config folder and honors the agent's
 own override: `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`,
 `COPILOT_HOME`, `GOOSE_PATH_ROOT`, `XDG_CONFIG_HOME` (OpenCode),

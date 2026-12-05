@@ -1073,6 +1073,23 @@ class CommandTests(CliTestCase):
                 self.assertIn("Usage: ./mezmo-governance", result.stderr)
         self.assertIn("unknown agent: nope", self.cli("install", "nope").stderr)
 
+    def test_a_usage_stop_says_what_to_do_and_json_gives_one_object(self) -> None:
+        result = self.cli("install", "nope")
+        self.assertIn("next  ./mezmo-governance help", result.stderr)
+        result = self.cli("install", "nope", "--json")
+        self.assertEqual(result.returncode, 2)
+        stop = json.loads(result.stdout)
+        self.assertEqual((stop["ok"], stop["command"], stop["who"]), (False, "install", "you"))
+        self.assertEqual(stop["nextStep"], "./mezmo-governance help")
+        self.assertIn("unknown agent: nope", stop["userMessage"])
+
+    def test_install_and_setup_show_what_leaves_the_machine_first(self) -> None:
+        result = self.cli("install", "codex", "--dry-run")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("what leaves this machine and why", result.stderr)
+        self.assertIn("full arguments go to Mezmo", result.stderr)
+        self.assertNotIn("what leaves this machine", self.cli("status").stderr)
+
     def test_agents_shows_binary_version_install_and_fail_closed(self) -> None:
         (self.bin / "goose").unlink()
         self.cli("install", "codex", "pi")
@@ -1776,6 +1793,18 @@ class PolicyTests(CliTestCase):
         self.assertIn("set MEZMO_GOVERNANCE_ADMIN_KEY", result.stdout)
         self.assertIn("never MEZMO_GOVERNANCE_TOKEN", result.stdout)
         self.assertEqual(self.governance["calls"], [])
+
+    def test_a_stop_names_what_failed_what_is_needed_and_who_gives_it(self) -> None:
+        result = self.policy("show", MEZMO_GOVERNANCE_ADMIN_KEY="")
+        self.assertIn("need  MEZMO_GOVERNANCE_ADMIN_KEY set, in a plain terminal", result.stdout)
+        self.assertIn("who   a Mezmo account owner or admin", result.stdout)
+        self.assertIn("next  in a plain terminal: export MEZMO_GOVERNANCE_ADMIN_KEY=<key>", result.stdout)
+        result = self.policy("show", "--json", MEZMO_GOVERNANCE_ADMIN_KEY="")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        stop = json.loads(result.stdout)
+        self.assertEqual((stop["ok"], stop["command"], stop["who"]), (False, "policy show", "a Mezmo account owner or admin"))
+        self.assertIn("export MEZMO_GOVERNANCE_ADMIN_KEY=<key>", stop["nextStep"])
+        self.assertTrue(stop["userMessage"].endswith("(a Mezmo account owner or admin)."), stop["userMessage"])
 
     def test_a_terminal_is_asked_for_the_key(self) -> None:
         import mezmo_governance_cli as cli
