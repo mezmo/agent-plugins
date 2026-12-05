@@ -140,7 +140,11 @@ deny. `--port` sets the port (default 8787).
    Name one or more agents, or pass `--all` for every agent on your `PATH`.
    The names are `claude-code`, `codex`, `cursor`, `gemini-cli`, `copilot`,
    `goose`, `opencode`, `pi`, `droid`, `windsurf` and `antigravity`.
-   `./mezmo-governance agents` lists them; [the table below](#the-mezmo-governance-command)
+   `./mezmo-governance agents` lists them and marks the one this shell runs
+   in, from the variable that agent sets (`CLAUDECODE`, `GEMINI_CLI`,
+   `CURSOR_AGENT`, `AGENT=goose` or `GOOSE_TERMINAL`, `COPILOT_AGENT_PROMPT`);
+   with no signal, or two, it prints `running in: unknown`, so ask.
+   [The table below](#the-mezmo-governance-command)
    says what `install` does for each.
 6. Check your setup. `doctor` reads the two environment variables, even
    where the agent keeps its own copy, so export them in this shell first:
@@ -279,6 +283,61 @@ each tool a rule already covers and prints every rule it keeps, with its
 writes your rules back unchanged plus the new ones, and accepts the draft. If
 the write or the accept fails, it deletes the draft. If the policy already has
 an open draft, it changes nothing: finish or delete that draft in Mezmo first.
+
+#### Apply a rules file
+
+The shell deny above blocks a coding agent's own work. To publish rules you
+wrote or edited instead, put them in a file and apply it with your admin key:
+
+```json
+{
+  "agent": "Claude Code on example.test",
+  "default_action": {"recourse": "approval_required"},
+  "rules": [
+    {"recourse": "allow", "tool": {"op": "eq", "value": "Bash"},
+     "namespace": {"op": "eq", "value": "claude_code"},
+     "args": [{"field": "program", "op": "eq", "value": "ls"}]}
+  ]
+}
+```
+
+```bash
+./mezmo-governance policy apply --rules starter.json
+```
+
+`agent` is one Mezmo agent, by name or `agent_id`; each rule takes the policy
+API's rule fields, and `hitl_approval_channels` may list approval channels.
+Without `--yes` the command prints the plan and writes nothing: the target
+agent and its policy's revision, other agents that share that policy, each
+rule it keeps, adds or keeps by `rule_id`, the default, the rule count
+(Mezmo allows 250) and the approval channels. A value you typed in a rule
+shows as its length only. The plan refuses when:
+
+- a rule the policy has and the file does not gives some call another
+  outcome than the file would: add it to the file, or pass `--drop <rule_id>`;
+- a rule has no definition (an old rule): `--drop <rule_id>`;
+- any text in the file but `agent` looks like a Mezmo key: Mezmo stores and
+  audits every policy, so never put a secret in one;
+- calls can be held for approval and no existing approval channel is selected:
+  `--channel <hook_id or channel_id>` picks one from the account's channels, and
+  `--no-channel` clears every selected channel and holds calls with no notice.
+  Approval notices show each held call's arguments in the channel.
+
+The plan ends with the command to apply it, with `--url` set to the API it
+read and `--yes --expect-revision <revision>@<file digest>`; for an agent
+with no policy the revision is `none:<agent_id>`. Apply refuses when the
+policy has moved to another revision, or the file has changed, since. An agent with no policy, as on a fresh trial, gets a
+new policy named `<file name> apply <id>` with the file's rules, then is
+assigned it. If that stops halfway, run the same command again: it finds the
+unassigned policy by its name, `<file name> apply <8 hex digits>`, its
+content and no approver role, and assigns it. An agent with a policy gets
+the file through a draft opened on the planned revision; a rule the policy
+already has keeps its `rule_id`, so applying the same file twice changes
+nothing. If the accept gets no answer, apply reads the accepted revision to
+tell whether it landed, and leaves the draft open when it cannot tell.
+Mezmo has no call that tells a key's own rights, so a key that may create
+policies but not update agents leaves the new policy unassigned: rerun with a
+key that may, and it reuses that policy.
 
 `policy` reads the key from `MEZMO_GOVERNANCE_ADMIN_KEY`, or asks for it in a
 terminal, and never prints it. It never uses `MEZMO_GOVERNANCE_TOKEN`: every
@@ -457,6 +516,22 @@ API URL option plus `/governance/workflow/authorize`, so
 `https://api.mezmo.com/governance/workflow/authorize`, and it reads the key
 from `MEZMO_GOVERNANCE_ACCESS_KEY` first, then `MEZMO_GOVERNANCE_TOKEN`
 (see [claude-code/](claude-code/#governance)).
+
+### URLs for each Mezmo environment
+
+Each Mezmo environment has one API URL, and every other URL follows from it.
+Production's API URL is `https://api.mezmo.com`.
+
+| What | URL | Production |
+| --- | --- | --- |
+| Governance (hooks) | `<API URL>/governance/workflow/authorize` | `https://api.mezmo.com/governance/workflow/authorize` |
+| Policy API (`policy`) | `<API URL>/v3/governance` | `https://api.mezmo.com/v3/governance` |
+| Ledger | `<API URL>/v1/audit/events` | `https://api.mezmo.com/v1/audit/events` |
+| Mezmo MCP | `https://mcp.<domain>/mcp`, where the API URL is `https://api.<domain>` | `https://mcp.mezmo.com/mcp` |
+
+An environment's API can answer on more than one domain. Take the API URL
+on the domain whose `mcp.` host answers, so one domain serves all four.
+Ask your Mezmo contact for another environment's API URL.
 
 The hook examples set a 600 second hook timeout, so the plugin's own deadline
 ends first and returns a clear deny. Windsurf has no hook timeout. Antigravity CLI

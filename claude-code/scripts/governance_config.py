@@ -447,6 +447,17 @@ def is_required(sources: Sequence[Tuple[str, Mapping[str, str]]]) -> Optional[st
     return None
 
 
+# Claude Code gives hooks and Bash the session's id, the one the ledger records each call under.
+SESSION_ENV = "CLAUDE_CODE_SESSION_ID"
+SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+
+
+def this_session(environ: Mapping[str, str]) -> Optional[str]:
+    """The calling session's id from SESSION_ENV, or None when it is unset or not an id's shape."""
+    value = (environ.get(SESSION_ENV) or "").strip()
+    return value if SESSION_ID.fullmatch(value) else None
+
+
 def latest_session(state_dir: pathlib.Path) -> Optional[Dict[str, Any]]:
     """The most recently updated session status file the hook wrote, or None."""
     try:
@@ -799,6 +810,7 @@ def main(
                 "pending": len(session.get("pending") or {}),
             }
             report["last_result"] = (session or {}).get("last")
+            report["this_session"] = this_session(environ)
             ledger = ledger_report(sources, options, environ)
             ledger.pop("readable_key")
             ledger["last_send"] = latest_ledger_send(pathlib.Path(state_dir).expanduser())
@@ -849,6 +861,12 @@ def main(
                 failed = "FAIL: " if ledger["last_send_ok"] is False else ""
                 print(f"  {failed}Ledger: {last_send_line}")
             print(f"  Waiting in the retry file ({ledger['retry_file']}): {ledger['waiting']}")
+            if report["this_session"]:
+                print(f"This session: {report['this_session']}. Read back its calls with the Mezmo MCP tool"
+                      f" list_ledger_entries with session_id {report['this_session']}.")
+            else:
+                print(f"This session: unknown ({SESSION_ENV} is unset or not an id). Ask the person for the session id"
+                      " before reading the ledger.")
             for warning in report["warnings"]:
                 print(f"Warning: {warning}")
             return 0

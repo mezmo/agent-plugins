@@ -166,6 +166,8 @@ class CliTestCase(unittest.TestCase):
             for key, value in os.environ.items()
             if not key.startswith(("MEZMO_GOVERNANCE_", "MEZMO_LEDGER_", "CLAUDE_PLUGIN_OPTION_"))
             and key.lower() not in {"http_proxy", "https_proxy", "all_proxy"}
+            # The harness running the tests sets its own signal; each test sets the one it checks.
+            and key not in ("CLAUDECODE", "GEMINI_CLI", "CURSOR_AGENT", "AGENT", "GOOSE_TERMINAL", "COPILOT_AGENT_PROMPT")
         }
         self.env.update(
             {
@@ -1078,7 +1080,7 @@ class CommandTests(CliTestCase):
         self.cli("install", "codex", "pi")
         # Trusted in /hooks; the fake codex lists no hooks, so the saved hash goes unchecked.
         (self.tmp / "codex/config.toml").write_text(f'[hooks.state."{self.tmp}/codex/hooks.json:pre_tool_use:0:0"]\ntrusted_hash = "sha256:00"\n')
-        lines = self.cli("status").stdout.splitlines()
+        lines = self.cli("status").stdout.splitlines()[: len(AGENTS)]
         self.assertEqual([line.split()[0] for line in lines], list(AGENTS))
         self.assertIn("codex 0.162.1", lines[1])
         self.assertIn("installed: yes", lines[1])
@@ -1086,6 +1088,37 @@ class CommandTests(CliTestCase):
         self.assertIn("goose not found", lines[5])
         self.assertIn("installed: no", lines[5])
         self.assertIn("fails closed: n/a", lines[7])
+
+    def test_agents_marks_the_harness_it_runs_in_one_signal_each(self) -> None:
+        signals = (
+            ({"CLAUDECODE": "1"}, "claude-code"),
+            ({"GEMINI_CLI": "1"}, "gemini-cli"),
+            ({"CURSOR_AGENT": "1"}, "cursor"),
+            ({"AGENT": "goose"}, "goose"),
+            ({"GOOSE_TERMINAL": "1"}, "goose"),
+            ({"COPILOT_AGENT_PROMPT": "fix the build"}, "copilot"),
+        )
+        for env, name in signals:
+            with self.subTest(env=env):
+                lines = self.cli("agents", **env).stdout.splitlines()
+                marked = [line.split()[0] for line in lines if line.endswith("running here")]
+                self.assertEqual(marked, [name])
+                self.assertEqual(lines[-1], f"running in: {name}")
+
+    def test_agents_asks_when_no_or_a_loose_signal_names_the_harness(self) -> None:
+        # A value other than the documented one is no signal: AGENT=goose-like or CLAUDECODE=0.
+        for env in ({}, {"CLAUDECODE": "0"}, {"AGENT": "goose2"}, {"GEMINI_CLI": "true\n"}, {"CLAUDE_PLUGIN_ROOT": "/x"}):
+            with self.subTest(env=env):
+                lines = self.cli("agents", **env).stdout.splitlines()
+                self.assertFalse([line for line in lines if line.endswith("running here")])
+                self.assertTrue(lines[-1].startswith("running in: unknown"), lines[-1])
+                self.assertIn("which agent", lines[-1])
+
+    def test_agents_asks_when_two_harnesses_claim_the_session(self) -> None:
+        lines = self.cli("agents", CLAUDECODE="1", GEMINI_CLI="1").stdout.splitlines()
+        self.assertFalse([line for line in lines if line.endswith("running here")])
+        self.assertIn("claude-code, gemini-cli", lines[-1])
+        self.assertIn("which agent", lines[-1])
 
     def test_agents_says_a_disabled_install_does_not_fail_closed(self) -> None:
         self.cli("install", "claude-code")

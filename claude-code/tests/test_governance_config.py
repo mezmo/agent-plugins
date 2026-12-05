@@ -555,6 +555,26 @@ class CliTest(CliCase):
         self.assertIn("1 waiting for a person", text)
         self.assertIn("decided by a person", text)
 
+    def test_status_names_the_calling_session_for_the_ledger_read(self):
+        sid = "3f1c2b9e-5a7d-4e10-9c3b-0d2e8f6a1b44"
+        code, out, _ = self.run_cli("status", "--json", environ={"CLAUDE_CODE_SESSION_ID": f" {sid}\n"})
+        self.assertEqual((code, json.loads(out)["this_session"]), (0, sid))
+        code, text, _ = self.run_cli("status", environ={"CLAUDE_CODE_SESSION_ID": sid})
+        self.assertIn(f"This session: {sid}", text)
+        self.assertIn(f"list_ledger_entries with session_id {sid}", text)
+
+    def test_status_says_when_the_calling_session_is_unknown(self):
+        # Absent, empty, or not an id shape (markup, a newline inside, too long): never echoed.
+        for value in (None, "", "   ", "<b>x</b>", "a\nb", "x" * 300, "ünï"):
+            with self.subTest(value=value):
+                environ = {} if value is None else {"CLAUDE_CODE_SESSION_ID": value}
+                code, out, _ = self.run_cli("status", "--json", environ=environ)
+                self.assertIsNone(json.loads(out)["this_session"])
+                code, text, _ = self.run_cli("status", environ=environ)
+                self.assertIn("This session: unknown", text)
+                if value and value.strip():
+                    self.assertNotIn(value.strip(), text)
+
     def test_status_without_session_files(self):
         code, out, _ = self.run_cli("status", "--json", "--state-dir", str(self.sessions), claude=FakeClaude())
         self.assertIsNone(json.loads(out)["latest_session"])
