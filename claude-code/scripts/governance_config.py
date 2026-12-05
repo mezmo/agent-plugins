@@ -153,7 +153,8 @@ def check_ledger(key: Optional[str], url: str, send: Transport = mc.http_request
         headers["Authorization"] = authorization(key)
     try:
         status, body = send("POST", url, headers, b"[]", 20.0)
-    except OSError as err:
+    # A reply cut off mid-status or mid-body raises http.client.HTTPException, not OSError.
+    except (OSError, http.client.HTTPException) as err:
         return CheckResult(False, None, mc.redact(f"Couldn't reach the Mezmo ledger at {url}: {err}", key))
     try:
         accepted = json.loads(body).get("accepted")
@@ -174,7 +175,7 @@ def check_access(key: str, url: str, send: Transport = mc.http_request) -> Check
     headers = {"Authorization": authorization(key), "Accept": "application/json"}
     try:
         status, body = send("GET", probe, headers, None, 20.0)
-    except OSError as err:
+    except (OSError, http.client.HTTPException) as err:
         return CheckResult(False, None, mc.redact(f"Couldn't reach Mezmo Governance at {url}: {err}", key))
     if status == 404:
         return CheckResult(True, status, "Mezmo Governance accepted the service account token. Nothing was recorded.")
@@ -715,12 +716,19 @@ def main(
             if mcp_url and args.store == "plugin":
                 # The plugin declares the server from these options, so there's nothing to add, and a
                 # user-scope server an earlier setup added would only duplicate its tools.
+                mcp_ok = True
                 if not args.skip_check:
                     mcp_check = mcp_config.check_key(mcp_config.clean_key(key), send, mcp_url)
-                    if not mcp_check.ok:
+                    mcp_ok = mcp_check.ok
+                    if not mcp_ok:
                         print(f"Warning: Mezmo MCP at {mcp_url} didn't accept the key: {mcp_check.detail}")
                 existing = mcp_config.server_info(claude)
-                if existing is not None and existing.get("scope") == "user":
+                if existing is not None and existing.get("scope") == "user" and not mcp_ok:
+                    # The plugin's server isn't proven to work, so keep the one that may still work.
+                    print(f"Kept the user-scope {mcp_config.SERVER} MCP server an earlier setup added "
+                          f"({existing.get('url')}), as the MCP check failed. Once the plugin's server connects, "
+                          f"remove it: claude mcp remove {mcp_config.SERVER} -s user")
+                elif existing is not None and existing.get("scope") == "user":
                     if _remove_user_server(claude, existing):
                         print(f"Removed the user-scope {mcp_config.SERVER} MCP server an earlier setup added "
                               f"({existing.get('url')}): the plugin brings its own.")
@@ -903,10 +911,12 @@ def main(
                 if plugin_error:
                     print(f"Cannot check the token: {plugin_error} Supply --key-file or a configured environment token.", file=sys.stderr)
                     return EXIT_ERROR
-                where = ("The service account token is a sensitive plugin option, which this script can't read. Use "
-                         "--key-file to check it, or see the hook's last result in status." if report["configured"]
-                         else "Mezmo Governance isn't configured.")
-                print(f"Error: {where}", file=sys.stderr)
+                if report["configured"]:
+                    # Not a failure: /mezmo:test runs check, and a failed exit would land in the ledger.
+                    print("skip  the service account token is a sensitive plugin option, which this script can't "
+                          "read. status shows the hooks' last result; pass --key-file to check the token itself.")
+                    return 0
+                print("Error: Mezmo Governance isn't configured.", file=sys.stderr)
                 return EXIT_USAGE
             api = api_base(args.api_url) if args.api_url else None
             url = governance_url(api) if api else report["url"] or DEFAULT_URL

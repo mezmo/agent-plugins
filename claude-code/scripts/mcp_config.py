@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import http.client
 import json
 import os
 import re
@@ -97,7 +98,8 @@ def check_key(key: str, send: Transport = mc.http_request, url: str = MCP_URL) -
     }
     try:
         status, text = send("POST", url, headers, json.dumps(body).encode(), 20.0)
-    except OSError as err:
+    # A reply cut off mid-status or mid-body raises http.client.HTTPException, not OSError.
+    except (OSError, http.client.HTTPException) as err:
         return CheckResult(False, None, mc.redact(f"Couldn't reach Mezmo MCP at {url}: {err}", key))
     if status == 200:
         return CheckResult(True, status, "Mezmo MCP accepted the service key.")

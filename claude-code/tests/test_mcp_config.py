@@ -1,4 +1,5 @@
 import contextlib
+import http.client
 import io
 import json
 import pathlib
@@ -94,6 +95,13 @@ class CheckTest(unittest.TestCase):
         result = mcp.check_key(KEY, send=FakeHttp(error=OSError("timed out")))
         self.assertFalse(result.ok)
         self.assertIn("timed out", result.detail)
+
+    def test_a_cut_off_reply_is_a_failed_check_not_a_crash(self):
+        for error in (http.client.IncompleteRead(b""), http.client.BadStatusLine("")):
+            with self.subTest(error=type(error).__name__):
+                result = mcp.check_key(KEY, send=FakeHttp(error=error))
+                self.assertFalse(result.ok)
+                self.assertIn("Couldn't reach Mezmo MCP", result.detail)
 
     def test_a_pasted_bearer_prefix_is_dropped(self):
         self.assertEqual(mcp.clean_key(f"  Bearer {KEY} "), KEY)

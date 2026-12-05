@@ -136,6 +136,17 @@ class CheckTest(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("nodename", result.detail)
 
+    def test_a_cut_off_reply_is_a_failed_check_not_a_crash(self):
+        # A reply cut off mid-body or mid-status line raises http.client.HTTPException, not OSError.
+        for error in (http.client.IncompleteRead(b"{"), http.client.BadStatusLine("")):
+            with self.subTest(error=type(error).__name__):
+                result = gc.check_access(KEY, OTHER_URL, send=FakeHttp(error=error))
+                self.assertFalse(result.ok)
+                self.assertIn("Couldn't reach Mezmo Governance", result.detail)
+                result = gc.check_ledger(KEY, OTHER_LEDGER_URL, send=FakeHttp(error=error))
+                self.assertFalse(result.ok)
+                self.assertIn("Couldn't reach the Mezmo ledger", result.detail)
+
     def test_bearer_key_is_sent_unchanged(self):
         http = FakeHttp()
         gc.check_access("Bearer " + KEY, OTHER_URL, send=http)
@@ -665,10 +676,33 @@ class CliTest(CliCase):
         self.assertIn("skip  the Mezmo ledger is off", out)
         self.assertEqual([call["method"] for call in http.calls], ["GET"])
 
-    def test_check_without_a_readable_key(self):
-        code, _, err = self.run_cli("check", claude=FakeClaude(key_set=True))
-        self.assertEqual(code, 2)
-        self.assertIn("sensitive plugin option", err)
+    def test_configure_warns_when_the_ledger_or_mcp_reply_is_cut_off(self):
+        # Governance answers; the ledger and MCP replies break off. Both only warn, so setup still saves.
+        def send(method, url, headers, body=None, timeout=15.0):
+            if method == "GET":
+                return 404, "{}"
+            raise http.client.IncompleteRead(b"")
+
+        claude = FakeClaude()
+        code, out, err = self.run_cli("configure", "--key", KEY, claude=claude, http=send)
+        self.assertEqual(code, 0, err)
+        self.assertIn("Warning: the ledger check failed", out)
+        self.assertIn(f"Warning: Mezmo MCP at {PROD_MCP_URL} didn't accept the key", out)
+        self.assertTrue(saved(claude))
+
+    def test_check_skips_a_key_kept_as_a_sensitive_option(self):
+        # /mezmo:test runs check; an unreadable key is not a failure, so it exits 0 and sends nothing.
+        http = FakeHttp()
+        code, out, err = self.run_cli("check", claude=FakeClaude(key_set=True), http=http)
+        self.assertEqual(code, 0, err)
+        self.assertIn("skip  the service account token is a sensitive plugin option", out)
+        self.assertIn("--key-file", out)
+        self.assertEqual((err, http.calls), ("", []))
+
+    def test_check_without_any_key_still_fails(self):
+        code, _, err = self.run_cli("check")
+        self.assertEqual(code, gc.EXIT_USAGE)
+        self.assertIn("isn't configured", err)
 
     def test_managed_merges_into_an_existing_document(self):
         doc = self.dir / "managed.json"
@@ -784,6 +818,24 @@ class SetupConnectsMcpTest(CliCase):
         code, out, err = self.run_cli("configure", "--key", KEY, claude=claude)
         self.assertEqual((code, self.mcp_calls(claude, "remove")), (0, []), err)
         self.assertIn("Remove it there to avoid duplicate tools", out)
+
+    def test_a_failed_mcp_check_keeps_the_earlier_user_scope_server(self):
+        # The plugin's server is not proven to work, so the one that may still work stays.
+        def cut_off(method, url, headers, body=None, timeout=15.0):
+            if url == PROD_MCP_URL:
+                raise http.client.IncompleteRead(b"")
+            return (404, "{}") if method == "GET" else (202, '{"accepted":0}')
+
+        for name, send in (("cut off", cut_off), ("rejected", FakeHttp(mcp=(401, "{}")))):
+            with self.subTest(name):
+                claude = FakeClaude()
+                claude.mcp = {"scope": "user", "url": PROD_MCP_URL}
+                code, out, err = self.run_cli("configure", "--key", KEY, claude=claude, http=send)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.mcp_calls(claude, "remove"), [])
+                self.assertEqual(claude.mcp, {"scope": "user", "url": PROD_MCP_URL})
+                self.assertIn("Kept the user-scope mezmo MCP server", out)
+                self.assertIn("claude mcp remove mezmo -s user", out)
 
     def test_no_mcp_turns_the_plugins_server_off_so_the_key_goes_nowhere(self):
         # The plugin's server always sends the saved key; an empty URL would mean production's.
