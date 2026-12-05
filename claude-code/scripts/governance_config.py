@@ -293,22 +293,80 @@ def save_plugin_options(claude: ClaudeRunner, plugin_id: str, values: Mapping[st
 def env_sources(settings: Mapping[str, Any], environ: Mapping[str, str], managed_files: Sequence[pathlib.Path]) -> List[Tuple[str, Dict[str, str]]]:
     """Governance variables by source, highest precedence first."""
     sources = []
-    for path in managed_files:
-        try:
-            env = json.loads(path.read_text(encoding="utf-8")).get("env", {})
-        except (OSError, ValueError, AttributeError):
-            continue
+    for source, env in settings_envs(settings, managed_files):
         found = {k: v for k, v in env.items() if k in SETTINGS_KEYS and isinstance(v, str) and v.strip()}
         if found:
-            sources.append((f"managed settings ({path})", found))
-    env = settings.get("env") if isinstance(settings.get("env"), dict) else {}
-    found = {k: v for k, v in env.items() if k in SETTINGS_KEYS and isinstance(v, str) and v.strip()}
-    if found:
-        sources.append(("user settings", found))
+            sources.append((source, found))
     found = {k: v for k, v in environ.items() if k in SETTINGS_KEYS and v.strip()}
     if found:
         sources.append(("environment", found))
     return sources
+
+
+def settings_envs(
+    settings: Mapping[str, Any], managed_files: Sequence[pathlib.Path], user_label: str = "user settings"
+) -> List[Tuple[str, Dict[str, Any]]]:
+    """The env block of each managed settings file, then of the user settings, highest precedence first.
+
+    A file that can't be read or parsed is skipped; a missing or malformed env block is empty.
+    """
+    sources: List[Tuple[str, Dict[str, Any]]] = []
+    for path in managed_files:
+        try:
+            document = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        env = document.get("env") if isinstance(document, dict) else None
+        sources.append((f"managed settings ({path})", env if isinstance(env, dict) else {}))
+    env = settings.get("env")
+    sources.append((user_label, env if isinstance(env, dict) else {}))
+    return sources
+
+
+def _overrides(value: Any, saved: str, *, raw: bool) -> bool:
+    """Whether a settings env `value` is set and its reader would use it in place of `saved`.
+
+    The hooks strip whitespace and treat an empty value as unset, then use the rest as given: a
+    trailing slash is another endpoint, a "Bearer " or "Token " prefix another Authorization
+    header. The plugin's MCP server substitutes its variables raw (raw=True), unset only when empty.
+    A non-string may still be passed on, so it counts as set and different.
+    """
+    if value is None:
+        return False
+    if not isinstance(value, str):
+        return True
+    if raw:
+        return value != "" and value != saved
+    return value.strip() != "" and value.strip() != saved.strip()
+
+
+def settings_overrides(
+    sources: Sequence[Tuple[str, Mapping[str, Any]]], *, key: str, api: str, mcp_url: Optional[str]
+) -> List[str]:
+    """Warnings naming, per settings source, the variables set to another key or URL than configure saved.
+
+    The hooks and the plugin's MCP server read these before the saved options, so such a value wins.
+    `mcp_url` is the MCP URL saved in the plugin options, or None when the key isn't saved there.
+    Names only, never values. An empty value is no override: setting "" is how a folder drops one.
+    Values are compared as their reader reads them (_overrides), never loosened further.
+    """
+    saved = {name: key for name in KEY_ENVS + (LEDGER_KEY_ENV,)}
+    saved[URL_ENV] = governance_url(api)
+    saved[LEDGER_URL_ENV] = ledger_url(api)
+    if mcp_url is not None:
+        saved[setup_notice.MCP_KEY_ENV] = key
+        saved[setup_notice.MCP_URL_ENV] = mcp_url
+    warnings = []
+    for source, env in sources:
+        raw = (setup_notice.MCP_KEY_ENV, setup_notice.MCP_URL_ENV)
+        names = [name for name in sorted(saved) if _overrides(env.get(name), saved[name], raw=name in raw)]
+        if not names:
+            continue
+        listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+        fix = ("Only whoever manages that file can change them." if source.startswith("managed settings")
+               else 'Remove them there, or set each to "", then start a new session.')
+        warnings.append(f"{listed} in the env of {source} override the key or URL just saved. {fix}")
+    return warnings
 
 
 def default_managed_files(platform: str = sys.platform) -> List[pathlib.Path]:
@@ -390,15 +448,7 @@ def ledger_leftovers(
     investigation, through its marker, and no release since 0.6.0 reads MEZMO_LEDGER_ACCOUNT.
     """
     names = (mezmo_ledger.LEDGER_INCIDENT_KEY_ENV, mezmo_ledger.LEDGER_LAUNCHED_ENV, LEDGER_ACCOUNT_ENV)
-    sources: List[Tuple[str, Mapping[str, Any]]] = []
-    for path in managed_files:
-        try:
-            env = json.loads(path.read_text(encoding="utf-8")).get("env", {})
-        except (OSError, ValueError, AttributeError):
-            continue
-        sources.append((f"managed settings ({path})", env if isinstance(env, dict) else {}))
-    env = settings.get("env")
-    sources.append(("user settings", env if isinstance(env, dict) else {}))
+    sources: List[Tuple[str, Mapping[str, Any]]] = list(settings_envs(settings, managed_files))
     sources.append(("environment", dict(environ)))
     found = [
         (source, {name: values[name].strip() for name in names if isinstance(values.get(name), str) and values[name].strip()})
@@ -696,6 +746,12 @@ def main(
                     setup_notice.overrides(environ, key=key, api=api, mcp_url=mcp_url or MCP_OFF))
                 if warning:
                     print(f"Warning: {warning}")
+            # The hooks and the MCP server read settings env before the plugin options, so say what still wins.
+            for warning in settings_overrides(
+                settings_envs(cco.read_settings(settings_file), managed_files, f"user settings ({settings_file})"),
+                key=key, api=api, mcp_url=(mcp_url or MCP_OFF) if args.store == "plugin" else None,
+            ):
+                print(f"Warning: {warning}")
             if args.mcp_only:
                 print("Mezmo Governance and the ledger are off: the key is saved for Mezmo MCP only.")
             elif args.governance_off:

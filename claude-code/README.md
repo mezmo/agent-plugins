@@ -362,7 +362,9 @@ harmless command such as `printf 'mezmo-onboarding-test\n'`.
 
 ### Overrides
 
-Environment variables win over the plugin options, which win over the defaults:
+Environment variables win over the plugin options, which win over the defaults. That includes
+variables in the `env` of managed or user settings: after saving, `/mezmo:setup` names any there
+set to another key or URL, never their values.
 
 | Variable | Purpose |
 | --- | --- |
