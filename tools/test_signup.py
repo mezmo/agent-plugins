@@ -313,7 +313,7 @@ class SignupCase(unittest.TestCase):
         lines = [result.get("nextStep")] + re.findall(r"finish the wiring with: (.*)", err.getvalue())
         for line in lines:
             if line is not None and line != "/reload-plugins in Claude Code, or a new session":
-                self.assertIsNone(command_problem(line), line)
+                self.assertIsNone(command_problem(line, anywhere=True), line)
         return code, result, err.getvalue()
 
 
@@ -365,7 +365,7 @@ class NewTrialTests(SignupCase):
         self.assertEqual(code, 1)
         self.assertEqual(stop["who"], "you")
         self.assertIn("the account and key exist", stop["failed"])
-        self.assertIn("./mezmo-governance install claude-code && ", stop["nextStep"])
+        self.assertIn(signup.LAUNCHER + " install claude-code && ", stop["nextStep"])
         self.assertIn("--key-file", stop["nextStep"])
         command, written, mode, _ = self.wired[0]
         self.assertEqual((written, mode), (KEY + "\n", 0o600))
@@ -433,7 +433,7 @@ class NewTrialTests(SignupCase):
         code, stop, _ = self.signup("--email", "operator@example.test")
         self.assertEqual(code, 1)
         self.assertIn("no valid code in 3 tries", stop["failed"])
-        self.assertEqual("./mezmo-governance signup", stop["nextStep"])
+        self.assertEqual(signup.AGAIN, stop["nextStep"])
 
 
 class SavedKeyTests(SignupCase):
@@ -532,7 +532,7 @@ class StrandedKeyTests(SignupCase):
                 code, stop, _ = self.signup("--email", "operator@example.test", "--test-run", run)
                 self.assertEqual(code, 1)
                 self.assertIn(f"mezmo-setup-{run}", stop["failed"])
-                cleanup = f"./mezmo-governance signup --test-run {run} --teardown {NEW_ACCT} --keep-account"
+                cleanup = f"{signup.LAUNCHER} signup --test-run {run} --teardown {NEW_ACCT} --keep-account"
                 self.assertIn(cleanup, stop["nextStep"])
                 path = self.key_file(stop)
                 self.assertEqual(path.read_text(), KEY + "\n")
@@ -564,7 +564,7 @@ class StrandedKeyTests(SignupCase):
         self.app.svc_reply = (500, {"error": "try later"}, False)
         code, stop, _ = self.signup("--email", "operator@example.test", "--test-run", "run1")
         self.assertEqual(code, 1)
-        self.assertEqual("./mezmo-governance signup --test-run run1", stop["nextStep"])
+        self.assertEqual(signup.LAUNCHER + " signup --test-run run1", stop["nextStep"])
         self.app.svc_reply = None
         code, result, err = self.signup("--email", "operator@example.test", "--test-run", "run1")
         self.assertEqual((code, result.get("account")), (0, NEW_ACCT), err)
@@ -602,7 +602,7 @@ class ResumeTests(SignupCase):
         self.app.org_status = 500
         code, stop, _ = self.signup("--email", "operator@example.test")
         self.assertEqual(code, 1)
-        self.assertEqual("./mezmo-governance signup", stop["nextStep"])
+        self.assertEqual(signup.AGAIN, stop["nextStep"])
         self.app.org_status = 200
         self.prompt.answers["6-digit"] = ""
         code, result, err = self.signup("--email", "operator@example.test")
@@ -841,7 +841,7 @@ class TeardownTests(SignupCase):
         self.assertEqual(self.app.objects[OLD_ACCT], {"svc": [], "agent": []})
 
     def test_a_network_drop_once_a_delete_began_names_a_step_that_still_works(self) -> None:
-        keep = f"./mezmo-governance signup --test-run run1 --teardown {OLD_ACCT} --keep-account"
+        keep = f"{signup.LAUNCHER} signup --test-run run1 --teardown {OLD_ACCT} --keep-account"
         for drop in ("/v3/governance/agent/", "/v3/auth/service-account/", "/manage/profile/account/",
                      "interrupt"):
             for more in ((), ("--keep-account",)):
@@ -1128,7 +1128,7 @@ class OddReplyTests(SignupCase):
                 code, stop, _ = self.signup("--email", "operator@example.test")
                 self.assertEqual((code, stop["ok"]), (1, False))
                 self.assertIn("POST /ext/account-signup/log-analysis", stop["failed"])
-                self.assertEqual(stop["nextStep"], "./mezmo-governance signup")
+                self.assertEqual(stop["nextStep"], signup.AGAIN)
 
     def test_a_refused_code_the_reply_echoes_is_never_shown(self) -> None:
         # signup() fails on any trace of CODE in stdout or stderr.
@@ -1214,7 +1214,7 @@ class CommandTests(unittest.TestCase):
                 with contextlib.redirect_stdout(out):
                     code = signup.main(args, environ={}, prompt=Prompt({}))
                 stop = json.loads(out.getvalue())
-                self.assertEqual((code, stop["nextStep"]), (1, "./mezmo-governance signup --help"))
+                self.assertEqual((code, stop["nextStep"]), (1, signup.LAUNCHER + " signup --help"))
                 self.assertIn(args[-1] + " goes with", stop["failed"])
         for args in (["--json", "--frobnicate"], ["--json", "--email"], ["--email", "a@example.test", "--json", "extra"]):
             with self.subTest(args=args):
@@ -1227,7 +1227,7 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(code, 2, err.getvalue())
                 stop = json.loads(out.getvalue())
                 self.assertEqual((stop["ok"], stop["command"], stop["nextStep"]),
-                                 (False, "signup", "./mezmo-governance signup --help"))
+                                 (False, "signup", signup.LAUNCHER + " signup --help"))
         # Without --json the stop goes to stderr as lines, and stdout stays empty.
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):

@@ -91,8 +91,10 @@ NOT_SIGNED_IN = ("/account/signin", "/account/signup", "/auth/")
 # The web app serves an account's pages under /<account id>/ (10 hex digits).
 LANDED_ACCT_RE = re.compile(r"/([0-9a-f]{10})(?:/|$)")
 EXISTS = "already have an account"
-# Every next step is a command a person can paste: prose about what to fix goes in the need.
-AGAIN = "./mezmo-governance signup"
+# Every next step is a command a person can paste: prose about what to fix goes in the need. It names
+# the launcher by its absolute path: the guided setup runs signup from the person's own folder.
+LAUNCHER = shlex.quote(str(REPO / "mezmo-governance"))
+AGAIN = f"{LAUNCHER} signup"
 
 
 class Stop(Exception):
@@ -217,7 +219,7 @@ class Session:
         except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as e:
             raise Stop(f"{method} {shown or path}: no answer from {self.app} ({clean(e)})",
                        "the Mezmo web app to answer: check the network, then run signup again",
-                       so.WHO_YOU, "./mezmo-governance signup") from None
+                       so.WHO_YOU, AGAIN) from None
         for line in hdrs.get_all("Set-Cookie") or []:
             jar: http.cookies.SimpleCookie = http.cookies.SimpleCookie()
             try:
@@ -892,7 +894,7 @@ def run_wire(command: List[str]) -> int:
 def wire(made: Made, api: str, mcp_url: Optional[str], runner: Callable[[List[str]], int], out: Output) -> None:
     """Save the key in the plugin's options with the Governance check off. Every failure leaves the key
     file and names the line that finishes the wiring; that line may fail and run again."""
-    again = "./mezmo-governance signup"
+    again = AGAIN
     key_file = made.key_file
     command = wire_command(key_file, api, mcp_url)
     shown = recovery_line(command, key_file)
@@ -918,7 +920,7 @@ def wire(made: Made, api: str, mcp_url: Optional[str], runner: Callable[[List[st
         return
     if code == 4:
         need = "the Claude Code plugin installed, then the wiring run again"
-        next_step = f"./mezmo-governance install claude-code && {shown}"
+        next_step = f"{LAUNCHER} install claude-code && {shown}"
     else:
         need = "the wiring run again once the cause above is fixed"
         next_step = shown
@@ -1102,7 +1104,7 @@ def resolve_email(args: argparse.Namespace, prompt: Prompt) -> str:
 
 def check_args(args: argparse.Namespace) -> None:
     def usage(text: str) -> Stop:
-        return Stop(text, "the command corrected", so.WHO_YOU, "./mezmo-governance signup --help")
+        return Stop(text, "the command corrected", so.WHO_YOU, f"{AGAIN} --help")
 
     if args.test_run is not None and not so.RUN_RE.fullmatch(args.test_run):
         raise usage("--test-run must be 1-32 of a-z, 0-9 and -")
@@ -1125,7 +1127,7 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Dict[str, str]]
     try:
         args = parser().parse_args(argv)
     except Usage as e:
-        stop = so.Stop(clean(e), "the command corrected", so.WHO_YOU, "./mezmo-governance signup --help")
+        stop = so.Stop(clean(e), "the command corrected", so.WHO_YOU, f"{AGAIN} --help")
         as_json = "--json" in (sys.argv[1:] if argv is None else argv)
         so.emit_stop(stop, "signup", as_json, None if as_json else sys.stderr)
         return 2
@@ -1164,7 +1166,7 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Dict[str, str]]
     except KeyboardInterrupt:
         so.emit_stop(so.Stop("interrupted", "signup run again: it signs in and finishes what is left, a sign-up "
                              "or the agent, so no second trial is made", so.WHO_YOU,
-                             "./mezmo-governance signup"), "signup", args.json)
+                             AGAIN), "signup", args.json)
         return 130
     if args.json:
         print(json.dumps(result), flush=True)
@@ -1208,7 +1210,7 @@ def account_and_key(s: Session, args: argparse.Namespace, email: str, run: str, 
         password = out.keep(prompt.ask(f"Password for {email} (new, or your current one): ", secret=True)) or ""
         if not password or password != prompt.ask("Again: ", secret=True):
             raise Stop("the passwords are empty or differ; nothing was sent", "the same password twice", so.WHO_YOU,
-                       "./mezmo-governance signup")
+                       AGAIN)
         made = new_account(s, email, password, run, prompt, environ, out)
         if made is not None:
             return made
