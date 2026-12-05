@@ -29,6 +29,10 @@ WHO_MEZMO = "Mezmo support"
 # A next step may be a whole command with two long paths: cut short, it would run as something else.
 NEXT_STEP_LIMIT = 2000
 
+# Every secret this process has seen: one_line masks them before it cuts, so no prefix shows.
+SECRETS: set = set()
+MIN_SECRET = 4
+
 TAG_PREFIX = "mezmo-setup-"
 RUN_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 
@@ -61,9 +65,24 @@ def lower_first(text: str) -> str:
     return text[:1].lower() + text[1:] if text[:1].isupper() and not text[1:2].isupper() else text
 
 
+def keep_secret(value: Optional[str]) -> Optional[str]:
+    """Mask VALUE, and its bare form after a Token or Bearer prefix, in every line from now on."""
+    if value:
+        bare = re.sub(r"^(token|bearer) +", "", value.strip(), flags=re.I)
+        SECRETS.update(v for v in (value, value.strip(), bare) if len(v) >= MIN_SECRET)
+    return value
+
+
+def mask(text: str) -> str:
+    """TEXT with every kept secret replaced by ***, the longest first."""
+    for value in sorted(SECRETS, key=len, reverse=True):
+        text = text.replace(value, "***")
+    return text
+
+
 def one_line(text: object, limit: int = 300) -> str:
-    """Text made safe for one output line: no control characters, cut at LIMIT."""
-    flat = "".join(c if c.isprintable() else " " for c in str(text))
+    """Text made safe for one output line: secrets masked, no control characters, then cut at LIMIT."""
+    flat = "".join(c if c.isprintable() else " " for c in mask(str(text)))
     return flat[:limit]
 
 
@@ -93,13 +112,20 @@ class Capture(io.TextIOBase):
         return True
 
     def write(self, text: str) -> int:
-        self.target.write(text)
+        # Whole lines only, each masked: a secret split across two writes is still whole in its line.
         *lines, self.partial = (self.partial + text).split("\n")
+        for line in lines:
+            self.target.write(mask(line) + "\n")
         self.fails.extend(line[len("FAIL  "):] for line in lines if line.startswith("FAIL  "))
         return len(text)
 
     def flush(self) -> None:
         self.target.flush()
+
+    def close_line(self) -> None:
+        """Write a last line that had no newline."""
+        if self.partial:
+            self.write("\n")
 
 
 def run_json(command: str, handler: Callable[[], int], default: Stop) -> int:
@@ -119,6 +145,7 @@ def run_json(command: str, handler: Callable[[], int], default: Stop) -> int:
         capture.fails.append(f"{command} stopped on an unexpected error: {type(error).__name__}: {error}")
         code = 1
     finally:
+        capture.close_line()
         sys.stdout = real
         sys.stderr.flush()
         os.dup2(saved, 1)

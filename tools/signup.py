@@ -87,20 +87,14 @@ class Stop(Exception):
 
 
 class Output:
-    """Progress to stderr, with every secret once known masked: no echoed reply or URL prints one."""
-
-    def __init__(self) -> None:
-        self.secrets: set = set()
+    """Progress to stderr, with every secret once known masked: no echoed reply or URL prints one.
+    The secrets live in setup_output, so every cut line and every stop masks them first."""
 
     def keep(self, value: Optional[str]) -> Optional[str]:
-        if value:
-            self.secrets.add(value)
-        return value
+        return so.keep_secret(value)
 
     def mask(self, text: str) -> str:
-        for value in sorted(self.secrets, key=len, reverse=True):
-            text = text.replace(value, "***")
-        return text
+        return so.mask(text)
 
     def say(self, text: str) -> None:
         print(self.mask(text), file=sys.stderr, flush=True)
@@ -243,6 +237,16 @@ class Session:
 # --- the environment ---------------------------------------------------------------------------
 
 
+def shown_url(url: str) -> str:
+    """Only the scheme and host of URL, for a message: its user, password, path and query may hold a secret."""
+    try:
+        u = urllib.parse.urlsplit(url.strip())
+        host = u.hostname or ""
+    except ValueError:
+        return "(a URL that cannot be read)"
+    return clean(f"{u.scheme}://{host}" if u.scheme and host else "(a URL with no scheme or host)", 80)
+
+
 def origin(url: str, label: str) -> Tuple[str, str]:
     """(origin, host) of an https URL, or a loopback http one for tests; anything else stops."""
     try:
@@ -253,8 +257,9 @@ def origin(url: str, label: str) -> Tuple[str, str]:
     host = (u.hostname or "") if u else ""
     loopback = host in LOOPBACK
     if not u or not host or "@" in u.netloc or not (u.scheme == "https" or (u.scheme == "http" and loopback)):
-        raise Stop(f"{label} {clean(url, 80)} is not an https URL", f"{label} set to an https URL", so.WHO_YOU,
-                   f"fix {label}, then run signup again")
+        credentials = " has a user or password in it, or" if u and "@" in u.netloc else ""
+        raise Stop(f"{label} {shown_url(url)}{credentials} is not an https URL", f"{label} set to an https URL "
+                   "with no user or password in it", so.WHO_YOU, f"fix {label}, then run signup again")
     return f"{u.scheme}://{u.netloc}", host
 
 
@@ -277,8 +282,9 @@ def resolve_app(environ: Mapping[str, str], api: str, serves_signin: Callable[[s
     set_app = (environ.get(APP_ENV) or "").strip()
     if set_app:
         app, _ = origin(set_app, APP_ENV)
-        if urllib.parse.urlsplit(set_app.strip()).path not in ("", "/"):
-            raise Stop(f"{APP_ENV} {clean(set_app, 80)} has a path", f"{APP_ENV} set to the origin only",
+        parts = urllib.parse.urlsplit(set_app.strip())
+        if parts.path not in ("", "/") or parts.query or parts.fragment:
+            raise Stop(f"{APP_ENV} {shown_url(set_app)} has a path or query", f"{APP_ENV} set to the origin only",
                        so.WHO_YOU, f"set {APP_ENV} to scheme://host only, then run signup again")
         return app
     if api == PROD_API:
@@ -638,7 +644,13 @@ def recovery_line(command: List[str], key_file: Path) -> str:
 
 
 def run_wire(command: List[str]) -> int:
-    return subprocess.call(command, stdin=subprocess.DEVNULL, stdout=sys.stderr)
+    """Run the wiring with its output read here, each line masked before it reaches the terminal: a reply
+    the child prints may echo the key."""
+    result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, errors="replace", check=False)
+    for line in (result.stdout or "").splitlines():
+        print(so.mask(line), file=sys.stderr, flush=True)
+    return result.returncode
 
 
 def wire(made: Made, api: str, mcp_url: Optional[str], runner: Callable[[List[str]], int], out: Output) -> None:

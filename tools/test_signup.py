@@ -47,6 +47,7 @@ class FakeApp:
         self.next_link = None  # a next link every list page answers, for a broken cursor
         self.pipelines = {NEW_ACCT: [], OLD_ACCT: []}
         self.pipeline_status = 200
+        self.signup_reply = None  # (status, body) the sign-up route answers instead
 
     def oid(self) -> str:
         self.next_id += 1
@@ -81,6 +82,8 @@ class FakeApp:
         if method == "GET" and url.path == "/account/signin":
             return send(self.signin_status, html=page)
         if method == "POST" and url.path == "/ext/account-signup/log-analysis":
+            if self.signup_reply is not None:
+                return send(*self.signup_reply)
             d = json.loads(raw)
             if d["email"] in self.users:
                 return send(400, {"error": "You already have an account"})
@@ -619,6 +622,45 @@ class EnvironmentTests(SignupCase):
         self.assertEqual(command[command.index("--api-url") + 1], "https://api.mezmo.com")
         self.assertEqual(command[command.index("--mcp-url") + 1], "https://mcp.example.test/mcp")
         self.assertNotIn("--no-mcp", command)
+
+
+URL_CANARY = "url-canary-5d2e8b"
+
+
+class SecretTests(SignupCase):
+    """No secret reaches the screen or the JSON: not one in a URL, not one a reply echoes, not one cut short."""
+
+    def test_a_url_with_credentials_or_a_query_is_never_echoed(self) -> None:
+        bad = f"https://user:{URL_CANARY}@app.example.test"
+        for env in ({"MEZMO_APP_URL": bad}, {"MEZMO_GOVERNANCE_URL": bad + "/governance/workflow/authorize"},
+                    {"MEZMO_LEDGER_URL": bad + "/v1/audit/events"},
+                    {"MEZMO_APP_URL": self.origin, "MEZMO_MCP_URL": bad + "/mcp"},
+                    {"MEZMO_APP_URL": f"https://app.example.test/x?token={URL_CANARY}"},
+                    {"MEZMO_APP_URL": f"http://app.example.test/?token={URL_CANARY}"}):
+            with self.subTest(env=env):
+                code, stop, err = self.signup("--email", "operator@example.test", env=env)
+                self.assertEqual(code, 1)
+                self.assertNotIn(URL_CANARY, json.dumps(stop) + err)
+                self.assertNotIn(URL_CANARY[:6], json.dumps(stop) + err)
+
+    def test_a_reply_that_echoes_the_password_at_the_cut_shows_none_of_it(self) -> None:
+        for pad in (190, 195, 199, 300 - len("sign up operator@example.test: HTTP 500: ") - 3):
+            with self.subTest(pad=pad):
+                self.app.signup_reply = (500, {"error": "x" * pad + PASSWORD})
+                code, stop, err = self.signup("--email", "operator@example.test")
+                self.assertEqual(code, 1)
+                self.assertNotIn(PASSWORD[:5], json.dumps(stop) + err)
+
+    def test_the_wiring_child_output_is_masked_before_it_reaches_the_terminal(self) -> None:
+        out = signup.Output()
+        out.keep(KEY)
+        err = io.StringIO()
+        script = f"import sys; print('mcp said Bearer {KEY}'); print('{KEY[:-3]}' + '{KEY[-3:]}', file=sys.stderr)"
+        with contextlib.redirect_stderr(err):
+            code = signup.run_wire([sys.executable, "-c", script])
+        self.assertEqual(code, 0)
+        self.assertIn("mcp said Bearer ***", err.getvalue())
+        self.assertNotIn(KEY, err.getvalue())
 
 
 class CommandTests(unittest.TestCase):

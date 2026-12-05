@@ -151,7 +151,7 @@ def check_ledger(key: Optional[str], url: str, send: Transport = mc.http_request
     try:
         status, body = send("POST", url, headers, b"[]", 20.0)
     except OSError as err:
-        return CheckResult(False, None, f"Couldn't reach the Mezmo ledger at {url}: {err}")
+        return CheckResult(False, None, mc.redact(f"Couldn't reach the Mezmo ledger at {url}: {err}", key))
     try:
         accepted = json.loads(body).get("accepted")
     except (ValueError, AttributeError):
@@ -160,7 +160,9 @@ def check_ledger(key: Optional[str], url: str, send: Transport = mc.http_request
         return CheckResult(True, status, "The Mezmo ledger accepted the service account token. Nothing was recorded.")
     if status in (401, 403):
         return CheckResult(False, status, f"The Mezmo ledger rejected the service account token (HTTP {status}).")
-    return CheckResult(False, status, f"Unexpected answer from the Mezmo ledger (HTTP {status}): {body.strip()[:200]}")
+    # Masked before the cut: a reply may echo the Authorization header.
+    return CheckResult(False, status, f"Unexpected answer from the Mezmo ledger (HTTP {status}): "
+                                      f"{mc.redact(body.strip(), key)[:200]}")
 
 
 def check_access(key: str, url: str, send: Transport = mc.http_request) -> CheckResult:
@@ -170,14 +172,15 @@ def check_access(key: str, url: str, send: Transport = mc.http_request) -> Check
     try:
         status, body = send("GET", probe, headers, None, 20.0)
     except OSError as err:
-        return CheckResult(False, None, f"Couldn't reach Mezmo Governance at {url}: {err}")
+        return CheckResult(False, None, mc.redact(f"Couldn't reach Mezmo Governance at {url}: {err}", key))
     if status == 404:
         return CheckResult(True, status, "Mezmo Governance accepted the service account token. Nothing was recorded.")
     if status in (401, 403):
         return CheckResult(False, status, f"Mezmo Governance rejected the service account token (HTTP {status}).")
     if status == 402:
         return CheckResult(False, status, "The Mezmo plan doesn't include governance (HTTP 402).")
-    return CheckResult(False, status, f"Unexpected answer from Mezmo Governance (HTTP {status}): {body.strip()[:200]}")
+    return CheckResult(False, status, f"Unexpected answer from Mezmo Governance (HTTP {status}): "
+                                      f"{mc.redact(body.strip(), key)[:200]}")
 
 
 def plugin_options(claude: ClaudeRunner, plugin_id: str) -> Optional[Dict[str, Any]]:
@@ -585,8 +588,7 @@ def main(
                 # As the sole check, a rejection or no answer saves nothing; --skip-check is the offline save.
                 ledger_result = check_ledger(key, ledger, send)
                 if not ledger_result.ok:
-                    # The detail quotes the ledger's answer, which may echo the key.
-                    print(f"Not saved. {ledger_result.detail.replace(key, mc.mask(key))}", file=sys.stderr)
+                    print(f"Not saved. {ledger_result.detail}", file=sys.stderr)
                     return EXIT_REJECTED
                 print(ledger_result.detail)
             elif not args.mcp_only and not args.skip_check:

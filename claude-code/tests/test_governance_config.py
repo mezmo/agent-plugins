@@ -651,6 +651,23 @@ class SetupConnectsMcpTest(CliCase):
         self.assertEqual(code, gc.EXIT_ERROR)
         self.assertIn("https://", err)
 
+    def test_no_reply_that_echoes_the_key_prints_it_even_cut_at_the_limit(self):
+        # A reply may echo the Authorization value; the detail is cut at 200 characters, so a key
+        # masked after the cut would leave its first characters on screen.
+        for pad in (0, 190, 196):
+            echo = "x" * pad + f"Authorization: Bearer {KEY}"
+            cases = [
+                ("ledger, governance off", ("--governance-off", "--no-mcp"), {"status": 403, "ledger": (400, echo)}),
+                ("ledger warning", ("--no-mcp",), {"ledger": (400, echo)}),
+                ("governance", ("--no-mcp",), {"status": 500, "body": echo}),
+                ("mcp warning", (), {"mcp": (500, echo)}),
+            ]
+            for name, args, http_args in cases:
+                with self.subTest(case=name, pad=pad):
+                    code, out, err = self.run_cli("configure", "--key", KEY, *args, http=FakeHttp(**http_args))
+                    self.assertNotIn(KEY[:10], out + err)
+                    self.assertNotIn(KEY[-10:], out + err)
+
     def test_a_rejected_mcp_key_still_saves_and_warns(self):
         claude = FakeClaude()
         code, out, err = self.run_cli("configure", "--key", KEY, claude=claude, http=FakeHttp(mcp=(401, "{}")))

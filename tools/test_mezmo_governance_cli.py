@@ -16,7 +16,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 from urllib.request import ProxyHandler, Request, build_opener
@@ -1740,6 +1740,32 @@ class PolicyTests(CliTestCase):
                 self.assertEqual(self.mock_policy["rules"], [self.seeded])
                 self.assertIsNone(self.mock_policy["draft"])
                 self.assertEqual(self.governance["drafts"], {})
+
+    def test_a_json_stop_masks_the_admin_key_a_reply_echoes(self) -> None:
+        # A server that echoes the Authorization header in its error, the key at the 300-character cut.
+        class Echo(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                data = json.dumps({"message": "x" * 240 + "bad " + str(self.headers.get("Authorization"))}).encode()
+                self.send_response(500)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Echo)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/v3/governance"
+        for json_flag in (("--json",), ()):
+            with self.subTest(json=bool(json_flag)):
+                result = self.cli("policy", "show", "--url", url, *json_flag, stdin="")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertNotIn(ADMIN[:6], result.stdout + result.stderr)
+                if json_flag:
+                    self.assertIn("HTTP 500", json.loads(result.stdout)["failed"])
 
     def test_json_apply_failures_are_one_object(self) -> None:
         # A failed write, and an agent no policy covers, print FAIL lines, not a Failure: --json still

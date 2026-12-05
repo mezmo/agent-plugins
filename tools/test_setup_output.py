@@ -79,6 +79,25 @@ sys.exit(so.run_json("x", handler, so.Stop("x failed", "each FAIL fixed", so.WHO
 """
 
 
+class SecretTests(unittest.TestCase):
+    def test_a_kept_secret_is_masked_before_any_cut(self) -> None:
+        secret = "so-canary-91be4c7d"
+        so.keep_secret(secret)
+        for pad in (0, 290, 295, 299):
+            with self.subTest(pad=pad):
+                self.assertNotIn(secret[:4], so.one_line("x" * pad + secret))
+        stop = so.stop_json(so.Stop("x" * 295 + secret, "need " + secret, so.WHO_YOU, "next " + secret), "c")
+        self.assertNotIn(secret[:4], json.dumps(stop))
+        out = io.StringIO()
+        so.emit_stop(so.Stop("failed " + secret, "need", so.WHO_YOU), "c", False, out)
+        self.assertNotIn(secret, out.getvalue())
+
+    def test_short_or_empty_values_are_not_kept(self) -> None:
+        for value in (None, "", "abc"):
+            so.keep_secret(value)
+        self.assertEqual(so.one_line("abc and more"), "abc and more")
+
+
 class RunJsonTests(unittest.TestCase):
     def run_json(self, mode: str) -> tuple:
         result = subprocess.run([sys.executable, "-c", RUN_JSON, str(Path(so.__file__).parent), mode],

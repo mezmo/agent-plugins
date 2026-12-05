@@ -1309,6 +1309,8 @@ def admin_key() -> str:
     key = (os.environ.get(ADMIN_KEY) or "").strip()
     if not key and sys.stdin.isatty():
         key = getpass.getpass(f"{ADMIN_KEY} (a Mezmo key that may write policies; not shown): ").strip()
+    # A reply may echo the key: every stop masks it from here on.
+    setup_output.keep_secret(key)
     if not key:
         raise Failure(
             f"set {ADMIN_KEY} to a Mezmo key that may read and write Governance policies."
@@ -1653,6 +1655,8 @@ def policy_stop(error: Failure) -> setup_output.Stop:
     )
 
 
+SECRET_ENVS = (ADMIN_KEY, "MEZMO_GOVERNANCE_TOKEN", "MEZMO_GOVERNANCE_ACCESS_KEY", "MEZMO_LEDGER_KEY")
+
 FLAGS = {
     "agents": set(),
     "status": set(),
@@ -1678,6 +1682,9 @@ def main(argv: Optional[list] = None) -> int:
         return signup.main(args)
     # Every command takes --json: a stop is then one JSON object on stdout, with nextStep and userMessage.
     as_json = "--json" in args
+    # The shell's keys: a stop that quotes a reply or a hook masks them.
+    for name in SECRET_ENVS:
+        setup_output.keep_secret(os.environ.get(name))
     args = [arg for arg in args if arg != "--json"]
     try:
         if verb == "policy":
