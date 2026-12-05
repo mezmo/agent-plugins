@@ -843,6 +843,56 @@ class FieldTests(LedgerTestCase):
         digest = hook.call_digest("claude_code", "Grep", {"pattern": "sts_guess_one", "path": "/srv"})
         self.assertNotIn(digest, json.dumps(first_start))
 
+    def test_a_rewritten_calls_end_pairs_with_its_start(self) -> None:
+        # A PreToolUse hook beside this one rewrote the command, so the end sees other input.
+        fake = self.fake()
+        before = {"command": "git status", "description": "Show status"}
+        after = {"command": "rtk git status", "description": "Show status"}
+        self.run_hook(hook_input(tool_input=before), fake)
+        self.run_hook(hook_input("PostToolUse", tool_input=after), fake)
+        started, ran = fake.events()
+        self.assertEqual(ran["event"], "agent.tool_call.ran")
+        self.assertEqual(ran["extra"]["call_id"], started["extra"]["call_id"])
+        self.assertEqual(ran["extra"]["request_id"], started["extra"]["request_id"])
+        self.assertEqual(ran["extra"]["entry_key"], started["extra"]["call_id"] + ":end")
+        self.assertEqual(started["extra"]["call_id"], hook.call_identity(hook_input(tool_input=before)).decision_id)
+
+    def test_an_end_repeated_keeps_its_starts_id(self) -> None:
+        fake = self.fake()
+        after = {"command": "rtk ls", "description": "List files"}
+        self.run_hook(hook_input(), fake)
+        self.run_hook(hook_input("PostToolUse", tool_input=after), fake)
+        self.run_hook(hook_input("PostToolUse", tool_input=after), fake)
+        started, first, second = fake.events()
+        self.assertEqual({first["extra"]["call_id"], second["extra"]["call_id"]}, {started["extra"]["call_id"]})
+
+    def test_an_end_without_a_kept_start_uses_its_own_input(self) -> None:
+        # No start was kept, or the state was lost: the end falls back to its own input's id.
+        self.write_state({"call_ids": {"tool-use-1": "not an entry"}})
+        fake = self.fake()
+        after = {"command": "rtk ls", "description": "List files"}
+        self.run_hook(hook_input("PostToolUse", tool_input=after), fake)
+        (ran,) = fake.events()
+        self.assertEqual(ran["extra"]["call_id"], hook.call_identity(hook_input(tool_input=after)).decision_id)
+
+    def test_a_kept_start_from_another_turn_is_not_used(self) -> None:
+        fake = self.fake()
+        after = {"command": "rtk ls", "description": "List files"}
+        self.run_hook(hook_input(turn_id="turn-1"), fake)
+        self.run_hook(hook_input("PostToolUse", turn_id="turn-2", tool_input=after), fake)
+        _, ran = fake.events()
+        expected = hook.call_identity(hook_input(turn_id="turn-2", tool_input=after))
+        self.assertEqual(ran["extra"]["call_id"], expected.decision_id)
+
+    def test_kept_start_ids_stay_bounded(self) -> None:
+        fake = self.fake()
+        for n in range(ledger.MAX_KEPT_CALL_IDS + 5):
+            self.run_hook(hook_input(tool_use_id=f"tool-use-{n}"), fake)
+        kept = json.loads(hook.session_state_path("session-1").read_text(encoding="utf-8"))["call_ids"]
+        self.assertEqual(len(kept), ledger.MAX_KEPT_CALL_IDS)
+        self.assertNotIn("tool-use-0", kept)
+        self.assertIn(f"tool-use-{ledger.MAX_KEPT_CALL_IDS + 4}", kept)
+
     def test_bash_keeps_its_whole_record(self) -> None:
         fake = self.fake()
         self.run_hook(hook_input(tool_input={"command": "grep token= .env", "description": "Look"}), fake)
@@ -1773,6 +1823,20 @@ class LastSendTests(LedgerTestCase):
         self.assertEqual(sorted(last), ["error", "events", "host", "status", "ts"])
         self.assertEqual((last["status"], last["error"], last["events"], last["host"]), (202, None, 1, "audit.ledger.invalid"))
         datetime.fromisoformat(last["ts"])
+
+    def test_a_clean_install_with_governance_off_shows_the_marker_send(self) -> None:
+        # The guided setup's proof: Governance off, as sign-up leaves it, and no session file yet. The
+        # ledger hook's send of the marker call is what governance_config status reads back.
+        import governance_config as gc
+
+        self.assertIsNone(hook.load_config())
+        self.assertFalse(self.state_dir.exists() and any(self.state_dir.iterdir()))
+        noted = datetime.now(timezone.utc).isoformat()
+        marker = hook_input("PostToolUse", tool_input={"command": "printf 'mezmo-setup-check-1\\n'"})
+        self.run_hook(marker, self.fake((202, b"{}")))
+        last = gc.latest_ledger_send(self.state_dir)
+        self.assertEqual(last["status"], 202)
+        self.assertGreaterEqual(last["ts"], noted)
 
     def test_a_401_is_kept(self) -> None:
         self.run_hook(hook_input("PreToolUse"), self.fake((401, b"{}")))

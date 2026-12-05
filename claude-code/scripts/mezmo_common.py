@@ -35,6 +35,18 @@ def mask(secret: Optional[str]) -> str:
     return f"{secret[:4]}…{secret[-4:]}"
 
 
+def redact(text: str, *secrets: Optional[str]) -> str:
+    """TEXT with each secret, and its bare form after a Token or Bearer prefix, masked. Call it before
+    cutting text short: a secret cut first would leave its start visible."""
+    for secret in secrets:
+        value = (secret or "").strip()
+        bare = value.split(None, 1)[1] if value.lower().startswith(("token ", "bearer ")) and " " in value else value
+        for item in sorted({value, bare}, key=len, reverse=True):
+            if len(item) >= 4:
+                text = text.replace(item, mask(item))
+    return text
+
+
 def validate_ingestion_key(key: str) -> str:
     """Return the trimmed key, or raise ValueError if it can't go in an OTLP header list."""
     key = (key or "").strip()

@@ -1,4 +1,5 @@
 import contextlib
+import http.client
 import io
 import json
 import pathlib
@@ -85,6 +86,13 @@ class CheckTest(unittest.TestCase):
         self.assertIn("text/event-stream", call["headers"]["Accept"])
         self.assertEqual(json.loads(call["body"])["method"], "initialize")
 
+    def test_no_check_message_shows_the_key_even_at_the_cut(self):
+        for padding in (0, 186, 192):
+            echoed = "x" * padding + f"Bearer {KEY}"
+            for http in (FakeHttp(status=500, body=echoed), FakeHttp(error=OSError(echoed))):
+                with self.subTest(padding=padding, error=bool(http.error)):
+                    self.assertNotIn(KEY[:8], mcp.check_key(KEY, http).detail)
+
     def test_rejected_key(self):
         result = mcp.check_key(KEY, send=FakeHttp(401, '{"message":"Unauthorized","code":"EAUTH"}'))
         self.assertFalse(result.ok)
@@ -94,6 +102,13 @@ class CheckTest(unittest.TestCase):
         result = mcp.check_key(KEY, send=FakeHttp(error=OSError("timed out")))
         self.assertFalse(result.ok)
         self.assertIn("timed out", result.detail)
+
+    def test_a_cut_off_reply_is_a_failed_check_not_a_crash(self):
+        for error in (http.client.IncompleteRead(b""), http.client.BadStatusLine("")):
+            with self.subTest(error=type(error).__name__):
+                result = mcp.check_key(KEY, send=FakeHttp(error=error))
+                self.assertFalse(result.ok)
+                self.assertIn("Couldn't reach Mezmo MCP", result.detail)
 
     def test_a_pasted_bearer_prefix_is_dropped(self):
         self.assertEqual(mcp.clean_key(f"  Bearer {KEY} "), KEY)

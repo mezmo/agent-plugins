@@ -6,8 +6,8 @@ environment variables first, then the plugin's options: one Mezmo API URL, from 
 endpoints are derived, and the service account token, which Claude Code keeps as a sensitive
 option (the macOS Keychain, else ~/.claude/.credentials.json).
 
-  configure  check the token against governance and the ledger, save it (plugin options, or the
-             settings file), then connect Mezmo's MCP server with it (mcp_config.py)
+  configure  check the token against governance and the ledger, warn when it has no agent, save it
+             (plugin options, or the settings file), then connect Mezmo's MCP server (mcp_config.py)
   remove     clear the plugin options and the settings-file variables
   status     where the configuration comes from, the hook's last result, and the ledger's last send
   check      ask governance and the ledger whether they accept the token; records nothing
@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import datetime
+import http.client
 import json
 import os
 import pathlib
@@ -30,9 +31,11 @@ import uuid
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import claude_code_otel as cco
+import governance_hook as gh
 import ledger as mezmo_ledger
 import mcp_config
 import mezmo_common as mc
+import setup_notice
 
 run_claude = mc.run_claude
 
@@ -72,6 +75,9 @@ DEFAULT_STATE_DIR = pathlib.Path.home() / ".mezmo" / "governance" / "sessions"
 DEFAULT_LEDGER_SPOOL = pathlib.Path.home() / ".mezmo" / "ledger-spool.jsonl"
 
 EXIT_ERROR, EXIT_USAGE, EXIT_REJECTED, EXIT_NOT_INSTALLED, EXIT_UNSUPPORTED, EXIT_NO_SAVED_KEY = 1, 2, 3, 4, 5, 6
+# --governance-off saved nothing: a key in the environment or a settings env block keeps the check on,
+# or MEZMO_GOVERNANCE_REQUIRED there makes the hook deny every call once the switch is off.
+EXIT_KEY_IN_EFFECT = 7
 # Where ledger_hook.py keeps its last send in the session state (ledger.LAST_SEND_FIELD).
 LAST_SEND_FIELD = "ledger_last_send"
 # A harmless call that makes the hooks check and record something.
@@ -150,8 +156,9 @@ def check_ledger(key: Optional[str], url: str, send: Transport = mc.http_request
         headers["Authorization"] = authorization(key)
     try:
         status, body = send("POST", url, headers, b"[]", 20.0)
-    except OSError as err:
-        return CheckResult(False, None, f"Couldn't reach the Mezmo ledger at {url}: {err}")
+    # A reply cut off mid-status or mid-body raises http.client.HTTPException, not OSError.
+    except (OSError, http.client.HTTPException) as err:
+        return CheckResult(False, None, mc.redact(f"Couldn't reach the Mezmo ledger at {url}: {err}", key))
     try:
         accepted = json.loads(body).get("accepted")
     except (ValueError, AttributeError):
@@ -160,7 +167,9 @@ def check_ledger(key: Optional[str], url: str, send: Transport = mc.http_request
         return CheckResult(True, status, "The Mezmo ledger accepted the service account token. Nothing was recorded.")
     if status in (401, 403):
         return CheckResult(False, status, f"The Mezmo ledger rejected the service account token (HTTP {status}).")
-    return CheckResult(False, status, f"Unexpected answer from the Mezmo ledger (HTTP {status}): {body.strip()[:200]}")
+    # Masked before the cut: a reply may echo the Authorization header.
+    return CheckResult(False, status, f"Unexpected answer from the Mezmo ledger (HTTP {status}): "
+                                      f"{mc.redact(body.strip(), key)[:200]}")
 
 
 def check_access(key: str, url: str, send: Transport = mc.http_request) -> CheckResult:
@@ -169,15 +178,61 @@ def check_access(key: str, url: str, send: Transport = mc.http_request) -> Check
     headers = {"Authorization": authorization(key), "Accept": "application/json"}
     try:
         status, body = send("GET", probe, headers, None, 20.0)
-    except OSError as err:
-        return CheckResult(False, None, f"Couldn't reach Mezmo Governance at {url}: {err}")
+    except (OSError, http.client.HTTPException) as err:
+        return CheckResult(False, None, mc.redact(f"Couldn't reach Mezmo Governance at {url}: {err}", key))
     if status == 404:
         return CheckResult(True, status, "Mezmo Governance accepted the service account token. Nothing was recorded.")
     if status in (401, 403):
         return CheckResult(False, status, f"Mezmo Governance rejected the service account token (HTTP {status}).")
     if status == 402:
         return CheckResult(False, status, "The Mezmo plan doesn't include governance (HTTP 402).")
-    return CheckResult(False, status, f"Unexpected answer from Mezmo Governance (HTTP {status}): {body.strip()[:200]}")
+    return CheckResult(False, status, f"Unexpected answer from Mezmo Governance (HTTP {status}): "
+                                      f"{mc.redact(body.strip(), key)[:200]}")
+
+
+# What an administrator does about each answer that means the key works but its agent doesn't.
+AGENT_FIXES = {
+    "ENOAGENT": "register an agent for this service account in Mezmo Governance and assign it a policy",
+    "EAGENTINACTIVE": "activate the agent for this service account in Mezmo Governance",
+    "EPOLICYUNASSIGNED": "assign a policy to the agent for this service account in Mezmo Governance",
+}
+
+
+def check_agent(key: str, url: str, send: Transport = mc.http_request) -> CheckResult:
+    """POST the test call doctor:probe, as `doctor --probe` does: only an authorize call names a missing agent.
+
+    Mezmo logs it like any call, and a policy may send it to a person. ok means Mezmo found the agent
+    and its policy; the detail says what else it answered. Never stops a save: it only warns.
+    """
+    run = str(uuid.uuid4())
+    payload = gh.approval_payload({
+        "hook_event_name": "PreToolUse", "session_id": f"setup-{run}", "tool_use_id": f"probe-{run}",
+        "tool_name": "mcp__doctor__probe", "tool_input": {},
+    })
+    headers = {"Authorization": authorization(key), "Accept": "application/json", "Content-Type": "application/json"}
+    try:
+        # The poll URL, as doctor --probe posts: a call a policy holds for a person answers 207 at once.
+        status, text = send("POST", gh.post_url(url), headers, json.dumps(payload).encode(), 20.0)
+    except (OSError, http.client.HTTPException) as err:
+        # http.client raises IncompleteRead or BadStatusLine for a cut-off reply: a note, never a stopped save.
+        return CheckResult(False, None, mc.redact(f"Couldn't check the service account's Governance agent: {err}", key))
+    try:
+        body = json.loads(text)
+    except ValueError:
+        body = None
+    body = body if isinstance(body, dict) else {}
+    # Masked before http_failure cuts code and message short: a reply may echo the Authorization value.
+    shown = {field: mc.redact(value, key) if isinstance(value, str) else value for field, value in body.items()}
+    if status in (200, 207) and isinstance(body.get("approved"), bool):
+        held = " It waits for a person: decide or ignore the doctor:probe call in Mezmo." if status == 207 else ""
+        return CheckResult(True, status, "Mezmo Governance found the service account's agent and its policy "
+                                         f"(test call doctor:probe).{held}")
+    fix = AGENT_FIXES.get(gh.error_detail(body.get("code"))) if status == 403 else None
+    if fix:
+        return CheckResult(False, status, f"Warning: {gh.http_failure(status, shown)}. With this key, the plugin "
+                                          f"blocks every Bash and MCP tool call until an administrator fixes it: {fix}. "
+                                          "The README's \"Register an agent\" shows how.")
+    return CheckResult(False, status, f"Couldn't check the service account's Governance agent: {gh.http_failure(status, shown)}.")
 
 
 def plugin_options(claude: ClaudeRunner, plugin_id: str) -> Optional[Dict[str, Any]]:
@@ -235,31 +290,129 @@ def save_plugin_options(claude: ClaudeRunner, plugin_id: str, values: Mapping[st
         refused = json.loads(output).get("refused", {}).get("message")
     except (ValueError, AttributeError):
         refused = None
-    detail = refused or output.strip()[:300] or f"claude plugin configure exited {code}"
-    if values.get(KEY_OPTION):
-        detail = detail.replace(values[KEY_OPTION], mc.mask(values[KEY_OPTION]))
-    raise RuntimeError(detail)
+    # Masked before the cut: the CLI's output may quote the key it was given.
+    secret = values.get(KEY_OPTION)
+    detail = mc.redact(refused, secret) if isinstance(refused, str) and refused else mc.redact(output.strip(), secret)[:300]
+    raise RuntimeError(detail or f"claude plugin configure exited {code}")
 
 
 def env_sources(settings: Mapping[str, Any], environ: Mapping[str, str], managed_files: Sequence[pathlib.Path]) -> List[Tuple[str, Dict[str, str]]]:
     """Governance variables by source, highest precedence first."""
     sources = []
-    for path in managed_files:
-        try:
-            env = json.loads(path.read_text(encoding="utf-8")).get("env", {})
-        except (OSError, ValueError, AttributeError):
-            continue
+    for source, env in settings_envs(settings, managed_files):
         found = {k: v for k, v in env.items() if k in SETTINGS_KEYS and isinstance(v, str) and v.strip()}
         if found:
-            sources.append((f"managed settings ({path})", found))
-    env = settings.get("env") if isinstance(settings.get("env"), dict) else {}
-    found = {k: v for k, v in env.items() if k in SETTINGS_KEYS and isinstance(v, str) and v.strip()}
-    if found:
-        sources.append(("user settings", found))
+            sources.append((source, found))
     found = {k: v for k, v in environ.items() if k in SETTINGS_KEYS and v.strip()}
     if found:
         sources.append(("environment", found))
     return sources
+
+
+def settings_envs(
+    settings: Mapping[str, Any], managed_files: Sequence[pathlib.Path], user_label: str = "user settings"
+) -> List[Tuple[str, Dict[str, Any]]]:
+    """The env block of each managed settings file, then of the user settings, highest precedence first.
+
+    A file that can't be read or parsed is skipped; a missing or malformed env block is empty.
+    """
+    sources: List[Tuple[str, Dict[str, Any]]] = []
+    for path in managed_files:
+        try:
+            document = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        env = document.get("env") if isinstance(document, dict) else None
+        sources.append((f"managed settings ({path})", env if isinstance(env, dict) else {}))
+    env = settings.get("env")
+    sources.append((user_label, env if isinstance(env, dict) else {}))
+    return sources
+
+
+def project_settings_envs(project_dir: pathlib.Path) -> Tuple[List[Tuple[str, Dict[str, Any]]], List[str]]:
+    """The env block of the project's local, then shared, settings file in `project_dir`, which a Claude
+    session started there lays over the user settings; signup checks the same files. Also a line for each
+    file that exists but can't be read: it may hold a key, so it is no "none". A missing file is skipped."""
+    sources: List[Tuple[str, Dict[str, Any]]] = []
+    unread: List[str] = []
+    folder = project_dir / ".claude"
+    for name, label in (("settings.local.json", "local project settings"), ("settings.json", "project settings")):
+        path = folder / name
+        if not path.exists():
+            continue
+        try:
+            document = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            unread.append(f"any key in {path}, which can't be read (make it readable JSON)")
+            continue
+        env = document.get("env") if isinstance(document, dict) else None
+        sources.append((f"{label} ({path})", env if isinstance(env, dict) else {}))
+    return sources, unread
+
+
+def _overrides(value: Any, saved: str, *, raw: bool) -> bool:
+    """Whether a settings env `value` is set and its reader would use it in place of `saved`.
+
+    The hooks strip whitespace and treat an empty value as unset, then use the rest as given: a
+    trailing slash is another endpoint, a "Bearer " or "Token " prefix another Authorization
+    header. The plugin's MCP server substitutes its variables raw (raw=True), unset only when empty.
+    A non-string may still be passed on, so it counts as set and different.
+    """
+    if value is None:
+        return False
+    if not isinstance(value, str):
+        return True
+    if raw:
+        return value != "" and value != saved
+    return value.strip() != "" and value.strip() != saved.strip()
+
+
+def settings_overrides(
+    sources: Sequence[Tuple[str, Mapping[str, Any]]], *, key: str, api: str, mcp_url: Optional[str]
+) -> List[str]:
+    """Warnings naming, per settings source, the variables set to another key or URL than configure saved.
+
+    The hooks and the plugin's MCP server read these before the saved options, so such a value wins.
+    `mcp_url` is the MCP URL saved in the plugin options, or None when the key isn't saved there.
+    Names only, never values. An empty value is no override: setting "" is how a folder drops one.
+    Values are compared as their reader reads them (_overrides), never loosened further.
+    """
+    saved = {name: key for name in KEY_ENVS + (LEDGER_KEY_ENV,)}
+    saved[URL_ENV] = governance_url(api)
+    saved[LEDGER_URL_ENV] = ledger_url(api)
+    if mcp_url is not None:
+        saved[setup_notice.MCP_KEY_ENV] = key
+        saved[setup_notice.MCP_URL_ENV] = mcp_url
+    warnings = []
+    for source, env in sources:
+        raw = (setup_notice.MCP_KEY_ENV, setup_notice.MCP_URL_ENV)
+        names = [name for name in sorted(saved) if _overrides(env.get(name), saved[name], raw=name in raw)]
+        if not names:
+            continue
+        listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+        fix = ("Only whoever manages that file can change them." if source.startswith("managed settings")
+               else 'Remove them there, or set each to "", then start a new session.')
+        warnings.append(f"{listed} in the env of {source} override the key or URL just saved. {fix}")
+    return warnings
+
+
+def keys_in_effect(sources: Sequence[Tuple[str, Mapping[str, Any]]]) -> List[str]:
+    """Per source, the governance key variables set in it, which the hook reads before the plugin's switch.
+
+    Any value counts, the saved key too: the hook checks calls with it whatever the switch says. The hook
+    strips a value and takes an empty one as unset; a non-string may still be passed on, so it counts.
+    Names only, never values.
+    """
+    found = []
+    for source, env in sources:
+        names = [name for name in KEY_ENVS if _overrides(env.get(name), "", raw=False)]
+        if names:
+            listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+            fix = ("only whoever manages that file can remove them" if source.startswith("managed settings")
+                   else "unset them in the shell that starts Claude Code" if source == "the environment"
+                   else 'remove them there, or set each to ""')
+            found.append(f"{listed} in {source} ({fix})")
+    return found
 
 
 def default_managed_files(platform: str = sys.platform) -> List[pathlib.Path]:
@@ -296,8 +449,9 @@ def resolve(sources: Sequence[Tuple[str, Mapping[str, str]]], options: Optional[
         report.update(configured=True, source=found[0], url=url, key=mc.mask(found[1]), readable_key=found[1])
         return report
     report["switched_off"] = bool(options and options.get("key_set") and not options.get("enabled"))
-    if options and options.get("key_set") and options.get("enabled"):
-        report.update(configured=True, source="plugin options", url=url, key=OPTION_KEY)
+    if options and options.get("key_set"):
+        # Switched off, the saved key and URL still show: guided setup's G3 reads them after sign-up.
+        report.update(configured=bool(options.get("enabled")), source="plugin options", url=url, key=OPTION_KEY)
     return report
 
 
@@ -341,15 +495,7 @@ def ledger_leftovers(
     investigation, through its marker, and no release since 0.6.0 reads MEZMO_LEDGER_ACCOUNT.
     """
     names = (mezmo_ledger.LEDGER_INCIDENT_KEY_ENV, mezmo_ledger.LEDGER_LAUNCHED_ENV, LEDGER_ACCOUNT_ENV)
-    sources: List[Tuple[str, Mapping[str, Any]]] = []
-    for path in managed_files:
-        try:
-            env = json.loads(path.read_text(encoding="utf-8")).get("env", {})
-        except (OSError, ValueError, AttributeError):
-            continue
-        sources.append((f"managed settings ({path})", env if isinstance(env, dict) else {}))
-    env = settings.get("env")
-    sources.append(("user settings", env if isinstance(env, dict) else {}))
+    sources: List[Tuple[str, Mapping[str, Any]]] = list(settings_envs(settings, managed_files))
     sources.append(("environment", dict(environ)))
     found = [
         (source, {name: values[name].strip() for name in names if isinstance(values.get(name), str) and values[name].strip()})
@@ -395,11 +541,44 @@ def drop_legacy_url_option(settings_file: pathlib.Path, plugin_id: str) -> None:
         cco.write_settings(settings_file, settings)
 
 
-def is_required(sources: Sequence[Tuple[str, Mapping[str, str]]]) -> Optional[str]:
+def required_on(value: Any) -> bool:
+    """Whether the hook would read this MEZMO_GOVERNANCE_REQUIRED value as on.
+
+    A non-string settings value reaches the hook as its JSON text, so true and 1 count.
+    """
+    if value is None:
+        return False
+    return gh.required_value(value if isinstance(value, str) else json.dumps(value))
+
+
+def is_required(sources: Sequence[Tuple[str, Mapping[str, Any]]]) -> Optional[str]:
     for name, values in sources:
-        if values.get(REQUIRED_ENV, "").lower() in ("1", "true", "yes"):
+        if required_on(values.get(REQUIRED_ENV)):
             return name
     return None
+
+
+def required_in_effect(sources: Sequence[Tuple[str, Mapping[str, Any]]]) -> List[str]:
+    """Per source that turns MEZMO_GOVERNANCE_REQUIRED on, a line naming it and its fix. Names only."""
+    found = []
+    for source, env in sources:
+        if required_on(env.get(REQUIRED_ENV)):
+            fix = ("only whoever manages that file can unset it" if source.startswith("managed settings")
+                   else "unset it in the shell that starts Claude Code" if source == "the environment"
+                   else 'unset it there, or set it to ""')
+            found.append(f"{REQUIRED_ENV} in {source} ({fix})")
+    return found
+
+
+# Claude Code gives hooks and Bash the session's id, the one the ledger records each call under.
+SESSION_ENV = "CLAUDE_CODE_SESSION_ID"
+SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+
+
+def this_session(environ: Mapping[str, str]) -> Optional[str]:
+    """The calling session's id from SESSION_ENV, or None when it is unset or not an id's shape."""
+    value = (environ.get(SESSION_ENV) or "").strip()
+    return value if SESSION_ID.fullmatch(value) else None
 
 
 def latest_session(state_dir: pathlib.Path) -> Optional[Dict[str, Any]]:
@@ -416,6 +595,22 @@ def latest_session(state_dir: pathlib.Path) -> Optional[Dict[str, Any]]:
         if isinstance(state, dict):
             return state
     return None
+
+
+def session_state(state_dir: pathlib.Path, session_id: Optional[str]) -> Dict[str, Any]:
+    """Session `session_id`'s own state file, under the name the hooks write it, or {} when the id
+    is unknown or the file is missing or unreadable: never another session's state."""
+    if not session_id:
+        return {}
+    try:
+        state = json.loads((state_dir / gh.session_state_name(session_id)).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def _dict_or_none(value: Any) -> Optional[Dict[str, Any]]:
+    return value if isinstance(value, dict) else None
 
 
 def latest_ledger_send(state_dir: pathlib.Path) -> Optional[Dict[str, Any]]:
@@ -490,6 +685,9 @@ def _build_parser() -> argparse.ArgumentParser:
     configure.add_argument("--skip-check", action="store_true", help="Save without checking the key first")
     configure.add_argument("--mcp-only", action="store_true",
                            help="Save the key for Mezmo MCP only: governance and the ledger stay off")
+    configure.add_argument("--governance-off", action="store_true",
+                           help="Save the key with the Governance check off, for an agent with no policy yet; "
+                                "the ledger and MCP stay on")
 
     remove = sub.add_parser("remove", help="Clear the plugin options and the settings-file variables")
     remove.add_argument("--mcp-only", action="store_true",
@@ -541,6 +739,7 @@ def main(
     send: Transport = mc.http_request,
     claude: ClaudeRunner = run_claude,
     managed_files: Optional[Sequence[pathlib.Path]] = None,
+    project_dir: Optional[pathlib.Path] = None,
 ) -> int:
     environ = os.environ if environ is None else environ
     args = _build_parser().parse_args(argv)
@@ -572,8 +771,43 @@ def main(
                 print("Error: --mcp-only saves the key for the plugin's MCP server, so it can't go with --no-mcp "
                       "or --store settings.", file=sys.stderr)
                 return EXIT_USAGE
+            if args.governance_off and (args.mcp_only or args.store != "plugin"):
+                print("Error: --governance-off turns off the plugin's Governance switch, so it can't go with "
+                      "--mcp-only or --store settings.", file=sys.stderr)
+                return EXIT_USAGE
+            if args.governance_off:
+                # The hook reads these before the switch (governance_hook.load_config): with one set, the
+                # switch turns nothing off, so saving it would claim a check is off that still runs.
+                # The project's files too: a Claude session started in this folder applies them, though a
+                # plain terminal's shell holds none of their keys.
+                environment = {name: environ[name] for name in KEY_ENVS + (REQUIRED_ENV,) if name in environ}
+                settings = settings_envs(cco.read_settings(settings_file), managed_files,
+                                         f"user settings ({settings_file})")
+                project, unread = project_settings_envs(project_dir or pathlib.Path.cwd())
+                sources_off = settings[:-1] + project + settings[-1:] + [("the environment", environment)]
+                held = unread + keys_in_effect(sources_off)
+                required = required_in_effect(sources_off)
+                if held:
+                    print(f"Not saved. {'; '.join(held)} keep the Mezmo Governance check on: the hook reads a key "
+                          "there before the plugin's Governance switch, so --governance-off turns nothing off. "
+                          "Remove them, then run this again.", file=sys.stderr)
+                if required:
+                    # With the switch off and no key, the hook denies every governed call while this is on.
+                    print(f"Not saved. {'; '.join(required)} requires Mezmo Governance: with the Governance "
+                          "switch off, the hook would deny every Bash and MCP tool call. Unset it, or turn "
+                          "Governance on, then run this again.", file=sys.stderr)
+                if held or required:
+                    return EXIT_KEY_IN_EFFECT
             ledger_result = None
-            if not args.mcp_only and not args.skip_check:
+            if args.governance_off and not args.skip_check:
+                # An agent with no policy answers 403 EPOLICYUNASSIGNED, so only the ledger can check the key.
+                # As the sole check, a rejection or no answer saves nothing; --skip-check is the offline save.
+                ledger_result = check_ledger(key, ledger, send)
+                if not ledger_result.ok:
+                    print(f"Not saved. {ledger_result.detail}", file=sys.stderr)
+                    return EXIT_REJECTED
+                print(ledger_result.detail)
+            elif not args.mcp_only and not args.skip_check:
                 result = check_access(key, url, send)
                 if not result.ok:
                     print(f"Not saved. {result.detail}", file=sys.stderr)
@@ -581,12 +815,13 @@ def main(
                 print(result.detail)
                 ledger_result = check_ledger(key, ledger, send)
                 print(ledger_result.detail)
+                print(check_agent(key, url, send).detail)
             if args.store == "plugin":
                 try:
                     values = {
                         KEY_OPTION: key,
                         API_URL_OPTION: "" if api == DEFAULT_API_URL else api,
-                        ENABLED_OPTION: "false" if args.mcp_only else "true",
+                        ENABLED_OPTION: "false" if args.mcp_only or args.governance_off else "true",
                         LEDGER_ENABLED_OPTION: "false" if args.mcp_only else "true",
                     }
                     values[MCP_URL_OPTION] = mcp_url or MCP_OFF
@@ -615,8 +850,24 @@ def main(
                 cco.write_settings(settings_file, {**settings, "env": env})
                 where = f"the env block of {settings_file}"
             print(f"Saved Mezmo service account token {mc.mask(key)} for {api} in {where}.")
+            if args.store == "plugin":
+                warning = setup_notice.override_warning(
+                    setup_notice.overrides(environ, key=key, api=api, mcp_url=mcp_url or MCP_OFF))
+                if warning:
+                    print(f"Warning: {warning}")
+            # The hooks and the MCP server read settings env before the plugin options, so say what still wins.
+            for warning in settings_overrides(
+                settings_envs(cco.read_settings(settings_file), managed_files, f"user settings ({settings_file})"),
+                key=key, api=api, mcp_url=(mcp_url or MCP_OFF) if args.store == "plugin" else None,
+            ):
+                print(f"Warning: {warning}")
             if args.mcp_only:
                 print("Mezmo Governance and the ledger are off: the key is saved for Mezmo MCP only.")
+            elif args.governance_off:
+                print("The Mezmo Governance check is off until this agent has a policy: with none, Mezmo answers "
+                      "EPOLICYUNASSIGNED and the hook would block every Bash and MCP call. Once a policy is "
+                      "published and assigned, set governance_enabled to true (/plugin configure mezmo@mezmo).")
+                print(f"The Mezmo ledger is on: every tool call is recorded at {ledger}.")
             else:
                 print(f"Mezmo Governance is on: every Bash and MCP tool call is checked at {url} before it runs.")
                 print(f"The Mezmo ledger is on: every tool call is recorded at {ledger} (Bash and MCP calls with their arguments and output; other built-in tools with only their path, URL host or description and whether they worked). "
@@ -630,12 +881,19 @@ def main(
             if mcp_url and args.store == "plugin":
                 # The plugin declares the server from these options, so there's nothing to add, and a
                 # user-scope server an earlier setup added would only duplicate its tools.
+                mcp_ok = True
                 if not args.skip_check:
                     mcp_check = mcp_config.check_key(mcp_config.clean_key(key), send, mcp_url)
-                    if not mcp_check.ok:
+                    mcp_ok = mcp_check.ok
+                    if not mcp_ok:
                         print(f"Warning: Mezmo MCP at {mcp_url} didn't accept the key: {mcp_check.detail}")
                 existing = mcp_config.server_info(claude)
-                if existing is not None and existing.get("scope") == "user":
+                if existing is not None and existing.get("scope") == "user" and not mcp_ok:
+                    # The plugin's server isn't proven to work, so keep the one that may still work.
+                    print(f"Kept the user-scope {mcp_config.SERVER} MCP server an earlier setup added "
+                          f"({existing.get('url')}), as the MCP check failed. Once the plugin's server connects, "
+                          f"remove it: claude mcp remove {mcp_config.SERVER} -s user")
+                elif existing is not None and existing.get("scope") == "user":
                     if _remove_user_server(claude, existing):
                         print(f"Removed the user-scope {mcp_config.SERVER} MCP server an earlier setup added "
                               f"({existing.get('url')}): the plugin brings its own.")
@@ -748,9 +1006,14 @@ def main(
                 "pending": len(session.get("pending") or {}),
             }
             report["last_result"] = (session or {}).get("last")
+            report["this_session"] = this_session(environ)
+            # Other sessions run at the same time: the fields above may be theirs, these never are.
+            own = session_state(pathlib.Path(state_dir).expanduser(), report["this_session"])
+            report["this_session_last_result"] = _dict_or_none(own.get("last"))
             ledger = ledger_report(sources, options, environ)
             ledger.pop("readable_key")
             ledger["last_send"] = latest_ledger_send(pathlib.Path(state_dir).expanduser())
+            ledger["this_session_last_send"] = _dict_or_none(own.get(LAST_SEND_FIELD))
             ledger["last_send_ok"], last_send_line = describe_last_send(ledger["last_send"])
             report["ledger"] = ledger
             report["warnings"] = ledger_leftovers(settings, environ, managed_files)
@@ -768,6 +1031,8 @@ def main(
                 print(f"Mezmo Governance is required by {report['required_by']} but not configured: every Bash and MCP tool call is denied.")
             elif report["switched_off"]:
                 print("Mezmo Governance is switched off in the plugin options: Bash and MCP tool calls run without a governance check.")
+                print(f"  URL:        {report['url']}")
+                print(f"  Service account token: {report['key']}, from {report['source']}")
             else:
                 print("Mezmo Governance is off: tool calls run without a governance check.")
             if report["required_by"] and report["configured"]:
@@ -798,6 +1063,12 @@ def main(
                 failed = "FAIL: " if ledger["last_send_ok"] is False else ""
                 print(f"  {failed}Ledger: {last_send_line}")
             print(f"  Waiting in the retry file ({ledger['retry_file']}): {ledger['waiting']}")
+            if report["this_session"]:
+                print(f"This session: {report['this_session']}. Read back its calls with the Mezmo MCP tool"
+                      f" list_ledger_entries with session_id {report['this_session']}.")
+            else:
+                print(f"This session: unknown ({SESSION_ENV} is unset or not an id). Ask the person for the session id"
+                      " before reading the ledger.")
             for warning in report["warnings"]:
                 print(f"Warning: {warning}")
             return 0
@@ -811,10 +1082,12 @@ def main(
                 if plugin_error:
                     print(f"Cannot check the token: {plugin_error} Supply --key-file or a configured environment token.", file=sys.stderr)
                     return EXIT_ERROR
-                where = ("The service account token is a sensitive plugin option, which this script can't read. Use "
-                         "--key-file to check it, or see the hook's last result in status." if report["configured"]
-                         else "Mezmo Governance isn't configured.")
-                print(f"Error: {where}", file=sys.stderr)
+                if report["configured"]:
+                    # Not a failure: /mezmo:test runs check, and a failed exit would land in the ledger.
+                    print("skip  the service account token is a sensitive plugin option, which this script can't "
+                          "read. status shows the hooks' last result; pass --key-file to check the token itself.")
+                    return 0
+                print("Error: Mezmo Governance isn't configured.", file=sys.stderr)
                 return EXIT_USAGE
             api = api_base(args.api_url) if args.api_url else None
             url = governance_url(api) if api else report["url"] or DEFAULT_URL

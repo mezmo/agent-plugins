@@ -21,8 +21,11 @@ working.
    /plugin install mezmo@mezmo
    ```
 
+   If Claude Code's auto mode refuses to let Claude install the plugin, type these two lines
+   yourself: a plugin that brings hooks is yours to install.
+
    The options dialog asks for the **Mezmo service key** (the token of the service account
-   registered for Claude Code in Mezmo Governance), the **Mezmo API URL** (empty means
+   registered for Claude Code in Mezmo Governance), the one required option, the **Mezmo API URL** (empty means
    `https://api.mezmo.com`) and the **Mezmo MCP URL** (production's by default). That's all:
    in the same session, every Bash and MCP tool call is checked by Mezmo Governance, every tool
    call is recorded in the [ledger](#ledger), and the plugin's [Mezmo MCP](#mezmo-mcp) server connects with the
@@ -33,13 +36,17 @@ working.
    `/reload-plugins`), or a `mezmo` MCP server an earlier setup added, which duplicates the
    plugin's tools, with how to remove it. It reads only local config, and says nothing when the
    `governance_enabled` option is off and no key is set. The shell's `claude plugin install` never
-   prompts, so after it run `/plugin configure mezmo@mezmo`.
-2. **Optional: `/mezmo:setup`**. It checks a key against Mezmo Governance, the ledger and MCP
+   prompts and counts the key as `(1 required)`, so after it run `/plugin configure mezmo@mezmo`,
+   or ask Claude to set up Mezmo.
+2. **Optional: `/mezmo:setup`**. Claude can start it too, when you ask it to set up Mezmo; it
+   asks you before it saves a key. It checks a key against Mezmo Governance, the ledger and MCP
    before saving it, and sets up [telemetry](#telemetry) or an organization's managed settings.
    On a Mac where the Codex plugin's setup already saved a Mezmo key, it offers to use that key.
 3. **Check it**: `/mezmo:test`. It shows the ledger's last send, such as
-   `Ledger: last send 16:14:40 UTC to api.mezmo.com, HTTP 202, 2 events`, and whether the
-   `mezmo` MCP server connects.
+   `Ledger: last send 16:14:40 UTC to api.mezmo.com, HTTP 202, 2 events`, whether the
+   `mezmo` MCP server connects, and this session's id (from `CLAUDE_CODE_SESSION_ID`), which
+   Claude passes to `list_ledger_entries` to read back its own calls.
+   Each environment's URLs: [URLs for each Mezmo environment](../README.md#urls-for-each-mezmo-environment).
 4. **Investigate**: ask Claude to investigate an incident. It joins the incident's
    [investigation](#investigations) and reads the ledger first, so it sees what other agents and
    people already did. `/mezmo:investigate <incident>` does the same by name.
@@ -77,8 +84,10 @@ claude plugin marketplace add mezmo/agent-plugins
 claude plugin install mezmo@mezmo
 ```
 
-The shell install never asks for the plugin's options, so run `/mezmo:setup governance` (or
-`claude plugin configure mezmo@mezmo`) afterwards.
+The shell install never asks for the plugin's options. It reports them as not yet set, with the
+service key as the one required option, so run `/mezmo:setup governance` (or
+`claude plugin configure mezmo@mezmo`) afterwards. If auto mode refuses to let Claude run the
+install, run these lines yourself.
 
 Or, from a clone of this repository, run `./mezmo-governance install claude-code`
 (add `--dry-run` to see the change first). It removes the older
@@ -101,7 +110,7 @@ again. Telemetry settings live in `~/.claude/settings.json` and the MCP server i
 
 | Command | What it does |
 | --- | --- |
-| `/mezmo:setup [governance\|telemetry\|mcp\|all]` | Sets up governance, telemetry, MCP or all of them. Governance and telemetry can also go in a managed-settings file for your organization |
+| `/mezmo:setup [guided\|governance\|telemetry\|mcp\|all]` | Sets up governance, telemetry, MCP or all of them. Governance and telemetry can also go in a managed-settings file for your organization. `guided`, the default with no key, takes a new user from no account to a governed agent with proof in the ledger: a trial by `mezmo-governance signup`, a policy, and the World Simulator only if chosen |
 | `/mezmo:test` | Checks your keys and shows what's configured |
 | `/mezmo:remove [governance\|telemetry\|mcp\|all]` | Undoes setup. Uninstalling the plugin doesn't |
 | `/mezmo:investigate <incident>` | Joins the incident's investigation in the [ledger](#investigations), so other agents working on it see this session's tool calls |
@@ -190,7 +199,8 @@ for its own task list, panes and sessions (`ccd_turn`, `ccd_session` and the lik
 
 Governance stays off until you give it a key. Until then the hook lets every call through and
 sends nothing to Governance. Register an agent for Claude Code in Mezmo Governance, give it a
-service account with Governance permissions, and attach a policy. Then run
+service account with Governance permissions and `workflow:read`, and attach a policy. Claude
+needs `workflow:read` to read decisions through Mezmo MCP. Then run
 `/mezmo:setup governance` with that service account's token, a standard Mezmo service key (see
 [Connect to Mezmo](../README.md#connect-to-mezmo)). Setup checks the key without recording a
 decision, then saves it as a sensitive plugin option. Claude Code keeps a sensitive option in the
@@ -203,6 +213,11 @@ macOS Keychain. If the Keychain refuses the write, and on Linux and Windows, it 
 | Service account token | `governance_access_key` | `MEZMO_GOVERNANCE_ACCESS_KEY` or `MEZMO_GOVERNANCE_TOKEN` | none, so governance and the ledger are off |
 | Governance on | `governance_enabled` | | on |
 | Required | | `MEZMO_GOVERNANCE_REQUIRED=1` | off |
+
+Mezmo MCP ignores those two variables: it connects with the plugin option's key, or with
+`MEZMO_MCP_KEY` (see [One environment per directory](#one-environment-per-directory)). The hooks
+prefer the variables, so keep the keys the same, or Governance and the ledger run as one service
+account and MCP as another. The plugin warns at startup when they differ.
 
 Releases before 0.6.0 kept the full authorize URL in a `governance_url` option. The hooks no
 longer read it: run `/mezmo:setup governance`, which moves it to `api_url`, dropping its path.
@@ -347,7 +362,9 @@ harmless command such as `printf 'mezmo-onboarding-test\n'`.
 
 ### Overrides
 
-Environment variables win over the plugin options, which win over the defaults:
+Environment variables win over the plugin options, which win over the defaults. That includes
+variables in the `env` of managed or user settings: after saving, `/mezmo:setup` names any there
+set to another key or URL, never their values.
 
 | Variable | Purpose |
 | --- | --- |
@@ -359,6 +376,11 @@ Environment variables win over the plugin options, which win over the defaults:
 The key is sent as `Authorization: Token <key>`, or as given when it starts with `Token ` or
 `Bearer `. Setting `MEZMO_LEDGER_KEY` doesn't turn governance on. Without a key nothing is sent,
 even with `MEZMO_LEDGER_URL` set. The URL must use `https`, or `http` to this machine only.
+
+When the plugin's options hold a key and a `MEZMO_*` variable replaces that key, the API URL or
+the MCP URL with another value, setup and the session's first notice name the variable, never its
+value. To use the plugin's options in one folder, set the variable to `""` in that folder's
+`.claude/settings.local.json` `env`, or unset it in the shell, then start a new session.
 
 The ledger never blocks a tool call or changes a governance decision, because its hook always
 exits successfully. If the ledger is slow or unreachable, the ledger hook stops waiting after 3
@@ -595,7 +617,7 @@ Governance also needs the plugin installed on each machine. Add `extraKnownMarke
 | Problem | Fix |
 | --- | --- |
 | Tool calls blocked with `HTTP 401` | Mezmo Governance rejected the service account token. Run `/mezmo:setup governance` again |
-| Blocked with `ENOAGENT`, `EAGENTINACTIVE` or `EPOLICYUNASSIGNED` | The key works, but no active agent with a policy is linked to it |
+| Blocked with `ENOAGENT`, `EAGENTINACTIVE` or `EPOLICYUNASSIGNED` | The key works, but no active agent with a policy is linked to it. Setup warns of this before it saves the key. An administrator registers the agent, as in [Register an agent](../README.md#register-an-agent) |
 | Blocked with `approval still pending` | Nobody decided in time. Approve the call in Mezmo, and Claude's retry goes through |
 | Every call blocked, and governance isn't set up | Your organization set `MEZMO_GOVERNANCE_REQUIRED=1`. Ask them for the service account token |
 | Every call blocked with `HTTP 401` right after reinstalling the plugin | The running session still has the old plugin's settings. Run `/reload-plugins` or start a new session, then `/mezmo:setup governance` |

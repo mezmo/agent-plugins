@@ -1,14 +1,14 @@
 ---
 name: setup
 description: Set up Mezmo for Claude Code - check Bash and MCP tool calls with Mezmo Governance and record every tool call in the Mezmo ledger (which also connects Mezmo's MCP server, so Claude can read the ledger), send telemetry (metrics, events and traces) to Mezmo, or connect only Mezmo's MCP server, in any combination - for this user or, for governance and telemetry, as a managed-settings file for an organization.
-argument-hint: "[governance|telemetry|mcp|all]"
-disable-model-invocation: true
+argument-hint: "[guided|governance|telemetry|mcp|all]"
 allowed-tools:
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_config.py" *)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/claude_code_otel.py" *)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_check.py" *)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mcp_config.py" *)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_common.py" *)
+  - Bash(command -v fabric)
 ---
 
 # Set up Mezmo for Claude Code
@@ -22,6 +22,156 @@ The plugin does three independent things:
 Installing the plugin with a token in its options dialog turns on governance, the ledger and MCP in that session; this setup isn't needed for them. It checks a token against Mezmo before saving it, sets up telemetry, and writes an organization's managed settings. Options it saves apply after `/reload-plugins`, or in a new session; telemetry applies in a new session.
 
 Arguments: $ARGUMENTS
+
+When you start this setup yourself, without the person typing /mezmo:setup, say so and ask the
+person before you save a key or write any settings. Never save a key, or use a saved one, without
+their yes.
+
+## Guided setup
+
+Run this section when the arguments are `guided`, or when they are empty and
+`governance_config.py status` shows no key. Otherwise go to section 1. It takes a person
+from nothing to a governed agent whose work is in the Mezmo ledger: an account, the agent's
+own key, a policy, and proof of each. It needs only this plugin and a Mezmo account; mws is
+never a requirement. A start prompt on a machine without the plugin installs it first; this
+section skips only that install.
+
+Every stop you report names what failed, what you need and who can give it: the person, a
+Mezmo account owner, or Mezmo. The `mezmo-governance` commands print this as `FAIL`, `need`,
+`who` and `next` lines, or, with `--json`, as one object whose `userMessage` you can say as is
+and whose `nextStep` is the one thing to do.
+
+### G0. Detect
+
+Read only; change nothing. Run
+`python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_config.py" status`: it names the key's source,
+the API URL, and any `MEZMO_*` variables that override the plugin's options. Check
+`command -v fabric` for the World Simulator (mws); do not run it.
+
+### G1. Plan and consent
+
+Show the person, in one short block, what you found and what you will make: a Mezmo trial (or
+their existing account), a readonly service account and a Governance agent named
+`mezmo-setup-<run>`, and the plugin's options. Then what leaves the machine and why, from the
+README section "What leaves your machine":
+
+- Governance: before each Bash and MCP tool call, the tool name and its full arguments go to
+  Mezmo, which decides whether the call may run.
+- Ledger: each tool call, with Bash and MCP arguments and output cut at 4,096 characters, goes
+  to the Mezmo ledger, so the person can review and investigate what the agent did.
+- Sign-up sends their address and the password they type to the Mezmo web app; the key never
+  goes to the screen.
+
+Ask for one yes before anything changes.
+
+### G2. Account
+
+You may skip G2 and G3 only when status shows a key the live hook reads and the doctor's
+credential, environment and Governance lines pass: run in a plain terminal,
+`<clone>/mezmo-governance doctor --probe` must print no `FAIL`, but for one. A shell key whose agent
+is registered but has no policy yet passes: its one `FAIL` is the `Mezmo agent` line saying
+`EPOLICYUNASSIGNED`. That key needs only a policy, never a second sign-up. Until it has one, the
+hook blocks every Bash and MCP call, so go to G5 first, then prove first value as G4 says. A key
+whose agent is not registered (`ENOAGENT`) does not pass: it gets G2 and G3.
+
+A key kept only in the plugin's options, as sign-up saves it, passes another way: the doctor's
+`MEZMO_GOVERNANCE_*` lines say `skip`, and it cannot send the probe. Status must show no `FAIL`
+on its `Ledger` line, and no last check saying no agent is registered (`ENOAGENT`). While the
+agent has no policy, the doctor's one `FAIL` is `Claude Code key` saying the governance switch
+is off: that is a finished sign-up, so go on at G4 and never start a second one.
+
+Sign-up asks for a password and a mailed code, and a hook with a broken key blocks your own
+Bash, so the person runs it in a plain terminal. Give them this one line (the clone is skipped
+when one exists):
+
+```bash
+test -d ~/mezmo-agent-plugins || git clone https://github.com/mezmo/agent-plugins ~/mezmo-agent-plugins; ~/mezmo-agent-plugins/mezmo-governance signup
+```
+
+It targets production unless `MEZMO_APP_URL`, `MEZMO_GOVERNANCE_URL` or `MEZMO_LEDGER_URL` name
+another environment. An address with an account signs in and gets only this run's agent. When
+it stops, read its `need`, `who` and `next` lines to the person; when a key was made but not
+saved, `next` names the one command that finishes, so never start a second sign-up.
+
+### G3. Wire
+
+Sign-up saves the key in the plugin's options with the Governance check off, because an agent
+with no policy is answered `EPOLICYUNASSIGNED` and the hook would block every call. If G0 found
+`MEZMO_*` overrides, ask the person to remove them: they win over the saved options. Ask them
+to run `/reload-plugins`, then run
+`python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_config.py" status --json`. Its `source` must be
+`plugin options`, and its `url` must be the API URL sign-up used followed by
+`/governance/workflow/authorize`. With the check off, `configured` stays false and `switched_off`
+true: that is expected here. Any other `source` is an override that still wins: go back to G0's
+overrides.
+
+### G4. Prove first value
+
+Note the UTC time, then run one marker call: `printf 'mezmo-setup-check-<time>\n'`. Then run
+`python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_config.py" status --json` and read
+`this_session` and `ledger.this_session_last_send`. Pass when its `status` is 202 and its `ts`
+is after the noted time: the ledger hook sent this session's marker call to the Mezmo ledger.
+Read only this session's fields, never `ledger.last_send` or `last_result`: those come from
+the newest session of any, and another session open at the same time can pass them. While
+the Governance check is off, as sign-up leaves it, the Governance hook writes no state file,
+but the ledger hook still writes this session's state file. A null `this_session` is a stop:
+Claude Code gave no session id, so ask for `/reload-plugins` or a new session. A null
+`ledger.this_session_last_send` is a stop: this session's ledger hook sent nothing, so ask
+for `/reload-plugins` or a new session, then run the marker call again. Any other `status`,
+or no send after the noted time, is a stop: read its `error` to the person.
+
+When MCP is on, also call `mcp__plugin_mezmo_mezmo__mezmo_memory_search` once; any answer without
+an error passes. A `tenant_not_enabled` answer is a stop for Mezmo. When MCP is off, no
+`mcp__plugin_mezmo_mezmo__` tool exists: sign-up saves MCP off for an environment other than
+production that has no `MEZMO_MCP_URL`. Then skip the MCP call: the last send alone is the
+proof. Tell the person MCP is off and how to add it later.
+
+### G5. Policy
+
+Draft a policy for the agent: allow rules for read tools and the calls G3 and G4 made, approval
+as the default for any call no rule covers, and deny rules only for named risky commands. Give
+the person the agent's name and ask them to publish the draft and assign it in Mezmo
+Governance. When they say it is done, ask them to set `governance_enabled` to true
+(`/plugin configure mezmo@mezmo`), then run
+`python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_config.py" status --json`. Before the reload,
+`configured` must be true: the switch is saved. Ask them to run `/reload-plugins`. Note the UTC
+time, run one call the policy allows, `printf 'mezmo-setup-policy-<time>\n'`, and run status
+again. After the reload, `configured` must be true again, and
+`this_session_last_result.outcome` must be `allowed` with its `ts` after the noted time: the
+Governance hook asked Mezmo for this session's call, and Mezmo allowed it. Read only this
+session's fields, never `ledger.last_send` or `last_result`: another session open at the same
+time can pass them. A `ledger.this_session_last_send` alone never passes G5: a session that
+still holds the switch off skips Governance, and the ledger still answers 202. A null
+`this_session` is a stop: Claude Code gave no session id, so ask for `/reload-plugins` or a new
+session. A null `this_session_last_result` is a stop, as is one from before the noted time:
+this session still runs with the check off, so ask for `/reload-plugins` again or a new
+session. A `denied` outcome means the policy needs a rule for that call. Anything else is a
+stop. If they stop before assigning, G7 says the check is still off.
+
+### G6. Extras
+
+Offer the extras in one multi-select question. mws (the World Simulator) appears only as G0
+found it:
+
+- Found: offer it as ready. Chosen, run its `scripts/mezmo-demo/seed.sh up` to stream its
+  incident world into this account, connect the world's mock vendor MCP servers, run one
+  `/mezmo:investigate` on the incident, and say whether it named the known cause. Its mock
+  tools are new to the policy, so their first calls wait for approval: count those apart.
+  From then on the doctor checks it with `doctor --mws`.
+- Not found: list it once, with its cost (a prebuilt release, or Rust and about 8 minutes to
+  build), and never raise it again in this run.
+- Not chosen: say nothing more about it.
+
+### G7. Finish
+
+List what exists (the account, `mezmo-setup-<run>`, whether the Governance check is on), what
+is left for the person, and how to undo it (`/mezmo:remove`). Ask the person to run
+`~/mezmo-agent-plugins/mezmo-governance doctor` in a plain terminal, with `--mws` only when mws
+was chosen. It must exit 0; without mws it prints `skip  mws: not chosen`, which is not a
+failure. With the key only in the plugin's options, its `MEZMO_GOVERNANCE_*` lines say `skip`,
+which is not a failure either. If the person stopped before assigning a policy, its one `FAIL`
+is `Claude Code key` saying the governance switch is off: say the check stays off until they
+assign one. Any other `FAIL` is a stop.
 
 ## 1. Check prerequisites before looking at configuration
 
@@ -120,7 +270,7 @@ for the token. Never use `--use-saved-key` without the user's choice.
 
 #### The token
 
-Ask for the **service account token**. In Mezmo, an administrator registers an agent for Claude Code with a service account that has Governance permissions, attaches a policy, and creates that service account's token, a standard Mezmo service key, which Mezmo shows once. It is not a key of the agent. Register a separate agent for each coding tool, so policies and decisions stay separate. The token AURA reads from `MEZMO_GOVERNANCE_TOKEN` is the same kind of key.
+Ask for the **service account token**. In Mezmo, an administrator registers an agent for Claude Code with a service account that has Governance permissions and `workflow:read`, attaches a policy, and creates that service account's token, a standard Mezmo service key, which Mezmo shows once. It is not a key of the agent. Register a separate agent for each coding tool, so policies and decisions stay separate. The token AURA reads from `MEZMO_GOVERNANCE_TOKEN` is the same kind of key.
 
 Ask for the **Mezmo API URL**:
 
@@ -151,7 +301,7 @@ Before saving, tell the user what changes:
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_config.py" configure --key-file "<KEY_FILE>" --delete-key-file --api-url <API URL> --mcp-url <MCP URL>
 ```
 
-Leave out `--api-url` and `--mcp-url` for production. The script checks prerequisites, validates the token against Mezmo Governance without recording a decision, and sends the ledger an empty batch, which records nothing. It then saves the API URL, the MCP URL and the token as plugin options and says what it turned on. Last, it checks the token against the MCP URL, and removes a user-scope `mezmo` server an earlier setup added. If the MCP check fails, everything is still saved: report the warning. Claude Code keeps the token as a sensitive option: in the macOS Keychain, or, if the Keychain refuses it and on Linux and Windows, in `~/.claude/.credentials.json`. A failed ledger check doesn't stop the save: report its message, and that records wait in the retry file until the ledger takes them.
+Leave out `--api-url` and `--mcp-url` for production. The script checks prerequisites, validates the token against Mezmo Governance without recording a decision, and sends the ledger an empty batch, which records nothing. It sends Mezmo Governance one test call, `doctor:probe`, which Mezmo logs, and warns when the key has no agent or the agent no policy (`ENOAGENT`, `EAGENTINACTIVE`, `EPOLICYUNASSIGNED`): the key is still saved, but every Bash and MCP call is blocked until an administrator fixes it. Report that warning and its fix first. It then saves the API URL, the MCP URL and the token as plugin options and says what it turned on. Last, it checks the token against the MCP URL, and removes a user-scope `mezmo` server an earlier setup added. If the MCP check fails, everything is still saved: report the warning. Claude Code keeps the token as a sensitive option: in the macOS Keychain, or, if the Keychain refuses it and on Linux and Windows, in `~/.claude/.credentials.json`. A failed ledger check doesn't stop the save: report its message, and that records wait in the retry file until the ledger takes them.
 
 What each exit code means:
 
