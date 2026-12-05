@@ -574,17 +574,25 @@ def wire(made: Made, api: str, mcp_url: Optional[str], runner: Callable[[List[st
 def teardown(s: Session, email: str, password: str, acct: str, run: str, keep_account: bool, out: Output) -> None:
     if not ID_RE.fullmatch(acct):
         raise Stop(f"--teardown {clean(acct, 80)} is not an account id", "the account id signup printed")
-    sign_in(s, email, password)
+    landed = sign_in(s, email, password)
+    if not keep_account:
+        # Only the trial this run's own user lands in may be deactivated: a +run user reaches no other
+        # account of its own, so any other id is someone else's account.
+        m = LANDED_ACCT_RE.match(landed)
+        if not m or m.group(1) != acct:
+            raise Stop(f"{email} lands in {m.group(1) if m else 'no account'}, not the account {acct}; teardown "
+                       "changed nothing", "the account this run's sign-up made, or --keep-account", so.WHO_YOU)
     # Read both lists before any delete, so an odd answer changes nothing.
     svcs, agts = service_accounts(s, acct), agents(s, acct)
     if keep_account:
         svcs = [x for x in svcs if so.tag_run(x[1]) == run]
         agts = [x for x in agts if so.tag_run(x[1]) == run]
     else:
-        foreign = [n or i for i, n in svcs + agts if so.tag_run(n) is None]
+        # Every object must be this run's: another run's tag is still not this run's to delete.
+        foreign = [n or i for i, n in svcs + agts if so.tag_run(n) != run]
         if foreign:
             raise Stop(f"account {acct} holds {', '.join(clean(f, 80) for f in foreign)}, which signup did not "
-                       "make; teardown changed nothing", "--keep-account, to remove only this run's part",
+                       "make in this run; teardown changed nothing", "--keep-account, to remove only this run's part",
                        so.WHO_YOU)
     # Agents first: Mezmo refuses to delete a service account an active agent holds (HTTP 412).
     for aid, _ in agts:

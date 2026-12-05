@@ -273,6 +273,33 @@ class TeardownTests(SignupCase):
         self.assertEqual(len(self.app.objects[OLD_ACCT]["svc"]), 2)
         self.assertNotIn("DELETE", [method for method, _, _, _ in self.app.calls])
 
+    def deleted(self) -> list:
+        return [(method, path) for method, path, _, _ in self.app.calls if method == "DELETE"]
+
+    def test_a_full_teardown_removes_its_own_runs_trial(self) -> None:
+        self.add("mezmo-setup-run1")
+        code, _, err = self.signup("--email", "operator@example.test", "--test-run", "run1", "--teardown", OLD_ACCT)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.app.objects[OLD_ACCT], {"svc": [], "agent": []})
+        self.assertEqual(self.deleted()[-1], ("DELETE", f"/manage/profile/account/{OLD_ACCT}"))
+
+    def test_a_full_teardown_takes_no_object_of_another_run(self) -> None:
+        self.add("mezmo-setup-run1")
+        self.add("mezmo-setup-run2")
+        code, stop, _ = self.signup("--email", "operator@example.test", "--test-run", "run1", "--teardown", OLD_ACCT)
+        self.assertEqual(code, 1)
+        self.assertIn("mezmo-setup-run2", stop["failed"])
+        self.assertEqual(self.deleted(), [])
+        self.assertEqual(len(self.app.objects[OLD_ACCT]["svc"]), 2)
+
+    def test_a_full_teardown_refuses_an_account_the_runs_user_does_not_land_in(self) -> None:
+        # The run's user lands in its own trial, OLD_ACCT; NEW_ACCT is someone else's account it can reach.
+        self.app.objects[NEW_ACCT]["svc"].append({"service_account_id": self.app.oid(), "name": "mezmo-setup-run1"})
+        code, stop, _ = self.signup("--email", "operator@example.test", "--test-run", "run1", "--teardown", NEW_ACCT)
+        self.assertEqual(code, 1)
+        self.assertIn(f"not the account {NEW_ACCT}", stop["failed"])
+        self.assertEqual(self.deleted(), [])
+
     def test_teardown_is_for_test_runs_only(self) -> None:
         code, stop, _ = self.signup("--email", "operator@example.test", "--teardown", OLD_ACCT)
         self.assertEqual(code, 1)
