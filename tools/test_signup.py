@@ -7,6 +7,7 @@ import io
 import json
 import re
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -546,6 +547,23 @@ class SavedKeyTests(SignupCase):
         code, _, err = self.signup("--email", "other@example.test")
         self.assertEqual(code, 0, err)
         self.assertEqual(len(self.wired), 2)
+
+    def test_a_text_mode_test_run_prints_the_step_that_saves_its_kept_key(self) -> None:
+        # Its message says the next step saves the kept key: text mode prints that step too.
+        self.saved = True
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = signup.main(["--email", EMAIL, "--test-run", "run1"], environ=dict(self.env),
+                               prompt=self.prompt, runner=self.runner, app_probe=lambda _: False)
+        self.assertEqual((code, self.wired), (0, []), err.getvalue())
+        kept = re.search(r"This run's key waits in (\S+); the next step saves it", out.getvalue())
+        self.assertIsNotNone(kept, out.getvalue())
+        self.key_file({"keyFile": kept.group(1)})
+        steps = [line[len("next  "):] for line in out.getvalue().splitlines() if line.startswith("next  ")]
+        self.assertEqual(len(steps), 1, out.getvalue())
+        words = shlex.split(steps[0])
+        self.assertEqual(words[words.index("--key-file") + 1], kept.group(1))
+        self.assertIsNone(command_problem(steps[0], anywhere=True), steps[0])
 
     def test_teardown_stops_before_deleting_a_key_the_plugin_may_still_hold(self) -> None:
         code, _, err = self.signup("--email", "operator@example.test", "--test-run", "run1")

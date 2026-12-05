@@ -1371,6 +1371,10 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Dict[str, str]]
         print(json.dumps(result), flush=True)
     else:
         print(f"ok    {result['userMessage']}", flush=True)
+        # A message that names the next step is no use without it: print it as a stop prints its own.
+        next_step = so.whole_command(result.get("nextStep"), line=True)
+        if next_step:
+            print(f"next  {next_step}", flush=True)
     return 0
 
 
