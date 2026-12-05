@@ -250,6 +250,59 @@ writes your rules back unchanged plus the new ones, and accepts the draft. If
 the write or the accept fails, it deletes the draft. If the policy already has
 an open draft, it changes nothing: finish or delete that draft in Mezmo first.
 
+#### Apply a rules file
+
+The shell deny above blocks a coding agent's own work. To publish rules you
+wrote or edited instead, put them in a file and apply it with your admin key:
+
+```json
+{
+  "agent": "Claude Code on example.test",
+  "default_action": {"recourse": "approval_required"},
+  "rules": [
+    {"recourse": "allow", "tool": {"op": "eq", "value": "Bash"},
+     "namespace": {"op": "eq", "value": "claude_code"},
+     "args": [{"field": "program", "op": "eq", "value": "ls"}]}
+  ]
+}
+```
+
+```bash
+./mezmo-governance policy apply --rules starter.json
+```
+
+`agent` is one Mezmo agent, by name or `agent_id`; each rule takes the policy
+API's rule fields, and `hitl_approval_channels` may list approval channels.
+Without `--yes` the command prints the plan and writes nothing: the target
+agent and its policy's revision, other agents that share that policy, each
+rule it keeps, adds or keeps by `rule_id`, the default, the rule count
+(Mezmo allows 250) and the approval channels. A value you typed in a rule
+shows as its length only. The plan refuses when:
+
+- a rule the policy has and the file does not gives some call another
+  outcome than the file would: add it to the file, or pass `--drop <rule_id>`;
+- a rule has no definition (an old rule): `--drop <rule_id>`;
+- a value looks like a Mezmo key: Mezmo stores and audits every rule, so never
+  put a secret in one;
+- calls can be held for approval and no existing approval channel is selected:
+  `--channel <hook_id or channel_id>` picks one from the account's channels, and
+  `--no-channel` holds calls with no notice. Approval notices show each held
+  call's arguments in the channel.
+
+The plan ends with the command to apply it, with
+`--yes --expect-revision <revision>`. Apply refuses when the policy has moved
+to another revision since. An agent with no policy, as on a fresh trial, gets a
+new policy named `<file name> apply <id>` with the file's rules, then is
+assigned it. If that stops halfway, run the same command again: it finds the
+unassigned policy by its content and assigns it. An agent with a policy gets
+the file through a draft opened on the planned revision; a rule the policy
+already has keeps its `rule_id`, so applying the same file twice changes
+nothing. If the accept gets no answer, apply reads the accepted revision to
+tell whether it landed, and leaves the draft open when it cannot tell.
+Mezmo has no call that tells a key's own rights, so a key that may create
+policies but not update agents leaves the new policy unassigned: rerun with a
+key that may, and it reuses that policy.
+
 `policy` reads the key from `MEZMO_GOVERNANCE_ADMIN_KEY`, or asks for it in a
 terminal, and never prints it. It never uses `MEZMO_GOVERNANCE_TOKEN`: every
 governed agent can read that token, and an agent holding policy rights could

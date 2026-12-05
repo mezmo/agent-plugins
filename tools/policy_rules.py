@@ -1,0 +1,624 @@
+"""`policy apply --rules FILE`: publish a rules file a person wrote or edited, with their admin key.
+
+The file names one Mezmo agent, a default action and rules in the policy API's rule shape:
+
+    {"agent": "<name or agent_id>",
+     "default_action": {"recourse": "approval_required"},
+     "rules": [{"recourse": "allow", "tool": {"op": "eq", "value": "Bash"},
+                "args": [{"field": "program", "op": "eq", "value": "ls"}]}],
+     "hitl_approval_channels": [{"type": "slack", "hook_id": "<id>"}]}
+
+The plan reads, checks and prints; it never writes. `apply` writes only with --yes and the revision the plan
+printed. An agent with no policy gets a new one, created final, then assigned. An agent with a policy gets
+it through a draft opened on the revision the plan read. Each write's failure leaves a state the next run
+of the same command finds and finishes, or stops on and names.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import secrets
+import shlex
+import stat
+from pathlib import Path
+from typing import Any, Callable, NamedTuple, Optional
+from urllib.parse import quote
+
+RULES_MAX = 250  # the service's limit per policy
+FILE_MAX = 1_000_000
+RECOURSES = ("allow", "approval_required", "deny")
+# The evaluator applies every matching rule, the most restrictive first.
+RESTRICTIVE = {"allow": 0, "approval_required": 1, "deny": 2}
+NAME_OPS = ("eq", "neq", "in", "nin")
+ARG_OPS = ("eq", "neq", "in", "nin", "gt", "gte", "lt", "lte")
+FILE_FIELDS = {"agent", "default_action", "rules", "hitl_approval_channels", "description"}
+RULE_FIELDS = {"name", "tool", "namespace", "args", "recourse", "code", "error_message"}
+DEFAULT_FIELDS = {"recourse", "code", "error_message"}
+CHANNEL_FIELDS = {"slack": ("hook_id",), "teams": ("team_id", "channel_id")}
+# Mezmo service keys and tokens: rules are stored and audited in Mezmo, so a key in one would be kept there.
+KEY_SHAPE = re.compile(r"sts_[A-Za-z0-9]{8,}|(?<![0-9A-Za-z])[0-9a-fA-F]{32,}(?![0-9A-Za-z])|(?i:(?:token|bearer)\s+\S{16,})")
+STEM_MAX = 96
+
+
+class Refused(Exception):
+    """The plan or a write stopped; the text says what state it left and what to run."""
+
+
+class Http(NamedTuple):
+    """The admin key's calls: call(what, method, path, body) -> (status, body), raising Refused on no answer."""
+
+    call: Callable[..., tuple]
+    listed: Callable[[str, str], list]
+
+
+# --- the file -------------------------------------------------------------------
+
+
+def as_dict(value: Any) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def check_condition(where: str, condition: Any) -> None:
+    if not isinstance(condition, dict) or set(condition) - {"op", "value"}:
+        raise Refused(f"{where} must be an object with op and value")
+    op, value = condition.get("op", "eq"), condition.get("value")
+    if op not in NAME_OPS:
+        raise Refused(f"{where}.op must be one of {', '.join(NAME_OPS)}")
+    names = isinstance(value, list) and value and all(isinstance(item, str) and item for item in value)
+    if not ((op in ("eq", "neq") and isinstance(value, str) and value) or (op in ("in", "nin") and names)):
+        raise Refused(f"{where}.value must be a name for eq and neq, a list of names for in and nin")
+
+
+def check_scalar(value: Any) -> bool:
+    return value is None or isinstance(value, (str, int, float, bool))
+
+
+def check_rule(where: str, rule: Any) -> None:
+    if not isinstance(rule, dict):
+        raise Refused(f"{where} must be an object")
+    extra = sorted(set(rule) - RULE_FIELDS)
+    if extra:
+        raise Refused(f"{where} has a field a rule does not take: {extra[0][:40]!r}" if extra[0].isidentifier() else f"{where} has an unknown field")
+    if rule.get("recourse") not in RECOURSES:
+        raise Refused(f"{where}.recourse must be one of {', '.join(RECOURSES)}")
+    for field in ("tool", "namespace"):
+        if field in rule:
+            check_condition(f"{where}.{field}", rule[field])
+    for field in ("name", "code", "error_message"):
+        if field in rule and rule[field] is not None and not isinstance(rule[field], str):
+            raise Refused(f"{where}.{field} must be text")
+    args = rule.get("args", [])
+    if not isinstance(args, list):
+        raise Refused(f"{where}.args must be a list")
+    for at, arg in enumerate(args):
+        spot = f"{where}.args[{at}]"
+        if not isinstance(arg, dict) or set(arg) - {"field", "op", "value"} or "value" not in arg:
+            raise Refused(f"{spot} must be an object with field, op and value")
+        if not isinstance(arg.get("field"), str) or not re.fullmatch(r"[!-~]{1,128}", arg["field"]):
+            raise Refused(f"{spot}.field must be printable ASCII with no space")
+        if arg.get("op", "eq") not in ARG_OPS:
+            raise Refused(f"{spot}.op must be one of {', '.join(ARG_OPS)}")
+        value = arg["value"]
+        if not (check_scalar(value) or (isinstance(value, list) and all(check_scalar(item) for item in value))):
+            raise Refused(f"{spot}.value must be text, a number, true, false, null or a list of them")
+
+
+def key_shaped(where: str, rule: dict) -> None:
+    """Refuse a value shaped like a Mezmo key; name its field, never its text."""
+    spots = [(f"{where}.{field}", rule.get(field)) for field in ("name", "error_message")]
+    for at, arg in enumerate(rule.get("args", [])):
+        spots.append((f"{where}.args[{at}].value", arg.get("value")))
+    for spot, value in spots:
+        for item in value if isinstance(value, list) else [value]:
+            if isinstance(item, str) and KEY_SHAPE.search(item):
+                raise Refused(f"{spot} looks like a Mezmo key or token; never put a secret in a rule: Mezmo keeps and audits every rule")
+
+
+def read_file(path: str) -> dict:
+    """The checked rules file. Every refusal names the field, never the value a person typed."""
+    target = Path(path)
+    try:
+        # A FIFO or a device would block or never end: read regular files only.
+        if not stat.S_ISREG(target.stat().st_mode):
+            raise OSError("not a regular file")
+        with target.open("rb") as handle:
+            raw = handle.read(FILE_MAX + 1)
+    except OSError:
+        raise Refused(f"--rules {target.name!r} is not a readable file") from None
+    if len(raw) > FILE_MAX:
+        raise Refused(f"--rules file is over {FILE_MAX} bytes")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise Refused("the rules file is not JSON in UTF-8") from None
+    if not isinstance(data, dict):
+        raise Refused("the rules file must be one JSON object")
+    if set(data) - FILE_FIELDS:
+        raise Refused(f"the rules file has a field it does not take; it takes {', '.join(sorted(FILE_FIELDS))}")
+    if not isinstance(data.get("agent"), str) or not data["agent"].strip():
+        raise Refused("the rules file's agent field must name one Mezmo agent, by name or agent_id")
+    default = data.get("default_action")
+    if not isinstance(default, dict) or set(default) - DEFAULT_FIELDS or default.get("recourse") not in RECOURSES:
+        raise Refused(f"default_action must be an object whose recourse is one of {', '.join(RECOURSES)}")
+    if any(not isinstance(default.get(field), (str, type(None))) for field in ("code", "error_message")):
+        raise Refused("default_action.code and default_action.error_message must be text")
+    rules = data.get("rules", [])
+    if not isinstance(rules, list):
+        raise Refused("rules must be a list")
+    for at, rule in enumerate(rules):
+        check_rule(f"rules[{at}]", rule)
+        key_shaped(f"rules[{at}]", rule)
+    if "description" in data and not isinstance(data["description"], str):
+        raise Refused("description must be text")
+    if "hitl_approval_channels" in data:
+        channels = data["hitl_approval_channels"]
+        if not isinstance(channels, list):
+            raise Refused("hitl_approval_channels must be a list")
+        for at, channel in enumerate(channels):
+            fields = CHANNEL_FIELDS.get(as_dict(channel).get("type"))
+            if fields is None or set(channel) - {"type", *fields} or not all(isinstance(channel.get(f), str) and channel[f] for f in fields):
+                raise Refused(f"hitl_approval_channels[{at}] must be a slack channel with hook_id or a teams channel with team_id and channel_id")
+    return {**data, "agent": data["agent"].strip(), "rules": rules}
+
+
+# --- rule comparison ------------------------------------------------------------
+
+
+def normal(definition: dict) -> dict:
+    """A rule definition with the service's defaults filled and empty fields left out, for comparing."""
+    out: dict = {}
+    for key, value in definition.items():
+        if value is None or key not in RULE_FIELDS or (key == "args" and not value):
+            continue
+        # A server's rule is not checked like the file's: a field of another shape compares as it is.
+        if key in ("tool", "namespace") and isinstance(value, dict):
+            value = {"op": value.get("op", "eq"), "value": value.get("value")}
+        if key == "args" and isinstance(value, list):
+            value = [{"field": arg.get("field"), "op": arg.get("op", "eq"), "value": arg.get("value")} if isinstance(arg, dict) else arg
+                     for arg in value]
+        out[key] = value
+    return out
+
+
+def canonical(definition: dict) -> str:
+    return json.dumps(normal(definition), sort_keys=True)
+
+
+def same_default(current: Any, wanted: dict) -> bool:
+    current = as_dict(current)
+    return all(current.get(field) == wanted[field] for field in wanted) and current.get("recourse") == wanted["recourse"]
+
+
+class Names(NamedTuple):
+    """The names a condition matches: these (positive) or all but these (negative)."""
+
+    names: frozenset
+    negative: bool
+
+
+def names_of(condition: Any) -> Optional[Names]:
+    """None matches every name; an op it does not know matches every name too, so it never hides a conflict."""
+    if not isinstance(condition, dict) or not condition:
+        return None
+    op, value = condition.get("op", "eq"), condition.get("value")
+    try:
+        values = frozenset(value if isinstance(value, list) else [value])
+    except TypeError:
+        return None
+    if op in ("eq", "in"):
+        return Names(values, False)
+    if op in ("neq", "nin"):
+        return Names(values, True)
+    return None
+
+
+def overlap(a: Optional[Names], b: Optional[Names]) -> bool:
+    if a is None or b is None or (a.negative and b.negative):
+        return True
+    if not a.negative and not b.negative:
+        return bool(a.names & b.names)
+    positive, negative = (a, b) if not a.negative else (b, a)
+    return bool(positive.names - negative.names)
+
+
+def within(inner: Optional[Names], outer: Optional[Names]) -> bool:
+    """Whether every name inner matches, outer matches too."""
+    if outer is None:
+        return True
+    if inner is None:
+        return False
+    if not inner.negative:
+        return inner.names <= outer.names if not outer.negative else not (inner.names & outer.names)
+    return outer.negative and outer.names <= inner.names
+
+
+def outcomes(kept: dict, file_rules: list, default: str) -> set:
+    """The outcomes the file alone gives the calls a kept rule matches, from tool and namespace only.
+
+    A kept rule's argument checks narrow its calls, so ignoring them can only list more outcomes, never fewer.
+    """
+    tool, space = names_of(kept.get("tool")), names_of(kept.get("namespace"))
+    found = set()
+    covered = False
+    for rule in file_rules:
+        rule_tool, rule_space = names_of(rule.get("tool")), names_of(rule.get("namespace"))
+        if overlap(tool, rule_tool) and overlap(space, rule_space):
+            found.add(rule["recourse"])
+            if not rule.get("args") and within(tool, rule_tool) and within(space, rule_space):
+                covered = True
+    if not covered:
+        found.add(default)
+    return found
+
+
+# --- what the plan shows ---------------------------------------------------------
+
+
+def safe(value: Any) -> str:
+    """Text for a terminal: control and other non-printable characters escaped, so a name cannot forge a line."""
+    text = str(value)
+    return text if text.isprintable() else text.encode("unicode_escape").decode("ascii")
+
+
+def condition_text(condition: Any) -> str:
+    condition = as_dict(condition)
+    value = condition.get("value")
+    return f"{safe(condition.get('op', 'eq'))} {safe(', '.join(map(str, value)) if isinstance(value, list) else value)}"
+
+
+def typed(value: Any) -> str:
+    """A typed value by its size only: rules can hold what should not reach a terminal or a log."""
+    return f"({len(value)} items)" if isinstance(value, list) else f"({len(str(value))} chars)"
+
+
+def rule_text(definition: dict) -> str:
+    space = as_dict(definition.get("namespace"))
+    shown_space = "*" if not space else safe(space.get("value")) if space.get("op", "eq") == "eq" else f"namespace {condition_text(space)}"
+    text = f"{definition.get('recourse')} {shown_space} tool {condition_text(definition['tool']) if definition.get('tool') else '*'}"
+    args = ", ".join(f"{safe(arg.get('field'))} {safe(arg.get('op', 'eq'))} {typed(arg.get('value'))}"
+                     for arg in map(as_dict, definition.get("args") if isinstance(definition.get("args"), list) else []))
+    if args:
+        text += f" args {args}"
+    if definition.get("error_message"):
+        text += f" message {typed(definition['error_message'])}"
+    return text
+
+
+def channel_key(channel: dict) -> tuple:
+    return (channel.get("type"),) + tuple(str(channel.get(field)) for field in CHANNEL_FIELDS.get(channel.get("type"), ()))
+
+
+def channel_text(channel: dict) -> str:
+    kind = channel.get("type")
+    ids = " ".join(str(channel.get(field)) for field in CHANNEL_FIELDS.get(kind, ()))
+    return safe(f"{kind} channel {ids}")
+
+
+class Plan(NamedTuple):
+    agent: dict
+    policy: Optional[dict]  # None: the agent has no policy yet
+    revision: str  # the policy's revision_id, "none" for no policy
+    rules: list  # what the write sends: kept rules with rule_id, then the file's, same ones with theirs
+    default: dict
+    channels: list
+    description: Optional[str]
+    reuse: Optional[dict]  # an earlier run's unassigned policy with this content
+    name: str  # the new policy's name, when one is created
+    changes: bool
+    lines: list
+    refusals: list
+
+
+def find_agent(records: list, wanted: str) -> dict:
+    active = [record for record in map(as_dict, records) if record.get("status", "active") == "active"]
+    by_id = [record for record in active if record.get("agent_id") == wanted]
+    by_name = [record for record in active if record.get("name") == wanted]
+    if by_id:
+        return by_id[0]
+    if len(by_name) > 1:
+        raise Refused(f"{len(by_name)} Mezmo agents have the file's agent name; put its agent_id in the file")
+    if not by_name:
+        raise Refused("the file's agent field names no active Mezmo agent; put its name or agent_id there")
+    return by_name[0]
+
+
+def content_matches(policy: dict, rules: list, default: dict, channels: list) -> bool:
+    current = sorted(canonical(as_dict(rule.get("definition"))) for rule in map(as_dict, policy.get("rules") or []))
+    return (
+        current == sorted(canonical(rule) for rule in rules)
+        and same_default(policy.get("default_action"), default)
+        and sorted(map(channel_key, policy.get("hitl_approval_channels") or [])) == sorted(map(channel_key, channels))
+    )
+
+
+def stem_of(path: str) -> str:
+    stem = re.sub(r"[^\x20-\x7e]", "_", Path(path).stem).strip() or "rules"
+    return stem[:STEM_MAX]
+
+
+def pick_channels(data: dict, policy: Optional[dict], available: list, picked: list, approval: bool, no_channel: bool,
+                  lines: list, refusals: list) -> list:
+    selected = list(data["hitl_approval_channels"]) if "hitl_approval_channels" in data else list(as_dict(policy).get("hitl_approval_channels") or [])
+    by_id: dict = {}
+    for option in map(as_dict, available):
+        for field in ("hook_id", "channel_id"):
+            if option.get(field):
+                by_id.setdefault(str(option[field]), option)
+    for wanted in picked:
+        option = by_id.get(wanted)
+        if option is None:
+            refusals.append(f"--channel {wanted} is not an available approval channel")
+            continue
+        channel = {"type": option.get("type"), **{field: option.get(field) for field in CHANNEL_FIELDS.get(option.get("type"), ())}}
+        if channel_key(channel) not in map(channel_key, selected):
+            selected.append(channel)
+    known = {channel_key(as_dict(option)) for option in available}
+    for channel in selected:
+        if channel_key(channel) not in known:
+            refusals.append(f"{channel_text(channel)} no longer exists; leave it out of the file or pick one with --channel")
+        else:
+            lines.append(f"  channel  {channel_text(channel)}")
+    if selected:
+        lines.append("  notice   approval notices show each held call's arguments in these channels")
+    if approval and not selected:
+        if no_channel:
+            lines.append("  notice   no approval notice is sent: decide held calls in Mezmo, before the plugin's deadline")
+        else:
+            options = ", ".join(f"--channel {key}" for key in by_id) or "none available; connect Slack or Teams in Mezmo"
+            refusals.append(f"a rule or the default holds calls for approval, and no approval channel is selected: {options}, or --no-channel")
+    return selected
+
+
+def plan(path: str, http: Http, picked: list, drops: list, no_channel: bool) -> Plan:
+    data = read_file(path)
+    agents = http.listed("/agent", "read agents")
+    policies = http.listed("/policy", "read policies")
+    agent = find_agent(agents, data["agent"])
+    policy = next((item for item in map(as_dict, policies) if agent.get("policy_id") and item.get("policy_id") == agent.get("policy_id")), None)
+    if agent.get("policy_id") and policy is None:
+        raise Refused(f"agent {agent.get('name')} has policy {agent.get('policy_id')}, which this key cannot read")
+    lines: list = []
+    refusals: list = []
+    default = {key: value for key, value in data["default_action"].items() if value is not None}
+    revision = str(policy.get("revision_id") or "none") if policy else "none"
+    target = f"target   {safe(agent.get('name'))} ({safe(agent.get('agent_id'))})"
+    name = ""
+    reuse = None
+    if policy:
+        lines.append(f"{target} policy {safe(policy.get('name'))} ({safe(policy.get('policy_id'))}) revision {safe(revision)}")
+        others = [item.get("name") for item in map(as_dict, agents)
+                  if item.get("policy_id") == policy.get("policy_id") and item.get("agent_id") != agent.get("agent_id")
+                  and item.get("status", "active") == "active"]
+        if others:
+            lines.append(f"  shared   this policy also governs: {', '.join(map(safe, others))}")
+        held = draft_id_of(policy)
+        if held:
+            refusals.append(f"draft {held} is already open on this policy; finish or delete it in Mezmo, then run this again")
+    else:
+        name = f"{stem_of(path)} apply {secrets.token_hex(4)}"
+        lines.append(f"{target} no policy yet: apply creates policy \"{name}\" and assigns it")
+    # Rules the policy has and the file does not: keep, or list as a conflict.
+    wanted = {}
+    for rule in data["rules"]:
+        wanted.setdefault(canonical(rule), []).append(rule)
+    final: list = []
+    kept: list = []
+    for existing in map(as_dict, (policy or {}).get("rules") or []):
+        rule_id = existing.get("rule_id")
+        if "definition" not in existing or not isinstance(existing.get("definition"), dict):
+            if rule_id not in drops:
+                refusals.append(f"rule_id {rule_id} has no definition, so it can be neither shown nor kept: --drop {rule_id}")
+            continue
+        definition = existing["definition"]
+        twins = wanted.get(canonical(definition))
+        if twins:
+            twins.pop()
+            lines.append(f"  same     {rule_text(definition)} (rule_id {rule_id})")
+            final.append((rule_id, definition))
+            continue
+        if rule_id in drops:
+            lines.append(f"  drop     {rule_text(definition)} (rule_id {rule_id})")
+            continue
+        found = outcomes(definition, data["rules"], default["recourse"])
+        if found != {definition.get("recourse")}:
+            refusals.append(f"conflict rule_id {rule_id}: {rule_text(definition)} gives {definition.get('recourse')}"
+                            f" where this file gives {' or '.join(sorted(found))}: add it to the file, or --drop {rule_id}")
+            lines.append(f"  conflict {rule_text(definition)} (rule_id {rule_id})")
+        else:
+            lines.append(f"  keep     {rule_text(definition)} (rule_id {rule_id})")
+        kept.append((rule_id, definition))
+    unknown_drops = sorted(set(drops) - {as_dict(rule).get("rule_id") for rule in (policy or {}).get("rules") or []})
+    for rule_id in unknown_drops:
+        # A rerun after the drop landed finds no such rule: a note, not a refusal.
+        lines.append(f"  note     --drop {safe(rule_id)} names no rule of this policy")
+    for twins in wanted.values():
+        for rule in twins:
+            lines.append(f"  add      {rule_text(rule)}")
+    # Kept first, then the file's rules in its order; one the policy already has keeps its rule_id.
+    ids = {canonical(definition): rule_id for rule_id, definition in final}
+    rules = [{**definition, "rule_id": rule_id} for rule_id, definition in kept]
+    for rule in data["rules"]:
+        rule_id = ids.pop(canonical(rule), None)
+        rules.append({**rule, "rule_id": rule_id} if rule_id else dict(rule))
+    old = as_dict((policy or {}).get("default_action")).get("recourse")
+    lines.append(f"  default  {default['recourse']}" + (f" (was {old})" if policy else ""))
+    if len(rules) > RULES_MAX:
+        refusals.append(f"{len(rules)} rules, over Mezmo's {RULES_MAX} for a policy: drop some or merge them")
+    lines.append(f"  budget   {len(rules)} of {RULES_MAX} rules")
+    approval = default["recourse"] == "approval_required" or any(rule.get("recourse") == "approval_required" for rule in rules)
+    available = http.listed("/hitl/channel", "read approval channels")
+    channels = pick_channels(data, policy, available, picked, approval, no_channel, lines, refusals)
+    bare = [{key: value for key, value in rule.items() if key != "rule_id"} for rule in rules]
+    if policy is None:
+        matches = [item for item in map(as_dict, policies) if str(item.get("name", "")).startswith(f"{stem_of(path)} apply ")
+                   and not any(record.get("policy_id") == item.get("policy_id") for record in map(as_dict, agents))
+                   and content_matches(item, bare, default, channels)]
+        if len(matches) > 1:
+            refusals.append(f"{len(matches)} policies from earlier runs match this file: "
+                            f"{', '.join(str(item.get('policy_id')) for item in matches)}; delete all but one in Mezmo")
+        elif matches:
+            reuse = matches[0]
+            lines[0] = f"{target} no policy yet: apply assigns policy \"{reuse.get('name')}\" ({reuse.get('policy_id')}), an earlier run's"
+        if any(item.get("name") == name for item in map(as_dict, policies)):
+            refusals.append(f"a policy is already named \"{name}\"; run again for another name")
+    # The write would hold the same rules, default and channels: nothing to change.
+    changes = policy is None or not content_matches(policy, bare, default, channels)
+    description = data.get("description", (policy or {}).get("description"))
+    return Plan(agent, policy, revision, rules, default, channels, description, reuse, name, changes, lines, refusals)
+
+
+# --- the writes -------------------------------------------------------------------
+
+
+def draft_id_of(policy: dict) -> str:
+    draft = policy.get("draft")
+    return str((as_dict(draft).get("draft_id") if isinstance(draft, dict) else draft) or "")
+
+
+def checked(call: tuple, want: tuple, what: str) -> dict:
+    """The body of a wanted answer. Any other is refused by status and code only: a server's text can quote a value."""
+    status, body = call
+    if status not in want:
+        code = as_dict(body).get("code")
+        raise Refused(f"{what}: HTTP {status}{' ' + str(code) if isinstance(code, str) and code.isidentifier() else ''}")
+    return as_dict(body)
+
+
+def assign(http: Http, plan_: Plan, policy_id: str) -> None:
+    """Assign the new policy to the agent: read it again, PUT name and service account with the policy, read back."""
+    path = f"/agent/{quote(str(plan_.agent.get('agent_id')), safe='')}"
+    agent = as_dict(checked(http.call("read the agent", "GET", path), (200,), "read the agent").get("data"))
+    if agent.get("policy_id") == policy_id:
+        return
+    if agent.get("policy_id"):
+        raise Refused(f"agent {agent.get('name')} was assigned a policy since the plan ({agent.get('policy_id')});"
+                      f" policy {policy_id} stays unassigned. Run the plan again")
+    fields = ("name", "description", "version", "runtime_name", "endpoint_url", "healthcheck_url", "documentation_url", "service_account_id")
+    # A PUT replaces the agent, so it carries every field the read gave.
+    body = {key: agent[key] for key in fields if agent.get(key) is not None}
+    body["policy_id"] = policy_id
+    try:
+        checked(http.call("assign the policy", "PUT", path, body), (200,), "assign the policy")
+    except Refused as error:
+        raise Refused(f"{error}; policy {policy_id} exists unassigned: run the same command again, with a key that"
+                      " may update agents if this one may not, and it assigns that policy") from error
+    agent = as_dict(checked(http.call("read the agent back", "GET", path), (200,), "read the agent back").get("data"))
+    if agent.get("policy_id") != policy_id:
+        raise Refused(f"agent {agent.get('name')} reads back policy {agent.get('policy_id')}, not {policy_id}; run policy show")
+
+
+def create_and_assign(http: Http, plan_: Plan) -> str:
+    if plan_.reuse:
+        policy_id = str(plan_.reuse.get("policy_id"))
+    else:
+        body = {"name": plan_.name, "default_action": plan_.default, "hitl_approval_channels": plan_.channels,
+                "rules": [{key: value for key, value in rule.items() if key != "rule_id"} for rule in plan_.rules]}
+        if plan_.description:
+            body["description"] = plan_.description
+        try:
+            created = checked(http.call("create the policy", "POST", "/policy", body), (201,), "create the policy")
+        except Refused as error:
+            raise Refused(f"{error}; run the same command again: it finds a policy it created by its content") from error
+        policy_id = str(as_dict(created.get("data")).get("policy_id") or "")
+        if not policy_id:
+            raise Refused("Mezmo created the policy but sent no policy_id; run the same command again")
+    assign(http, plan_, policy_id)
+    return policy_id
+
+
+def settle_accept(http: Http, plan_: Plan, root: str, draft_id: str) -> str:
+    """After an accept with no answer: the accepted revision's id is the draft's, so read that revision."""
+    try:
+        status, body = http.call("look up the revision", "GET", f"{root}/revision/{quote(draft_id, safe='')}")
+    except Refused:
+        status, body = 404, {}
+    if status == 404:
+        raise Refused(f"accept the draft: its result is unknown; draft {draft_id} is left open. Run policy show, then"
+                      " accept or delete it in Mezmo")
+    revision = as_dict(checked((status, body), (200,), "look up the revision").get("data"))
+    bare = [{key: value for key, value in rule.items() if key != "rule_id"} for rule in plan_.rules]
+    rules = sorted(canonical(as_dict(rule.get("definition"))) for rule in map(as_dict, revision.get("rules") or []))
+    if (rules != sorted(canonical(rule) for rule in bare) or not same_default(revision.get("default_action"), plan_.default)
+            or str(revision.get("parent_revision_id") or "none") != plan_.revision):
+        raise Refused(f"revision {draft_id} is published but holds other rules than this file, or another parent;"
+                      " someone else published it. Run policy show")
+    return f"accepted (checked revision {draft_id})"
+
+
+def through_draft(http: Http, plan_: Plan) -> str:
+    policy = plan_.policy or {}
+    root = f"/policy/{quote(str(policy.get('policy_id')), safe='')}"
+    held = draft_id_of(policy)
+    if held:
+        raise Refused(f"draft {held} is already open on this policy; finish or delete it in Mezmo, then run this again")
+    status, body = http.call("open a draft", "POST", f"{root}/draft", {})
+    if status == 200:
+        raise Refused(f"Mezmo handed back draft {as_dict(as_dict(body).get('data')).get('draft_id')}, which was already open;"
+                      " finish or delete it in Mezmo, then run this again")
+    draft = as_dict(checked((status, body), (201,), "open a draft").get("data"))
+    draft_id = str(draft.get("draft_id") or "")
+    if not draft_id:
+        raise Refused("Mezmo opened a draft but sent no draft_id; finish or delete it in Mezmo")
+    path = f"{root}/draft/{quote(draft_id, safe='')}"
+
+    def undo(error: Refused) -> Refused:
+        try:
+            gone, _ = http.call("delete the draft", "DELETE", path)
+            done = "deleted the draft" if gone in (200, 204) else f"could not delete draft {draft_id} (HTTP {gone}); delete it in Mezmo"
+        except Refused:
+            done = f"could not delete draft {draft_id}; delete it in Mezmo"
+        return Refused(f"{error}; {done}. The published policy is unchanged")
+
+    if str(draft.get("base_revision_id") or "none") != plan_.revision:
+        raise undo(Refused(f"someone published revision {draft.get('base_revision_id')} since the plan read {plan_.revision}"))
+    content = {"name": draft.get("name") or policy.get("name"), "default_action": plan_.default, "rules": plan_.rules,
+               "hitl_approval_channels": plan_.channels}
+    if plan_.description:
+        content["description"] = plan_.description
+    try:
+        checked(http.call("write the draft", "PUT", path, content), (200,), "write the draft")
+    except Refused as error:
+        raise undo(error) from error
+    try:
+        status, body = http.call("accept the draft", "PATCH", root, {"draft_id": draft_id})
+    except Refused:
+        return settle_accept(http, plan_, root, draft_id)
+    try:
+        checked((status, body), (200,), "accept the draft")
+    except Refused as error:
+        raise undo(error) from error
+    return "accepted"
+
+
+def apply(path: str, http: Http, yes: bool, expect: Optional[str], picked: list, drops: list, no_channel: bool,
+          out: Callable[[str], None]) -> int:
+    """Print the plan; with --yes and the plan's revision, write it. 0 when done or nothing to do, else 1."""
+    found = plan(path, http, picked, drops, no_channel)
+    for line in found.lines:
+        out(line)
+    for refusal in found.refusals:
+        out(f"FAIL  policy apply: {refusal}")
+    if found.refusals:
+        out("Nothing changed.")
+        return 1
+    if not found.changes:
+        out("ok    policy apply: the policy already holds this file, nothing to change")
+        return 0
+    if not yes:
+        flags = "".join(f" --drop {shlex.quote(rule_id)}" for rule_id in drops)
+        flags += "".join(f" --channel {shlex.quote(wanted)}" for wanted in picked)
+        flags += " --no-channel" if no_channel else ""
+        out(f"Nothing changed. To apply this plan, run: ./mezmo-governance policy apply --rules {shlex.quote(path)} --yes"
+            f" --expect-revision {shlex.quote(found.revision)}{flags}")
+        return 0
+    if expect != found.revision:
+        out(f"FAIL  policy apply: the policy is at revision {found.revision}, not {expect}; review the plan again")
+        return 1
+    if found.policy is None:
+        policy_id = create_and_assign(http, found)
+        out(f"ok    policy apply: policy {policy_id} assigned to {found.agent.get('name')}")
+        return 0
+    result = through_draft(http, found)
+    out(f"ok    policy apply: {found.policy.get('name')} {result}")
+    return 0

@@ -1,0 +1,466 @@
+"""./mezmo-governance policy apply --rules FILE against the mock's agents, policies, revisions and channels.
+
+One test or subtest per row of the failure table in the pull request: each write the command makes, what a
+failure there leaves, and what the next run does.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import threading
+import unittest
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS))
+import mock_governance  # noqa: E402
+from test_mezmo_governance_cli import ADMIN, CliTestCase  # noqa: E402
+
+# A value a person typed into a rule, which no output line may show.
+TYPED = "typed-value-7c41e09a"
+BASH = {"op": "eq", "value": "Bash"}
+SPACE = {"op": "eq", "value": "claude_code"}
+
+
+def rule(recourse: str, tool: dict = BASH, **more: object) -> dict:
+    return {"recourse": recourse, "tool": tool, "namespace": SPACE, **more}
+
+
+class RulesCase(CliTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.governance = mock_governance.governance_state()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), mock_governance.make_handler([], [], self.governance))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.base = f"http://127.0.0.1:{server.server_port}/v3/governance"
+        self.env["MEZMO_GOVERNANCE_ADMIN_KEY"] = ADMIN
+        (self.mock_policy,) = self.governance["policies"]
+        (self.seeded,) = self.mock_policy["rules"]
+        (self.agent,) = self.governance["agents"]
+        self.mock_policy["hitl_approval_channels"] = [{"type": "slack", "hook_id": "hook-example-1"}]
+
+    def file(self, rules: list, default: str = "approval_required", name: str = "starter.json", **more: object) -> str:
+        # The seeded probe rule is in every file unless a test leaves it out, so it is no conflict.
+        content = {"agent": self.agent["name"], "default_action": {"recourse": default}, "rules": rules, **more}
+        (self.tmp / name).write_text(json.dumps(content))
+        return name
+
+    def with_probe(self, *rules: dict) -> list:
+        return [self.seeded["definition"], *rules]
+
+    def apply(self, *args: str) -> subprocess.CompletedProcess:
+        result = self.cli("policy", "apply", "--url", self.base, *args, stdin="")
+        self.assertNotIn(ADMIN, result.stdout + result.stderr)
+        self.assertNotIn(TYPED, result.stdout + result.stderr)
+        return result
+
+    def revision(self) -> str:
+        """The revision the plan prints: the agent's policy's, or none."""
+        found = [item for item in self.governance["policies"] if item["policy_id"] == self.agent["policy_id"]]
+        return found[0]["revision_id"] if found else "none"
+
+    def apply_yes(self, path: str, *args: str) -> subprocess.CompletedProcess:
+        return self.apply("--rules", path, "--yes", "--expect-revision", self.revision(), *args)
+
+    def writes(self) -> list:
+        return [(method, path) for method, path, _, _ in self.governance["calls"] if method != "GET"]
+
+    def bodies(self, method: str) -> list:
+        return [body for call, _, _, body in self.governance["calls"] if call == method]
+
+    def fresh_agent(self) -> None:
+        """A fresh trial's agent: no policy assigned."""
+        self.agent["policy_id"] = None
+
+
+class PlanTests(RulesCase):
+    def test_a_bad_file_is_refused_by_field_with_zero_writes(self) -> None:
+        cases = {
+            "bad.json": "{not json " + TYPED,
+            "list.json": json.dumps([TYPED]),
+            "extra.json": json.dumps({"agent": "x", "default_action": {"recourse": "deny"}, "rules": [], "note": TYPED}),
+            "noagent.json": json.dumps({"default_action": {"recourse": "deny"}, "rules": []}),
+            "unknown.json": json.dumps({"agent": TYPED, "default_action": {"recourse": "deny"}, "rules": []}),
+            "recourse.json": json.dumps({"agent": self.agent["name"], "default_action": {"recourse": TYPED}, "rules": []}),
+            "op.json": json.dumps({"agent": self.agent["name"], "default_action": {"recourse": "deny"},
+                                   "rules": [rule("allow", {"op": "like", "value": TYPED})]}),
+            "rulefield.json": json.dumps({"agent": self.agent["name"], "default_action": {"recourse": "deny"},
+                                          "rules": [{**rule("allow"), "rule_id": TYPED}]}),
+        }
+        for name, text in cases.items():
+            with self.subTest(file=name):
+                (self.tmp / name).write_text(text)
+                result = self.apply("--rules", name)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("FAIL  policy apply:", result.stdout)
+                self.assertEqual(self.writes(), [])
+        self.assertIn("names no active Mezmo agent", self.apply("--rules", "unknown.json").stdout)
+        self.assertIn("rules[0].tool.op", self.apply("--rules", "op.json").stdout)
+
+    def test_a_missing_file_or_a_fifo_is_refused_without_blocking(self) -> None:
+        os.mkfifo(self.tmp / "pipe.json")
+        for name in ("missing.json", "pipe.json"):
+            with self.subTest(file=name):
+                result = self.apply("--rules", name)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("not a readable file", result.stdout)
+
+    def test_without_yes_the_plan_is_printed_and_nothing_is_written(self) -> None:
+        path = self.file(self.with_probe(rule("allow", args=[{"field": "command", "op": "eq", "value": TYPED}],
+                                              error_message=TYPED)))
+        result = self.apply("--rules", path)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn(f"target   {self.agent['name']} ({self.agent['agent_id']})", result.stdout)
+        self.assertIn(f"revision {self.mock_policy['revision_id']}", result.stdout)
+        self.assertIn(f"  same     allow doctor tool eq probe (rule_id {self.seeded['rule_id']})", result.stdout)
+        # Every predicate is shown, a typed value only by its length.
+        self.assertIn(f"  add      allow claude_code tool eq Bash args command eq ({len(TYPED)} chars)"
+                      f" message ({len(TYPED)} chars)", result.stdout)
+        self.assertIn("  default  approval_required (was approval_required)", result.stdout)
+        self.assertIn(f"--expect-revision {self.mock_policy['revision_id']}", result.stdout)
+        self.assertEqual(self.writes(), [])
+
+    def test_a_drop_that_already_landed_is_a_note_on_the_rerun(self) -> None:
+        result = self.apply("--rules", self.file(self.with_probe()), "--drop", "rule-gone")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("  note     --drop rule-gone names no rule of this policy", result.stdout)
+
+    def test_a_name_with_a_newline_cannot_forge_a_line(self) -> None:
+        self.mock_policy["rules"] = [self.seeded, mock_governance.compiled(rule("deny", {"op": "eq", "value": "x\nok    forged"}))]
+        result = self.apply("--rules", self.file(self.with_probe(), default="deny"))
+        self.assertNotIn("\nok    forged", result.stdout)
+        self.assertIn("x\\nok", result.stdout)
+
+    def test_a_malformed_server_rule_is_shown_not_a_crash(self) -> None:
+        odd = {"rule_id": "rule-odd", "recourse": "deny",
+               "definition": {"recourse": "deny", "tool": "Bash", "namespace": {"op": "in", "value": [["x"]]}, "args": ["x"]}}
+        self.mock_policy["rules"] = [self.seeded, odd]
+        result = self.apply("--rules", self.file(self.with_probe(), default="deny"))
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("rule_id rule-odd", result.stdout)
+
+    def test_a_policy_shared_with_other_agents_names_them(self) -> None:
+        self.governance["agents"].append({"agent_id": mock_governance.object_id(), "name": "Second agent on example.test",
+                                          "policy_id": self.mock_policy["policy_id"], "status": "active",
+                                          "service_account_id": "sa-2"})
+        result = self.apply("--rules", self.file(self.with_probe()))
+        self.assertIn("  shared   this policy also governs: Second agent on example.test", result.stdout)
+
+    def test_a_kept_rule_whose_outcome_differs_is_refused_unless_dropped(self) -> None:
+        cases = (
+            # An old deny beats a proposed allow.
+            ("deny", [rule("allow")], "approval_required"),
+            # A whole-Bash allow defeats an approval default.
+            ("allow", [], "approval_required"),
+            # A tool allow against a deny default.
+            ("allow", [], "deny"),
+            # A deny the file's allow default would not give.
+            ("deny", [], "allow"),
+        )
+        for old, rules, default in cases:
+            with self.subTest(old=old, default=default):
+                kept = mock_governance.compiled(rule(old))
+                self.mock_policy["rules"] = [self.seeded, kept]
+                self.governance["calls"].clear()
+                path = self.file(self.with_probe(*rules), default=default)
+                result = self.apply_yes(path)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"conflict rule_id {kept['rule_id']}", result.stdout)
+                self.assertIn(f"--drop {kept['rule_id']}", result.stdout)
+                self.assertEqual(self.writes(), [])
+                result = self.apply_yes(path, "--drop", kept["rule_id"])
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertNotIn(kept["rule_id"], [item["rule_id"] for item in self.mock_policy["rules"]])
+
+    def test_a_kept_rule_the_file_agrees_with_is_no_conflict(self) -> None:
+        kept = mock_governance.compiled(rule("deny", {"op": "eq", "value": "Write"}))
+        self.mock_policy["rules"] = [self.seeded, kept]
+        result = self.apply("--rules", self.file(self.with_probe(), default="deny"))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn(f"  keep     deny claude_code tool eq Write (rule_id {kept['rule_id']})", result.stdout)
+        self.assertNotIn("conflict", result.stdout)
+
+    def test_the_files_default_is_written_with_no_drop_needed(self) -> None:
+        self.mock_policy["default_action"] = {"recourse": "allow"}
+        self.mock_policy["rules"] = []
+        result = self.apply_yes(self.file([]))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        (body,) = self.bodies("PUT")
+        self.assertEqual(body["default_action"], {"recourse": "approval_required"})
+        self.assertEqual(body["rules"], [])
+        self.assertEqual(self.mock_policy["default_action"]["recourse"], "approval_required")
+
+    def test_a_legacy_rule_is_refused_by_id_unless_dropped(self) -> None:
+        legacy = {"rule_id": mock_governance.object_id(), "recourse": "deny", "text": "forbid (...);"}
+        self.mock_policy["rules"] = [self.seeded, legacy]
+        path = self.file(self.with_probe())
+        result = self.apply_yes(path)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f"rule_id {legacy['rule_id']} has no definition", result.stdout)
+        self.assertEqual(self.writes(), [])
+        self.assertEqual(self.apply_yes(path, "--drop", legacy["rule_id"]).returncode, 0)
+
+    def test_a_key_shaped_value_is_refused_by_field(self) -> None:
+        for value in ("sts_" + "a1b2c3d4e5f6a7b8", "0123456789abcdef" * 2, "Bearer " + "x" * 24, ["ok", "f" * 40]):
+            with self.subTest(value=value):
+                path = self.file(self.with_probe(rule("deny", args=[{"field": "token", "op": "eq", "value": value}])))
+                result = self.apply("--rules", path)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("rules[1].args[0].value looks like a Mezmo key", result.stdout)
+                self.assertNotIn(str(value[-1] if isinstance(value, list) else value), result.stdout)
+
+    def test_the_same_file_twice_keeps_rule_ids_and_writes_nothing(self) -> None:
+        self.mock_policy["rules"] = [self.seeded] + [mock_governance.compiled(rule("deny", {"op": "eq", "value": f"t{n}"}))
+                                                     for n in range(248)]
+        path = self.file([item["definition"] for item in self.mock_policy["rules"]] + [rule("allow")], default="deny")
+        self.assertEqual(self.apply_yes(path).returncode, 0)
+        ids = sorted(item["rule_id"] for item in self.mock_policy["rules"])
+        self.assertEqual(len(ids), 250)
+        self.governance["calls"].clear()
+        result = self.apply_yes(path)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("nothing to change", result.stdout)
+        self.assertEqual(self.writes(), [])
+        self.assertEqual(sorted(item["rule_id"] for item in self.mock_policy["rules"]), ids)
+
+    def test_more_than_250_rules_is_refused_before_any_write(self) -> None:
+        self.mock_policy["rules"] = [self.seeded] + [mock_governance.compiled(rule("deny", {"op": "eq", "value": f"t{n}"}))
+                                                     for n in range(248)]
+        kept = [item["definition"] for item in self.mock_policy["rules"]]
+        result = self.apply_yes(self.file(kept + [rule("deny", {"op": "eq", "value": "x1"}), rule("deny", {"op": "eq", "value": "x2"})],
+                                          default="deny"))
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("251 rules, over Mezmo's 250", result.stdout)
+        self.assertEqual(self.writes(), [])
+
+    def test_approval_needs_a_selected_channel_that_exists(self) -> None:
+        path = self.file(self.with_probe())
+        self.mock_policy["hitl_approval_channels"] = []
+        result = self.apply_yes(path)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("no approval channel is selected", result.stdout)
+        self.assertIn("--channel hook-example-1", result.stdout)
+        self.assertEqual(self.writes(), [])
+        self.mock_policy["hitl_approval_channels"] = [{"type": "slack", "hook_id": "hook-removed"}]
+        result = self.apply_yes(path)
+        self.assertIn("slack channel hook-removed no longer exists", result.stdout)
+        self.assertEqual(self.writes(), [])
+        self.assertEqual(self.apply_yes(path, "--no-channel").returncode, 1)
+        self.mock_policy["hitl_approval_channels"] = []
+        result = self.apply_yes(path, "--no-channel")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("no approval notice is sent", result.stdout)
+
+    def test_an_unknown_channel_option_is_refused(self) -> None:
+        result = self.apply("--rules", self.file(self.with_probe()), "--channel", "hook-missing")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("--channel hook-missing is not an available approval channel", result.stdout)
+
+    def test_a_server_error_text_is_not_echoed(self) -> None:
+        self.governance["fail"]["PUT"] = 400
+        self.governance["on"] = {}
+        result = self.apply_yes(self.file(self.with_probe(rule("deny"))))
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("HTTP 400 EMOCK", result.stdout)
+        self.assertNotIn("set to fail", result.stdout)
+
+    def test_yes_needs_the_revision_the_plan_printed(self) -> None:
+        path = self.file(self.with_probe(rule("deny")))
+        result = self.apply("--rules", path, "--yes")
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn("--yes needs --expect-revision", result.stderr)
+        result = self.apply("--rules", path, "--yes", "--expect-revision", "rev-other")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f"the policy is at revision {self.mock_policy['revision_id']}, not rev-other", result.stdout)
+        self.assertEqual(self.writes(), [])
+
+    def test_rules_options_need_rules(self) -> None:
+        for args in (("--drop", "x"), ("--channel", "x"), ("--no-channel",), ("--expect-revision", "x")):
+            with self.subTest(args=args):
+                result = self.cli("policy", "apply", "--url", self.base, *args, stdin="")
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertIn("only with --rules", result.stderr)
+        result = self.cli("policy", "apply", "claude-code", "--rules", "x.json", "--url", self.base, stdin="")
+        self.assertEqual(result.returncode, 2)
+
+
+class FreshAgentTests(RulesCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.fresh_agent()
+        self.path = self.file([rule("allow", args=[{"field": "program", "op": "eq", "value": "ls"}]),
+                               rule("deny", args=[{"field": "program", "op": "eq", "value": "rm"}])])
+
+    def ours(self) -> list:
+        return [item for item in self.governance["policies"] if item["name"].startswith("starter apply ")]
+
+    def test_create_then_assign_with_name_and_service_account(self) -> None:
+        before = dict(self.agent)
+        result = self.apply_yes(self.path, "--channel", "hook-example-1")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        (created,) = self.ours()
+        agent_path = f"/v3/governance/agent/{self.agent['agent_id']}"
+        self.assertEqual(self.writes(), [("POST", "/v3/governance/policy"), ("PUT", agent_path)])
+        (post,) = self.bodies("POST")
+        self.assertEqual(post["default_action"], {"recourse": "approval_required"})
+        self.assertEqual(len(post["rules"]), 2)
+        self.assertEqual(post["hitl_approval_channels"], [{"type": "slack", "hook_id": "hook-example-1"}])
+        (put,) = self.bodies("PUT")
+        self.assertEqual((put["name"], put["service_account_id"], put["policy_id"]),
+                         (before["name"], before["service_account_id"], created["policy_id"]))
+        self.assertEqual(put["description"], before["description"])
+        self.assertEqual(self.agent["policy_id"], created["policy_id"])
+        self.assertIn("approval notices show each held call's arguments", result.stdout)
+
+    def test_the_plan_names_the_policy_it_would_create(self) -> None:
+        result = self.apply("--rules", self.path, "--channel", "hook-example-1")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("no policy yet: apply creates policy \"starter apply ", result.stdout)
+        self.assertIn("--expect-revision none", result.stdout)
+        self.assertEqual(self.writes(), [])
+
+    def test_a_lost_create_answer_reruns_as_assign_only(self) -> None:
+        self.governance["lose"].add("POST")
+        result = self.apply_yes(self.path, "--channel", "hook-example-1")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("run the same command again", result.stdout)
+        self.governance["calls"].clear()
+        result = self.apply_yes(self.path, "--channel", "hook-example-1")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.writes(), [("PUT", f"/v3/governance/agent/{self.agent['agent_id']}")])
+        self.assertEqual(len(self.ours()), 1)
+
+    def test_a_lost_assign_answer_reruns_with_no_write(self) -> None:
+        self.governance["lose"].add("PUT")
+        self.assertEqual(self.apply_yes(self.path, "--channel", "hook-example-1").returncode, 1)
+        self.governance["calls"].clear()
+        # Now the agent has the policy: the plan reads its revision, and the content is the file's.
+        result = self.apply_yes(self.path, "--channel", "hook-example-1")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("nothing to change", result.stdout)
+        self.assertEqual(self.writes(), [])
+
+    def test_two_earlier_matches_stop(self) -> None:
+        self.governance["lose"].add("POST")
+        self.apply_yes(self.path, "--channel", "hook-example-1")
+        self.governance["lose"].add("POST")
+        self.governance["policies"].append({**self.ours()[0], "policy_id": mock_governance.object_id(),
+                                            "name": "starter apply 0000other"})
+        self.governance["calls"].clear()
+        result = self.apply_yes(self.path, "--channel", "hook-example-1")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("2 policies from earlier runs match", result.stdout)
+        self.assertEqual(self.writes(), [])
+
+    def test_an_agent_assigned_after_the_plan_is_not_overwritten(self) -> None:
+        other = self.mock_policy["policy_id"]
+        self.governance["on"][("POST", "/v3/governance/policy")] = lambda state: state["agents"][0].update(policy_id=other)
+        result = self.apply_yes(self.path, "--channel", "hook-example-1")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("was assigned a policy since the plan", result.stdout)
+        self.assertNotIn("PUT", [method for method, _ in self.writes()])
+        self.assertEqual(self.agent["policy_id"], other)
+
+    def test_a_read_back_with_another_policy_fails(self) -> None:
+        other = self.mock_policy["policy_id"]
+        agent_path = f"/v3/governance/agent/{self.agent['agent_id']}"
+        self.governance["on"][("PUT", agent_path)] = lambda state: state["agents"][0].update(policy_id=other)
+        result = self.apply_yes(self.path, "--channel", "hook-example-1")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f"reads back policy {other}", result.stdout)
+
+    def test_a_rejected_assign_leaves_the_policy_for_the_rerun(self) -> None:
+        self.governance["fail"]["PUT"] = 403
+        result = self.apply_yes(self.path, "--channel", "hook-example-1")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("HTTP 403", result.stdout)
+        self.assertIn("run the same command again", result.stdout)
+        del self.governance["fail"]["PUT"]
+        self.governance["calls"].clear()
+        self.assertEqual(self.apply_yes(self.path, "--channel", "hook-example-1").returncode, 0)
+        self.assertEqual([method for method, _ in self.writes()], ["PUT"])
+
+
+class DraftTests(RulesCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.path = self.file(self.with_probe(rule("deny")))
+        self.root = f"/v3/governance/policy/{self.mock_policy['policy_id']}"
+
+    def test_a_policy_published_since_the_plan_deletes_the_draft(self) -> None:
+        def publish(state: dict) -> None:
+            state["policies"][0]["revision_id"] = "rev-published-meanwhile"
+        # The draft opens on the new revision: someone published after the plan's last read and before the draft.
+        self.governance["on"][("GET", "/v3/governance/hitl/channel")] = publish
+        result = self.apply_yes(self.path)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("someone published", result.stdout)
+        methods = [method for method, _ in self.writes()]
+        self.assertEqual(methods, ["POST", "DELETE"])
+        self.assertIsNone(self.mock_policy["draft"])
+
+    def test_an_open_draft_stops_the_next_run(self) -> None:
+        self.governance["fail"]["PUT"] = 0
+        self.governance["fail"]["DELETE"] = 0
+        self.assertEqual(self.apply_yes(self.path).returncode, 1)
+        self.governance["fail"].clear()
+        self.governance["calls"].clear()
+        result = self.apply_yes(self.path)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f"draft {self.mock_policy['draft']} is already open", result.stdout)
+        self.assertEqual(self.writes(), [])
+
+    def test_a_rejected_write_deletes_the_draft_and_never_accepts(self) -> None:
+        self.governance["fail"]["PUT"] = 400
+        result = self.apply_yes(self.path)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual([method for method, _ in self.writes()], ["POST", "PUT", "DELETE"])
+        self.assertEqual(self.mock_policy["rules"], [self.seeded])
+
+    def test_an_accept_with_no_answer_is_settled_from_the_revision(self) -> None:
+        self.governance["lose"].add("PATCH")
+        result = self.apply_yes(self.path)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("accepted (checked revision", result.stdout)
+        self.assertNotIn("DELETE", [method for method, _ in self.writes()])
+
+    def test_an_accept_with_no_answer_and_other_content_is_reported(self) -> None:
+        def other(state: dict) -> None:
+            (revision,) = state["revisions"].values()
+            revision["rules"] = []
+        self.governance["lose"].add("PATCH")
+        self.governance["on"][("PATCH", self.root)] = other
+        result = self.apply_yes(self.path)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("holds other rules than this file", result.stdout)
+
+    def test_an_accept_with_no_answer_and_no_revision_keeps_the_draft(self) -> None:
+        self.governance["fail"]["PATCH"] = 0
+        result = self.apply_yes(self.path)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("its result is unknown", result.stdout)
+        self.assertIn("left open", result.stdout)
+        self.assertNotIn("DELETE", [method for method, _ in self.writes()])
+        self.assertIsNotNone(self.mock_policy["draft"])
+
+    def test_yes_writes_kept_rules_with_ids_and_the_files_rules(self) -> None:
+        kept = mock_governance.compiled(rule("deny", {"op": "eq", "value": "Write"}))
+        self.mock_policy["rules"] = [self.seeded, kept]
+        path = self.file(self.with_probe(rule("deny")), default="deny")
+        result = self.apply_yes(path)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        (body,) = self.bodies("PUT")
+        self.assertEqual([item.get("rule_id") for item in body["rules"]], [kept["rule_id"], self.seeded["rule_id"], None])
+        self.assertEqual(body["hitl_approval_channels"], [{"type": "slack", "hook_id": "hook-example-1"}])
+        self.assertEqual(body["description"], "A stand-in for trying policy show and apply")
+        self.assertEqual(self.mock_policy["revision_id"], self.bodies("PATCH")[0]["draft_id"])
+
+
+if __name__ == "__main__":
+    unittest.main()

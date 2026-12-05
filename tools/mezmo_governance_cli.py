@@ -28,6 +28,7 @@ from urllib.request import Request, build_opener
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import doctor  # noqa: E402
 import mock_governance  # noqa: E402
+import policy_rules  # noqa: E402
 from doctor import HOOK_FILE, REPO, as_dict, as_list, read_json, shown  # noqa: E402
 
 LIBRARIES = (
@@ -87,6 +88,12 @@ Commands:
                            installed agent's shell and read tool
   policy apply [agent...]  add a deny rule for each shell tool and an allow rule for each read tool
                            that no rule covers; --yes writes them through a Mezmo draft
+  policy apply --rules FILE
+                           print the plan for a rules file a person wrote: one Mezmo agent, its default
+                           and rules. --yes --expect-revision REV (the plan prints it) writes it: a new
+                           policy for an agent without one, else a draft on that revision. --drop ID
+                           leaves out a conflicting rule; --channel ID picks an approval channel;
+                           --no-channel holds calls with no notice
                            Both take --agent NAME|ID: the Mezmo agent whose policy applies to every
                            installed agent. Without it, the only Mezmo agent, else the one whose
                            Runtime Name is the agent's.
@@ -103,6 +110,7 @@ Examples:
   ./mezmo-governance smoke --live codex
   ./mezmo-governance mock --deny Bash
   ./mezmo-governance policy apply claude-code --yes
+  ./mezmo-governance policy apply --rules starter.json
 
 Settings:
   MEZMO_GOVERNANCE_URL and MEZMO_GOVERNANCE_TOKEN come from the shell that starts the agent.
@@ -1605,33 +1613,77 @@ def policy_apply(base: str, key: str, records: list, policies: list, fixed: Opti
     return 1 if failed else 0
 
 
+# policy apply --rules takes these; --drop and --channel may repeat.
+RULES_OPTIONS = ("--rules", "--expect-revision", "--drop", "--channel")
+
+
 def policy_args(args: list) -> tuple:
     action = args.pop(0) if args else ""
     if action not in ("show", "apply"):
         raise Usage("policy: say show or apply")
     values: dict = {}
-    for option in ("--url", "--agent"):
-        if option in args:
+    for option in ("--url", "--agent") + (RULES_OPTIONS if action == "apply" else ()):
+        while option in args:
             at = args.index(option)
             if at + 1 == len(args):
                 raise Usage(f"policy: {option} needs a value")
-            values[option] = args.pop(at + 1)
+            values.setdefault(option, []).append(args.pop(at + 1))
             args.pop(at)
+            if option not in ("--drop", "--channel") and len(values[option]) > 1:
+                raise Usage(f"policy: give {option} once")
     flags = [arg for arg in args if arg.startswith("-")]
     names = [arg for arg in args if not arg.startswith("-")]
-    unknown = set(flags) - ({"--yes"} if action == "apply" else set())
+    unknown = set(flags) - ({"--yes", "--no-channel"} if action == "apply" else set())
     if unknown:
         raise Usage(f"policy {action}: unknown option {' '.join(sorted(unknown))}")
     if action == "show" and names:
         raise Usage("policy show: takes no agent names")
+    one = {option: values[option][0] for option in ("--url", "--agent", "--rules", "--expect-revision") if option in values}
+    rules = {
+        "path": one.get("--rules"), "expect": one.get("--expect-revision"), "drops": values.get("--drop", []),
+        "channels": values.get("--channel", []), "no_channel": "--no-channel" in flags,
+    }
+    if not rules["path"]:
+        if any(option in values for option in RULES_OPTIONS) or rules["no_channel"]:
+            raise Usage("policy apply: --expect-revision, --drop, --channel and --no-channel go only with --rules")
+    else:
+        if names or "--agent" in one:
+            raise Usage("policy apply --rules: the file names the agent; give no agent names and no --agent")
+        if "--yes" in flags and not rules["expect"]:
+            raise Usage("policy apply --rules: --yes needs --expect-revision, the revision the plan printed")
     pick(names, False, "policy")
-    return action, names, "--yes" in flags, values.get("--url"), values.get("--agent")
+    return action, names, "--yes" in flags, one.get("--url"), one.get("--agent"), rules
 
 
-def policy(action: str, names: list, yes: bool, url: Optional[str], chosen_agent: Optional[str]) -> int:
+def apply_rules(base: str, key: str, yes: bool, rules: dict) -> int:
+    def call(what: str, method: str, path: str, body: Any = None) -> tuple:
+        try:
+            return api(what, key, method, base + path, body)
+        except Failure as error:
+            raise policy_rules.Refused(str(error)) from error
+
+    def every(path: str, what: str) -> list:
+        try:
+            return listed(base, key, path, what)
+        except Failure as error:
+            raise policy_rules.Refused(str(error)) from error
+
+    try:
+        return policy_rules.apply(
+            rules["path"], policy_rules.Http(call, every), yes, rules["expect"], rules["channels"], rules["drops"],
+            rules["no_channel"], lambda line: print(line, flush=True),
+        )
+    except policy_rules.Refused as error:
+        print(f"FAIL  policy apply: {error}", flush=True)
+        return 1
+
+
+def policy(action: str, names: list, yes: bool, url: Optional[str], chosen_agent: Optional[str], rules: Optional[dict] = None) -> int:
     try:
         base = policy_base(url)
         key = admin_key()
+        if rules and rules["path"]:
+            return apply_rules(base, key, yes, rules)
         records = listed(base, key, "/agent", "read agents")
         policies = listed(base, key, "/policy", "read policies")
         fixed = mezmo_agent(records, chosen_agent)

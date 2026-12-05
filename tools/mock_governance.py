@@ -3,8 +3,8 @@
 
 It answers the authorize endpoint from docs/protocol.md and prints each
 decision. It is not a policy engine and has no authentication. It also
-answers the policy calls `./mezmo-governance policy` makes, from one agent
-and one policy kept in memory.
+answers the policy calls `./mezmo-governance policy` makes, from the agents,
+policies, revisions and approval channels it keeps in memory.
 
     python3 tools/mock_governance.py --deny Bash --deny 'mcp__*'
     export MEZMO_GOVERNANCE_URL=http://127.0.0.1:8787/governance/workflow/authorize
@@ -32,6 +32,9 @@ BODY_FIELDS = {"name", "description", "default_action", "approver_role_id", "hit
 RECOURSES = {"allow", "deny", "approval_required"}
 # What a draft copies from its policy, and what accepting it copies back.
 DRAFT_FIELDS = ("name", "description", "default_action", "approver_role_id", "hitl_approval_channels", "rules")
+# What an agent PUT takes; name and service_account_id are required, like Mezmo's.
+AGENT_FIELDS = {"name", "description", "version", "policy_id", "runtime_name", "endpoint_url", "healthcheck_url",
+                "documentation_url", "service_account_id"}
 
 
 def decide(item: dict, deny: list[str], hold: list[str]) -> str:
@@ -58,17 +61,30 @@ def compiled(rule: dict) -> dict:
     return {"rule_id": rule.get("rule_id") or object_id(), "recourse": rule["recourse"], "definition": definition, "warnings": []}
 
 
+def revision_of(policy: dict, parent: str | None) -> dict:
+    """The revision a policy's current content is, as Mezmo keeps it: rules hold only rule_id and definition."""
+    rules = [{"rule_id": rule["rule_id"], "definition": rule.get("definition")} for rule in policy["rules"]]
+    return {"revision_id": policy["revision_id"], "policy_id": policy["policy_id"], "name": policy["name"],
+            "default_action": policy["default_action"], "rules": rules, "parent_revision_id": parent}
+
+
 def governance_state() -> dict:
-    """One agent on one policy with one rule. Tests change it in place: `fail` maps a method to the status it gets."""
+    """One agent on one policy with one rule. Tests change it in place.
+
+    `fail` maps a method to the status it gets, 0 for no answer; `lose` lists methods that take effect and then
+    drop the connection; `on` maps (method, path) to a function of the state run after that call succeeds.
+    """
     policy_id = object_id()
     probe = compiled({"recourse": "allow", "namespace": {"op": "eq", "value": "doctor"}, "tool": {"op": "eq", "value": "probe"}})
     return {
         "agents": [
-            {"agent_id": object_id(), "name": "Claude Code on example.test", "runtime_name": "claude-code", "policy_id": policy_id}
+            {"agent_id": object_id(), "name": "Claude Code on example.test", "runtime_name": "claude-code", "policy_id": policy_id,
+             "service_account_id": object_id(), "status": "active", "description": "A stand-in agent"}
         ],
         "policies": [
             {
                 "policy_id": policy_id,
+                "revision_id": object_id(),
                 "name": "Mock policy",
                 "description": "A stand-in for trying policy show and apply",
                 "default_action": {
@@ -83,13 +99,17 @@ def governance_state() -> dict:
             }
         ],
         "drafts": {},
+        "revisions": {},
+        "channels": [{"type": "slack", "hook_id": "hook-example-1", "private": False, "channel": "approvals"}],
         "fail": {},
+        "lose": set(),
+        "on": {},
         "calls": [],
     }
 
 
 def draft_problem(body: object, draft: dict) -> str | None:
-    """What the policy API would refuse in a draft write, or None."""
+    """What the policy API would refuse in a draft write, or None. A create passes a draft with no rules."""
     if not isinstance(body, dict) or set(body) - BODY_FIELDS:
         return "the body has a field a draft does not take"
     if not body.get("name") or not isinstance(body.get("default_action"), dict):
@@ -147,8 +167,24 @@ def make_handler(deny: list[str], hold: list[str], governance: dict | None = Non
                 return None
             if method in state["fail"]:
                 return self.reply(state["fail"][method], {"code": "EMOCK", "message": f"mock: {method} set to fail"})
+            status, answer = self.route(method, url, parts, body)
+            after = state["on"].pop((method, url.path), None)
+            if after and status < 300:
+                after(state)
+            if method in state["lose"]:
+                state["lose"].discard(method)
+                self.close_connection = True
+                return None
+            if status == 204:
+                self.send_response(204)
+                self.end_headers()
+                return None
+            return self.reply(status, answer)
+
+        def route(self, method: str, url: object, parts: list, body: object) -> tuple:
+            """(status, body) of one policy API call, the state changed as Mezmo would."""
             if (method, parts) == ("GET", ["agent"]):
-                return self.reply(200, {"meta": {"page": {"next": None}}, "data": state["agents"]})
+                return (200, {"meta": {"page": {"next": None}}, "data": state["agents"]})
             if (method, parts) == ("GET", ["policy"]):
                 query = parse_qs(url.query)
                 limit = int(query.get("limit", ["10"])[0])
@@ -158,45 +194,96 @@ def make_handler(deny: list[str], hold: list[str], governance: dict | None = Non
                 page = state["policies"][start : start + limit]
                 more = start + limit < len(ids)
                 link = f"{API}/policy?limit={limit}&after={page[-1]['policy_id']}" if more else None
-                return self.reply(200, {"meta": {"page": {"next": link}}, "data": page})
+                return (200, {"meta": {"page": {"next": link}}, "data": page})
+            if (method, parts) == ("GET", ["hitl", "channel"]):
+                return 200, {"meta": {"page": {"next": None}}, "data": state["channels"]}
+            if parts[0] == "agent" and len(parts) == 2:
+                return self.agent(method, parts[1], body)
+            if (method, parts) == ("POST", ["policy"]):
+                return self.create(body)
             policy = next((item for item in state["policies"] if parts[0] == "policy" and parts[1:2] == [item["policy_id"]]), None)
             if policy is None:
-                return self.reply(404, {"code": "ENOENT", "message": "policy or draft not found"})
+                return (404, {"code": "ENOENT", "message": "policy or draft not found"})
             draft = state["drafts"].get(parts[3]) if len(parts) == 4 and parts[2] == "draft" else None
+            if method == "GET" and len(parts) == 4 and parts[2] == "revision":
+                found = state["revisions"].get(parts[3])
+                if found is None or found["policy_id"] != policy["policy_id"]:
+                    return 404, {"code": "ENOENT", "message": "revision not found"}
+                return 200, {"data": found}
             if (method, parts[2:]) == ("POST", ["draft"]):
                 held = [item for item in state["drafts"].values() if item["policy_id"] == policy["policy_id"]]
                 if held:
                     # Like Mezmo: the caller resumes the open draft, 200 rather than 201.
-                    return self.reply(200, {"data": held[0]})
-                draft = {"draft_id": object_id(), "policy_id": policy["policy_id"], **json.loads(json.dumps({key: policy[key] for key in DRAFT_FIELDS}))}
+                    return (200, {"data": held[0]})
+                draft = {"draft_id": object_id(), "policy_id": policy["policy_id"], "base_revision_id": policy.get("revision_id"),
+                         **json.loads(json.dumps({key: policy[key] for key in DRAFT_FIELDS}))}
                 state["drafts"][draft["draft_id"]] = draft
                 policy["draft"] = draft["draft_id"]
-                return self.reply(201, {"data": draft})
+                return (201, {"data": draft})
             if method == "PUT" and draft is not None:
                 problem = draft_problem(body, draft)
                 if problem:
-                    return self.reply(400, {"code": "EINVAL", "message": problem})
+                    return (400, {"code": "EINVAL", "message": problem})
                 # Like Mezmo: a write without a description clears it, and one without the approver or channels keeps them.
                 draft.update(
                     name=body["name"], description=body.get("description"), default_action=body["default_action"],
                     rules=[compiled(rule) for rule in body.get("rules", [])],
                     **{key: body[key] for key in ("approver_role_id", "hitl_approval_channels") if key in body},
                 )
-                return self.reply(200, {"data": draft})
+                return (200, {"data": draft})
             if method == "PATCH" and len(parts) == 2:
                 draft_id = (body or {}).get("draft_id")
                 if not draft_id or draft_id != policy["draft"]:
-                    return self.reply(409, {"code": "ECONFLICT", "message": "draft_id is not this policy's draft"})
+                    return (409, {"code": "ECONFLICT", "message": "draft_id is not this policy's draft"})
+                if state["drafts"][draft_id].get("base_revision_id") != policy.get("revision_id"):
+                    return 409, {"code": "ESTALE", "message": "the policy changed since this draft was opened"}
                 draft = state["drafts"].pop(draft_id)
-                policy.update({key: draft[key] for key in DRAFT_FIELDS}, draft=None)
-                return self.reply(200, {"data": policy})
+                parent = policy.get("revision_id")
+                # Like Mezmo: the accepted revision's id is the draft's.
+                policy.update({key: draft[key] for key in DRAFT_FIELDS}, draft=None, revision_id=draft_id)
+                state["revisions"][draft_id] = revision_of(policy, parent)
+                return (200, {"data": policy})
             if method == "DELETE" and draft is not None:
                 del state["drafts"][parts[3]]
                 policy["draft"] = None
-                self.send_response(204)
-                self.end_headers()
-                return None
-            return self.reply(404, {"code": "ENOENT", "message": "policy or draft not found"})
+                return 204, {}
+            return (404, {"code": "ENOENT", "message": "policy or draft not found"})
+
+        def agent(self, method: str, agent_id: str, body: object) -> tuple:
+            found = next((item for item in state["agents"] if item["agent_id"] == agent_id and item.get("status", "active") == "active"), None)
+            if found is None:
+                return 404, {"code": "ENOENT", "message": "agent not found"}
+            if method == "GET":
+                return 200, {"data": found}
+            if method != "PUT":
+                return 404, {"code": "ENOENT", "message": "no such route"}
+            if not isinstance(body, dict) or set(body) - AGENT_FIELDS or not body.get("name") or not body.get("service_account_id"):
+                return 400, {"code": "EINVAL", "message": "name and service_account_id are required; no other fields"}
+            if body.get("policy_id") and not any(item["policy_id"] == body["policy_id"] for item in state["policies"]):
+                return 400, {"code": "EINVAL", "message": "no such policy"}
+            # Like a full replace: a field the body leaves out is cleared.
+            for key in AGENT_FIELDS - {"name", "service_account_id"}:
+                found[key] = body.get(key)
+            found.update(name=body["name"], service_account_id=body["service_account_id"])
+            return 200, {"data": found}
+
+        def create(self, body: object) -> tuple:
+            if isinstance(body, dict) and any("rule_id" in rule for rule in body.get("rules", []) if isinstance(rule, dict)):
+                return 400, {"code": "EINVAL", "message": "a new policy's rules take no rule_id"}
+            problem = draft_problem(body, {"rules": []})
+            if problem:
+                return 400, {"code": "EINVAL", "message": problem}
+            if any(item["name"] == body["name"] for item in state["policies"]):
+                return 409, {"code": "ECONFLICT", "message": "Resource with matching criteria already exists"}
+            policy = {
+                "policy_id": object_id(), "revision_id": object_id(), "name": body["name"],
+                "description": body.get("description"), "default_action": body["default_action"],
+                "approver_role_id": body.get("approver_role_id"), "hitl_approval_channels": body.get("hitl_approval_channels", []),
+                "draft": None, "rules": [compiled(rule) for rule in body.get("rules", [])],
+            }
+            state["policies"].append(policy)
+            state["revisions"][policy["revision_id"]] = revision_of(policy, None)
+            return 201, {"data": policy}
 
         def do_PUT(self) -> None:
             self.policy_api("PUT")
