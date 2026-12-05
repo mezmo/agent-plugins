@@ -428,6 +428,22 @@ API URL option plus `/governance/workflow/authorize`, so
 from `MEZMO_GOVERNANCE_ACCESS_KEY` first, then `MEZMO_GOVERNANCE_TOKEN`
 (see [claude-code/](claude-code/#governance)).
 
+### URLs for each Mezmo environment
+
+Each Mezmo environment has one API URL, and every other URL follows from it.
+Production's API URL is `https://api.mezmo.com`.
+
+| What | URL | Production |
+| --- | --- | --- |
+| Governance (hooks) | `<API URL>/governance/workflow/authorize` | `https://api.mezmo.com/governance/workflow/authorize` |
+| Policy API (`policy`) | `<API URL>/v3/governance` | `https://api.mezmo.com/v3/governance` |
+| Ledger | `<API URL>/v1/audit/events` | `https://api.mezmo.com/v1/audit/events` |
+| Mezmo MCP | `https://mcp.<domain>/mcp`, where the API URL is `https://api.<domain>` | `https://mcp.mezmo.com/mcp` |
+
+An environment's API can answer on more than one domain. Take the API URL
+on the domain whose `mcp.` host answers, so one domain serves all four.
+Ask your Mezmo contact for another environment's API URL.
+
 The hook examples set a 600 second hook timeout, so the plugin's own deadline
 ends first and returns a clear deny. Windsurf has no hook timeout. Antigravity CLI
 honored a 600 second timeout live: the hook's own 590 second deadline ended

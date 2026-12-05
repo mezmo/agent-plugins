@@ -63,6 +63,8 @@ Arguments: $ARGUMENTS
 | `Unexpected answer` or `HTTP 404` | The API URL has no ledger. Check the API URL in `/plugin configure mezmo@mezmo`. |
 | Records waiting in the retry file | The ledger was unreachable or refused them. Later tool calls resend them, up to 10 at a time; the file keeps at most 200. |
 | `Warning: MEZMO_LEDGER_INCIDENT_KEY=... is set ..., but not by ledger_investigation.py launch` | Say this loudly. The ledger hooks ignore an incident key in the environment unless `ledger_investigation.py launch` set it, so calls outside an investigation are not filed under it. A key left over from testing would otherwise file every call under that incident. Tell the user to remove it from where status says it's set, then restart Claude Code. To work on an incident, use `/mezmo:investigate`. |
+| `This session: <id>. Read back its calls ...` | The id the ledger records this session's calls under. To read back this session's last call, call the Mezmo MCP tool `list_ledger_entries` with that `session_id`; never ask the user for it. |
+| `This session: unknown ...` | Claude Code did not pass its session id (`CLAUDE_CODE_SESSION_ID`). Ask the user for the session id, or pass a `target` instead. |
 | `Warning: MEZMO_LEDGER_ACCOUNT is set ...` | It's unused since 0.6.0: the ledger takes the account from the key. Tell the user to remove it. |
 
 ## Telemetry
