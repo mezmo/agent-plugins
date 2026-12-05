@@ -80,7 +80,7 @@ Commands:
                            remove only what install added; --dry-run shows the changes only
   setup codex              ask for the Mezmo API URL and key, check both, and save them for the Codex
                            hooks (key in the OS key store); --remove deletes them; --no-ledger saves
-                           the ledger as off
+                           the ledger as off; --keep-key uses the key saved before, asking for none
   doctor [agent...]        check the settings, Mezmo and each agent; --probe sends Mezmo one test call;
                            --check GROUP|ID (repeatable) shows only those checks, --list-checks names
                            the groups, --json adds the lines shown as checks, --mws runs fabric doctor
@@ -1778,7 +1778,7 @@ FLAGS = {
     "install": {"--all", "--dry-run"},
     "uninstall": {"--all", "--dry-run"},
     "doctor": {"--probe", "--list-checks", "--mws"},
-    "setup": {"--remove", "--no-ledger"},
+    "setup": {"--remove", "--no-ledger", "--keep-key"},
     "smoke": {"--live"},
 }
 
@@ -1882,12 +1882,49 @@ def main(argv: Optional[list] = None) -> int:
     return handler()
 
 
+# The setup's line once the key is in its store: a later step's failure leaves it saved.
+KEY_SAVED = ("saved the key in ", "kept the key in ")
+
+
+def setup_codex(flags: list, as_json: bool) -> int:
+    """Run codex/mezmo_setup.py. In the user's terminal: the key is typed into getpass, never passed as an argument.
+
+    Under --json its output still reaches stderr as it comes, and its FAIL lines make the stop.
+    """
+    command = [sys.executable, str(REPO / "codex" / "mezmo_setup.py"), *flags]
+    if not as_json:
+        return subprocess.call(command)
+    # Unbuffered, so a prompt shows before the setup waits for its answer.
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={**os.environ, "PYTHONUNBUFFERED": "1"})
+    chunks = []
+    with process:
+        assert process.stdout is not None
+        for chunk in iter(lambda: os.read(process.stdout.fileno(), 4096), b""):
+            os.write(2, chunk)
+            chunks.append(chunk)
+    if process.returncode:
+        stop = setup_stop(b"".join(chunks).decode("utf-8", "replace"))
+        setup_output.emit_stop(stop, "setup codex", False, sys.stdout)
+    return process.returncode
+
+
+def setup_stop(output: str) -> setup_output.Stop:
+    """The stop for a failed setup codex: its FAIL lines name the stage; a key it saved is kept by the next run."""
+    lines = output.splitlines()
+    fails = [line[len("FAIL  "):].strip() for line in lines if line.startswith("FAIL  ")]
+    stop = json_default("setup")
+    stop = stop._replace(failed="; ".join(fails) or stop.failed)
+    if any(line.startswith(KEY_SAVED) for line in lines):
+        return stop._replace(need="the cause the FAIL line names fixed; the key is saved, and --keep-key uses it",
+                             next_step="./mezmo-governance setup codex --keep-key")
+    return stop
+
+
 def run_verb(verb: str, chosen: list, flags: list, checks: Sequence[str] = (), extra: Optional[dict] = None) -> int:
     if verb in ("agents", "status"):
         return agents(chosen)
     if verb == "setup":
-        # In the user's terminal: the key is typed into getpass, never passed as an argument.
-        return subprocess.call([sys.executable, str(REPO / "codex" / "mezmo_setup.py"), *flags])
+        return setup_codex(flags, extra is not None)
     if verb == "doctor":
         if "--list-checks" in flags:
             return doctor.list_checks(tuple(AGENTS[name] for name in chosen))

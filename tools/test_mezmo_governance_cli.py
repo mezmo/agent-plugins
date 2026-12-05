@@ -1315,6 +1315,53 @@ class CommandTests(CliTestCase):
         self.assertIn("Nothing was saved", result.stderr)
         self.assertEqual(sorted(path.name for path in mezmo.iterdir()), [])
 
+    def test_setup_codex_json_names_the_failing_stage(self) -> None:
+        # Nothing saved and no terminal: the stop is the setup's own FAIL line, not a generic one.
+        result = self.cli("setup", "codex", "--json", stdin="")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        stop = self.one_object(result.stdout)
+        self.assertIn("no key to save", stop["failed"])
+        self.assertEqual(stop["nextStep"], "./mezmo-governance setup codex")
+
+    def test_setup_codex_json_after_the_key_is_saved_does_not_ask_for_it_again(self) -> None:
+        class Mezmo(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # governance: a made-up decision is unknown, so the key is accepted
+                self.send_response(404)
+                self.end_headers()
+
+            def do_POST(self) -> None:  # the ledger takes an empty batch
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                body = b'{"accepted": 0}'
+                self.send_response(202)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Mezmo)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        # The key file store, named in codex.json, so the run never reads this machine's Keychain.
+        mezmo = self.tmp / "home/.mezmo"
+        mezmo.mkdir(mode=0o700)
+        (mezmo / "codex-key").write_text("saved-key-41f0\n")
+        (mezmo / "codex-key").chmod(0o600)
+        (mezmo / "codex.json").write_text(json.dumps({"api_url": f"http://127.0.0.1:{server.server_port}",
+                                                      "ledger_enabled": True, "key_store": "file"}))
+        # A folder where Codex's config.toml goes: the MCP step after the save fails.
+        (self.tmp / "codex/config.toml").mkdir(parents=True)
+        result = self.cli("setup", "codex", "--keep-key", "--json", stdin="")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("kept the key in", result.stderr)
+        stop = self.one_object(result.stdout)
+        self.assertIn("could not remove the Mezmo MCP", stop["failed"])
+        self.assertNotIn("ask for the key", stop["needs"])
+        self.assertEqual(stop["nextStep"], "./mezmo-governance setup codex --keep-key")
+        self.assertIsNone(command_problem(stop["nextStep"]))
+
     def test_mock_prints_the_export_lines(self) -> None:
         process = subprocess.Popen(
             [str(WRAPPER), "mock", "--port", "0", "--deny", "Bash"],
