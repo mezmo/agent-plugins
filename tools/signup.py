@@ -1348,8 +1348,7 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Dict[str, str]]
         if args.teardown is None:
             check_agent_settings(Env(app, api, mcp_url), agent_settings_files(env))
         out.tested = args.test_run is not None
-        if not args.json:
-            so.emit_notice()
+        so.emit_notice()  # on stderr, so --json output stays one object and an agent still sees it
         out.say(f"info  Mezmo web app {app}, API {api}")
         prompt = prompt or Prompt(env)  # type: ignore[arg-type]
         email = resolve_email(args, prompt)

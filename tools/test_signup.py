@@ -381,6 +381,13 @@ class NewTrialTests(SignupCase):
         self.assertIn(f"--key-file {path} --governance-off --api-url {self.origin} --no-mcp && rm {path} && rmdir {path.parent}", stop["nextStep"])
         self.assertIn(f"if the file is gone, {again('--email', EMAIL)} adds a new key", stop["needs"])
 
+    def test_json_mode_shows_the_trust_notice_before_anything_is_sent(self) -> None:
+        # The notice goes to stderr, so stdout stays one object; an agent that runs --json still shows it.
+        code, result, err = self.signup("--email", EMAIL)
+        self.assertEqual((code, result.get("account")), (0, NEW_ACCT), err)
+        self.assertIn(signup.so.NOTICE, err)
+        self.assertLess(err.index(signup.so.NOTICE), err.index("ok    user"))
+
     def test_a_mail_helper_that_prints_bytes_not_utf8_falls_back_to_the_prompt(self) -> None:
         folder = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, folder)
