@@ -623,11 +623,17 @@ class ResumeTests(SignupCase):
         code, stop, _ = self.signup("--email", "operator@example.test")
         self.assertEqual(code, 1)
         self.assertIn(f"--account {NEW_ACCT}", stop["nextStep"])
+        # No trial record exists yet: the stop says teardown cannot close the account, and how to close it.
+        self.assertIn(f"--teardown cannot close account {NEW_ACCT}: no trial record was written", stop["needs"])
+        self.assertIn("close it by hand in the Mezmo web app", stop["needs"])
         self.app.activate_status = 200
         code, result, err = self.signup("--email", "operator@example.test", "--account", NEW_ACCT)
         self.assertEqual(code, 0, err)
         self.assertEqual(self.creates(), 1)
-        self.assertEqual(len(self.app.objects[NEW_ACCT]["agent"]), 1)
+        (agent,) = self.app.objects[NEW_ACCT]["agent"]
+        # The retry adds to an existing account, as before: its note records no trial.
+        self.assertEqual(agent["body"]["description"], signup.agent_note(signup.so.tag_run(agent["body"]["name"]),
+                                                                         False))
 
 
 class TeardownTests(SignupCase):

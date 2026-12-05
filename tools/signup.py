@@ -870,8 +870,11 @@ def make_account(s: Session, run: str, out: Output) -> Made:
     out.say(f"ok    account {acct}")
     status, _, raw = s.call("PUT", "/account/org/activate/" + acct)
     if status != 200 or answer(raw).get("success") is not True:
+        # The trial record is the agent's note, and no agent exists yet: the retry adds to an existing account.
         raise Stop(f"org activate {acct}: HTTP {status}{why(raw)}", f"account {acct} activated in the web app; "
-                   "signup --account then adds the key to it",
+                   "signup --account then adds the key to it. --teardown cannot close account "
+                   f"{acct}: no trial record was written, so close it by hand in the Mezmo web app, signed in "
+                   "as its owner, when it is no longer needed",
                    so.WHO_MEZMO, out.again(account=acct))
     key = trial_key(s, acct)
     if key is None:
