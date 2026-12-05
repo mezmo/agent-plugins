@@ -23,7 +23,10 @@ that step fails, the file stays and the stop names the one line that finishes th
 keeps the file until it succeeds, so no second trial is needed.
 
 --test-run RUN tags the address (you+RUN@domain) for test runs; --teardown ACCOUNT --test-run RUN
-removes what that run made. It reads every page of each list first, and closes the account only when
+removes what that run made, as the run's agent note records it: the agent whose whole description is
+that note, and the service account whose id it names; a name alone proves nothing, and an earlier
+build's note, which names no service account id, deletes no service account. It reads every page of
+each list first, and closes the account only when
 it holds nothing else: no other service account or agent, no pipeline, policy, view or alert (nor a
 policy assigned to its agent), no member but the run's user, and no ingestion key but the trial's own,
 by the id the run's agent records. A list it cannot read, or a run with no recorded key id, refuses the
@@ -588,36 +591,55 @@ LIST_PAGES = 200  # a list longer than this many pages is not read to its end: i
 MADE_ACCOUNT = "with its trial account"
 
 
+NOTE_HEAD = "Made by mezmo-governance signup, run "
 NOTE_TAIL = "; the owner assigns its policy"
+IN_EXISTING = "in an existing account"
+TRIAL_KEY = ", trial ingestion key "
+SVC_NOTE = ", service account "
 
 
-def agent_note(run: str, trial: bool, ingestion_key: Optional[str] = None) -> str:
-    """The agent's description. It records whether the run also made the account: a full teardown
-    deactivates an account only on that record, never on a name or on where a sign-in lands. A trial's
-    note also records the id of the ingestion key the trial came with: a full teardown closes the account
-    only while that key is its only one. It says nothing of where the run's own key went: a printed step
-    can save it later, so teardown asks the machine."""
-    where = MADE_ACCOUNT if trial else "in an existing account"
+def agent_note(run: str, trial: bool, ingestion_key: Optional[str] = None,
+               service_account: Optional[str] = None) -> str:
+    """The agent's description, the run's one record of what it made. It records whether the run also
+    made the account: a full teardown deactivates an account only on that record, never on a name or on
+    where a sign-in lands. A trial's note also records the id of the ingestion key the trial came with: a
+    full teardown closes the account only while that key is its only one. It records the id of the run's
+    service account, never its key: teardown deletes only that one, never one by its name. It says nothing
+    of where the run's own key went: a printed step can save it later, so teardown asks the machine."""
+    where = MADE_ACCOUNT if trial else IN_EXISTING
     if trial and ingestion_key:
-        where += f", trial ingestion key {ingestion_key}"
-    return f"Made by mezmo-governance signup, run {run}, {where}{NOTE_TAIL}"
+        where += TRIAL_KEY + ingestion_key
+    if service_account:
+        where += SVC_NOTE + service_account
+    return f"{NOTE_HEAD}{run}, {where}{NOTE_TAIL}"
 
 
-def made_account_record(run: str, note: str) -> Tuple[bool, Optional[str]]:
-    """Whether NOTE is the whole record that RUN made its account, and the trial ingestion key id it
-    records: None for a note an earlier build wrote, or one whose run could not read the key."""
-    if note in made_account_notes(run):
-        return True, None
-    head = f"Made by mezmo-governance signup, run {run}, {MADE_ACCOUNT}, trial ingestion key "
-    key = note[len(head):-len(NOTE_TAIL)] if note.startswith(head) and note.endswith(NOTE_TAIL) else ""
-    return (True, key) if ID_RE.fullmatch(key) else (False, None)
+class Record(NamedTuple):
+    made_account: bool
+    ingestion_key: Optional[str]  # None: an earlier build's note, or a run that could not read the key
+    service_account: Optional[str]  # None: an earlier build's note, which names no service account
 
 
-def made_account_notes(run: str) -> Tuple[str, ...]:
-    """Every note that records RUN made its account: today's, and the two an earlier build wrote."""
-    head = f"Made by mezmo-governance signup, run {run}, {MADE_ACCOUNT}; "
-    return (agent_note(run, True), head + "its key is saved in the Claude Code plugin where it ran; the owner "
-            "assigns its policy", head + "its key was kept in a file; the owner assigns its policy")
+def run_record(run: str, note: str) -> Optional[Record]:
+    """What NOTE records that RUN made, or None when NOTE is not RUN's agent note. The whole description
+    must be a note signup writes for RUN: text that only holds its words proves nothing."""
+    head = f"{NOTE_HEAD}{run}, "
+    legacy = f"{head}{MADE_ACCOUNT}; "
+    if note in (legacy + "its key is saved in the Claude Code plugin where it ran" + NOTE_TAIL,
+                legacy + "its key was kept in a file" + NOTE_TAIL):
+        return Record(True, None, None)
+    if len(note) < len(head) + len(NOTE_TAIL) or not note.startswith(head) or not note.endswith(NOTE_TAIL):
+        return None
+    body, svc = note[len(head):len(note) - len(NOTE_TAIL)], None
+    rest, sep, tail = body.rpartition(SVC_NOTE)
+    if sep:
+        if not ID_RE.fullmatch(tail):
+            return None
+        body, svc = rest, tail
+    if body in (MADE_ACCOUNT, IN_EXISTING):
+        return Record(body == MADE_ACCOUNT, None, svc)
+    trial, sep, key = body.partition(TRIAL_KEY)
+    return Record(True, key, svc) if sep and trial == MADE_ACCOUNT and ID_RE.fullmatch(key) else None
 
 
 def saved_key_state() -> Optional[bool]:
@@ -687,7 +709,7 @@ def make_key(s: Session, run: str, account: str, out: Output, trial: bool,
                        "file", so.WHO_YOU) from None
         status, _, raw = s.call("POST", "/v3/governance/agent", account=account, body={
             "name": name, "instance_id": name, "service_account_id": svc,
-            "description": agent_note(run, trial, ingestion_key)})
+            "description": agent_note(run, trial, ingestion_key, svc)})
         if status != 201:
             raise Stop(f"governance agent: HTTP {status}{why(raw)}", "Governance on for this account", so.WHO_MEZMO)
         agent = field(answer(raw), "data.agent_id", "governance agent")
@@ -919,7 +941,7 @@ def existing_account(s: Session, email: str, password: str, acct: Optional[str],
         return make_account(s, run, out)
     acct = acct if acct is not None else m.group(1)  # type: ignore[union-attr]
     mine = so.run_tag(run)
-    # A twin of the same name would make the run's teardown take both: refuse before anything is made.
+    # A twin of the same name would leave the run's teardown to stop on it: refuse before anything is made.
     if any(x.name == mine for x in service_accounts(s, acct) + agents(s, acct)):
         raise Stop(f"account {acct} already holds {mine}: an earlier try of this run stopped partway",
                    f"{cleanup_need(run, acct, out.tested)}, or another run name", so.WHO_YOU,
@@ -1032,9 +1054,10 @@ def wire(made: Made, api: str, mcp_url: Optional[str], runner: Callable[[List[st
 
 def teardown(s: Session, email: str, password: str, acct: str, run: str, keep_account: bool, out: Output,
              key_restored: bool = False) -> None:
-    """Remove what RUN made in ACCT. Nothing is deleted on an inference: a service account or agent goes
-    only under the run's exact tag, and the account only when the run's agent records that the run made
-    it, the run's user lands in it, and nothing else is in it."""
+    """Remove what RUN made in ACCT. Nothing is deleted on an inference or a name: an agent goes only when
+    its whole description is RUN's note, a service account only when that note records its id, and the
+    account only when the note records that the run made it, the run's user lands in it, and nothing else
+    is in it."""
     if not ID_RE.fullmatch(acct):
         raise Stop(f"--teardown {clean(acct, 80)} is not an account id", "the account id signup printed")
     keep = out.again(teardown=acct, keep_account=True)
@@ -1052,10 +1075,16 @@ def teardown(s: Session, email: str, password: str, acct: str, run: str, keep_ac
                    "the plugin holding your own key, not this run's (if you saved this run's key, save yours again "
                    "with /plugin configure mezmo@mezmo, or remove it with governance_config.py remove), then the "
                    "teardown run again with --key-restored", so.WHO_YOU)
-    if keep_account:
-        svcs = [x for x in svcs if so.tag_run(x.name) == run]
-        agts = [x for x in agts if so.tag_run(x.name) == run]
-    else:
+    # Only the run's own note proves what it made: a name that carries the run's tag proves nothing.
+    own = [(x, r) for x, r in ((x, run_record(run, x.note)) for x in agts) if r is not None]
+    records = [r for _, r in own]
+    # An earlier build's note names no service account: then no service account is the run's to delete.
+    unrecorded = any(r.service_account is None for r in records)
+    svc_ids = set() if unrecorded else {r.service_account for r in records}
+    own_svcs, own_agts = [x for x in svcs if x.id in svc_ids], [x for x, _ in own]
+    # What only the name ties to the run: never deleted, and named for the web app.
+    named = [x for x in svcs + agts if so.tag_run(x.name) == run and x not in own_svcs + own_agts]
+    if not keep_account:
         def refuse(why_not: str) -> Stop:
             return Stop(f"{why_not}; teardown changed nothing", "--keep-account, to remove only this run's part, "
                         "and the account closed in the web app if it is yours to close", so.WHO_YOU, keep)
@@ -1081,8 +1110,7 @@ def teardown(s: Session, email: str, password: str, acct: str, run: str, keep_ac
         if held:
             raise refuse(f"account {acct} holds policy {', '.join(clean(p, 80) for p in held[:5])}"
                          f"{' and more' if len(held) > 5 else ''}, which signup did not make")
-        records = [made_account_record(run, x.note) for x in agts]
-        own_key = next((key for made, key in records if made and key), None)
+        own_key = next((r.ingestion_key for r in records if r.made_account and r.ingestion_key), None)
         for label, path in OTHER_KINDS:
             try:
                 extra = not_made(s, acct, email, label, path, own_key)
@@ -1091,26 +1119,31 @@ def teardown(s: Session, email: str, password: str, acct: str, run: str, keep_ac
             if extra:
                 raise refuse(f"account {acct} holds {label} {', '.join(clean(x, 80) for x in extra[:5])}"
                              f"{' and more' if len(extra) > 5 else ''}, which signup did not make")
-        # Every object must be this run's: another run's tag is still not this run's to delete.
-        foreign = [x.name or x.id for x in svcs + agts if so.tag_run(x.name) != run]
+        if unrecorded:
+            raise refuse(f"run {run}'s agent records no service account id (an earlier build wrote its note), "
+                         "so the run's service account cannot be told from another of the same name")
+        # Every object must be the run's by its note: a name, even the run's own tag, is not proof.
+        foreign = [x.name or x.id for x in svcs + agts if x not in own_svcs + own_agts]
         if foreign:
             raise refuse(f"account {acct} holds {', '.join(clean(f, 80) for f in foreign)}, which signup did not "
                          "make in this run")
         # A run that only added its agent to an account its address already had did not make that account.
-        # The whole description must be the record: text that only holds its words proves nothing.
-        if not any(made for made, _ in records):
+        if not any(r.made_account for r in records):
             raise refuse(f"no agent in account {acct} records that run {run} made the account: signup did not "
                          "make it, or an earlier teardown already removed that agent")
         if own_key is None:
             raise refuse(f"run {run}'s agent records no id for the trial's own ingestion key, so a key made "
                          "since cannot be told from it")
+    svcs, agts = own_svcs, own_agts
     close = f"account {acct} closed in the web app, signed in as {email}"
 
     def partway(failed: str) -> Stop:
-        # A delete may have gone through, and with the run's agent the record that it made the account:
-        # only the step that removes the run's part still works.
+        # A delete may have gone through, and with the run's agent its record of the account and of the
+        # service account: the step below removes what the agent still records and names the rest.
+        held = ", ".join(x.id for x in svcs)
+        rest = f"; service account {held} goes in the web app once the agent is gone" if held else ""
         return Stop(f"{failed}; teardown stopped partway, once a delete began", "the run's part removed"
-                    + ("" if keep_account else f", then {close}"), so.WHO_YOU, keep)
+                    + rest + ("" if keep_account else f", then {close}"), so.WHO_YOU, keep)
 
     refused: Optional[Stop] = None
     left: List[str] = []
@@ -1141,10 +1174,19 @@ def teardown(s: Session, email: str, password: str, acct: str, run: str, keep_ac
     # From here the record that this run made the account is gone with its agent, so no stop below names
     # the full teardown again: each names a step that still works.
     if left:
-        raise Stop(f"account {acct} still lists {', '.join(left)} after the delete; the run's agent is gone",
-                   "the run's service accounts removed" + ("" if keep_account else f", then {close}"),
-                   so.WHO_YOU, keep)
+        # The agent, the run's record of them, is gone: no teardown can prove them the run's again.
+        raise Stop(f"account {acct} still lists {', '.join(left)} after the delete; the run's agent, its "
+                   "record of them, is gone", f"service account {', '.join(left)} removed in the web app"
+                   + ("" if keep_account else f", then {close}"), so.WHO_YOU)
     out.say(f"ok    {len(ids)} service account(s) deleted, and so their keys")
+    if named:
+        # Only --keep-account reaches here: a full teardown refused them before any delete.
+        why_left = (f"run {run}'s agent records no service account id (an earlier build wrote its note), so "
+                    "teardown deleted no service account; ") if unrecorded else ""
+        shown = ", ".join(f"{clean(x.name, 80)} ({x.id})" for x in named)
+        raise Stop(f"{why_left}account {acct} still holds {shown}: its name carries run {run}'s tag, but no "
+                   "record of this run names it, so teardown left it", "each removed in the web app, if this "
+                   "run made it", so.WHO_YOU)
     if keep_account:
         out.say(f"ok    account {acct} kept; run {run}'s part is removed")
         return
