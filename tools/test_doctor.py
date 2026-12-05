@@ -906,6 +906,17 @@ class CodexTests(DoctorTestCase):
         self.assertIn("off: ledger_enabled is false", self.assertStatus(result, "Codex ledger", "info"))
         self.assertEqual([request for request in self.stub.requests if request["path"] == "/v1/audit/events"], [])
 
+    def test_a_malformed_codex_ledger_key_warns_and_never_appears_in_the_output(self) -> None:
+        # The Codex ledger check sends MEZMO_LEDGER_KEY; a stray newline once escaped as a traceback.
+        ledger_canary = "codex-ledger-canary-7b2e9f41"
+        self.install()
+
+        result = self.doctor(MEZMO_LEDGER_URL=self.stub.ledger_url, MEZMO_LEDGER_KEY=f"{ledger_canary}\nX")
+
+        self.assertIn("line break or control character", self.assertStatus(result, "Codex ledger", "warn"))
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertNotIn(ledger_canary, result.stdout + result.stderr)
+
     def test_the_file_hook_trust_is_what_codex_lists(self) -> None:
         # config.toml keeps a trusted_hash after the hook changes; only Codex can say it no longer matches.
         cases = [

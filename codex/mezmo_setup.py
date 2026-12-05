@@ -82,6 +82,9 @@ class RefuseRedirect(HTTPRedirectHandler):
 
 def http(method: str, url: str, key: str, body: Optional[bytes]) -> Tuple[int, Any]:
     """(status, parsed JSON body or None). The key goes only in the Authorization header."""
+    if re.search(r"[\x00-\x1f\x7f]", key):
+        # urllib would raise ValueError quoting the whole header, key included.
+        raise SetupError("the key holds a line break or control character; paste it again on one line")
     scheme = "" if key.lower().startswith(("token ", "bearer ")) else "Token "
     headers = {"Authorization": f"{scheme}{key}", "Accept": "application/json"}
     if body is not None:
