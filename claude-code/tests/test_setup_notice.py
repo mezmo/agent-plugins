@@ -207,10 +207,17 @@ class SetupNoticeTests(unittest.TestCase):
                          KEY_MISMATCH.format(hook="the key in MEZMO_GOVERNANCE_TOKEN", mcp=PLUGIN_OPTION))
 
     def test_matching_or_missing_keys_say_nothing_about_a_mismatch(self) -> None:
-        # The same key after the prefix and whitespace the hook drops.
-        for env_value in (KEY, f"Token {KEY}", f" Bearer {KEY} ", f"token  {KEY}"):
+        # The same key after the prefix and whitespace clean_key drops is the same service account.
+        # The hook sends the last two as another Authorization header, so they are still named.
+        overridden = OVERRIDE.format(names="MEZMO_GOVERNANCE_ACCESS_KEY")
+        for env_value, expected in ((KEY, None), (f"Token {KEY}", None), (f" Bearer {KEY} ", overridden),
+                                    (f"token  {KEY}", overridden)):
             with self.subTest(env=env_value):
-                self.assertIsNone(self.run_hook({**self.keyed(), "MEZMO_GOVERNANCE_ACCESS_KEY": env_value}))
+                output = self.run_hook({**self.keyed(), "MEZMO_GOVERNANCE_ACCESS_KEY": env_value})
+                if expected is None:
+                    self.assertIsNone(output)
+                else:
+                    self.assert_says(output, expected)
         # A blank environment key is no key: the plugin's key runs everything.
         self.assertIsNone(self.run_hook({**self.keyed(), "MEZMO_GOVERNANCE_ACCESS_KEY": "  "}))
         # The placeholder remove leaves is no plugin key either.
@@ -256,7 +263,7 @@ class SetupNoticeTests(unittest.TestCase):
 
     def test_environment_variables_that_match_the_plugin_or_stand_alone_say_nothing(self) -> None:
         same = {**self.keyed(), "MEZMO_GOVERNANCE_ACCESS_KEY": "Token " + KEY, "MEZMO_MCP_KEY": KEY,
-                "MEZMO_LEDGER_URL": "https://api.mezmo.com/v1/audit/events/",
+                "MEZMO_LEDGER_URL": " https://api.mezmo.com/v1/audit/events ",
                 "MEZMO_MCP_URL": "https://mcp.mezmo.com/mcp"}
         self.assertIsNone(self.run_hook(same))
         # With no key in the plugin's options, the environment is the configuration, not an override.
@@ -267,6 +274,36 @@ class SetupNoticeTests(unittest.TestCase):
                                         "MEZMO_LEDGER_KEY": "sts_other", "MEZMO_MCP_KEY": "sts_other",
                                         "MEZMO_LEDGER_URL": "https://api.example.test/v1/audit/events"}),
                          OVERRIDE.format(names=names))
+
+    def test_each_variable_is_compared_the_way_its_reader_reads_it(self) -> None:
+        # The hooks strip whitespace, send `Token <key>` unless the key names its scheme, and post to
+        # the URL as given. The MCP server sends "Bearer " plus MEZMO_MCP_KEY as written and connects
+        # to MEZMO_MCP_URL as written; only an empty one falls back to the option.
+        rows = [
+            # (variable, value) -> whether the notice names it as an override.
+            ("MEZMO_MCP_KEY", "Bearer " + KEY, True),  # "Bearer Bearer <key>"
+            ("MEZMO_MCP_KEY", "Token " + KEY, True),
+            ("MEZMO_MCP_KEY", " " + KEY, True),
+            ("MEZMO_MCP_KEY", "  ", True),
+            ("MEZMO_MCP_KEY", "", False),
+            ("MEZMO_MCP_KEY", KEY, False),
+            ("MEZMO_MCP_URL", "https://mcp.mezmo.com/mcp/", True),
+            ("MEZMO_MCP_URL", " https://mcp.mezmo.com/mcp", True),
+            ("MEZMO_GOVERNANCE_URL", "https://api.mezmo.com/governance/workflow/authorize/", True),
+            ("MEZMO_GOVERNANCE_URL", " https://api.mezmo.com/governance/workflow/authorize ", False),
+            ("MEZMO_LEDGER_URL", "https://api.mezmo.com/v1/audit/events/", True),
+            ("MEZMO_LEDGER_KEY", "Bearer " + KEY, True),  # "Bearer <key>", not "Token <key>"
+            ("MEZMO_LEDGER_KEY", " Token " + KEY + " ", False),
+            ("MEZMO_LEDGER_KEY", " " + KEY + " ", False),
+            ("MEZMO_GOVERNANCE_ACCESS_KEY", "Bearer " + KEY, True),
+        ]
+        for name, value, named in rows:
+            with self.subTest(name=name, value=value):
+                output = self.run_hook({**self.keyed(), name: value})
+                if named:
+                    self.assert_says(output, OVERRIDE.format(names=name))
+                else:
+                    self.assertIsNone(output)
 
 
 class ManifestTests(unittest.TestCase):

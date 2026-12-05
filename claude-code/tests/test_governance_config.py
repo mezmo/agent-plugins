@@ -472,10 +472,14 @@ class CliTest(CliCase):
         self.assertNotIn("sts_shell-admin-key", out + err)
         self.assertNotIn("example.test", out + err)
         # Variables that say what was saved override nothing.
-        same = {"MEZMO_GOVERNANCE_URL": PROD_URL, "MEZMO_MCP_URL": "https://mcp.mezmo.com/mcp/"}
+        same = {"MEZMO_GOVERNANCE_URL": PROD_URL + " ", "MEZMO_MCP_URL": "https://mcp.mezmo.com/mcp"}
         code, out, err = self.run_cli("configure", "--key", KEY, environ=same)
         self.assertEqual(code, 0, err)
         self.assertNotIn("override", out)
+        # The MCP server connects to MEZMO_MCP_URL as written, so a trailing slash is another URL.
+        code, out, err = self.run_cli("configure", "--key", KEY, environ={**same, "MEZMO_MCP_URL": "https://mcp.mezmo.com/mcp/"})
+        self.assertEqual(code, 0, err)
+        self.assertIn("Warning: MEZMO_MCP_URL in your environment override", out)
 
     def test_configure_when_the_plugin_isnt_installed(self):
         code, _, err = self.run_cli("configure", "--key", KEY, claude=FakeClaude(installed=False))
