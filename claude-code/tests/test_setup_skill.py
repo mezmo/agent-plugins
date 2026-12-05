@@ -67,6 +67,18 @@ class GuidedSetupTests(unittest.TestCase):
             self.assertIn(chosen, extras)
         self.assertIn("never raise it again", extras)
 
+    def test_a_key_kept_only_in_the_plugin_passes_the_doctor_checks_it_names(self) -> None:
+        # Sign-up saves the key only in the plugin's options: the doctor's shell lines skip, it cannot
+        # probe the key, and before a policy its one FAIL is the switched-off check.
+        account = self.guided[self.guided.index("### G2."):self.guided.index("### G3.")]
+        finish = self.guided[self.guided.index("### G7."):]
+        for section in (account, finish):
+            self.assertIn("only in the plugin's options", section)
+            self.assertIn("`MEZMO_GOVERNANCE_*` lines say `skip`", section)
+            self.assertIn("governance switch is off", section)
+        self.assertIn("`Ledger` line", account)
+        self.assertIn("`ENOAGENT`", account)
+
     def test_no_internal_environment_host_is_named(self) -> None:
         self.assertIsNone(re.search(r"\.dev\.|\buse\.", " ".join(SKILL.read_text(encoding="utf-8").split())))
 

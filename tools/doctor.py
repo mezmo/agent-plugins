@@ -114,6 +114,8 @@ class Report:
     def __init__(self) -> None:
         self.failed = False
         self.secrets: list = []
+        # Shell settings left unset because the Claude Code plugin keeps its own key; another agent's hook still needs them.
+        self.plugin_only: list = []
         try:
             key = configured("MEZMO_GOVERNANCE_TOKEN")
         except hook.HookContractError:
@@ -356,8 +358,25 @@ def shown_url(url: str) -> str:
 # --- settings and Mezmo -------------------------------------------------------
 
 
+def claude_plugin_has_key() -> bool:
+    """Whether an installed Mezmo plugin for Claude Code has a key saved in its own options."""
+    registry = as_dict(read_json(claude_dir() / "plugins" / "installed_plugins.json"))
+    for plugin in as_dict(registry.get("plugins")):
+        if plugin.startswith(CLAUDE_PLUGINS):
+            options = claude_options(plugin)
+            if options is not None and options["key"]:
+                return True
+    return False
+
+
 def check_settings(report: Report) -> bool:
+    """The shell's URL and token, which the hooks of most agents and the Mezmo check read.
+
+    A key kept only in the Claude Code plugin's options is a working setup, not a missing one: the
+    shell lines then skip, and the Claude Code lines check the plugin.
+    """
     ready = True
+    plugin_key: Optional[bool] = None
     for name, fix in (
         ("MEZMO_GOVERNANCE_URL", f"export MEZMO_GOVERNANCE_URL={DEFAULT_URL}"),
         (
@@ -368,6 +387,18 @@ def check_settings(report: Report) -> bool:
         try:
             value, where = setting(name)
         except hook.HookContractError:
+            ready = False
+            if plugin_key is None:
+                plugin_key = claude_plugin_has_key()
+            if plugin_key:
+                report.line(
+                    "skip",
+                    name,
+                    "not set in this shell; the Claude Code plugin keeps its own key, which the Claude Code lines"
+                    " below check. The other agents and the Mezmo check read the variable.",
+                )
+                report.plugin_only.append(name)
+                continue
             report.line(
                 "FAIL",
                 name,
@@ -375,7 +406,6 @@ def check_settings(report: Report) -> bool:
                 f"{fix}. The Claude Code plugin and OpenCode 2.x keep their own copy, and Codex can use"
                 f" {CODEX_SETUP}; the other agents and this check read the variable.",
             )
-            ready = False
             continue
         if name == "MEZMO_GOVERNANCE_URL":
             problem = url_problem(value)
@@ -431,7 +461,7 @@ def probe_payload() -> dict:
 
 def check_mezmo(report: Report, ready: bool, probe: bool) -> None:
     if not ready:
-        report.line("skip", "Mezmo", "not checked: fix the settings above first")
+        report.line("skip", "Mezmo", "not checked: it needs MEZMO_GOVERNANCE_URL and MEZMO_GOVERNANCE_TOKEN in this shell")
         return
     url = hook.status_url(str(uuid.uuid4()))
     network = "check MEZMO_GOVERNANCE_URL and your network"
@@ -1780,7 +1810,7 @@ def check_binary(report: Report, agent: Agent) -> Optional[tuple]:
     return version
 
 
-def check_agents(report: Report, agents: tuple = AGENTS) -> list:
+def check_agents(report: Report, agents: tuple = AGENTS, installed_names: Optional[list] = None) -> list:
     smokes = []
     for agent in agents:
         found = shutil.which(agent.binary) is not None
@@ -1792,6 +1822,8 @@ def check_agents(report: Report, agents: tuple = AGENTS) -> list:
             continue
         if installed is not None:
             smokes.extend(installed)
+            if installed_names is not None:
+                installed_names.append(agent.name)
         elif found:
             report.line(
                 "warn", agent.name, "the Mezmo plugin is not installed at user level, so its tool calls are not governed",
@@ -1993,7 +2025,14 @@ def check_mws(report: Report, chosen: bool) -> None:
 def run(agents: tuple = AGENTS, probe: bool = False, mws: bool = False) -> int:
     report = Report()
     check_mezmo(report, check_settings(report), probe)
-    check_smokes(report, check_agents(report, agents))
+    installed: list = []
+    check_smokes(report, check_agents(report, agents, installed))
+    others = [name for name in installed if name != "Claude Code"]
+    if report.plugin_only and others:
+        report.line(
+            "FAIL", "shell settings", f"{' and '.join(report.plugin_only)} not set in this shell, and the hooks of"
+            f" {', '.join(others)} read them", "export them as the lines above say, or use each agent's own setup",
+        )
     agent_forms(report, agents)
     check_mws(report, mws)
     report.line("skip", "libraries", f"{LIBRARIES} are set up in app code, so the doctor does not check them; run examples/check.sh")

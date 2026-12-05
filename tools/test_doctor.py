@@ -445,6 +445,53 @@ class ClaudeCodeTests(DoctorTestCase):
         )
         fake.chmod(0o755)
 
+    def test_a_key_kept_only_in_the_plugin_options_does_not_fail_the_shell_settings(self) -> None:
+        # Signup on a clean machine saves the key only in the plugin's options: no shell variable, no
+        # Codex settings. The guided setup's final doctor must pass once the check is on.
+        no_shell = {"MEZMO_GOVERNANCE_URL": None, "MEZMO_GOVERNANCE_TOKEN": None, "MEZMO_LEDGER_URL": None}
+        cases = [
+            ({}, 0, "skip", "ok"),
+            # Signup's state before a policy: the key is saved, the check is off, and the doctor says so.
+            ({"enabled": False}, 1, "skip", "FAIL"),
+            ({"key_set": False}, 1, "FAIL", "FAIL"),
+        ]
+        for options, code, shell_status, key_status in cases:
+            with self.subTest(options=options):
+                shutil.rmtree(self.home / ".claude", ignore_errors=True)
+                self.fake_claude(**options)
+                self.install_plugin()
+
+                result = self.doctor(**no_shell)
+
+                self.assertEqual(result.returncode, code, result.stdout)
+                for name in ("MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN"):
+                    line = self.assertStatus(result, name, shell_status)
+                    if shell_status == "skip":
+                        self.assertIn("the Claude Code plugin keeps its own", line)
+                self.assertStatus(result, "Mezmo", "skip")
+                self.assertStatus(result, "Claude Code key", key_status)
+                self.assertEqual([line for line in result.stdout.splitlines() if line.startswith("FAIL")
+                                  and "Claude Code key" not in line and "MEZMO_GOVERNANCE_" not in line], [])
+                self.assertEqual(self.stub.requests, [])
+                self.assertEqual(self.lines(result, "shell settings"), [])
+
+    def test_a_plugin_key_does_not_cover_another_agent_that_reads_the_shell(self) -> None:
+        # Another agent's hook reads the shell's variables: with them unset it runs ungoverned.
+        self.fake_claude()
+        self.install_plugin()
+        self.agent("gemini", "0.64.0")
+        self.copy_hook("gemini-cli", ".gemini/hooks/mezmo_governance_hook.py")
+        command = 'python3 "${MEZMO_GOVERNANCE_HOOK:-$HOME/.gemini/hooks/mezmo_governance_hook.py}"'
+        guard = " || { echo 'failed' >&2; exit 2; }"
+        self.write(".gemini/settings.json", {"hooks": {"BeforeTool": [{"matcher": "*", "hooks": [
+            {"type": "command", "command": command + guard}]}]}})
+
+        result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None, MEZMO_LEDGER_URL=None)
+
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertStatus(result, "MEZMO_GOVERNANCE_TOKEN", "skip")
+        self.assertIn("Gemini CLI read them", self.assertStatus(result, "shell settings", "FAIL"))
+
     def test_a_plugin_that_no_key_reaches_does_not_fail_closed(self) -> None:
         # governance_hook.py allows every call when no key reaches it, unless MEZMO_GOVERNANCE_REQUIRED=1.
         no_shell = {"MEZMO_GOVERNANCE_TOKEN": None}

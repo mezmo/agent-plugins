@@ -68,6 +68,12 @@ credential, environment and Governance lines pass: run in a plain terminal,
 `<clone>/mezmo-governance doctor --probe` must print no `FAIL`. An agent with no policy yet passes
 here. A key whose agent is not registered (`ENOAGENT`) does not: it gets G2 and G3.
 
+A key kept only in the plugin's options, as sign-up saves it, passes another way: the doctor's
+`MEZMO_GOVERNANCE_*` lines say `skip`, and it cannot send the probe. Status must show no `FAIL`
+on its `Ledger` line, and no last check saying no agent is registered (`ENOAGENT`). While the
+agent has no policy, the doctor's one `FAIL` is `Claude Code key` saying the governance switch
+is off: that is a finished sign-up, so go on at G4 and never start a second one.
+
 Sign-up asks for a password and a mailed code, and a hook with a broken key blocks your own
 Bash, so the person runs it in a plain terminal. Give them this one line (the clone is skipped
 when one exists):
@@ -127,7 +133,10 @@ List what exists (the account, `mezmo-setup-<run>`, whether the Governance check
 is left for the person, and how to undo it (`/mezmo:remove`). Ask the person to run
 `~/mezmo-agent-plugins/mezmo-governance doctor` in a plain terminal, with `--mws` only when mws
 was chosen. It must exit 0; without mws it prints `skip  mws: not chosen`, which is not a
-failure.
+failure. With the key only in the plugin's options, its `MEZMO_GOVERNANCE_*` lines say `skip`,
+which is not a failure either. If the person stopped before assigning a policy, its one `FAIL`
+is `Claude Code key` saying the governance switch is off: say the check stays off until they
+assign one. Any other `FAIL` is a stop.
 
 ## 1. Check prerequisites before looking at configuration
 
