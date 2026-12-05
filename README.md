@@ -262,9 +262,10 @@ agents. The API is `https://api.mezmo.com/v3/governance`, or the host of
 Node 22.18+ for the OpenCode and Pi smoke tests.
 
 Every stop prints what failed, what is needed, who can give it and the
-next step (`FAIL`, `need`, `who`, `next`). With `--json`, a stop is one JSON
-object on stdout (`ok`, `failed`, `needs`, `who`, `nextStep`,
-`userMessage`), so an agent can tell its person what to do. `install` and
+next step (`FAIL`, `need`, `who`, `next`). With `--json`, stdout is one
+JSON object and the rest goes to stderr: a stop (`ok` false, `failed`,
+`needs`, `who`, `nextStep`, `userMessage`), so an agent can tell its
+person what to do, or `ok` true. `install` and
 `setup` first print a short notice of what leaves the machine and why
 ([below](#what-leaves-your-machine)).
 

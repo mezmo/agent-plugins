@@ -5,16 +5,21 @@
   can say the right thing to its person without parsing prose.
 - The trust notice says, in one short block, what leaves the machine and why,
   before install, setup and signup change anything.
+- With --json a command's progress, and its children's, goes to stderr, and
+  stdout holds one object: the stop, or {"ok": true, ...} (run_json).
 - The run tag names every object setup makes in Mezmo, so teardown and the
   doctor find them by exact name, never by a loose match.
 """
 
 from __future__ import annotations
 
+import io
 import json
+import os
 import re
 import sys
-from typing import NamedTuple, Optional, TextIO
+import traceback
+from typing import Callable, List, NamedTuple, Optional, TextIO
 
 # Who can give what a stop needs.
 WHO_YOU = "you"
@@ -74,12 +79,69 @@ def stop_json(stop: Stop, command: str) -> dict:
     }
 
 
+class Capture(io.TextIOBase):
+    """sys.stdout under run_json: text goes on to TARGET, and the stops and FAIL lines are kept."""
+
+    def __init__(self, target: TextIO) -> None:
+        super().__init__()
+        self.target = target
+        self.stops: List[Stop] = []
+        self.fails: List[str] = []
+        self.partial = ""
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, text: str) -> int:
+        self.target.write(text)
+        *lines, self.partial = (self.partial + text).split("\n")
+        self.fails.extend(line[len("FAIL  "):] for line in lines if line.startswith("FAIL  "))
+        return len(text)
+
+    def flush(self) -> None:
+        self.target.flush()
+
+
+def run_json(command: str, handler: Callable[[], int], default: Stop) -> int:
+    """Run HANDLER for --json: its output, and every child's, on stderr; then one object on stdout.
+
+    A failure gives the stop HANDLER printed, else DEFAULT with the FAIL lines as what failed.
+    """
+    sys.stdout.flush()
+    saved = os.dup(1)
+    os.dup2(2, 1)  # a child process writes to fd 1 itself
+    real, capture = sys.stdout, Capture(sys.stderr)
+    sys.stdout = capture  # type: ignore[assignment]
+    try:
+        code = handler()
+    except Exception as error:  # noqa: BLE001 - one object even then; the traceback stays on stderr
+        traceback.print_exc()
+        capture.fails.append(f"{command} stopped on an unexpected error: {type(error).__name__}: {error}")
+        code = 1
+    finally:
+        sys.stdout = real
+        sys.stderr.flush()
+        os.dup2(saved, 1)
+        os.close(saved)
+    if code == 0:
+        print(json.dumps({"ok": True, "command": command}), flush=True)
+        return 0
+    if capture.stops:
+        stop = capture.stops[0]
+    else:
+        stop = default._replace(failed="; ".join(capture.fails) or default.failed)
+    emit_stop(stop, command, True)
+    return code
+
+
 def emit_stop(stop: Stop, command: str, as_json: bool, out: Optional[TextIO] = None) -> None:
     """Print STOP: JSON to stdout with --json, else four labelled lines."""
     if as_json:
         print(json.dumps(stop_json(stop, command)), file=out or sys.stdout, flush=True)
         return
     out = out if out is not None else sys.stdout
+    if isinstance(out, Capture):
+        out.stops.append(stop)
     print(f"FAIL  {command}: {one_line(stop.failed)}", file=out)
     print(f"need  {one_line(stop.need)}", file=out)
     print(f"who   {one_line(stop.who)}", file=out)

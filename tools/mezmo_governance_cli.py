@@ -98,9 +98,9 @@ Commands:
 
 Output for agents:
   Every stop names what failed, what is needed and who can give it (FAIL, need, who, next).
-  --json, on any command, prints a stop as one JSON object on stdout instead: ok, command,
-  failed, needs, who, nextStep, userMessage. install and setup first print, on stderr, what
-  leaves this machine and why.
+  --json, on any command, makes stdout one JSON object and sends the rest to stderr: a stop
+  has ok false, command, failed, needs, who, nextStep, userMessage; a success is ok true.
+  install and setup first print, on stderr, what leaves this machine and why.
 
 Agents: {', '.join(agent.readme for agent in doctor.AGENTS)}
   install --all picks every agent whose binary is on PATH; uninstall --all picks every installed agent.
@@ -1613,7 +1613,7 @@ def policy_args(args: list) -> tuple:
     return action, names, "--yes" in flags, values.get("--url"), values.get("--agent")
 
 
-def policy(action: str, names: list, yes: bool, url: Optional[str], chosen_agent: Optional[str], as_json: bool = False) -> int:
+def policy(action: str, names: list, yes: bool, url: Optional[str], chosen_agent: Optional[str]) -> int:
     try:
         base = policy_base(url)
         key = admin_key()
@@ -1628,8 +1628,19 @@ def policy(action: str, names: list, yes: bool, url: Optional[str], chosen_agent
             return 0
         return policy_apply(base, key, records, policies, fixed, chosen, yes)
     except Failure as error:
-        setup_output.emit_stop(policy_stop(error), f"policy {action}", as_json)
+        setup_output.emit_stop(policy_stop(error), f"policy {action}", False)
         return 1
+
+
+def json_default(verb: str) -> setup_output.Stop:
+    """What a --json stop says when the command printed only FAIL lines: those lines are what failed."""
+    if verb == "policy":
+        return policy_stop(Failure("policy failed"))
+    if verb == "setup":
+        return setup_output.Stop("setup codex failed; its FAIL line is on stderr", "setup codex run again in a plain terminal, where it can ask"
+                                 " for the key", setup_output.WHO_YOU, "./mezmo-governance setup codex")
+    again = "the same command again" if verb in ("install", "uninstall") else "./mezmo-governance doctor"
+    return setup_output.Stop(f"{verb} failed", "each FAIL line on stderr fixed, as it says", setup_output.WHO_YOU, again)
 
 
 def policy_stop(error: Failure) -> setup_output.Stop:
@@ -1697,7 +1708,17 @@ def main(argv: Optional[list] = None) -> int:
     if verb in ("install", "setup") and not as_json:
         setup_output.emit_notice()
     if verb == "policy":
-        return policy(*parsed, as_json=as_json)
+        command, handler = f"policy {parsed[0]}", lambda: policy(*parsed)
+    else:
+        command = "setup codex" if verb == "setup" else verb
+        handler = lambda: run_verb(verb, chosen, flags)  # noqa: E731
+    if as_json:
+        # Progress goes to stderr: stdout is one object, the stop or ok, whatever the command prints.
+        return setup_output.run_json(command, handler, json_default(verb))
+    return handler()
+
+
+def run_verb(verb: str, chosen: list, flags: list) -> int:
     if verb in ("agents", "status"):
         return agents(chosen)
     if verb == "setup":

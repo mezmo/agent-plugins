@@ -562,6 +562,29 @@ class CommandTests(unittest.TestCase):
         self.assertEqual((stop["ok"], stop["command"]), (False, "signup"))
         self.assertIn("MEZMO_APP_URL", stop["userMessage"])
 
+    def test_a_bad_option_with_json_is_one_json_object(self) -> None:
+        for args in (["--json", "--frobnicate"], ["--json", "--email"], ["--email", "a@example.test", "--json", "extra"]):
+            with self.subTest(args=args):
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    try:
+                        code = signup.main(args, environ={}, prompt=Prompt({}))
+                    except SystemExit as exit_:
+                        code = exit_.code
+                self.assertEqual(code, 2, err.getvalue())
+                stop = json.loads(out.getvalue())
+                self.assertEqual((stop["ok"], stop["command"], stop["nextStep"]),
+                                 (False, "signup", "./mezmo-governance signup --help"))
+        # Without --json the stop goes to stderr as lines, and stdout stays empty.
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = signup.main(["--frobnicate"], environ={}, prompt=Prompt({}))
+            except SystemExit as exit_:
+                code = exit_.code
+        self.assertEqual((code, out.getvalue()), (2, ""))
+        self.assertIn("--frobnicate", err.getvalue())
+
     def test_signup_shows_what_leaves_the_machine_before_it_asks_anything(self) -> None:
         err = io.StringIO()
         prompt = Prompt({})

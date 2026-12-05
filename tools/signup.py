@@ -714,8 +714,17 @@ def teardown(s: Session, email: str, password: str, acct: str, run: str, keep_ac
 # --- the command -------------------------------------------------------------------------------
 
 
+class Usage(Exception):
+    """A bad option: a usage stop, exit 2, and with --json still one object."""
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message: str):  # type: ignore[override]
+        raise Usage(message)
+
+
 def parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="mezmo-governance signup", description=__doc__.splitlines()[0])
+    p = Parser(prog="mezmo-governance signup", description=__doc__.splitlines()[0])
     p.add_argument("--email", help="your address (asked when left out)")
     p.add_argument("--account", help="an existing account to add the agent to, when you have several")
     p.add_argument("--test-run", metavar="RUN", help="test runs only: sign up as you+RUN@domain and tag with RUN")
@@ -758,7 +767,13 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Dict[str, str]]
          prompt: Optional[Prompt] = None, runner: Callable[[List[str]], int] = run_wire,
          app_probe: Callable[[str], bool] = serves_signin) -> int:
     env: Dict[str, str] = os.environ if environ is None else environ  # type: ignore[assignment]
-    args = parser().parse_args(argv)
+    try:
+        args = parser().parse_args(argv)
+    except Usage as e:
+        stop = so.Stop(clean(e), "the command corrected", so.WHO_YOU, "./mezmo-governance signup --help")
+        as_json = "--json" in (sys.argv[1:] if argv is None else argv)
+        so.emit_stop(stop, "signup", as_json, None if as_json else sys.stderr)
+        return 2
     out = Output()
     try:
         check_args(args)

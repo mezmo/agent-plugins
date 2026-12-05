@@ -1083,6 +1083,33 @@ class CommandTests(CliTestCase):
         self.assertEqual(stop["nextStep"], "./mezmo-governance help")
         self.assertIn("unknown agent: nope", stop["userMessage"])
 
+    def test_json_gives_one_object_on_stdout_for_every_command(self) -> None:
+        # Progress goes to stderr; stdout is the one object, a stop or ok, whatever the command does.
+        no_key = {"MEZMO_GOVERNANCE_URL": "", "MEZMO_GOVERNANCE_TOKEN": ""}
+        cases = [
+            (("smoke", "--live"), no_key, 1, "set MEZMO_GOVERNANCE_URL in this shell"),
+            (("doctor", "codex"), no_key, 1, "MEZMO_GOVERNANCE_URL: not set"),
+            (("setup", "codex"), no_key, None, None),
+            (("agents",), {}, 0, None),
+            (("install", "codex", "--dry-run"), {}, 0, None),
+            (("uninstall", "codex"), {}, 0, None),
+        ]
+        for args, env, code, words in cases:
+            with self.subTest(args=args):
+                result = self.cli(*args, "--json", stdin="", **env)
+                if code is not None:
+                    self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                lines = result.stdout.splitlines()
+                self.assertEqual(len(lines), 1, result.stdout)
+                answer = json.loads(lines[0])
+                self.assertEqual(answer["ok"], result.returncode == 0, answer)
+                self.assertEqual(answer["command"], args[0] if args[0] not in ("setup",) else "setup codex")
+                if result.returncode:
+                    for field in ("failed", "needs", "who", "nextStep", "userMessage"):
+                        self.assertTrue(answer[field], (field, answer))
+                if words:
+                    self.assertIn(words, answer["failed"])
+
     def test_install_and_setup_show_what_leaves_the_machine_first(self) -> None:
         result = self.cli("install", "codex", "--dry-run")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -1713,6 +1740,24 @@ class PolicyTests(CliTestCase):
                 self.assertEqual(self.mock_policy["rules"], [self.seeded])
                 self.assertIsNone(self.mock_policy["draft"])
                 self.assertEqual(self.governance["drafts"], {})
+
+    def test_json_apply_failures_are_one_object(self) -> None:
+        # A failed write, and an agent no policy covers, print FAIL lines, not a Failure: --json still
+        # gives one object on stdout, with the plan on stderr.
+        self.cli("install", "claude-code")
+        self.governance["fail"] = {"PUT": 400}
+        result = self.policy("apply", "--yes", "--json")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        stop, = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual((stop["ok"], stop["command"]), (False, "policy apply"))
+        self.assertIn("write the draft: HTTP 400", stop["failed"])
+        self.assertIn("policy  Mock policy", result.stderr)
+        self.governance["fail"] = {}
+        self.governance["agents"].clear()
+        result = self.policy("apply", "codex", "--json")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        stop, = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertIn("codex", stop["failed"])
 
     def test_an_accept_with_no_answer_is_unknown_and_the_draft_is_deleted(self) -> None:
         self.cli("install", "claude-code")

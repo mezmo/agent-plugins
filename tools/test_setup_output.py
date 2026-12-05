@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -56,6 +57,47 @@ class TagTests(unittest.TestCase):
         for run in ("", "-x", "A", "a" * 33, "a\\nb"):
             with self.subTest(run=run), self.assertRaises(ValueError):
                 so.run_tag(run)
+
+
+RUN_JSON = """
+import subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import setup_output as so
+def handler():
+    print("plan  one step")
+    subprocess.call([sys.executable, "-c", "print('a child writes to fd 1')"])
+    if sys.argv[2] == "stop":
+        so.emit_stop(so.Stop("no key", "a key", so.WHO_ADMIN, "export it"), "x", False)
+        return 1
+    if sys.argv[2] == "fail":
+        print("FAIL  codex: one"); print("FAIL  pi: two")
+        return 1
+    if sys.argv[2] == "raise":
+        raise RuntimeError("boom")
+    return 0
+sys.exit(so.run_json("x", handler, so.Stop("x failed", "each FAIL fixed", so.WHO_YOU, "again")))
+"""
+
+
+class RunJsonTests(unittest.TestCase):
+    def run_json(self, mode: str) -> tuple:
+        result = subprocess.run([sys.executable, "-c", RUN_JSON, str(Path(so.__file__).parent), mode],
+                                capture_output=True, text=True, timeout=60, check=False)
+        lines = result.stdout.splitlines()
+        self.assertEqual(len(lines), 1, result.stdout)
+        self.assertIn("plan  one step", result.stderr)
+        self.assertIn("a child writes to fd 1", result.stderr)
+        return result.returncode, json.loads(lines[0])
+
+    def test_stdout_is_one_object_whatever_the_handler_prints(self) -> None:
+        self.assertEqual(self.run_json("ok"), (0, {"ok": True, "command": "x"}))
+        code, stop = self.run_json("stop")
+        self.assertEqual((code, stop["failed"], stop["who"], stop["nextStep"]), (1, "no key", so.WHO_ADMIN, "export it"))
+        code, stop = self.run_json("fail")
+        self.assertEqual((code, stop["failed"], stop["nextStep"]), (1, "codex: one; pi: two", "again"))
+        code, stop = self.run_json("raise")
+        self.assertEqual(code, 1)
+        self.assertIn("RuntimeError: boom", stop["failed"])
 
 
 if __name__ == "__main__":
