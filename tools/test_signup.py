@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -54,7 +55,7 @@ class FakeApp:
         self.bad_meta = {}  # list path -> the meta its pages answer instead
         self.agent_reply = None  # (status, body, made) the agent create answers instead
         self.svc_reply = None  # (status, body, made) the service account create answers instead
-        self.locations = {}  # (method, path) -> the Location a 302 answers instead
+        self.locations = {}  # (method, path) -> the Location a 302, or (status, Location), answers instead
         self.short = {}  # (method, path) -> a status whose body the connection cuts short
 
     def oid(self) -> str:
@@ -90,7 +91,9 @@ class FakeApp:
 
         page = '<html><head><meta name="csrf-token" content="tok"></head></html>'
         if (method, url.path) in self.locations:
-            return send(302, headers={"Location": self.locations[(method, url.path)]})
+            where = self.locations[(method, url.path)]
+            status, where = where if isinstance(where, tuple) else (302, where)
+            return send(status, headers={"Location": where})
         if (method, url.path) in self.short:
             h.send_response(self.short[(method, url.path)])
             h.send_header("Content-Length", "100")
@@ -999,6 +1002,18 @@ class OddReplyTests(SignupCase):
                 self.assertEqual((code, stop["ok"]), (1, False))
                 self.assertIn("list service accounts", stop["failed"])
                 self.assertNotIn("DELETE", [m for m, _, _, _ in self.app.calls])
+
+    def test_a_malformed_308_location_urllib_leaves_unread_is_a_stop(self) -> None:
+        # Python 3.9 and 3.10 urllib follows no 308 itself, so its Location reaches signup unread.
+        saved = urllib.request.HTTPRedirectHandler.__dict__["http_error_308"]
+        del urllib.request.HTTPRedirectHandler.http_error_308
+        self.addCleanup(setattr, urllib.request.HTTPRedirectHandler, "http_error_308", saved)
+        for where in (("GET", "/account/signin"), ("POST", "/auth/localsignin/account")):
+            with self.subTest(where=where):
+                self.app.locations = {where: (308, "http://[::1/x")}
+                code, stop, _ = self.signup("--email", "operator@example.test")
+                self.assertEqual((code, stop["ok"]), (1, False))
+                self.assertIn("sign in", stop["failed"])
 
 
 URL_CANARY = "url-canary-5d2e8b"

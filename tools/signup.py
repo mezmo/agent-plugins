@@ -222,8 +222,12 @@ class Session:
         return status, hdrs, raw
 
     def same_origin_path(self, location: str) -> Optional[str]:
-        """The path and query of a redirect inside the app, else None."""
-        loc = urllib.parse.urlsplit(location)
+        """The path and query of a redirect inside the app, else None: a Location urlsplit cannot read too.
+        Python 3.9 and 3.10 urllib follows no 308, so its Location comes here unread."""
+        try:
+            loc = urllib.parse.urlsplit(location)
+        except ValueError:
+            return None
         if loc.netloc and "%s://%s" % (loc.scheme, loc.netloc) != self.app:
             return None
         if not loc.path.startswith("/") or loc.path.startswith("//"):
