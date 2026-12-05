@@ -257,6 +257,10 @@ class Report:
             voids = list(dict.fromkeys(
                 found for _, found, was, *_ in ran[:mine[0]] if found in judged and was == "FAIL"
             )) if mine and "FAIL" not in statuses else []
+            # A warn there, such as a script the doctor could not read or place, leaves the pass unconfirmed.
+            doubts = list(dict.fromkeys(
+                found for _, found, was, *_ in ran[:mine[0]] if found in judged and was == "warn"
+            )) if mine and statuses == {"ok"} else []
             self.group = group
             if causes:
                 self.verdict(
@@ -267,6 +271,11 @@ class Report:
                 self.verdict(
                     "FAIL", rest, f"its pass does not count: {', '.join(voids)} failed for the script or python3 it ran",
                     "run the doctor with --check smoke to see that failure",
+                )
+            elif doubts:
+                self.verdict(
+                    "warn", rest, f"its pass is not confirmed: {', '.join(doubts)} warned about the script it ran",
+                    "run the doctor with --check smoke to see that warning",
                 )
             elif not statuses and earlier("warn"):
                 self.verdict(

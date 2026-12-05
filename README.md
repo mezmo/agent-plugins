@@ -448,6 +448,8 @@ as `claude-code.claude-code-ledger` with no key, stays a `skip`; a later
 failure never counts as its cause. An agent's smoke, such as
 `smoke.droid-smoke`, fails even when it denied, if its hook script is for
 another agent or `python3` failed: those lines judge what the smoke ran.
+When the doctor could not read the script or tell its agent, the smoke
+gives a `warn`.
 `--json` prints the lines as one object, `{"ok": ..., "checks": [...]}`,
 each with `id`, `group`, `status`, `subject`, `detail` and `fix`; a
 check that `--check` found stopped keeps only the line naming the cause.

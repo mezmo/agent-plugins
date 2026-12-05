@@ -2145,6 +2145,18 @@ class SmokeTests(DoctorTestCase):
             self.write(".claude/hooks/mezmo_governance_hook.py", script)
         return path
 
+    def test_a_smoke_id_of_a_script_the_doctor_cannot_place_is_not_a_plain_pass(self) -> None:
+        # The script denies, but it sets no AGENT: the smoke passed for a hook of unknown agent.
+        self.install("import sys; sys.stdin.read(); sys.exit(2)\n")
+        self.assertIn("sets no AGENT", self.assertStatus(self.doctor(), "Claude Code hook script", "warn"))
+
+        result = self.doctor("--check", "smoke.claude-code-smoke")
+
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("smoke.claude-code-hook-script warned", self.assertStatus(result, "claude-code-smoke", "warn"))
+        data = json.loads(self.doctor("--check", "smoke.claude-code-smoke", "--json").stdout)
+        self.assertEqual([(check["id"], check["status"]) for check in data["checks"]], [("smoke.claude-code-smoke", "warn")])
+
     def test_a_hook_that_lets_the_call_through_fails(self) -> None:
         self.install("import sys; sys.stdin.read()\n")
 
