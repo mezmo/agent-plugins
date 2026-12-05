@@ -247,11 +247,13 @@ class Report:
                 ))
 
             causes = earlier("FAIL")
+            warned = earlier("warn") if not statuses else []
             if group == "smoke" and not dot:
-                # Some smokes ran; an agent whose install failed and that has no smoke line was still stopped.
+                # Some smokes ran; an agent whose install failed or warned and that has no smoke line was still stopped.
                 # ponytail: OpenCode and Pi have no smoke, so their FAIL fails this group too; give Agent a flag if that grates.
                 unsmoked = {agent.readme for agent in agents if f"smoke.{slug(agent.name)}-smoke" not in ids}
                 causes = list(dict.fromkeys(causes + earlier("FAIL", unsmoked, len(ran))))
+                warned = list(dict.fromkeys(warned + earlier("warn", unsmoked, len(ran))))
             # An agent's smoke ran the script and the python3 these lines judge, so their FAIL voids its pass.
             judged = {"smoke.python3", f"{check[:-len('-smoke')]}-hook-script"} if dot and group == "smoke" and rest.endswith("-smoke") else set()
             voids = list(dict.fromkeys(
@@ -277,9 +279,9 @@ class Report:
                     "warn", rest, f"its pass is not confirmed: {', '.join(doubts)} warned about the script it ran",
                     "run the doctor with --check smoke to see that warning",
                 )
-            elif not statuses and earlier("warn"):
+            elif warned:
                 self.verdict(
-                    "warn", rest or check, f"not checked: {', '.join(earlier('warn'))} warned first",
+                    "warn", rest or check, f"not checked: {', '.join(warned)} warned first",
                     "run the doctor without --check to see that warning",
                 )
             elif not statuses:
@@ -1992,9 +1994,10 @@ def check_agents(report: Report, agents: tuple = AGENTS, installed_names: Option
             if installed_names is not None:
                 installed_names.append(agent.name)
         elif found:
+            # Nothing is installed, so no later check was stopped: a check of this agent that ran nothing stays a skip.
             report.line(
                 "warn", agent.name, "the Mezmo plugin is not installed at user level, so its tool calls are not governed",
-                f"install it as in {agent.readme}/README.md, or ignore this if you do not govern {agent.name}",
+                f"install it as in {agent.readme}/README.md, or ignore this if you do not govern {agent.name}", stops=False,
             )
         else:
             report.line("skip", agent.name, f"{agent.binary} is not on PATH")

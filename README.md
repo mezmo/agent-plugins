@@ -442,8 +442,9 @@ not `--check` shows that check. A failure after which the doctor still
 runs every later check, such as a bad timeout, `disableAllHooks` or a hook
 without its fail-closed setting, is never named as that cause.
 `--check smoke` also fails when an agent
-with a failed install has no smoke line. A warning that stopped a check
-gives a `warn` naming it. A `skip` a check gives as its own answer, such
+with a failed install has no smoke line, and warns when a warning, such
+as a config it could not read, kept an agent's smoke from running. A
+warning that stopped a check gives a `warn` naming it. A `skip` a check gives as its own answer, such
 as `claude-code.claude-code-ledger` with no key, stays a `skip`; a later
 failure never counts as its cause. An agent's smoke, such as
 `smoke.droid-smoke`, fails even when it denied, if its hook script is for

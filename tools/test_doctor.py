@@ -390,6 +390,25 @@ class HiddenPrerequisiteTests(DoctorTestCase):
         self.assertStatus(result, "Cursor smoke", "ok")
         self.assertBlocked(result, "smoke", "goose.goose-plugin")
 
+    def test_smoke_group_warns_when_a_warning_kept_one_agents_smoke_from_running(self) -> None:
+        # Droid's smoke runs and passes; Cursor's never runs, because its config could not be read.
+        self.agent("droid", "0.244.0")
+        command = 'python3 "${MEZMO_GOVERNANCE_HOOK:-$HOME/.factory/hooks/mezmo_governance_hook.py}" || exit 2'
+        self.write(".factory/hooks.json", {"PreToolUse": [{"hooks": [{"type": "command", "command": command}]}]})
+        self.copy_hook("droid", ".factory/hooks/mezmo_governance_hook.py")
+        self.agent("cursor-agent", "2026.10.14-941492e")
+        self.write(".cursor/hooks.json", "{not json")
+
+        result = self.doctor("--check", "smoke")
+
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertStatus(result, "Droid smoke", "ok")
+        self.assertIn("cursor.cursor warned first", self.assertStatus(result, "smoke", "warn"))
+        # An agent without the plugin has nothing to smoke: its warning stopped nothing.
+        (self.home / ".cursor/hooks.json").unlink()
+        result = self.doctor("--check", "smoke")
+        self.assertEqual(self.lines(result, "smoke"), [])
+
     def test_a_hidden_warning_that_stopped_the_target_is_named(self) -> None:
         # An unreadable config is a warn in a full run, so it passes here too, but it shows.
         self.agent("cursor-agent", "2026.10.14-941492e")
