@@ -1378,6 +1378,10 @@ def run(command: list, stdin: str, env: dict, script: Path, seconds: float = 30.
 # --- policy: read the Mezmo policies, add starter rules -----------------------
 
 
+# Whitespace or a control character in a key: past a Token or Bearer prefix, no key holds one.
+KEY_BREAK = re.compile(r"[\s\x00-\x1f\x7f]")
+
+
 def admin_key(show: str = "./mezmo-governance policy show") -> str:
     """The admin key; with none, the stop's next step reads it, then runs SHOW, the policy show for the --url given."""
     key = (os.environ.get(ADMIN_KEY) or "").strip()
@@ -1385,6 +1389,16 @@ def admin_key(show: str = "./mezmo-governance policy show") -> str:
         key = getpass.getpass(f"{ADMIN_KEY} (a Mezmo key that may write policies; not shown): ").strip()
     # A reply may echo the key: every stop masks it from here on.
     setup_output.keep_secret(key)
+    # urllib would refuse a line break with a ValueError quoting the header, key and all, and send a
+    # tab or space: so, as codex setup does, any such key stops here, before any request.
+    if KEY_BREAK.search(re.sub(r"^(token|bearer) +", "", key, flags=re.I)):
+        raise Failure(
+            f"{ADMIN_KEY} holds whitespace or a control character, such as a line break, so it is no key;"
+            " nothing was sent",
+            need=f"{ADMIN_KEY} set again, on one line, to a key that may write Governance policies",
+            who=setup_output.WHO_YOU,
+            next_step=f"read -rs {ADMIN_KEY} && export {ADMIN_KEY} && {show}",
+        )
     if not key:
         raise Failure(
             f"set {ADMIN_KEY} to a Mezmo key that may read and write Governance policies."
@@ -1435,8 +1449,10 @@ def api(what: str, key: str, method: str, url: str, body: Any = None) -> tuple:
             raise Failure(f"{what}: {method} {path} got HTTP {error.code} with a cut-off body ({type(cut).__name__});"
                           " its result is unknown") from cut
     except lost as error:
-        # An HTTPException's text can quote the server's bytes, such as BadStatusLine's line: name its type only.
-        cause = type(error).__name__ if isinstance(error, http.client.HTTPException) else str(error)
+        # An HTTPException's text can quote the server's bytes, such as BadStatusLine's line, and a ValueError
+        # from building the request quotes the header, key and all: name each by its type only. Only an
+        # OSError, such as a refused connection, keeps its text, which names no header.
+        cause = str(error) if isinstance(error, OSError) else type(error).__name__
         raise Failure(f"{what}: {method} {path} got no answer ({cause}); its result is unknown") from error
     try:
         parsed = json.loads(raw) if raw.strip() else {}

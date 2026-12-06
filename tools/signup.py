@@ -251,7 +251,10 @@ class Session:
                 finally:
                     e.close()
         except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as e:
-            raise Stop(f"{method} {shown or path}: no answer from {self.app} ({clean(e)})",
+            # A ValueError from building the request quotes the URL or a header, a cookie too, and an
+            # HTTPException can quote the server's bytes: name each by its type only.
+            cause = clean(e) if isinstance(e, OSError) else type(e).__name__
+            raise Stop(f"{method} {shown or path}: no answer from {self.app} ({cause})",
                        "the Mezmo web app to answer: check the network, then run signup again",
                        so.WHO_YOU, AGAIN) from None
         for line in hdrs.get_all("Set-Cookie") or []:

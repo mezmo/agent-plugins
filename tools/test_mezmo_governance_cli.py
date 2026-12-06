@@ -2487,9 +2487,8 @@ class WrapperTests(CliTestCase):
         self.assertEqual(subprocess.run(["sh", "-n", str(WRAPPER)], check=False).returncode, 0)
 
 
-class UrlSecretTests(CliTestCase):
-    """Every URL the CLI, the doctor or propose takes: one with a user, password, query or fragment is
-    refused before any request, and no output names more of it than its scheme and host."""
+class RecordingServerCase(CliTestCase):
+    """A server that records each request's path and answers 500."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -2512,6 +2511,11 @@ class UrlSecretTests(CliTestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         self.host = f"127.0.0.1:{server.server_port}"
+
+
+class UrlSecretTests(RecordingServerCase):
+    """Every URL the CLI, the doctor or propose takes: one with a user, password, query or fragment is
+    refused before any request, and no output names more of it than its scheme and host."""
 
     def secret_urls(self, path: str) -> list:
         return [f"http://user:sekrit@{self.host}{path}", f"http://sekrit@{self.host}{path}",
@@ -2568,6 +2572,50 @@ class UrlSecretTests(CliTestCase):
         for url in ("https://api.mezmo.com/v3/governance", f"http://{self.host}/v1/audit/events"):
             with self.subTest(url=url):
                 self.assertIsNone(doctor.url_problem(url))
+
+
+
+class KeyTextTests(RecordingServerCase):
+    """The admin key, the one key the CLI and propose send: one holding whitespace or a control
+    character is refused before any request, and an exception from building a request is printed by
+    its type only, since its text can quote the header, key and all."""
+
+    # Each piece is long enough to be a key's: none may reach the output, escaped or whole. No
+    # environment holds a NUL, so \\x01 stands for the control characters.
+    BAD_KEYS = ("dummy-one-piece\ndummy-two-piece", "dummy-one-piece\r\ndummy-two-piece",
+                "dummy-one-piece\tdummy-two-piece", "dummy-one-piece dummy-two-piece",
+                "dummy-one-piece\x01dummy-two-piece", "dummy-one-piece\x7fdummy-two-piece")
+
+    def test_a_policy_admin_key_with_whitespace_or_a_control_character_is_refused_before_any_request(self) -> None:
+        rules = self.tmp / "rules.json"
+        rules.write_text("{}")
+        verbs = (("show",), ("apply", "claude-code", "--yes"), ("apply", "--rules", str(rules)),
+                 ("propose", "--agent", "a1"))
+        for verb in verbs:
+            for key in self.BAD_KEYS:
+                for json_flag in ((), ("--json",)):
+                    with self.subTest(verb=verb, key=key, json=bool(json_flag)):
+                        result = self.cli("policy", *verb, "--url", f"http://{self.host}/v3/governance",
+                                          *json_flag, stdin="", MEZMO_GOVERNANCE_ADMIN_KEY=key)
+                        said = result.stdout + result.stderr
+                        self.assertNotEqual(result.returncode, 0, said)
+                        self.assertNotIn("piece", said)
+                        self.assertIn("whitespace or a control character", said)
+                        self.assertEqual(self.hits, [])
+
+    def test_a_key_with_a_prefix_still_goes(self) -> None:
+        result = self.cli("policy", "show", "--url", f"http://{self.host}/v3/governance", stdin="",
+                          MEZMO_GOVERNANCE_ADMIN_KEY="Token " + ADMIN)
+        self.assertNotIn("whitespace", result.stdout + result.stderr)
+        self.assertNotEqual(self.hits, [])
+
+    def test_an_exception_from_building_a_request_is_named_by_its_type_only(self) -> None:
+        for key in self.BAD_KEYS[:2]:
+            with self.subTest(key=key):
+                with self.assertRaises(cli.Failure) as caught:
+                    cli.api("list the agents", key, "GET", f"http://{self.host}/v3/governance/agent")
+                self.assertIn("(ValueError)", str(caught.exception))
+                self.assertNotIn("piece", str(caught.exception))
 
 
 if __name__ == "__main__":

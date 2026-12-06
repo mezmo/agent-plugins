@@ -1605,6 +1605,18 @@ class OddReplyTests(SignupCase):
                 # Not even a prefix shows where the line is cut.
                 self.assertNotIn(CODE[:5], json.dumps(stop) + err)  # 73510 is no port
 
+    def test_an_exception_from_building_a_request_is_named_by_its_type_only(self) -> None:
+        # urllib refuses a control character in a URL or a header with a ValueError that quotes it.
+        session = signup.Session(self.origin)
+        for path, cookie in (("/account/verify-email/secret-piece\nx", None), ("/v3/x", "secret-piece\nmore")):
+            with self.subTest(path=path, cookie=cookie):
+                session.cookies = {"sid": cookie} if cookie else {}
+                with self.assertRaises(signup.Stop) as caught:
+                    session.call("GET", path, shown="/account/verify-email/<code>")
+                # http.client raises InvalidURL, an HTTPException, for the URL; a ValueError for the header.
+                self.assertRegex(caught.exception.stop.failed, r"\((ValueError|InvalidURL)\)$")
+                self.assertNotIn("secret-piece", caught.exception.stop.failed)
+
     def test_a_malformed_308_location_urllib_leaves_unread_is_a_stop(self) -> None:
         # Python 3.9 and 3.10 urllib follows no 308 itself, so its Location reaches signup unread.
         saved = urllib.request.HTTPRedirectHandler.__dict__.get("http_error_308")
