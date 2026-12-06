@@ -112,12 +112,12 @@ class EvidenceTests(ProposeCase):
 
     def test_a_compound_command_is_not_learned(self) -> None:
         # Row 2: a compound command's exit status need not be its first program's: `grep -q x /dev/null; true`
-        # exits 0 after grep failed, and `true || date` skips date. Only one simple command is evidence.
+        # exits 0 after grep failed, and `echo x || date` skips date. Only one simple command is evidence.
         compound = {
-            "grep -q missing /dev/null; true": "compound", "grep -q x f;": "compound", "true || date": "compound",
-            "git status && make": "compound", "ls | wc -l": "compound", "jq . f |& tee log": "compound",
-            "grep -q x f &": "compound", "sleep 9 & ls": "compound", "grep -q x f\ntrue": "compound",
-            "eval ls": "never", "(grep -q x f)": "unreadable", "{ grep -q x f; }": "unreadable",
+            "grep -q missing /dev/null; true": "compound", "grep -q x f;": "compound", "echo x || date": "compound",
+            "ls && make": "compound", "ls | wc -l": "compound", "jq . f |& tee log": "compound",
+            "grep -q x f &": "compound", "cat f & ls": "compound", "grep -q x f\ntrue": "compound",
+            "eval ls": "off the list", "(grep -q x f)": "unreadable", "{ grep -q x f; }": "unreadable",
             "ls $(date)": "unreadable", "ls `date`": "unreadable", "ls $HOME": "unreadable",
             "diff <(ls) f": "unreadable", "cat <<EOF\nx\nEOF": "unreadable", "! grep -q x f": "unreadable",
         }
@@ -129,65 +129,48 @@ class EvidenceTests(ProposeCase):
 
     def test_one_simple_command_is_learned(self) -> None:
         # Row 2: a redirection to /dev/null or another stream, a comment and a line continuation keep it simple.
-        # make is simple too, but a Makefile chooses what it runs, so it is never learned.
+        # make is simple too, but a Makefile chooses what it runs: it is not on the learnable list.
         self.assertEqual(self.programs(*call("grep -q x f 2>/dev/null", 1), *call("make 2>&1", 2),
-                                       *call("jq . f # a; b", 3), *call("tar \\\n -tf a.tar", 4)),
-                         ["grep", "jq", "tar"])
-        self.assertIn("  skipped 1: program never learned", self.lines)
+                                       *call("jq . f # a; b", 3), *call("cat \\\n a.txt", 4)),
+                         ["cat", "grep", "jq"])
+        self.assertIn("  skipped 1: not on the learnable list", self.lines)
 
-    # Every program whose behaviour a file, script or argument it runs chooses: a rule on its name alone
-    # would allow code the evidence never covered, such as another checkout's Makefile.
-    RUNS_WHAT_IT_IS_GIVEN = {
-        "shells": ["sh", "bash", "dash", "ksh", "zsh", "fish"],
-        "interpreters": ["python", "python3", "python3.12", "python2.7", "node", "ruby", "perl", "php", "deno",
-                         "bun", "lua", "lua5.4", "Rscript", "awk"],
-        "build and task runners": ["make", "gmake", "ninja", "cmake", "just", "rake", "gradle", "mvn", "ant",
-                                   "bazel"],
-        "package runners and managers": ["npm", "npx", "pnpm", "yarn", "pip", "pip3", "pipx", "uv", "uvx",
-                                         "poetry", "cargo", "go", "gem", "bundle", "brew", "apt", "apt-get",
-                                         "dnf", "yum"],
-        "container and remote runners": ["docker", "podman", "kubectl", "ssh", "scp", "rsync"],
-        "runners of other commands": ["xargs", "find", "parallel", "watch", "nohup", "nice", "time", "exec",
-                                      "command", "builtin", "eval", "source", "."],
+    # Only programs that read or print and run nothing they are given. Left out on doubt: sort
+    # (--compress-program), rg (--pre), yq, file (-z), uniq (writes its output file), hostname (sets it).
+    LEARNABLE = {
+        "basename", "cat", "cmp", "cut", "date", "df", "diff", "dirname", "du", "echo", "egrep", "fgrep", "grep",
+        "head", "id", "jq", "ls", "printf", "pwd", "realpath", "stat", "tail", "tr", "uname", "wc", "which",
+        "whoami",
     }
 
-    def test_no_program_that_runs_what_it_is_given_is_learned(self) -> None:
-        for kind, programs in self.RUNS_WHAT_IT_IS_GIVEN.items():
-            for program in programs:
-                with self.subTest(kind=kind, program=program):
-                    self.assertTrue(policy_propose.never_learned(program))
-                    self.assertTrue(policy_propose.never_learned(f"/usr/local/bin/{program}"))
-        # The hook reads the program a wrapper such as nohup or xargs runs, so the rule would name that one:
-        # each call runs make, which a Makefile steers, and none is learned.
-        commands = [f"{program} make" for programs in self.RUNS_WHAT_IT_IS_GIVEN.values() for program in programs
-                    if program not in (".", "eval", "source")]
-        records = [record for n, command in enumerate(commands) for record in call(command, n)]
+    def test_the_learnable_list_is_pinned(self) -> None:
+        self.assertEqual(set(policy_propose.LEARNABLE), self.LEARNABLE)
+        records = [record for n, program in enumerate(sorted(self.LEARNABLE)) for record in call(f"{program} x", n)]
+        self.assertEqual(sorted(self.programs(*records)), sorted(self.LEARNABLE))
+
+    def test_a_program_off_the_list_is_not_learned(self) -> None:
+        # Each runs code a file, a script, a hook, an alias or an argument chooses, or is left out on doubt.
+        # A name in another case is another program on a case-sensitive disk, and on macOS it runs rm or
+        # make; a path names a file the evidence did not pin.
+        programs = ["pytest", "git", "tar", "sed", "awk", "less", "more", "sort", "rg", "yq", "file", "uniq",
+                    "hostname", "make", "python3.12", "npm", "sh", "find", "true", "false", "RM", "Make", "LS",
+                    "Cat", "/usr/bin/ls", "./ls", "~/bin/cat"]
+        records = [record for n, program in enumerate(programs) for record in call(f"{program} x", n)]
         self.assertEqual(self.programs(*records), [])
-        self.assertIn(f"  skipped {len(commands)}: program never learned", self.lines)
+        self.assertIn(f"  skipped {len(programs)}: not on the learnable list", self.lines)
 
-    def test_git_and_plain_tools_stay_learnable(self) -> None:
-        for program in ("git", "ls", "jq", "grep", "tar", "gofmt", "makeinfo", "pythonish"):
-            with self.subTest(program=program):
-                self.assertFalse(policy_propose.never_learned(program))
-
-    def test_paths_and_wrappers_reach_the_never_learn_list(self) -> None:
-        # Row 3: program names keep paths, and a wrapper the parser keeps runs what follows it.
+    def test_wrappers_are_not_learned(self) -> None:
+        # Row 3: a wrapper the parser keeps is the program, and it runs what follows it; one the parser
+        # unwraps leaves the program it runs, which must be on the list itself.
         commands = ["/bin/rm -rf x", "timeout 5 rm -rf x", "env A=1 curl x", "sudo ls", "nohup rm x",
-                    "/usr/bin/env python3 x.py", "doas ls", "bash -c 'ls'", "nice -n 5 rm x"]
+                    "/usr/bin/env python3 x.py", "doas ls", "bash -c 'ls'", "nice -n 5 rm x", "xargs pytest"]
         records = [record for n, command in enumerate(commands) for record in call(command, n)]
         self.assertEqual(self.programs(*records), [])
-        self.assertIn(f"  skipped {len(commands)}: program never learned", self.lines)
+        self.assertIn(f"  skipped {len(commands)}: not on the learnable list", self.lines)
 
-    def test_canonical_names(self) -> None:
-        cases = [("/usr/bin/ls", [], "ls"), ("timeout", ["5", "rm"], "rm"), ("env", ["A=1", "-i", "/bin/curl"], "curl"),
-                 ("sudo", [], "sudo"), ("nice", ["-n", "5", "rm"], "rm")]
-        for program, args, name in cases:
-            with self.subTest(program=program, args=args):
-                self.assertEqual(policy_propose.canonical(program, args), name)
-
-    def test_a_path_program_keeps_its_path_in_the_rule(self) -> None:
-        # The rule matches the program field as the hook sends it.
-        self.assertEqual(self.programs(*call("/usr/local/bin/jq . f", 1)), ["/usr/local/bin/jq"])
+    def test_an_unwrapped_call_learns_the_program_it_runs(self) -> None:
+        # The hook sends `nohup ls` and `command ls` as ls, so the rule on ls matches them.
+        self.assertEqual(self.programs(*call("nohup ls", 1), *call("command ls -la", 2)), ["ls"])
 
     def test_another_agents_records_are_not_learned(self) -> None:
         # Row 4: two Claude Code agents in one account; only the gateway's stamp tells them apart.
@@ -320,8 +303,11 @@ class FileTests(ProposeCase):
             self.refused(Ledger(page(*call("ls", 1))))
 
     def test_the_rule_budget_holds(self) -> None:
-        records = [record for n in range(policy_rules.RULES_MAX + 3) for record in call(f"tool{n} x", n)]
-        self.assertEqual(len(self.programs(*records)), policy_rules.RULES_MAX)
+        # The learnable list is far shorter than a policy's rule limit: a longer one still stops at it.
+        names = [f"tool{n}" for n in range(policy_rules.RULES_MAX + 3)]
+        records = [record for n, name in enumerate(names) for record in call(f"{name} x", n)]
+        with patch.object(policy_propose, "LEARNABLE", frozenset(names)):
+            self.assertEqual(len(self.programs(*records)), policy_rules.RULES_MAX)
         self.assertIn("note  3 more programs left out: a policy holds 250 rules", self.lines)
 
 
@@ -335,7 +321,7 @@ class MaskTests(ProposeCase):
         path = self.run_propose(Ledger(page(*keyed, *noisy)))
         self.assertNotIn(CANARY, "\n".join(self.lines))
         self.assertNotIn(CANARY, path.read_text())
-        self.assertIn("  skipped 1: program looks like a key", self.lines)
+        self.assertIn("  skipped 1: not on the learnable list", self.lines)
 
     def test_a_url_shaped_like_a_key_prints_no_apply_command(self) -> None:
         path = policy_propose.propose(AGENT_ID, lambda path, what: self.agents, Ledger(page()), self.dir,

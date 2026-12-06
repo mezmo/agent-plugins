@@ -377,11 +377,12 @@ Governance hold for it, its whole command was recorded, and that command is
 the one that ran, not one another hook rewrote it to. The command must be
 one simple command: with `;`, `&&`, `||`, `|`, `&`, a newline, a subshell or
 a substitution its exit status need not be the first program's.
-It never learns a shell, an interpreter, a wrapper such as `sudo`, `env` or
-`timeout`, or a program such as `rm` or `curl`, by its name with any path
-or wrapper taken off. Nor does it learn a program that runs whatever a file,
-script or argument tells it to, such as `make`, `npm`, `cargo`, `docker` or
-`ssh`: a rule on its name would also allow another Makefile's recipes. It
+It learns only programs on a fixed list that read or print and run nothing
+they are given, such as `ls`, `cat`, `grep` and `jq`. No list of programs to
+refuse can be complete: `make` runs a Makefile, `pytest` a `conftest.py`,
+and `git` its hooks and aliases, so a rule on any of them would allow code
+the records never showed. The name must match exactly, so `RM`, `Make`, a
+path such as `./ls` and a wrapper such as `sudo` are not learned. It
 stops, writing nothing, when the agent's calls ran with a key from an
 environment variable rather than the plugin option. The file is new each
 run, `propose-<agent_id>-<time>.json` in this folder, and never replaces a

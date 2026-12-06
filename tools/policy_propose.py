@@ -1,8 +1,8 @@
 """`policy propose --agent ID`: a rules file for `policy apply --rules`, learned from the agent's Ledger records.
 
 It reads the agent's Claude Code tool calls from GET /v1/audit/events over the last WINDOW_DAYS and writes one
-allow rule per Bash program the agent ran, with approval_required as the default. A call is evidence only when
-every part of it says so:
+allow rule per learnable Bash program the agent ran, with approval_required as the default. A call is
+evidence only when every part of it says so:
 
 - the gateway stamped the record with the agent's service account (extra.access_subject_id, type service),
   which is how Mezmo Governance itself finds the agent: the plugin cannot forge it, and two Claude Code
@@ -16,10 +16,10 @@ every part of it says so:
   part and no separator at all, so no `;`, `&&`, `||`, `|`, `|&`, `&` or newline. A compound command's
   exit status need not be its first program's: `grep -q x /dev/null; true` exits 0 after grep failed.
   A subshell, a substitution, a variable or a heredoc leaves no readable program, so it is skipped too;
-- the program's canonical name (basename, with env, sudo, timeout and other wrappers stripped) is not on
-  NEVER_LEARN, and the program is not shaped like a key. NEVER_LEARN holds every program whose behaviour a
-  file, script or argument it runs chooses (shells, interpreters, build and package runners, container and
-  remote runners): `make` once learned would run any Makefile's recipes.
+- the program, as the hook sends it, is on LEARNABLE: a fixed set of programs that read or print and run
+  nothing they are given, such as ls, cat, grep and jq. No deny list can name every program that runs
+  other code: `make` runs a Makefile, `pytest` a conftest.py, `git` its hooks and aliases. The name must
+  match exactly, so `RM`, `Make` and a path such as `./ls` are skipped.
 
 A record that is missing any of these is skipped, never read as a pass. A record whose key came from an
 environment variable stops the run: that key keeps the hook on whatever the plugin options say, so the
@@ -49,33 +49,14 @@ BASH = ("claude_code", "Bash")  # (tool_namespace, tool_name) of a Bash call
 WINDOW_DAYS = 30
 PAGE_SIZE = 1000  # audit-service's largest page
 MAX_PAGES = 20  # past this many the run stops paging and says so: older calls only add rules
-# Wrappers run the program after them: a rule on one would allow anything it runs.
-WRAPPERS = frozenset({
-    "builtin", "chrt", "command", "doas", "env", "exec", "ionice", "nice", "nohup", "stdbuf", "sudo", "taskset",
-    "time", "timeout", "xargs",
-})
-# Programs whose behaviour a file, script or argument they run chooses: a rule on the name alone would allow
-# code the evidence never covered, as another checkout's Makefile runs other recipes. git stays learnable.
-RUNS_WHAT_IT_IS_GIVEN = frozenset({
-    # shells and interpreters
-    ".", "awk", "bash", "bun", "dash", "deno", "eval", "fish", "ksh", "lua", "node", "perl", "php", "python",
-    "Rscript", "ruby", "sh", "source", "zsh",
-    # build and task runners
-    "ant", "bazel", "cmake", "gmake", "gradle", "just", "make", "mvn", "ninja", "rake",
-    # package runners and managers
-    "apt", "apt-get", "brew", "bundle", "cargo", "dnf", "gem", "go", "npm", "npx", "pip", "pipx", "pnpm",
-    "poetry", "uv", "uvx", "yarn", "yum",
-    # container and remote runners
-    "docker", "kubectl", "podman", "rsync", "scp", "ssh",
-    # runners of other commands
-    "find", "parallel", "watch",
-})
-# A versioned name runs the same thing: python3.12, pip3, lua5.4.
-VERSIONED = re.compile(r"(lua|node|perl|php|pip|python|ruby)[0-9.]*")
-# Never allowed by evidence alone: the rest delete, reach out or escalate.
-NEVER_LEARN = WRAPPERS | RUNS_WHAT_IT_IS_GIVEN | frozenset({
-    "chmod", "chown", "curl", "dd", "kill", "killall", "mkfs", "nc", "ncat", "pkill", "reboot", "rm", "rmdir",
-    "shred", "shutdown", "su", "wget",
+# The only programs propose learns: each reads or prints and runs nothing it is given. A deny list cannot
+# name every program that runs other code (pytest runs conftest.py, git its hooks and aliases, tar
+# --to-command), so anything not here is skipped. Left out on doubt: sort (--compress-program), rg (--pre),
+# yq, file (-z), uniq (writes its output file), hostname (sets it). The name must match exactly: on macOS
+# RM runs rm, and on a case-sensitive disk LS is another program; a path names a file the evidence did not pin.
+LEARNABLE = frozenset({
+    "basename", "cat", "cmp", "cut", "date", "df", "diff", "dirname", "du", "echo", "egrep", "fgrep", "grep",
+    "head", "id", "jq", "ls", "printf", "pwd", "realpath", "stat", "tail", "tr", "uname", "wc", "which", "whoami",
 })
 SAFE_NAME = re.compile(r"[^A-Za-z0-9_-]")
 
@@ -95,25 +76,6 @@ def load_hook() -> Any:
 HOOK = load_hook()
 
 
-def never_learned(program: str) -> bool:
-    """Whether PROGRAM, by its basename, is one no evidence makes an allow rule for."""
-    name = program.rsplit("/", 1)[-1]
-    return name in NEVER_LEARN or VERSIONED.fullmatch(name) is not None
-
-
-def canonical(program: str, args: List[str]) -> str:
-    """The program a part runs: its basename, past any wrapper and the options, assignments and durations
-    the wrapper takes. A wrapper with nothing after it stays itself."""
-    name = program.rsplit("/", 1)[-1]
-    rest = list(args)
-    while name in WRAPPERS and rest:
-        word = rest.pop(0)
-        if word.startswith("-") or "=" in word or re.fullmatch(r"[0-9.]+[smhd]?", word):
-            continue
-        name = word.rsplit("/", 1)[-1]
-    return name
-
-
 def simple(command: str) -> bool:
     """Whether COMMAND is one simple command: the hook's parser reads one part and no separator, not even a
     trailing `;` or `&`, so its exit status is that part's program's. A command it cannot split is not."""
@@ -125,18 +87,14 @@ def simple(command: str) -> bool:
     return len(parts) == 1 and scanner.after is None
 
 
-def first_program(command: str) -> Optional[Tuple[str, str]]:
-    """(program as the hook sends it, canonical name) of the command's first part, or None when the hook
-    cannot read that part."""
+def first_program(command: str) -> Optional[str]:
+    """The program of the command's first part as the hook sends it, or None when the hook cannot read that
+    part. The hook sends `nohup ls` as ls: the rule on ls matches it."""
     items = HOOK.bash_items({"command": command})
     if not items:
         return None
-    fields = items[0]["arguments"]
-    program = fields.get("program")
-    if not isinstance(program, str) or not program:
-        return None
-    args = [value for key, value in fields.items() if re.fullmatch(r"arg_[0-9]+", key) and isinstance(value, str)]
-    return program, canonical(program, args)
+    program = items[0]["arguments"].get("program")
+    return program if isinstance(program, str) and program else None
 
 
 def find_agent(records: list, wanted: str, show: str = "./mezmo-governance policy show") -> dict:
@@ -251,14 +209,12 @@ def learn(events: List[Any], subject: str) -> Tuple[Dict[str, int], Dict[str, in
                 skip("command cut off or unreadable")
             elif mismatch:
                 skip(mismatch)
-            elif never_learned(found[1]) or never_learned(found[0]):
-                skip("program never learned")
-            elif policy_rules.KEY_SHAPE.search(found[0]):
-                skip("program looks like a key")
+            elif found not in LEARNABLE:
+                skip("not on the learnable list")
             elif not simple(read[0]):
                 skip("not one simple command")
             else:
-                learned[found[0]] = learned.get(found[0], 0) + 1
+                learned[found] = learned.get(found, 0) + 1
     return learned, skipped
 
 
