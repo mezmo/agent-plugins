@@ -2284,6 +2284,8 @@ class PolicyTests(CliTestCase):
         for pages, words in (
             ([{"meta": {"page": {"next": "/v3/governance/policy?limit=50&after=a"}}, "data": [{}]}] * 2, "repeats cursor a"),
             ([{"meta": {"page": {"next": "/v3/governance/policy?page=2"}}, "data": [{}]}], "no after cursor"),
+            # urlparse raises ValueError on a bracket it cannot close: the list is unknown, not a crash.
+            ([{"meta": {"page": {"next": "http://[::1/v3/governance/policy?after=a"}}, "data": [{}]}], "cannot be read"),
             ([{"meta": {"page": {"next": 7}}, "data": [{}]}], "meta.page is malformed"),
             ([{"meta": {"page": {"next": ""}}, "data": [{}]}], "meta.page is malformed"),
             ([{"meta": {"page": []}, "data": [{}]}], "meta.page is malformed"),

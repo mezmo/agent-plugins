@@ -1504,7 +1504,11 @@ def listed(base: str, key: str, path: str, what: str, detail: bool = True) -> li
         link = next_page(body, what)
         if link is None:
             return items
-        after = parse_qs(urlparse(link).query).get("after")
+        try:
+            after = parse_qs(urlparse(link).query).get("after")
+        except ValueError:
+            # Such as an unclosed bracket: by type only, as the link is a server's text.
+            raise Failure(f"{what}: the next page link cannot be read as a URL, so the list is incomplete") from None
         if not after:
             raise Failure(f"{what}: the next page link {link!r} has no after cursor, so the list is incomplete")
         if after[0] in seen:
