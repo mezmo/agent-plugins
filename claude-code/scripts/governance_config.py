@@ -356,21 +356,19 @@ def project_settings_envs(project_dir: pathlib.Path) -> Tuple[List[Tuple[str, Di
     return sources, unread
 
 
-def _overrides(value: Any, saved: str, *, raw: bool) -> bool:
-    """Whether a settings env `value` is set and its reader would use it in place of `saved`.
+def _overrides(name: str, value: Any, saved: str) -> bool:
+    """Whether a settings env `value` of `name` is set and its reader would use it in place of `saved`.
 
-    The hooks strip whitespace and treat an empty value as unset, then use the rest as given: a
-    trailing slash is another endpoint, a "Bearer " or "Token " prefix another Authorization
-    header. The plugin's MCP server substitutes its variables raw (raw=True), unset only when empty.
-    A non-string may still be passed on, so it counts as set and different.
+    Both are compared as setup_notice.read_as reads them, as the hooks and the plugin's MCP server
+    use them: so a "Token <key>" key is the saved key, and a "Bearer " prefix or a trailing slash is
+    another header or endpoint. A non-string may still be passed on, so it counts as set and different.
     """
     if value is None:
         return False
     if not isinstance(value, str):
         return True
-    if raw:
-        return value != "" and value != saved
-    return value.strip() != "" and value.strip() != saved.strip()
+    used = setup_notice.read_as(name, value)
+    return used is not None and used != setup_notice.read_as(name, saved)
 
 
 def settings_overrides(
@@ -381,7 +379,7 @@ def settings_overrides(
     The hooks and the plugin's MCP server read these before the saved options, so such a value wins.
     `mcp_url` is the MCP URL saved in the plugin options, or None when the key isn't saved there.
     Names only, never values. An empty value is no override: setting "" is how a folder drops one.
-    Values are compared as their reader reads them (_overrides), never loosened further.
+    Values are compared as their reader reads them (_overrides, setup_notice.read_as).
     """
     saved = {name: key for name in KEY_ENVS + (LEDGER_KEY_ENV,)}
     saved[URL_ENV] = governance_url(api)
@@ -391,8 +389,7 @@ def settings_overrides(
         saved[setup_notice.MCP_URL_ENV] = mcp_url
     warnings = []
     for source, env in sources:
-        raw = (setup_notice.MCP_KEY_ENV, setup_notice.MCP_URL_ENV)
-        names = [name for name in sorted(saved) if _overrides(env.get(name), saved[name], raw=name in raw)]
+        names = [name for name in sorted(saved) if _overrides(name, env.get(name), saved[name])]
         if not names:
             continue
         listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
@@ -411,7 +408,7 @@ def keys_in_effect(sources: Sequence[Tuple[str, Mapping[str, Any]]]) -> List[str
     """
     found = []
     for source, env in sources:
-        names = [name for name in KEY_ENVS if _overrides(env.get(name), "", raw=False)]
+        names = [name for name in KEY_ENVS if _overrides(name, env.get(name), "")]
         if names:
             listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
             fix = ("only whoever manages that file can remove them" if source.startswith("managed settings")
@@ -787,11 +784,12 @@ def main(
                 # The project's files too: a Claude session started in this folder applies them, though a
                 # plain terminal's shell holds none of their keys.
                 environment = {name: environ[name] for name in KEY_ENVS + (REQUIRED_ENV,) if name in environ}
+                managed_unread: List[str] = []
                 settings = settings_envs(cco.read_settings(settings_file), managed_files,
-                                         f"user settings ({settings_file})")
+                                         f"user settings ({settings_file})", unread=managed_unread)
                 project, unread = project_settings_envs(project_dir or pathlib.Path.cwd())
                 sources_off = settings[:-1] + project + settings[-1:] + [("the environment", environment)]
-                held = unread + keys_in_effect(sources_off)
+                held = managed_unread + unread + keys_in_effect(sources_off)
                 required = required_in_effect(sources_off)
                 if held:
                     print(f"Not saved. {'; '.join(held)} keep the Mezmo Governance check on: the hook reads a key "

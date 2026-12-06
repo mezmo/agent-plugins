@@ -527,7 +527,7 @@ class CliTest(CliCase):
             "MEZMO_LEDGER_URL": PROD_LEDGER_URL + "/",
             # A key naming its scheme is sent as given: Bearer, not the saved key's Token.
             "MEZMO_GOVERNANCE_ACCESS_KEY": "Bearer " + KEY,
-            "MEZMO_GOVERNANCE_TOKEN": "Token " + KEY,
+            "MEZMO_GOVERNANCE_TOKEN": "Bearer " + KEY,
             "MEZMO_LEDGER_KEY": "bearer " + KEY,
             # The MCP server reads its variables raw and adds "Bearer " itself.
             "MEZMO_MCP_KEY": "Bearer " + KEY,
@@ -547,6 +547,17 @@ class CliTest(CliCase):
                 self.assertEqual(len(warnings), 1, out)
                 self.assertIn(f"Warning: {name} in the env of user settings", warnings[0])
                 self.assertNotIn(KEY, warnings[0])
+
+    def test_configure_takes_a_key_sent_as_the_same_header_as_no_override(self):
+        # The hooks send a key as "Token <key>" unless it names its scheme, so "Token <key>" is the
+        # header the saved key gives: setup_notice.read_as says so, and configure must agree.
+        for name in ("MEZMO_GOVERNANCE_ACCESS_KEY", "MEZMO_GOVERNANCE_TOKEN", "MEZMO_LEDGER_KEY"):
+            for value in ("Token " + KEY, " Token " + KEY + "\n"):
+                with self.subTest(name=name, value=value):
+                    self.settings.write_text(json.dumps({"env": {name: value}}))
+                    code, out, err = self.run_cli("configure", "--key", KEY)
+                    self.assertEqual(code, 0, err)
+                    self.assertNotIn("Warning:", out)
 
     def test_configure_names_project_settings_and_unreadable_files_that_may_override(self):
         # Claude Code started in this folder lays the project's settings env over the user settings,
@@ -1155,6 +1166,23 @@ class SetupConnectsMcpTest(CliCase):
         (project / "settings.local.json").write_text(json.dumps({"env": {"MEZMO_GOVERNANCE_TOKEN": " "}}))
         code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp",
                                       http=FakeHttp(status=403), project_dir=folder)
+        self.assertEqual(code, 0, err)
+
+    def test_governance_off_stops_on_an_unreadable_managed_settings_file(self):
+        # A managed file that exists but can't be read may hold a key: an unknown is no "none".
+        managed = self.dir / "managed-settings.json"
+        managed.write_text("{not json")
+        claude, http = FakeClaude(), FakeHttp(status=403)
+        code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp",
+                                      claude=claude, http=http, managed_files=[managed])
+        self.assertEqual(code, gc.EXIT_KEY_IN_EFFECT, out + err)
+        self.assertIn(f"managed settings ({managed}), which can't be read", err)
+        self.assertFalse(any("--values-stdin" in call["args"] for call in claude.calls))
+        self.assertEqual(http.calls, [])
+        # A readable one with no key lets it through.
+        managed.write_text("{}")
+        code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp",
+                                      http=FakeHttp(status=403), managed_files=[managed])
         self.assertEqual(code, 0, err)
 
     def test_governance_off_saves_nothing_when_its_one_check_fails(self):
