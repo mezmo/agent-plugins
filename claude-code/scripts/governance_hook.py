@@ -78,6 +78,9 @@ CLAUDE_APP_SERVERS = frozenset({
 })
 # Mezmo takes up to 100 items a request. A command with more parts goes whole, as before.
 MAX_BASH_PARTS = 50
+# The most calls whose answer (a person decided it or not) the session state keeps, newest last, for the
+# ledger's ran record: ledger.decided_by_person reads it by decision_id.
+MAX_DECIDED = 200
 # Each argument is a row in Mezmo, and rules rarely look past the first few.
 MAX_BASH_ARGS = 10
 # The service's rule for argument names (ai-governance-service schema/constants.js).
@@ -1146,6 +1149,12 @@ def record_result(
             "detail": (detail or "")[:MAX_DETAIL_CHARACTERS] or None,
             "by_person": by_person,
         }
+        if decision_id:
+            decided = state.get("decided")
+            decided = {key: value for key, value in decided.items()} if isinstance(decided, dict) else {}
+            decided.pop(decision_id, None)
+            decided[decision_id] = by_person
+            state["decided"] = dict(list(decided.items())[-MAX_DECIDED:])
 
     update_session_state(event, change)
 

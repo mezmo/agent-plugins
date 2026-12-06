@@ -343,6 +343,12 @@ didn't run. Those arguments and results are cut at 4,096 characters and are not 
 built-in call governance leaves alone carries only what the section above lists: no result, error
 or reason, and a call id made from the session and tool-use ids, not from the input.
 
+For Bash and MCP calls, `ran` and `failed` also carry `decided_by_person`: true when Mezmo
+Governance held the call and a person answered, false when a policy decided it or governance is
+off, and left out when the hook could not tell. Every `ran` and `failed` carries `key_source`:
+`option` when the key is the plugin option's, `env` when an environment variable sets one.
+`mezmo-governance policy propose` learns only from calls no person decided, run with the option.
+
 Each record also carries your git email (`git config user.email`) when one is set, so the ledger
 can show who ran the session.
 
