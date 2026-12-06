@@ -148,17 +148,30 @@ def key_mismatch(*, environ: Mapping[str, str], plugin_key: Optional[str]) -> Op
     )
 
 
-def _comparable(value: Any) -> str:
-    """`value` stripped of whitespace, a trailing slash and a pasted "Token " or "Bearer " prefix."""
-    value = value.strip().rstrip("/") if isinstance(value, str) else ""
-    for prefix in ("token ", "bearer "):
-        if value.lower().startswith(prefix):
-            return value[len(prefix):].strip()
-    return value
+def read_as(name: str, value: Any) -> Optional[str]:
+    """`value` of the variable `name` as its reader uses it, or None when the reader takes it as unset.
+
+    The plugin's MCP server substitutes MEZMO_MCP_KEY and MEZMO_MCP_URL as written, unset only when
+    empty, and its header is "Bearer " plus the key. The hooks strip whitespace and take an empty
+    value as unset; they send a key as `Token <key>` unless it names its scheme, and use a URL as
+    given, so a trailing slash is another endpoint.
+    """
+    if not isinstance(value, str):
+        return None
+    if name in (MCP_KEY_ENV, MCP_URL_ENV):
+        return value or None
+    value = value.strip()
+    if not value:
+        return None
+    return governance_hook.authorization_header(key=value) if name in KEY_OVERRIDES else value
 
 
 def overrides(environ: Mapping[str, str], *, key: str, api: str, mcp_url: str) -> List[str]:
-    """The MEZMO_* variables set to something other than the plugin's saved key, API URL or MCP URL."""
+    """The MEZMO_* variables set to something other than the plugin's saved key, API URL or MCP URL.
+
+    Each is compared with what its reader would use from the saved option (read_as), so a value
+    that only looks the same, such as "Bearer <key>" in MEZMO_MCP_KEY, is named.
+    """
     api = api.rstrip("/")
     saved = {name: key for name in KEY_OVERRIDES}
     saved[governance_hook.URL_ENV] = api + governance_hook.GOVERNANCE_PATH
@@ -166,8 +179,8 @@ def overrides(environ: Mapping[str, str], *, key: str, api: str, mcp_url: str) -
     saved[MCP_URL_ENV] = mcp_url
     found = []
     for name in sorted(saved):
-        value = _comparable(environ.get(name))
-        if value and value != _comparable(saved[name]):
+        value = read_as(name, environ.get(name))
+        if value is not None and value != read_as(name, saved[name]):
             found.append(name)
     return found
 
@@ -189,10 +202,11 @@ def _environment_overrides(environ: Mapping[str, str], *, named: str = "") -> Op
     key = (environ.get(governance_hook.KEY_OPTION) or "").strip()
     if not key or key.lower() == governance_hook.REMOVED_KEY:
         return None
+    # The options as written: the MCP server substitutes them raw, and read_as strips for the hooks.
     found = overrides(
-        environ, key=key,
+        environ, key=environ[governance_hook.KEY_OPTION],
         api=(environ.get(governance_hook.API_URL_OPTION) or "").strip() or governance_hook.DEFAULT_API_URL,
-        mcp_url=(environ.get(MCP_URL_OPTION) or "").strip() or PRODUCTION_MCP_URL,
+        mcp_url=environ.get(MCP_URL_OPTION) or PRODUCTION_MCP_URL,
     )
     return override_warning([name for name in found if f"the key in {name}," not in named])
 

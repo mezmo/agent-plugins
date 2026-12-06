@@ -182,6 +182,19 @@ class GuidedSetupTests(unittest.TestCase):
         self.assertTrue(self.g4_passes(report))
         self.assertTrue(self.g5_passes(report))
 
+    def test_g4_and_g5_claim_live_hooks_not_the_marker_call(self) -> None:
+        # Status's own Bash call is hooked too and refreshes the records G4 and G5 read, so a pass
+        # proves the hooks are live in this session, not that the marker call itself passed.
+        prove = self.guided[self.guided.index("### G4."):self.guided.index("### G5.")]
+        policy = self.guided[self.guided.index("### G5."):self.guided.index("### G6.")]
+        self.assertNotIn("the ledger hook sent this session's marker call", prove)
+        self.assertNotIn("the Governance hook asked Mezmo for this session's call", policy)
+        self.assertIn("the ledger hook is live in this session and the Mezmo ledger takes its sends", prove)
+        self.assertIn("the Governance hook is live in this session and Mezmo allowed its call", policy)
+        for section in (prove, policy):
+            self.assertIn("The status command's own call is hooked too and refreshes this record", section)
+            self.assertIn("not that the marker call itself", section)
+
     def g3_passes(self, report: dict, api: str) -> bool:
         """G3's rule, by the fields it names: the key from the plugin options, on sign-up's API URL."""
         return report.get("source") == "plugin options" and report.get("url") == api + "/governance/workflow/authorize"

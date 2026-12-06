@@ -472,10 +472,14 @@ class CliTest(CliCase):
         self.assertNotIn("sts_shell-admin-key", out + err)
         self.assertNotIn("example.test", out + err)
         # Variables that say what was saved override nothing.
-        same = {"MEZMO_GOVERNANCE_URL": PROD_URL, "MEZMO_MCP_URL": "https://mcp.mezmo.com/mcp/"}
+        same = {"MEZMO_GOVERNANCE_URL": PROD_URL + " ", "MEZMO_MCP_URL": "https://mcp.mezmo.com/mcp"}
         code, out, err = self.run_cli("configure", "--key", KEY, environ=same)
         self.assertEqual(code, 0, err)
         self.assertNotIn("override", out)
+        # The MCP server connects to MEZMO_MCP_URL as written, so a trailing slash is another URL.
+        code, out, err = self.run_cli("configure", "--key", KEY, environ={**same, "MEZMO_MCP_URL": "https://mcp.mezmo.com/mcp/"})
+        self.assertEqual(code, 0, err)
+        self.assertIn("Warning: MEZMO_MCP_URL in your environment override", out)
 
     def test_configure_when_the_plugin_isnt_installed(self):
         code, _, err = self.run_cli("configure", "--key", KEY, claude=FakeClaude(installed=False))
@@ -543,6 +547,47 @@ class CliTest(CliCase):
                 self.assertEqual(len(warnings), 1, out)
                 self.assertIn(f"Warning: {name} in the env of user settings", warnings[0])
                 self.assertNotIn(KEY, warnings[0])
+
+    def test_configure_names_project_settings_and_unreadable_files_that_may_override(self):
+        # Claude Code started in this folder lays the project's settings env over the user settings,
+        # so a key or URL there wins over the one just saved, as a managed or user one does.
+        managed = self.dir / "managed-settings.json"
+        managed.write_text(json.dumps({"env": {"MEZMO_LEDGER_URL": "https://ledger.example.test/x"}}))
+        folder = self.dir / "project"
+        project = folder / ".claude"
+        project.mkdir(parents=True)
+        local, shared = project / "settings.local.json", project / "settings.json"
+        local.write_text(json.dumps({"env": {"MEZMO_MCP_URL": "https://mcp.example.test/mcp"}}))
+        shared.write_text(json.dumps({"env": {"MEZMO_GOVERNANCE_ACCESS_KEY": "sts_other0000000000000000000000000",
+                                              "MEZMO_GOVERNANCE_URL": PROD_URL}}))
+        self.settings.write_text(json.dumps({"env": {"MEZMO_LEDGER_KEY": "sts_other0000000000000000000000000"}}))
+        code, out, err = self.run_cli("configure", "--key", KEY, managed_files=[managed], project_dir=folder)
+        self.assertEqual(code, 0, err)
+        warnings = [line for line in out.splitlines() if line.startswith("Warning:")]
+        # Highest precedence first, as Claude Code applies them.
+        self.assertEqual([w.split(" override ")[0] for w in warnings], [
+            f"Warning: MEZMO_LEDGER_URL in the env of managed settings ({managed})",
+            f"Warning: MEZMO_MCP_URL in the env of local project settings ({local})",
+            f"Warning: MEZMO_GOVERNANCE_ACCESS_KEY in the env of project settings ({shared})",
+            f"Warning: MEZMO_LEDGER_KEY in the env of user settings ({self.settings})",
+        ], out)
+        self.assertNotIn("sts_other", out + err)
+        # A file that exists but can't be read may hold an override: it is named, never skipped.
+        # A managed file that isn't there is no warning.
+        managed.write_text("{not json")
+        local.write_text("{not json")
+        shared.write_text("{}")
+        self.settings.write_text("{}")
+        code, out, err = self.run_cli("configure", "--key", KEY, managed_files=[managed, self.dir / "absent.json"],
+                                      project_dir=folder)
+        self.assertEqual(code, 0, err)
+        warnings = [line for line in out.splitlines() if line.startswith("Warning:")]
+        self.assertEqual(len(warnings), 2, out)
+        self.assertIn(f"managed settings ({managed}), which can't be read", warnings[0])
+        self.assertIn(f"{local}, which can't be read", warnings[1])
+        for warning in warnings:
+            self.assertIn("may override the key or URL just saved", warning)
+        self.assertNotIn("absent.json", out)
 
     def test_configure_into_the_settings_file_names_a_managed_override_only(self):
         managed = self.dir / "managed-settings.json"
