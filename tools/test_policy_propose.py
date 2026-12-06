@@ -168,6 +168,33 @@ class EvidenceTests(ProposeCase):
         self.assertEqual(self.programs(*records), [])
         self.assertIn(f"  skipped {len(commands)}: not on the learnable list", self.lines)
 
+    def test_a_learned_rule_does_not_match_a_call_that_writes_through_a_redirect(self) -> None:
+        # The hook's own request for a call that writes to a file carries no program field, so a learned
+        # `program eq` rule cannot match it: Governance guards each args term with `context.arguments has
+        # "program"` (ai-governance-service lib/policy/compile.js argumentCondition). propose skips them too.
+        def items(command: str) -> list:
+            event = {"hook_event_name": "PreToolUse", "session_id": "s1", "tool_use_id": "t1",
+                     "tool_name": "Bash", "tool_input": {"command": command}}
+            return policy_propose.HOOK.approval_payload(event)["items"]
+
+        writes = ["echo x > ~/.zshrc", "cat a > b", "cat a >> b", "ls 1>f", "echo x >| b", "echo x &> b",
+                  "ls 2>err"]
+        for command in writes:
+            with self.subTest(command=command):
+                (item,) = items(command)
+                rule = policy_propose.rule_for(command.split()[0])
+                fields = [arg["field"] for arg in rule["args"]]
+                self.assertEqual(fields, ["program"])
+                self.assertNotIn("program", item["arguments"], item)
+        records = [record for n, command in enumerate(writes) for record in call(command, n)]
+        self.assertEqual(self.programs(*records), [])
+        # The boundary: a stream to /dev/null or another stream writes no file, and keeps its program.
+        for command, program in (("ls >/dev/null", "ls"), ("ls 2>/dev/null", "ls"), ("echo x 2>&1", "echo"),
+                                 ("cat <a", "cat")):
+            with self.subTest(command=command):
+                (item,) = items(command)
+                self.assertEqual(item["arguments"].get("program"), program)
+
     def test_an_unwrapped_call_learns_the_program_it_runs(self) -> None:
         # The hook sends `nohup ls` and `command ls` as ls, so the rule on ls matches them.
         self.assertEqual(self.programs(*call("nohup ls", 1), *call("command ls -la", 2)), ["ls"])
