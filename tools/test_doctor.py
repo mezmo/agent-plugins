@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import shlex
 import shutil
 import socket
 import subprocess
@@ -475,10 +476,21 @@ class ReportJsonTests(unittest.TestCase):
         report = isolated_report()
         report.secrets = [CANARY]
         report.group = "mezmo"
-        report.line("FAIL", f"key {CANARY}", f"saw {CANARY}", f"drop {CANARY}\nnow")
+        report.line("FAIL", "Mezmo key", f"saw {CANARY}", f"drop {CANARY}\nnow")
         self.assertNotIn(CANARY, json.dumps(report.results))
-        self.assertEqual(report.results[0]["id"], "mezmo.key-redacted")
+        self.assertEqual(report.results[0]["id"], "mezmo.mezmo-key")
         self.assertEqual(report.results[0]["fix"], "drop <redacted>\nnow")
+
+    def test_a_key_that_is_a_check_name_keeps_the_check_id(self) -> None:
+        # A key typed as "Mezmo" redacts the text, but --check mezmo.mezmo-token still shows its FAIL.
+        report = isolated_report(("mezmo.mezmo-token",))
+        report.secret("Mezmo")
+        report.group = "mezmo"
+        report.line("FAIL", "Mezmo token", "Mezmo refused the key", "set another key")
+        report.verdict("FAIL", "Mezmo token", "Mezmo refused the key")
+        self.assertEqual([(check["id"], check["subject"]) for check in report.results],
+                         [("mezmo.mezmo-token", "<redacted> token")])
+        self.assertTrue(report.failed)
 
 
 class ReporterIsolationTests(unittest.TestCase):
@@ -1357,7 +1369,7 @@ class CodexTests(DoctorTestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         line = self.assertStatus(result, "Codex guard", "warn")
         self.assertIn('also prints "hook failed"', line)
-        self.assertIn("./mezmo-governance uninstall codex", line)
+        self.assertIn(f"{shlex.quote(str(REPO / 'mezmo-governance'))} uninstall codex", line)
         self.assertIn("/hooks", line)
         self.assertIn("fails closed", self.lines(result, "Codex hook")[1])
         self.install()
@@ -1957,7 +1969,7 @@ class OtherHookAgentTests(DoctorTestCase):
         self.assertStatus(result, "Goose smoke", "ok")
         line = self.assertStatus(result, "Goose hook copy", "warn")
         self.assertIn("differs from this repo", line)
-        self.assertIn("./mezmo-governance install goose", line)
+        self.assertIn(f"{shlex.quote(str(REPO / 'mezmo-governance'))} install goose", line)
 
     def test_goose_without_on_failure_or_with_a_star_matcher_fails(self) -> None:
         self.agent("goose", " 1.54.0")

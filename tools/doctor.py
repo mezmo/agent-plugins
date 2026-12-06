@@ -23,6 +23,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -38,6 +39,8 @@ from urllib.parse import urlparse
 from urllib.request import Request, build_opener
 
 REPO = Path(__file__).resolve().parent.parent
+# The launcher as every printed step names it: absolute and quoted, so the step runs from any folder.
+LAUNCHER = shlex.quote(str(REPO / "mezmo-governance"))
 HOOK_FILE = "mezmo_governance_hook.py"
 # The Claude Code plugin runs scripts/governance_hook.py; this also matches an older
 # mezmo-governance plugin, which ran mezmo_governance_hook.py.
@@ -73,7 +76,7 @@ import mezmo_setup  # noqa: E402
 import mezmo_ledger_hook  # noqa: E402
 
 CODEX_LEDGER_FILE = "mezmo_ledger_hook.py"
-CODEX_SETUP = "./mezmo-governance setup codex"
+CODEX_SETUP = f"{LAUNCHER} setup codex"
 
 
 def configured(name: str) -> str:
@@ -123,6 +126,11 @@ SECRET_NAMES = ("MEZMO_GOVERNANCE_TOKEN", "MEZMO_GOVERNANCE_ACCESS_KEY", "MEZMO_
 def slug(text: str) -> str:
     """The id part of a subject: "Claude Code plugin" -> "claude-code-plugin"."""
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
+def check_id(group: str, subject: str) -> str:
+    """The --check id of a line: its group and its subject's slug, never redacted."""
+    return f"{group}.{slug(subject)}"
 
 
 class Report:
@@ -184,9 +192,11 @@ class Report:
         """Print one line. stopped marks a skip that a FAIL before it caused; any other skip is a result.
 
         stops=False marks a FAIL or warn after which the doctor still runs every later check, so
-        finish() never names it as the cause of a check that did not run.
+        finish() never names it as the cause of a check that did not run. The id comes from the
+        subject as the code names it: a key typed as "Mezmo" redacts the text, never the id, so
+        --check still finds the check. A subject is a fixed name and never holds a key.
         """
-        check = f"{self.group}.{slug(self.redact(subject))}"
+        check = check_id(self.group, subject)
         self.ran.append((self.group, check, status, stopped, stops))
         if self.checks and not any(wanted in (self.group, check) for wanted in self.checks):
             return
@@ -207,7 +217,7 @@ class Report:
 
         It never replaces a FAIL: finish() answers only a check whose lines are skips, or a pass it voids or doubts.
         """
-        check = f"{self.group}.{slug(self.redact(subject))}"
+        check = check_id(self.group, subject)
         self.results = [result for result in self.results if result["id"] != check]
         self.line(status, subject, detail, fix)
 
@@ -1198,7 +1208,7 @@ def check_codex(report: Report, version: Optional[tuple]) -> Optional[list]:
         fail_closed(report, "Codex hook", guarded(command), GUARD, "codex/hooks.example.json")
         old_guard(
             report, "Codex guard", command,
-            "run ./mezmo-governance uninstall codex, then install codex, then trust the new hook in /hooks",
+            f"run {LAUNCHER} uninstall codex, then install codex, then trust the new hook in /hooks",
         )
         key = f":pre_tool_use:{g}:{h}"
         state = toml_table(config, f'hooks.state."{path}{key}"')
@@ -1273,7 +1283,7 @@ def check_codex_ledger(report: Report, hooks: Optional[list]) -> None:
         and mezmo_handlers([{"command": item.get("command")}], script=CODEX_LEDGER_FILE)
     ]
     if not listed:
-        report.line("warn", "Codex ledger trust", "Codex lists no ledger hook, so nothing is recorded", "run ./mezmo-governance install codex")
+        report.line("warn", "Codex ledger trust", "Codex lists no ledger hook, so nothing is recorded", f"run {LAUNCHER} install codex")
         return
     skipped = [
         f"{item.get('eventName')} ({'off' if item.get('enabled') is False else item.get('trustStatus') or 'untrusted'})"
@@ -1479,7 +1489,7 @@ def check_gemini(report: Report, version: Optional[tuple]) -> Optional[list]:
         report.line("ok", "Gemini CLI hook", f"BeforeTool hook in {shown(where)}")
         fail_closed(report, "Gemini CLI hook", guarded(command), GUARD, "gemini-cli/hooks/hooks.json")
         if where == extension:
-            fix = "run ./mezmo-governance uninstall gemini-cli, then install gemini-cli"
+            fix = f"run {LAUNCHER} uninstall gemini-cli, then install gemini-cli"
         else:
             fix = f"copy the BeforeTool command from gemini-cli/settings.example.json into {shown(path)}"
         old_guard(report, "Gemini CLI guard", command, fix)
@@ -2121,7 +2131,7 @@ def check_smokes(report: Report, smokes: list) -> None:
             if stale:
                 report.line(
                     "warn", f"{smoke.agent} hook copy", f"{shown(smoke.path)} differs from this repo's {adapter}/{HOOK_FILE}",
-                    f"run ./mezmo-governance install {adapter}",
+                    f"run {LAUNCHER} install {adapter}",
                 )
         try:
             result = subprocess.run(

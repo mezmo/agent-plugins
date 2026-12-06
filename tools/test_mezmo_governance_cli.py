@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -26,6 +27,8 @@ from urllib.request import ProxyHandler, Request, build_opener
 TOOLS = Path(__file__).resolve().parent
 REPO = TOOLS.parent
 WRAPPER = REPO / "mezmo-governance"
+# The launcher as every printed step names it: absolute, so it runs from any folder.
+LAUNCHER = shlex.quote(str(WRAPPER))
 CANARY = "canary-key-5d1c8e40"
 ADMIN = "admin-key-9b27f6d3"
 sys.path.insert(0, str(TOOLS))
@@ -1081,12 +1084,12 @@ class CommandTests(CliTestCase):
 
     def test_a_usage_stop_says_what_to_do_and_json_gives_one_object(self) -> None:
         result = self.cli("install", "nope")
-        self.assertIn("next  ./mezmo-governance help", result.stderr)
+        self.assertIn(f"next  {LAUNCHER} help", result.stderr)
         result = self.cli("install", "nope", "--json")
         self.assertEqual(result.returncode, 2)
         stop = json.loads(result.stdout)
         self.assertEqual((stop["ok"], stop["command"], stop["who"]), (False, "install", "you"))
-        self.assertEqual(stop["nextStep"], "./mezmo-governance help")
+        self.assertEqual(stop["nextStep"], f"{LAUNCHER} help")
         self.assertIn("unknown agent: nope", stop["userMessage"])
 
     def test_every_next_step_the_cli_prints_is_a_command_line(self) -> None:
@@ -1158,7 +1161,7 @@ class CommandTests(CliTestCase):
         stop = self.one_object(stdout)
         self.assertEqual((stop["ok"], stop["command"], stop["who"]), (False, "policy show", "you"))
         self.assertIn("Ctrl-C", stop["failed"])
-        self.assertEqual(stop["nextStep"], f"./mezmo-governance policy show --url {url}")
+        self.assertEqual(stop["nextStep"], f"{LAUNCHER} policy show --url {url}")
         self.assertIsNone(command_problem(stop["nextStep"]))
         self.assertNotIn("Traceback", stderr)
 
@@ -1321,19 +1324,19 @@ class CommandTests(CliTestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         stop = self.one_object(result.stdout)
         self.assertIn("no key to save", stop["failed"])
-        self.assertEqual(stop["nextStep"], "./mezmo-governance setup codex")
+        self.assertEqual(stop["nextStep"], f"{LAUNCHER} setup codex")
 
     def test_setup_codex_json_after_the_key_is_saved_does_not_ask_for_it_again(self) -> None:
         stop = self.setup_fails_after_the_save()
         self.assertNotIn("ask for the key", stop["needs"])
-        self.assertEqual(stop["nextStep"], "./mezmo-governance setup codex --keep-key")
+        self.assertEqual(stop["nextStep"], f"{LAUNCHER} setup codex --keep-key")
         self.assertIsNone(command_problem(stop["nextStep"]))
 
     def test_setup_codex_retry_after_the_save_keeps_the_ledger_off(self) -> None:
         # Without --no-ledger the retry would save the ledger as on, and send tool calls after the opt-out.
         stop = self.setup_fails_after_the_save("--no-ledger")
         self.assertFalse(json.loads((self.tmp / "home/.mezmo/codex.json").read_text())["ledger_enabled"])
-        self.assertEqual(stop["nextStep"], "./mezmo-governance setup codex --no-ledger --keep-key")
+        self.assertEqual(stop["nextStep"], f"{LAUNCHER} setup codex --no-ledger --keep-key")
         self.assertIsNone(command_problem(stop["nextStep"]))
 
     def test_setup_codex_retry_before_the_save_keeps_the_options_given(self) -> None:
@@ -1341,8 +1344,18 @@ class CommandTests(CliTestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         stop = self.one_object(result.stdout)
         self.assertIn("no key to save", stop["failed"])
-        self.assertEqual(stop["nextStep"], "./mezmo-governance setup codex --no-ledger")
+        self.assertEqual(stop["nextStep"], f"{LAUNCHER} setup codex --no-ledger")
         self.assertIsNone(command_problem(stop["nextStep"]))
+
+    def test_setup_codex_takes_the_replace_mcp_its_fail_line_names(self) -> None:
+        # codex/mezmo_setup.py's FAIL for a hand-written mezmo MCP says to run setup again with --replace-mcp.
+        source = (REPO / "codex" / "mezmo_setup.py").read_text(encoding="utf-8")
+        self.assertIn("run setup again with --replace-mcp", source)
+        result = self.cli("setup", "codex", "--replace-mcp", "--json", stdin="")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        stop = self.one_object(result.stdout)
+        self.assertIn("no key to save", stop["failed"])
+        self.assertTrue(stop["nextStep"].endswith("setup codex --replace-mcp"), stop["nextStep"])
 
     def test_every_retry_keeps_the_options_that_change_what_the_command_does(self) -> None:
         url = "http://example.test/v3/governance/api"
@@ -1365,9 +1378,27 @@ class CommandTests(CliTestCase):
         ]
         for stop, retry in cases:
             with self.subTest(retry=retry):
-                self.assertEqual(stop.next_step, f"./mezmo-governance {retry}")
+                self.assertEqual(stop.next_step, f"{LAUNCHER} {retry}")
                 self.assertIsNone(command_problem(stop.next_step))
         self.assertNotIn("ask for the key", cases[3][0].need)
+
+    def test_a_retry_before_the_save_keeps_an_explicit_keep_key(self) -> None:
+        # Governance refused the saved key: the retry keeps it, not asking for a new one the user did not choose.
+        refused = "FAIL  governance answered HTTP 503. Nothing was saved.\n"
+        unsaved = "FAIL  no Mezmo key is saved yet, so there is none to keep; give a key file instead. Nothing was saved.\n"
+        cases = [
+            (cli.setup_stop(refused, ["--keep-key", "--no-ledger"]), "setup codex --no-ledger --keep-key"),
+            (cli.json_default("setup", ["codex", "--keep-key"]), "setup codex --keep-key"),
+            # The one pre-save failure that drops it: no key is saved, so the run must ask for one.
+            (cli.setup_stop(unsaved, ["--keep-key", "--no-ledger"]), "setup codex --no-ledger"),
+        ]
+        for stop, retry in cases:
+            with self.subTest(retry=retry):
+                self.assertEqual(stop.next_step.split(" ", 1)[1], retry)
+                self.assertEqual("ask for the key" in stop.need, "--keep-key" not in retry)
+        # The FAIL the retry reads is the one codex/mezmo_setup.py raises.
+        source = (REPO / "codex" / "mezmo_setup.py").read_text(encoding="utf-8")
+        self.assertIn(cli.NO_KEY_TO_KEEP[len("FAIL  "):], source)
 
     def test_policy_key_step_keeps_the_url(self) -> None:
         url = "http://127.0.0.1:9/v3/governance/api"
@@ -1375,13 +1406,13 @@ class CommandTests(CliTestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         stop = self.one_object(result.stdout)
         self.assertEqual(stop["nextStep"], f"read -rs {cli.ADMIN_KEY} && export {cli.ADMIN_KEY}"
-                                           f" && ./mezmo-governance policy show --url {url}")
+                                           f" && {LAUNCHER} policy show --url {url}")
         self.assertIsNone(command_problem(stop["nextStep"]))
 
     def test_mock_ctrl_c_step_keeps_the_mock_options(self) -> None:
         with mock.patch.object(cli, "run_json", return_value=0) as run:
             self.assertEqual(cli.main(["mock", "--port", "0", "--deny", "Bash", "--json"]), 0)
-        self.assertEqual(run.call_args.args[3], "./mezmo-governance mock --port 0 --deny Bash")
+        self.assertEqual(run.call_args.args[3], f"{LAUNCHER} mock --port 0 --deny Bash")
 
     def setup_fails_after_the_save(self, *flags: str) -> dict:
         class Mezmo(BaseHTTPRequestHandler):
@@ -2102,7 +2133,7 @@ class PolicyTests(CliTestCase):
         self.assertIn("FAIL  Mock policy: accept the draft: its result is unknown", result.stdout)
         self.assertIn("left open", result.stdout)
         # The recovery reads the server the apply wrote to, not the default one.
-        self.assertIn(f"Run ./mezmo-governance policy show --url {self.base}, then", result.stdout)
+        self.assertIn(f"Run {LAUNCHER} policy show --url {self.base}, then", result.stdout)
         self.assertNotIn("DELETE", [method for method, _ in self.writes()])
         self.assertEqual(self.mock_policy["rules"], [self.seeded])
 
