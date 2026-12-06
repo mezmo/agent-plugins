@@ -2086,6 +2086,33 @@ class PolicyTests(CliTestCase):
                 self.assertIsNone(self.mock_policy["draft"])
                 self.assertEqual(self.governance["drafts"], {})
 
+    def test_a_write_answered_200_without_landing_is_never_published(self) -> None:
+        # A gateway answers the draft PUT 200 and never forwards it: the draft lacks the starter rules.
+        self.cli("install", "claude-code")
+        self.governance["fail"] = {"PUT": 200}
+        result = self.policy("apply", "--yes")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("does not hold the reviewed rules, so it is left unpublished", result.stdout)
+        self.assertIn("deleted the draft. The published policy is unchanged", result.stdout)
+        self.assertEqual([m for m, _ in self.writes()], ["POST", "PUT", "DELETE"])
+        self.assertEqual(self.mock_policy["rules"], [self.seeded])
+
+    def test_a_write_that_landed_behind_an_odd_200_is_confirmed_by_the_read_back(self) -> None:
+        self.cli("install", "claude-code")
+        self.governance["land"] = {"PUT": 200}
+        result = self.policy("apply", "--yes")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(len(self.mock_policy["rules"]), 2)
+
+    def test_an_accept_answered_200_without_landing_is_not_reported_done(self) -> None:
+        self.cli("install", "claude-code")
+        self.governance["fail"] = {"PATCH": 200}
+        result = self.policy("apply", "--yes")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertNotIn("rule added", result.stdout)
+        self.assertIn("left open", result.stdout)
+        self.assertEqual(self.mock_policy["rules"], [self.seeded])
+
     def test_a_json_stop_masks_the_admin_key_a_reply_echoes(self) -> None:
         # A server that echoes the Authorization header in its error, the key at the 300-character cut.
         class Echo(BaseHTTPRequestHandler):

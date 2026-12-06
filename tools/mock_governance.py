@@ -226,6 +226,8 @@ def make_handler(deny: list[str], hold: list[str], governance: dict | None = Non
             draft = state["drafts"].get(parts[3]) if len(parts) == 4 and parts[2] == "draft" else None
             if method == "GET" and len(parts) == 2:
                 return 200, {"data": policy}
+            if method == "GET" and draft is not None:
+                return 200, {"data": draft}
             if method == "GET" and len(parts) == 4 and parts[2] == "revision":
                 found = state["revisions"].get(parts[3])
                 if found is None or found["policy_id"] != policy["policy_id"]:
