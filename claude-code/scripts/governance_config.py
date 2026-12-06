@@ -784,11 +784,12 @@ def main(
                 # The project's files too: a Claude session started in this folder applies them, though a
                 # plain terminal's shell holds none of their keys.
                 environment = {name: environ[name] for name in KEY_ENVS + (REQUIRED_ENV,) if name in environ}
+                managed_unread: List[str] = []
                 settings = settings_envs(cco.read_settings(settings_file), managed_files,
-                                         f"user settings ({settings_file})")
+                                         f"user settings ({settings_file})", unread=managed_unread)
                 project, unread = project_settings_envs(project_dir or pathlib.Path.cwd())
                 sources_off = settings[:-1] + project + settings[-1:] + [("the environment", environment)]
-                held = unread + keys_in_effect(sources_off)
+                held = managed_unread + unread + keys_in_effect(sources_off)
                 required = required_in_effect(sources_off)
                 if held:
                     print(f"Not saved. {'; '.join(held)} keep the Mezmo Governance check on: the hook reads a key "

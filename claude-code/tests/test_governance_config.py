@@ -1168,6 +1168,23 @@ class SetupConnectsMcpTest(CliCase):
                                       http=FakeHttp(status=403), project_dir=folder)
         self.assertEqual(code, 0, err)
 
+    def test_governance_off_stops_on_an_unreadable_managed_settings_file(self):
+        # A managed file that exists but can't be read may hold a key: an unknown is no "none".
+        managed = self.dir / "managed-settings.json"
+        managed.write_text("{not json")
+        claude, http = FakeClaude(), FakeHttp(status=403)
+        code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp",
+                                      claude=claude, http=http, managed_files=[managed])
+        self.assertEqual(code, gc.EXIT_KEY_IN_EFFECT, out + err)
+        self.assertIn(f"managed settings ({managed}), which can't be read", err)
+        self.assertFalse(any("--values-stdin" in call["args"] for call in claude.calls))
+        self.assertEqual(http.calls, [])
+        # A readable one with no key lets it through.
+        managed.write_text("{}")
+        code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp",
+                                      http=FakeHttp(status=403), managed_files=[managed])
+        self.assertEqual(code, 0, err)
+
     def test_governance_off_saves_nothing_when_its_one_check_fails(self):
         # With --governance-off the ledger is the only check: a key it rejects, or a ledger it can't
         # reach, must not be saved as if it worked. --skip-check stays the deliberate offline save.
