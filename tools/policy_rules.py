@@ -809,6 +809,36 @@ def settle_accept(http: Http, parent: str, root: str, draft_id: str, content: di
     return f"accepted (checked revision {safe(draft_id)})"
 
 
+def confirm_draft(http: Http, root: str, draft_id: str, content: dict, body: Any) -> None:
+    """After a draft write's 200: Refused unless the draft holds CONTENT, its rules, default, name, description
+    and, when it sends them, approval channels. A 200 alone proves nothing: a gateway can answer it without
+    forwarding the write, and the draft then still holds the content it opened with. The reply's draft shows it,
+    or a read-back of the draft does; a read-back that fails is no proof either."""
+    want = {"rules": bare(content["rules"]), "default_action": content["default_action"],
+            "description": content.get("description"), "name": content.get("name")}
+    if "hitl_approval_channels" in content:
+        want["hitl_approval_channels"] = content["hitl_approval_channels"]
+    shown = as_dict(as_dict(body).get("data"))
+    if shown.get("draft_id") == draft_id and not differences(shown, want):
+        return
+    path = f"{root}/draft/{quote(draft_id, safe='')}"
+    try:
+        draft = server_content("data", checked(http.call("read the draft back", "GET", path), (200,),
+                                               "read the draft back").get("data"))
+    except Refused as error:
+        raise Refused(f"write the draft: its reply shows no draft and {error}, so the draft is left unpublished") from error
+    found = ["draft_id"] if draft.get("draft_id") != draft_id else differences(draft, want)
+    if found:
+        raise Refused(f"write the draft: draft {safe(draft_id)} does not hold the reviewed {', '.join(found)},"
+                      " so it is left unpublished")
+
+
+def published(body: Any, draft_id: str) -> bool:
+    """Whether an accept's 200 shows the policy at the draft's revision: Mezmo gives the accepted revision the
+    draft's id. Any other body, such as a gateway's, proves nothing, and settle_accept reads the revision."""
+    return as_dict(as_dict(body).get("data")).get("revision_id") == draft_id
+
+
 def standing(http: Http, parent: str, root: str, draft_id: str, show: str = "policy show") -> str:
     """After a failed draft write and its delete, what a read-back of the policy proves: whether the draft is
     gone, and whether the published policy is still at the revision the writer read. No read, no claim."""
@@ -865,11 +895,12 @@ def through_draft(http: Http, plan_: Plan) -> str:
     if plan_.description:
         content["description"] = plan_.description
     try:
-        checked(http.call("write the draft", "PUT", path, content), (200,), "write the draft")
+        written = checked(http.call("write the draft", "PUT", path, content), (200,), "write the draft")
+        confirm_draft(http, root, draft_id, content, written)
     except Refused as error:
         raise undo(error) from error
     status, body, _ = sent(http, "accept the draft", "PATCH", root, {"draft_id": draft_id})
-    if not settled(status, (200,)):
+    if not settled(status, (200,)) or (status == 200 and not published(body, draft_id)):
         return settle_accept(http, plan_.revision, root, draft_id, content)
     try:
         checked((status, body), (200,), "accept the draft")

@@ -1643,9 +1643,16 @@ def write_rules(base: str, key: str, policy: dict, names: list, show: str = "./m
         # Mezmo clears a description the write leaves out.
         if draft.get("description"):
             content["description"] = draft["description"]
-        answer(api("write the draft", key, "PUT", f"{root}/draft/{quote(draft_id, safe='')}", content), 200, "write the draft")
+        written = answer(api("write the draft", key, "PUT", f"{root}/draft/{quote(draft_id, safe='')}", content), 200,
+                         "write the draft")
+        try:
+            # A 200 alone proves nothing: the draft must hold what the plan wrote before it is published.
+            policy_rules.confirm_draft(http, path, draft_id, content, written)
+        except policy_rules.Refused as error:
+            raise Failure(str(error)) from error
         status, body, _ = policy_rules.sent(http, "accept the draft", "PATCH", path, {"draft_id": draft_id})
-        unknown = not policy_rules.settled(status, (200,))
+        # A 200 that shows no policy at the draft's revision is read back like no answer at all.
+        unknown = not policy_rules.settled(status, (200,)) or (status == 200 and not policy_rules.published(body, draft_id))
         if not unknown:
             answer((status, as_dict(body)), 200, "accept the draft")
     except Failure as error:

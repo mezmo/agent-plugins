@@ -36,14 +36,17 @@ def agent(**more: Any) -> dict:
             "service_account_id": SERVICE, **more}
 
 
-def call(command: str, n: int, subject: str = SERVICE, **ran: Any) -> List[dict]:
-    """A started and a ran record of one Bash call, as the gateway returns them."""
+def call(command: str, n: int, subject: str = SERVICE, ran_command: Optional[str] = None, **ran: Any) -> List[dict]:
+    """A started and a ran record of one Bash call, as the gateway returns them. RAN_COMMAND is the command
+    the end saw when another hook rewrote the call; its input_digest names that input."""
     stamp = {"access_subject_id": subject, "access_subject_type": "service", "agent": "claude_code",
              "call_id": f"call-{n}", "tool_namespace": "claude_code", "tool_name": "Bash"}
     application = {"name": policy_propose.APPLICATION, "version": "0.12.0"}
     started = {"event": policy_propose.STARTED, "application": application,
                "extra": {**stamp, "arguments": json.dumps({"command": command, "description": "x"})}}
-    end = {"exit_status": 0, "decided_by_person": False, "key_source": "option", **ran}
+    seen = {"command": command if ran_command is None else ran_command, "description": "x"}
+    end = {"exit_status": 0, "decided_by_person": False, "key_source": "option",
+           "input_digest": policy_propose.HOOK.call_digest("claude_code", "Bash", seen), **ran}
     finished = {"event": policy_propose.RAN, "application": application,
                 "extra": {**stamp, **{key: value for key, value in end.items() if value is not DROP}}}
     return [finished, started]
@@ -170,6 +173,23 @@ class EvidenceTests(ProposeCase):
         alone = call("ls", 2)[:1]
         unreadable = call("echo $(date)", 3)
         self.assertEqual(self.programs(*cut, *alone, *unreadable), [])
+
+    def test_a_rewritten_call_is_not_learned(self) -> None:
+        # Row 9: another hook rewrote `git status` to `rtk git status`; the end pairs with the start, but git never ran.
+        self.assertEqual(self.programs(*call("git status", 1, ran_command="rtk git status")), [])
+        self.assertIn("  skipped 1: the command that ran is not the one started", self.lines)
+
+    def test_an_end_without_its_input_is_not_learned(self) -> None:
+        # Row 9: an older plugin's end names no input, so what ran is unknown.
+        self.assertEqual(self.programs(*call("ls", 1, input_digest=DROP), *call("ls", 2, input_digest=7)), [])
+        self.assertIn("  skipped 2: no record of the command that ran (an older plugin)", self.lines)
+
+    def test_a_started_record_of_another_tool_is_not_learned(self) -> None:
+        # Row 10: the digest binds the tool too; a start recorded as another tool is no Bash command.
+        other = call("ls", 1)
+        other[1]["extra"]["tool_name"] = "Grep"
+        self.assertEqual(self.programs(*other), [])
+        self.assertIn("  skipped 1: the started record is not a Bash call", self.lines)
 
     def test_mcp_calls_are_not_learned(self) -> None:
         mcp = call("ls", 1)

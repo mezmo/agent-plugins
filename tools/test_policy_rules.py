@@ -808,6 +808,55 @@ class DraftTests(RulesCase):
         self.assertEqual([method for method, _ in self.writes()], ["POST", "PUT", "DELETE"])
         self.assertEqual(self.mock_policy["rules"], [self.seeded])
 
+    def test_a_write_answered_200_without_landing_is_never_published(self) -> None:
+        # A gateway answers the draft PUT 200 with a body that is no draft and never forwards it: the draft
+        # still holds the old rules, so publishing it would report success for rules nobody reviewed.
+        self.governance["fail"]["PUT"] = 200
+        result = self.apply_yes(self.path)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("does not hold the reviewed rules, so it is left unpublished", result.stdout)
+        self.assertIn("deleted the draft. The published policy is unchanged", result.stdout)
+        self.assertEqual([method for method, _ in self.writes()], ["POST", "PUT", "DELETE"])
+        self.assertEqual(self.mock_policy["rules"], [self.seeded])
+
+    def test_a_write_whose_draft_cannot_be_read_back_is_never_published(self) -> None:
+        def unreadable(state: dict) -> None:
+            draft = state["policies"][0]["draft"]
+            state["raw"][("GET", f"{self.root}/draft/{draft}")] = (500, {"code": "EMOCK"})
+        self.governance["fail"]["PUT"] = 200
+        self.governance["on"][("POST", f"{self.root}/draft")] = unreadable
+        result = self.apply_yes(self.path)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("read the draft back: HTTP 500", result.stdout)
+        self.assertIn("left unpublished", result.stdout)
+        self.assertNotIn("PATCH", [method for method, _ in self.writes()])
+        self.assertEqual(self.mock_policy["rules"], [self.seeded])
+
+    def test_a_write_that_landed_behind_an_odd_200_is_confirmed_by_the_read_back(self) -> None:
+        # The write lands, then the reply's body shows no draft: the read-back finds the reviewed content.
+        self.governance["land"]["PUT"] = 200
+        result = self.apply_yes(self.path)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(len(self.mock_policy["rules"]), 2)
+        self.assertIn(("GET", f"{self.root}/draft/{self.mock_policy['revision_id']}"),
+                      [(method, path) for method, path, _, _ in self.governance["calls"]])
+
+    def test_an_accept_answered_200_without_landing_is_not_reported_accepted(self) -> None:
+        # A 200 whose body shows no policy at the draft's revision proves nothing: the revision read-back decides.
+        self.governance["fail"]["PATCH"] = 200
+        result = self.apply_yes(self.path)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertNotIn("ok    policy apply", result.stdout)
+        self.assertIn("left open", result.stdout)
+        self.assertEqual(self.mock_policy["rules"], [self.seeded])
+        self.governance["fail"].clear()
+        self.governance["land"]["PATCH"] = 200
+        self.governance["drafts"].clear()
+        self.mock_policy["draft"] = None
+        result = self.apply_yes(self.path)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("accepted (checked revision", result.stdout)
+
     def test_an_accept_with_no_answer_is_settled_from_the_revision(self) -> None:
         self.governance["lose"].add("PATCH")
         result = self.apply_yes(self.path)

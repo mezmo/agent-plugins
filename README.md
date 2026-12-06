@@ -373,7 +373,8 @@ and `approval_required` for everything else. It reads the agent's records in
 the Ledger, matched to the agent by the service account the Mezmo gateway
 stamps on each one, so two Claude Code agents in one account stay apart. A
 call counts only when it ran with exit status 0, no person answered a
-Governance hold for it, and its whole command was recorded; only the first
+Governance hold for it, its whole command was recorded, and that command is
+the one that ran, not one another hook rewrote it to; only the first
 part of `a && b`, `a || b` or `a; b` counts, since the rest may not have run.
 It never learns a shell, an interpreter, a wrapper such as `sudo`, `env` or
 `timeout`, or a program such as `rm` or `curl`, by its name with any path

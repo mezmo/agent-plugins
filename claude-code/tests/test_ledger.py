@@ -857,6 +857,29 @@ class FieldTests(LedgerTestCase):
         self.assertEqual(ran["extra"]["entry_key"], started["extra"]["call_id"] + ":end")
         self.assertEqual(started["extra"]["call_id"], hook.call_identity(hook_input(tool_input=before)).decision_id)
 
+    def test_an_end_names_the_input_it_saw(self) -> None:
+        # policy propose compares this with the start's arguments: a rewritten call ran another command.
+        fake = self.fake()
+        before = {"command": "git status", "description": "Show status"}
+        after = {"command": "rtk git status", "description": "Show status"}
+        self.run_hook(hook_input(tool_input=before), fake)
+        self.run_hook(hook_input("PostToolUse", tool_input=after), fake)
+        self.run_hook(hook_input(tool_use_id="tool-use-2", tool_input=before), fake)
+        self.run_hook(hook_input("PostToolUse", tool_use_id="tool-use-2", tool_input=before), fake)
+        started, rewritten, _, same = fake.events()
+        self.assertNotIn("input_digest", started["extra"])
+        self.assertEqual(rewritten["extra"]["input_digest"], hook.call_digest("claude_code", "Bash", after))
+        self.assertEqual(same["extra"]["input_digest"],
+                         hook.call_digest("claude_code", "Bash", json.loads(started["extra"]["arguments"])))
+
+    def test_a_limited_calls_end_names_no_input(self) -> None:
+        # A Grep's digest could confirm a guessed pattern, as its ids may not.
+        fake = self.fake()
+        self.run_hook(hook_input("PostToolUse", tool_name="Grep", tool_input={"pattern": "sts_guess", "path": "/srv"}), fake)
+        (ran,) = fake.events()
+        self.assertEqual(ran["event"], "agent.tool_call.ran")
+        self.assertNotIn("input_digest", ran["extra"])
+
     def test_an_end_repeated_keeps_its_starts_id(self) -> None:
         fake = self.fake()
         after = {"command": "rtk ls", "description": "List files"}

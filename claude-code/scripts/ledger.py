@@ -59,6 +59,7 @@ from governance_hook import (
     api_url,
     authorization_header,
     bounded_request_id,
+    call_digest,
     call_identity,
     governed,
     load_config as load_governance_config,
@@ -1401,6 +1402,10 @@ def ledger_event(
         if decided is not None:
             extra["decided_by_person"] = decided
         extra["key_source"] = key_source()
+        if not limited:
+            # The input this end saw: another hook may have rewritten the call after its start was
+            # recorded, and policy propose learns only when this matches the start's arguments.
+            extra["input_digest"] = call_digest(tool.namespace, tool.name, tool.arguments)
     # Only a call governance decides has a decision to point at.
     if load_governance_config() is not None and governed(hook_input):
         extra["decision_id"] = identity.decision_id
