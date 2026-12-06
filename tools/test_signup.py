@@ -1148,7 +1148,7 @@ class TeardownTests(SignupCase):
         self.assertEqual(code, 1)
         # The run's agent, its record of the service account, is gone: no teardown can prove it again.
         self.assertIsNone(stop["nextStep"])
-        self.assertIn(f"service account {sid} removed in the web app", stop["needs"])
+        self.assertIn(f"service account {sid} (mezmo-setup-run1) removed in the web app", stop["needs"])
         self.app.svc_delete_sticks = False
         self.app.calls.clear()
         code, stop, _ = self.full(OLD_ACCT, "--keep-account")
@@ -1185,7 +1185,10 @@ class TeardownTests(SignupCase):
                         continue
                     self.assertEqual(stop["nextStep"], keep)
                     self.assertIn("partway", stop["failed"])
-                    self.assertIn("in the web app once the agent is gone", stop["needs"])
+                    self.assertIn("may have landed", stop["failed"])
+                    sid = self.app.objects[OLD_ACCT]["svc"][0]["service_account_id"]
+                    self.assertIn(f"service account {sid} (mezmo-setup-run1)", stop["needs"])
+                    self.assertIn("in the web app", stop["needs"])
                     # The step it names finishes what the agent still records, and names the rest.
                     self.app.drops = ()
                     self.app.calls.clear()
@@ -1201,6 +1204,62 @@ class TeardownTests(SignupCase):
                         self.assertEqual(self.deleted(), [])
                         self.app.objects[OLD_ACCT]["svc"] = []  # removed in the web app
                     self.assertEqual(self.app.objects[OLD_ACCT], {"svc": [], "agent": []})
+
+    def test_a_5xx_on_the_first_agent_delete_says_it_may_have_landed_and_names_the_service_account(self) -> None:
+        # Mezmo deleted the agent, then its gateway answered 502: the run's record of its service account
+        # is gone with the agent, so no rerun can prove it the run's, and its key stays live.
+        keep = again("--email", EMAIL, "--test-run", "run1", "--teardown", OLD_ACCT, "--keep-account")
+        for more in ((), ("--keep-account",)):
+            with self.subTest(more=more):
+                self.fresh()
+                sid = self.app.objects[OLD_ACCT]["svc"][0]["service_account_id"]
+                real = signup.Session.call
+
+                def gateway(session, method, path, *a, **k):  # type: ignore[no-untyped-def]
+                    answered = real(session, method, path, *a, **k)
+                    if method == "DELETE" and path.startswith("/v3/governance/agent/"):
+                        return 502, {}, b'{"error": "bad gateway"}'
+                    return answered
+
+                with mock.patch.object(signup.Session, "call", gateway):
+                    code, stop, _ = self.full(OLD_ACCT, *more)
+                self.assertEqual(code, 1)
+                self.assertNotIn("nothing else changed", stop["failed"])
+                self.assertIn("may have landed", stop["failed"])
+                self.assertIn(f"service account {sid} (mezmo-setup-run1)", stop["needs"])
+                self.assertIn("live key", stop["needs"])
+                self.assertIn("in the web app", stop["needs"])
+                self.assertEqual(stop["nextStep"], keep)
+                # The rerun it names cannot prove the service account the run's: the web app step is left.
+                code, stop, _ = self.full(OLD_ACCT, "--keep-account")
+                self.assertEqual(code, 1)
+                self.assertIn(sid, stop["failed"])
+                self.assertEqual(len(self.app.objects[OLD_ACCT]["svc"]), 1)
+
+    def test_a_4xx_on_the_first_agent_delete_changed_nothing_and_says_so(self) -> None:
+        # A refusal is Mezmo's answer that it did not delete: the same teardown still works.
+        self.fresh()
+        real = signup.Session.call
+
+        def refuse(session, method, path, *a, **k):  # type: ignore[no-untyped-def]
+            if method == "DELETE" and path.startswith("/v3/governance/agent/"):
+                return 409, {}, b'{"error": "busy"}'
+            return real(session, method, path, *a, **k)
+
+        with mock.patch.object(signup.Session, "call", refuse):
+            code, stop, _ = self.full(OLD_ACCT, "--keep-account")
+        self.assertEqual(code, 1)
+        self.assertIn("HTTP 409", stop["failed"])
+        self.assertIn("nothing else changed", stop["failed"])
+        self.assertEqual(len(self.app.objects[OLD_ACCT]["agent"]), 1)
+
+    def test_a_5xx_on_the_account_close_says_it_may_have_landed(self) -> None:
+        self.fresh()
+        self.app.deactivate_status = 503
+        code, stop, _ = self.full()
+        self.assertEqual(code, 1)
+        self.assertIn("may have landed", stop["failed"])
+        self.assertIn("if it is still open", stop["needs"])
 
     def test_a_refused_second_agent_delete_stops_partway_and_its_step_finishes(self) -> None:
         # Two agents hold the run's note. The first delete went through, so the refusal of the second

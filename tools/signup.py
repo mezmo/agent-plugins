@@ -1229,16 +1229,22 @@ def teardown(s: Session, email: str, password: str, acct: str, run: str, keep_ac
     svcs, agts = own_svcs, own_agts
     close = f"account {acct} closed in the web app, signed in as {email}"
 
+    def with_names(items: List[Item]) -> str:
+        return ", ".join(f"{x.id} ({clean(x.name, 80)})" for x in items)
+
     def partway(failed: str) -> Stop:
-        # A delete may have gone through, and with the run's agent its record of the account and of the
-        # service account: the step below removes what the agent still records and names the rest.
-        held = ", ".join(x.id for x in svcs)
-        rest = f"; service account {held} goes in the web app once the agent is gone" if held else ""
-        return Stop(f"{failed}; teardown stopped partway, once a delete began", "the run's part removed"
-                    + rest + ("" if keep_account else f", then {close}"), so.WHO_YOU, keep)
+        # A 5xx or no answer may come after Mezmo committed the delete, and with the run's agent went its
+        # record of the account and of the service account: the step below removes what the agent still
+        # records, and the need names each service account a rerun can no longer prove the run's.
+        held = with_names(svcs)
+        rest = (f"; if it cannot find the run's part, service account {held} removed in the web app: the "
+                "agent, the run's record of it, may be gone while it keeps a live key") if held else ""
+        return Stop(f"{failed}; teardown stopped partway, once a delete began, and that delete may have landed",
+                    "the teardown run again with --keep-account" + rest + ("" if keep_account else f", then {close}"),
+                    so.WHO_YOU, keep)
 
     refused: Optional[Stop] = None
-    left: List[str] = []
+    left: List[Item] = []
     ids = [x.id for x in svcs]
     try:
         # Agents first: Mezmo refuses to delete a service account an active agent holds (HTTP 412).
@@ -1246,7 +1252,8 @@ def teardown(s: Session, email: str, password: str, acct: str, run: str, keep_ac
             status, _, raw = s.call("DELETE", "/v3/governance/agent/" + agent.id, account=acct)
             if status not in (204, 404):
                 failed = f"deactivate governance agent {agent.id}: HTTP {status}{why(raw)}"
-                if n:
+                if n or status >= 500:
+                    # A 5xx may come after Mezmo committed the delete: not "nothing changed".
                     raise Stop(failed, "")
                 # A refusal of the first delete changed nothing, so the same teardown still works.
                 refused = Stop(f"{failed}; nothing else changed", "the teardown run again", so.WHO_YOU, again)
@@ -1256,7 +1263,7 @@ def teardown(s: Session, email: str, password: str, acct: str, run: str, keep_ac
             for sid in ids:
                 s.call("DELETE", "/v3/auth/service-account/" + sid, account=acct)
             # A delete is settled by listing again: one answered 403 yet deleted the account.
-            left = [x.id for x in service_accounts(s, acct) if x.id in ids]
+            left = [x for x in service_accounts(s, acct) if x.id in ids]
     except Stop as e:
         raise partway(e.stop.failed) from None
     except KeyboardInterrupt:
@@ -1267,8 +1274,8 @@ def teardown(s: Session, email: str, password: str, acct: str, run: str, keep_ac
     # the full teardown again: each names a step that still works.
     if left:
         # The agent, the run's record of them, is gone: no teardown can prove them the run's again.
-        raise Stop(f"account {acct} still lists {', '.join(left)} after the delete; the run's agent, its "
-                   "record of them, is gone", f"service account {', '.join(left)} removed in the web app"
+        raise Stop(f"account {acct} still lists {with_names(left)} after the delete; the run's agent, its "
+                   "record of them, is gone", f"service account {with_names(left)} removed in the web app"
                    + ("" if keep_account else f", then {close}"), so.WHO_YOU)
     out.say(f"ok    {len(ids)} service account(s) deleted, and so their keys")
     if named:
@@ -1293,8 +1300,11 @@ def teardown(s: Session, email: str, password: str, acct: str, run: str, keep_ac
         raise Stop(f"interrupted; {gone}", f"{close}, if it is still open: it holds nothing of this run",
                    so.WHO_YOU) from None
     if status != 200 or answer(raw).get("success") is not True:
-        raise Stop(f"deactivate account {acct}: HTTP {status}{why(raw)}; {gone}",
-                   f"{close}: it holds nothing of this run", so.WHO_YOU)
+        # A 5xx may come after the close landed.
+        maybe = ", and the close may have landed" if status >= 500 else ""
+        still = ", if it is still open" if status >= 500 else ""
+        raise Stop(f"deactivate account {acct}: HTTP {status}{why(raw)}; {gone}{maybe}",
+                   f"{close}{still}: it holds nothing of this run", so.WHO_YOU)
     out.say(f"ok    account {acct} deactivated")
 
 
