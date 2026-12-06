@@ -131,6 +131,19 @@ class PlanTests(RulesCase):
                 self.assertNotIn("Traceback", result.stderr)
                 self.assertEqual(self.writes(), [])
 
+    def test_a_number_json_cannot_carry_is_refused(self) -> None:
+        # Python reads NaN, Infinity and 1e400 as floats, and json.dumps writes them back as no JSON at all.
+        for at, value in enumerate(("NaN", "Infinity", "-Infinity", "1e400", "[1, NaN]")):
+            with self.subTest(value=value):
+                path = self.file(self.with_probe(rule("deny", args=[{"field": "count", "op": "gt", "value": 0}])),
+                                 name=f"number{at}.json")
+                (self.tmp / path).write_text((self.tmp / path).read_text().replace('"value": 0', f'"value": {value}'))
+                result = self.apply("--rules", path)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("FAIL  policy apply:", result.stdout)
+                self.assertNotIn("--expect-revision", result.stdout)
+                self.assertEqual(self.writes(), [])
+
     def test_a_malformed_server_channel_is_shown_not_a_crash(self) -> None:
         self.mock_policy["hitl_approval_channels"] = [{"type": ["slack"], "hook_id": "hook-example-1"}]
         self.governance["channels"].append({"type": {"a": 1}, "hook_id": "hook-odd"})

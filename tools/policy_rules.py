@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import secrets
 import shlex
@@ -142,7 +143,8 @@ def check_condition(where: str, condition: Any) -> None:
 
 
 def check_scalar(value: Any) -> bool:
-    return value is None or isinstance(value, (str, int, float, bool))
+    """A value JSON can carry: NaN, Infinity and 1e400, which Python reads as floats, write back as no JSON."""
+    return value is None or isinstance(value, (str, int, bool)) or (isinstance(value, float) and math.isfinite(value))
 
 
 def check_rule(where: str, rule: Any) -> None:
@@ -172,7 +174,7 @@ def check_rule(where: str, rule: Any) -> None:
             raise Refused(f"{spot}.op must be one of {', '.join(ARG_OPS)}")
         value = arg["value"]
         if not (check_scalar(value) or (isinstance(value, list) and all(check_scalar(item) for item in value))):
-            raise Refused(f"{spot}.value must be text, a number, true, false, null or a list of them")
+            raise Refused(f"{spot}.value must be text, a finite number, true, false, null or a list of them")
 
 
 def key_shaped(where: str, value: Any) -> None:
