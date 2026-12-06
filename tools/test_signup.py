@@ -757,6 +757,36 @@ class StrandedKeyTests(SignupCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(self.app.objects[NEW_ACCT], {"svc": [], "agent": []})
 
+    def test_a_run_without_a_test_name_keeps_the_key_of_an_account_it_cannot_remove(self) -> None:
+        # No teardown runs for an ordinary signup, so no printed step can prove its service account gone:
+        # the step is the plain retry, the account goes in the web app, and the key's only copy stays.
+        self.app.agent_reply = (201, {"data": {}}, True)
+        code, stop, _ = self.signup("--email", "operator@example.test")
+        self.assertEqual(code, 1)
+        (path,) = self.key_files
+        self.assertEqual(again("--email", EMAIL), stop["nextStep"])
+        self.assertNotIn("rm ", stop["nextStep"])
+        self.assertTrue(path.exists())
+        self.assertIn("in the web app", stop["needs"])
+        self.assertIn(f"then its key folder {path.parent} deleted", stop["needs"])
+        self.assertEqual(len(self.app.objects[NEW_ACCT]["svc"]), 1)
+
+    def test_every_printed_step_that_removes_the_key_file_removes_its_account_first(self) -> None:
+        # The class: a printed step deletes the key file only after a teardown in the same line.
+        self.app.agent_reply = (201, {"data": {}}, True)
+        for given in ((), ("--test-run", "run1")):
+            with self.subTest(given=given):
+                self.app.users.pop("operator@example.test", None)
+                self.app.users.pop("operator+run1@example.test", None)
+                self.app.objects[NEW_ACCT] = {"svc": [], "agent": []}
+                code, stop, _ = self.signup("--email", "operator@example.test", *given)
+                self.assertEqual(code, 1)
+                steps = stop["nextStep"].split(" && ")
+                removes = [i for i, step in enumerate(steps) if step.startswith(("rm ", "rmdir "))]
+                teardowns = [i for i, step in enumerate(steps) if "--teardown" in step]
+                if removes:
+                    self.assertTrue(teardowns and teardowns[0] < removes[0], stop["nextStep"])
+
     def test_an_agent_made_without_its_id_is_removed_by_its_note(self) -> None:
         # The agent's 201 says its note exists: that note proves both parts the run's, so teardown works.
         self.app.agent_reply = (201, {"data": {}}, True)

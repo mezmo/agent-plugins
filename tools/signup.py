@@ -666,9 +666,14 @@ class Made:
 
 def cleanup_step(account: str, out: Output, key_file: Optional[Path] = None) -> str:
     """The step that removes what the run made in ACCOUNT so far, then runs it again as given. While the
-    run's key still waits in KEY_FILE the plugin cannot hold it, so its teardown says --key-restored."""
+    run's key still waits in KEY_FILE the plugin cannot hold it, so its teardown says --key-restored.
+    The key file goes only after that teardown, which exits 0 only once the run's service account is
+    gone. A run with no test name has no teardown: its account goes in the web app (cleanup_need), so
+    the step is the plain retry and KEY_FILE, the only copy of a live key, stays."""
+    if not out.tested:
+        return out.again()
     keep = {"teardown": account, "keep_account": True, "key_restored": key_file is not None}
-    steps = [out.again(**keep)] if out.tested else []
+    steps = [out.again(**keep)]
     if key_file is not None:
         steps += [f"rm {shlex.quote(str(key_file))}", f"rmdir {shlex.quote(str(key_file.parent))}"]
     return " && ".join(steps + [out.again()])
@@ -744,9 +749,12 @@ def make_key(s: Session, run: str, account: str, out: Output, trial: bool,
         agent = field(answer(raw), "data.agent_id", "governance agent")
     except Stop as e:
         # The 201 says the agent and its note exist: the note proves both parts the run's to its teardown.
+        # Without a test name no printed step removes the service account, so its key's file stays until
+        # the person has removed the account in the web app.
+        folder = "" if out.tested else f", then its key folder {key_file.parent} deleted"
         raise Stop(f"{e.stop.failed}; agent {name} and service account {name} exist in account {account} and "
                    "its key waits in a private file, so this run is not finished", f"{e.stop.need}, then "
-                   f"{cleanup_need(run, account, out.tested)} and the run again", e.stop.who,
+                   f"{cleanup_need(run, account, out.tested)}{folder} and the run again", e.stop.who,
                    cleanup_step(account, out, key_file)) from None
     out.say(f"ok    governance agent {name} ({agent}), no policy")
     return Made(account, svc, agent, key_file)
