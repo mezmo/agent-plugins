@@ -361,6 +361,25 @@ class NewTrialTests(SignupCase):
         self.assertEqual(len(self.app.objects[OLD_ACCT]["agent"]), 1)
         self.assertIsNotNone(signup.so.tag_run(self.app.objects[OLD_ACCT]["agent"][0]["name"]))
 
+    def test_a_403_in_an_existing_account_is_a_denial_not_a_delay(self) -> None:
+        # Only a trial the run just activated has an owner whose rights lag: elsewhere 403 is a refusal.
+        self.app.users["operator@example.test"] = (PASSWORD, OLD_ACCT)
+        self.app.svc_reply = (403, {"error": "forbidden"}, False)
+        code, stop, err = self.signup("--email", "operator@example.test")
+        self.assertEqual(code, 1)
+        posts = [p for m, p, _, _ in self.app.calls if (m, p) == ("POST", "/v3/auth/service-account")]
+        self.assertEqual(len(posts), 1, err)
+        self.assertNotIn("lag activate", err)
+        self.assertIn("service account: HTTP 403", stop["failed"])
+        self.assertIn("an owner or admin sign-in", stop["needs"])
+        # A new trial still waits out the lag.
+        self.app.calls.clear()
+        code, _, err = self.signup("--email", "new@example.test")
+        self.assertEqual(code, 1)
+        posts = [p for m, p, _, _ in self.app.calls if (m, p) == ("POST", "/v3/auth/service-account")]
+        self.assertGreater(len(posts), 1, err)
+        self.assertIn("lag activate", err)
+
     def test_an_outage_that_names_an_existing_account_is_a_stop_not_a_sign_in(self) -> None:
         # Only a refusal says the address has an account: a 5xx is an outage, whatever its text says.
         self.app.users["operator@example.test"] = (PASSWORD, OLD_ACCT)

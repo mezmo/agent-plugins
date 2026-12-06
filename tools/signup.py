@@ -574,10 +574,12 @@ def verify(s: Session, prompt: Prompt, email: str, environ: Mapping[str, str], o
                so.WHO_YOU, AGAIN)
 
 
-def make_service_account(s: Session, name: str, account: Optional[str], out: Output) -> Tuple[int, bytes]:
-    """POST the readonly service account; retry only a 403, which makes nothing. No answer is never
-    retried: the account may exist, and a second POST would make another."""
-    tries = SVC_RETRY_S // SVC_RETRY_WAIT_S + 1
+def make_service_account(s: Session, name: str, account: Optional[str], out: Output,
+                         trial: bool) -> Tuple[int, bytes]:
+    """POST the readonly service account; in a TRIAL the run just activated, retry a 403, which makes
+    nothing while the new owner's rights lag. In an existing account a 403 is a refusal, answered at
+    once. No answer is never retried: the account may exist, and a second POST would make another."""
+    tries = SVC_RETRY_S // SVC_RETRY_WAIT_S + 1 if trial else 1
     for i in range(tries):
         status, _, raw = s.call("POST", "/v3/auth/service-account", account=account,
                                 body={"name": name, "roles": ["readonly"],
@@ -701,7 +703,7 @@ def make_key(s: Session, run: str, account: str, out: Output, trial: bool,
     look = (f"; before the retry, service account {name} removed from account {account} in the Mezmo web app if "
             "it is listed")
     try:
-        status, raw = make_service_account(s, name, account, out)
+        status, raw = make_service_account(s, name, account, out, trial)
     except Stop as e:
         raise Stop(e.stop.failed + maybe, e.stop.need + look, e.stop.who, e.stop.next_step) from None
     if status != 201:
