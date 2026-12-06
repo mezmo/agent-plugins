@@ -679,6 +679,11 @@ class StrandedKeyTests(SignupCase):
         self.assertIn(svc["service_account_id"], stop["needs"])
         self.assertIn("in the Mezmo web app", stop["needs"])
         self.assert_plain_retry(stop, "--test-run", "run1")
+        # The service account survives, so its key's only copy stays, and the stop says where and whose it is.
+        (path,) = self.key_files
+        self.assertTrue(path.exists())
+        self.assertIn(f"({svc['service_account_id']}) exists in account {NEW_ACCT} and could not be deleted;"
+                      f" the only copy of its key stays in {path}", stop["failed"])
         # A retry before the removal stops on the twin, names it for the web app again, and makes nothing.
         self.app.agent_reply = None
         self.app.svc_delete_sticks = False

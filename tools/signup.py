@@ -708,11 +708,15 @@ def make_key(s: Session, run: str, account: str, out: Output, trial: bool,
         # No agent note exists yet, so no teardown can prove the service account the run's: only this
         # run, which holds its id, can. It deletes it now, and the retry is the run as given.
         gone = svc is not None and delete_service_account(s, account, svc)
-        kept = drop_key_file(key_file)
         if gone:
+            # The key of a deleted service account is dead: its private file goes too.
+            kept = drop_key_file(key_file)
             return Stop(f"{failed}; service account {name} ({svc}) was deleted, so this run left nothing{kept}",
                         f"{need}, then the run again", who, out.again())
         what = f"service account {name} ({svc})" if svc else f"service account {name}, for which Mezmo returned no id,"
+        # The service account lives on, and this file holds the only copy of its key: it stays.
+        # A stop line is cut at 300 characters, so the file's place comes right after the account it belongs to.
+        kept = f"; the only copy of its key stays in {key_file}" if key_file is not None else ""
         return Stop(f"{failed}; {what} exists in account {account} and could not be deleted{kept}",
                     f"{need}, then {what} and agent {name} if it is listed removed from account {account} in the "
                     "Mezmo web app, then the run again", who, out.again())
