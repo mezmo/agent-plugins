@@ -31,6 +31,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -113,11 +114,11 @@ def first_program(command: str) -> Optional[Tuple[str, str]]:
     return program, canonical(program, args)
 
 
-def find_agent(records: list, wanted: str) -> dict:
+def find_agent(records: list, wanted: str, show: str = "./mezmo-governance policy show") -> dict:
     """The active agent whose agent_id is WANTED, with its service account."""
     found = [record for record in records if record.get("agent_id") == wanted and record.get("status", "active") == "active"]
     if not found:
-        raise Refused("no active Mezmo agent has that agent_id; ./mezmo-governance policy show lists them")
+        raise Refused(f"no active Mezmo agent has that agent_id; {show} lists them")
     shaped("the agent's service_account_id", found[0].get("service_account_id"), str, True)
     return found[0]
 
@@ -258,12 +259,14 @@ def write_new(path: Path, content: bytes) -> None:
 
 
 def propose(agent_id: str, listed: Callable[[str, str], list], get: AuditGet, out_dir: Path,
-            say: Callable[[str], None], now: Optional[datetime] = None) -> Path:
-    """Write the proposal for AGENT_ID and return its path. Refused names what stopped the run."""
+            say: Callable[[str], None], now: Optional[datetime] = None, base: Optional[str] = None,
+            show: str = "./mezmo-governance policy show") -> Path:
+    """Write the proposal for AGENT_ID and return its path. Refused names what stopped the run. BASE is the
+    policy API the run read, which the printed apply command pins with --url; SHOW names the policy show for it."""
     now = now or datetime.now(timezone.utc)
     say = (lambda line, out=say: out(policy_rules.safe(line)))  # every line masked, a name never forges one
     records = policy_rules.server_list(policy_rules.server_agent, shaped("agents", listed("/agent", "read agents"), list, True))
-    agent = find_agent(records, agent_id)
+    agent = find_agent(records, agent_id, show)
     subject = agent["service_account_id"]
     since = now - timedelta(days=WINDOW_DAYS)
     query = {
@@ -295,5 +298,12 @@ def propose(agent_id: str, listed: Callable[[str, str], list], get: AuditGet, ou
     for reason, calls in sorted(skipped.items()):
         say(f"  skipped {calls}: {reason}")
     say(f"ok    wrote {path.name}: default approval_required, {len(kept)} allow rule{'' if len(kept) == 1 else 's'}")
-    say(f"next  read it, edit it, then: ./mezmo-governance policy apply --rules {path.name}")
+    # --url pins the environment this run read: without it the apply goes to MEZMO_GOVERNANCE_URL or production,
+    # and the admin key with it.
+    command = "./mezmo-governance policy apply" + (f" --url {shlex.quote(base)}" if base else "") + f" --rules {shlex.quote(path.name)}"
+    if policy_rules.safe(command) != command:
+        say("next  read it, edit it, then apply it with policy apply --url and --rules; the command is not shown:"
+            " its URL holds text shaped like a Mezmo key, or a control character")
+    else:
+        say(f"next  read it, edit it, then: {command}")
     return path

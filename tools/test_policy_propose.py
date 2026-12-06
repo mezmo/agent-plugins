@@ -300,6 +300,14 @@ class MaskTests(ProposeCase):
         self.assertNotIn(CANARY, path.read_text())
         self.assertIn("  skipped 1: program looks like a key", self.lines)
 
+    def test_a_url_shaped_like_a_key_prints_no_apply_command(self) -> None:
+        path = policy_propose.propose(AGENT_ID, lambda path, what: self.agents, Ledger(page()), self.dir,
+                                      self.lines.append, now=NOW, base=f"https://{CANARY}.example.test/v3/governance")
+        self.assertTrue(path.exists())
+        self.assertNotIn(CANARY, "\n".join(self.lines))
+        self.assertFalse(any("then: ./mezmo-governance policy apply" in line for line in self.lines))
+        self.assertIn("the command is not shown", "\n".join(self.lines))
+
     def test_a_name_cannot_forge_a_line(self) -> None:
         self.programs(*call("printf\\nok x", 1))
         self.assertTrue(all("\n" not in line for line in self.lines))
@@ -351,6 +359,16 @@ class CliTests(unittest.TestCase):
         # apply reads the file and plans against the policy; the mock's own probe rule then conflicts.
         self.assertIn(f"target   {self.agent['name']}", plan.stdout)
         self.assertNotIn("rules file", plan.stdout)
+
+    def test_printed_commands_carry_the_url(self) -> None:
+        # A staging run's apply command, pasted, must not send the staging admin key to production.
+        result = self.case.cli("policy", "propose", "--url", self.base, "--agent", self.agent["agent_id"], stdin="")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        (path,) = self.case.tmp.glob("propose-*.json")
+        self.assertIn(f"then: ./mezmo-governance policy apply --url {self.base} --rules {path.name}", result.stdout)
+        unknown = self.case.cli("policy", "propose", "--url", self.base, "--agent", "65a1b2c3d4e5f6a7b8c9d0aa", stdin="")
+        self.assertEqual(unknown.returncode, 1, unknown.stdout)
+        self.assertIn(f"policy show --url {self.base} lists them", unknown.stdout)
 
     def test_propose_needs_an_agent(self) -> None:
         for args, why in (([], "give --agent ID"), (["claude-code", "--agent", "x"], "give --agent ID"),

@@ -1768,11 +1768,11 @@ def rules_http(base: str, key: str) -> policy_rules.Http:
     return policy_rules.Http(call, every)
 
 
-def apply_rules(base: str, key: str, yes: bool, rules: dict) -> int:
+def apply_rules(base: str, key: str, yes: bool, rules: dict, show: str = "./mezmo-governance policy show") -> int:
     try:
         return policy_rules.apply(
             base, rules["path"], rules_http(base, key), yes, rules["expect"], rules["channels"], rules["drops"],
-            rules["no_channel"], lambda line: print(policy_rules.masked(line), flush=True),
+            rules["no_channel"], lambda line: print(policy_rules.masked(line), flush=True), show,
         )
     except policy_rules.Refused as error:
         # The last mask on this path: no line may show a key-shaped run, from the file or a reply.
@@ -1780,7 +1780,7 @@ def apply_rules(base: str, key: str, yes: bool, rules: dict) -> int:
         return 1
 
 
-def propose_rules(base: str, key: str, agent_id: str) -> int:
+def propose_rules(base: str, key: str, agent_id: str, show: str = "./mezmo-governance policy show") -> int:
     """policy propose: the agents from the policy API, the calls from the Ledger at the same API origin."""
     if not base.endswith(mock_governance.API):
         raise Failure(f"{doctor.shown_url(base)} does not end in {mock_governance.API}, so the Ledger's URL is unknown")
@@ -1793,8 +1793,9 @@ def propose_rules(base: str, key: str, agent_id: str) -> int:
             raise policy_rules.Refused(str(error)) from error
 
     try:
+        # The apply command it prints pins this base, and each stop names the policy show for it.
         policy_propose.propose(agent_id, rules_http(base, key).listed, get, Path.cwd(),
-                               lambda line: print(line, flush=True))
+                               lambda line: print(line, flush=True), base=base, show=show)
         return 0
     except policy_rules.Refused as error:
         print(policy_rules.masked(f"FAIL  policy propose: {error}"), flush=True)
@@ -1807,9 +1808,10 @@ def policy(action: str, names: list, yes: bool, url: Optional[str], chosen_agent
         base = policy_base(url)
         key = admin_key(show)
         if rules and rules["path"]:
-            return apply_rules(base, key, yes, rules)
+            return apply_rules(base, key, yes, rules, show)
         if action == "propose":
-            return propose_rules(base, key, chosen_agent or "")
+            # Its stops list the agents, so their policy show names no --agent.
+            return propose_rules(base, key, chosen_agent or "", policy_show_line(url, None))
         records = shaped_list("read agents", policy_rules.server_agent, listed(base, key, "/agent", "read agents"))
         policies = shaped_list("read policies", policy_rules.server_policy, listed(base, key, "/policy", "read policies"))
         fixed = mezmo_agent(records, chosen_agent)

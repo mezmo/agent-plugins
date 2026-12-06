@@ -19,7 +19,7 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 import mock_governance  # noqa: E402
-from test_mezmo_governance_cli import ADMIN, CliTestCase  # noqa: E402
+from test_mezmo_governance_cli import ADMIN, LAUNCHER, CliTestCase  # noqa: E402
 
 # A value a person typed into a rule, which no output line may show.
 TYPED = "typed-value-7c41e09a"
@@ -988,6 +988,58 @@ class DraftTests(RulesCase):
         self.assertEqual(body["description"], "A stand-in for trying policy show and apply")
         self.assertEqual(self.mock_policy["revision_id"], self.bodies("PATCH")[0]["draft_id"])
 
+
+
+class ShowLineTests(RulesCase):
+    """Every stop of a --url run names the policy show for that --url: without it the admin key goes to
+    MEZMO_GOVERNANCE_URL or production."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.show = f"{LAUNCHER} policy show --url {self.base}"
+        self.root = f"/v3/governance/policy/{self.mock_policy['policy_id']}"
+        self.path = self.file(self.with_probe(rule("deny")))
+
+    def test_a_lost_accept_names_the_show_for_the_url(self) -> None:
+        self.governance["fail"]["PATCH"] = 200
+        result = self.apply_yes(self.path)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f"{self.show}, then accept or delete it in Mezmo", result.stdout)
+
+    def test_a_draft_open_with_no_clear_answer_names_the_show_for_the_url(self) -> None:
+        self.governance["fail"]["POST"] = 502
+        result = self.apply_yes(self.path)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f"{self.show}, and delete an open draft", result.stdout)
+
+    def test_an_unreadable_standing_names_the_show_for_the_url(self) -> None:
+        self.governance["fail"]["PUT"] = 400
+        self.governance["raw"][("GET", self.root)] = (500, {"code": "EMOCK"})
+        result = self.apply_yes(self.path)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f"may be open. Run {self.show}", result.stdout)
+
+    def test_assign_stops_name_the_show_for_the_url(self) -> None:
+        self.fresh_agent()
+        path = self.file([rule("deny")], name="fresh.json")
+        agent_path = f"/v3/governance/agent/{self.agent['agent_id']}"
+        other = self.mock_policy["policy_id"]
+        self.governance["on"][("PUT", agent_path)] = lambda state: state["agents"][0].update(policy_id=other)
+        result = self.apply_yes(path, "--channel", "hook-example-1")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f"reads back policy {other}", result.stdout)
+        self.assertIn(f"run {self.show}", result.stdout)
+        self.setUp()
+        self.fresh_agent()
+        path = self.file([rule("deny")], name="fresh.json")
+        agent_path = f"/v3/governance/agent/{self.agent['agent_id']}"
+        self.governance["land"]["PUT"] = 502
+        self.governance["on"][("PUT", agent_path)] = lambda state: state["raw"].update(
+            {("GET", agent_path): (500, {"code": "EMOCK"})})
+        result = self.apply_yes(path, "--channel", "hook-example-1")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("could not be read back", result.stdout)
+        self.assertIn(f"Run {self.show}", result.stdout)
 
 class ServerReplyTests(RulesCase):
     """A server reply of another shape stops the run by its field, before any write, never a crash."""

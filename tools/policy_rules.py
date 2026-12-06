@@ -709,7 +709,7 @@ def own_agent(plan_: Plan, body: dict) -> dict:
     return agent
 
 
-def assign(http: Http, plan_: Plan, policy_id: str) -> None:
+def assign(http: Http, plan_: Plan, policy_id: str, show: str = "policy show") -> None:
     """Assign the new policy to the agent: read it again, PUT name and service account with the policy, read back."""
     path = f"/agent/{quote(str(plan_.agent.get('agent_id')), safe='')}"
     agent = own_agent(plan_, checked(http.call("read the agent", "GET", path), (200,), "read the agent"))
@@ -735,15 +735,15 @@ def assign(http: Http, plan_: Plan, policy_id: str) -> None:
         if status == 200:
             raise
         raise Refused(f"{failed}; its result is unknown and the agent could not be read back ({error})."
-                      " Run policy show") from error
+                      f" Run {show}") from error
     if status != 200 and agent.get("policy_id") is None:
         raise Refused(f"{failed}; the agent reads back no policy, so {rerun}")
     if agent.get("policy_id") != policy_id:
         raise Refused(f"agent {safe(agent.get('name'))} reads back policy {safe(agent.get('policy_id'))}, not {safe(policy_id)};"
-                      " run policy show")
+                      f" run {show}")
 
 
-def create_and_assign(http: Http, plan_: Plan) -> str:
+def create_and_assign(http: Http, plan_: Plan, show: str = "policy show") -> str:
     if plan_.reuse:
         policy_id = str(plan_.reuse.get("policy_id"))
     else:
@@ -759,7 +759,7 @@ def create_and_assign(http: Http, plan_: Plan) -> str:
         if data.get("policy_id") is None:
             raise Refused("Mezmo created the policy but sent no policy_id; run the same command again")
         policy_id = shaped("data.policy_id", data.get("policy_id"), str, True)
-    assign(http, plan_, policy_id)
+    assign(http, plan_, policy_id, show)
     return policy_id
 
 
@@ -855,7 +855,7 @@ def standing(http: Http, parent: str, root: str, draft_id: str, show: str = "pol
     return f"{done}. The policy is at revision {safe(revision)} now, not {safe(parent)}; run {show}"
 
 
-def through_draft(http: Http, plan_: Plan) -> str:
+def through_draft(http: Http, plan_: Plan, show: str = "policy show") -> str:
     policy = plan_.policy or {}
     root = f"/policy/{quote(str(policy.get('policy_id')), safe='')}"
     held = draft_id_of(policy)
@@ -865,7 +865,7 @@ def through_draft(http: Http, plan_: Plan) -> str:
     if not settled(status, (200, 201)):
         # A draft may be open now: the next run stops on it, and policy show names it.
         raise Refused(f"{unknown_text(status, body, lost, 'open a draft')}; its result is unknown, so a draft may be"
-                      " open. Run policy show, and delete an open draft in Mezmo before you run this again")
+                      f" open. Run {show}, and delete an open draft in Mezmo before you run this again")
     if status == 200:
         raise Refused(f"Mezmo handed back draft {safe(as_dict(as_dict(body).get('data')).get('draft_id'))}, which was already open;"
                       " finish or delete it in Mezmo, then run this again")
@@ -881,7 +881,7 @@ def through_draft(http: Http, plan_: Plan) -> str:
     def undo(error: Refused) -> Refused:
         # Any reply to the delete, even none, is checked by a read-back: it alone says the draft and the policy now.
         sent(http, "delete the draft", "DELETE", path)
-        return Refused(f"{error}; {standing(http, plan_.revision, root, draft_id)}")
+        return Refused(f"{error}; {standing(http, plan_.revision, root, draft_id, show)}")
 
     try:
         for field in ("base_revision_id", "name"):
@@ -901,7 +901,7 @@ def through_draft(http: Http, plan_: Plan) -> str:
         raise undo(error) from error
     status, body, _ = sent(http, "accept the draft", "PATCH", root, {"draft_id": draft_id})
     if not settled(status, (200,)) or (status == 200 and not published(body, draft_id)):
-        return settle_accept(http, plan_.revision, root, draft_id, content)
+        return settle_accept(http, plan_.revision, root, draft_id, content, show)
     try:
         checked((status, body), (200,), "accept the draft")
     except Refused as error:
@@ -910,8 +910,9 @@ def through_draft(http: Http, plan_: Plan) -> str:
 
 
 def apply(base: str, path: str, http: Http, yes: bool, expect: Optional[str], picked: list, drops: list, no_channel: bool,
-          out: Callable[[str], None]) -> int:
-    """Print the plan; with --yes and the plan's revision, write it. 0 when done or nothing to do, else 1."""
+          out: Callable[[str], None], show: str = "policy show") -> int:
+    """Print the plan; with --yes and the plan's revision, write it. 0 when done or nothing to do, else 1.
+    SHOW is the policy show command each stop names: the one for the --url the run used."""
     found = plan(path, http, picked, drops, no_channel)
     for line in found.lines:
         out(line)
@@ -952,9 +953,9 @@ def apply(base: str, path: str, http: Http, yes: bool, expect: Optional[str], pi
         out("ok    policy apply: the policy already holds this file, nothing to change")
         return 0
     if found.policy is None:
-        policy_id = create_and_assign(http, found)
+        policy_id = create_and_assign(http, found, show)
         out(f"ok    policy apply: policy {safe(policy_id)} assigned to {safe(found.agent.get('name'))}")
         return 0
-    result = through_draft(http, found)
+    result = through_draft(http, found, show)
     out(f"ok    policy apply: {safe(found.policy.get('name'))} {result}")
     return 0
