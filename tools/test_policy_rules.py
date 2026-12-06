@@ -69,7 +69,7 @@ class RulesCase(CliTestCase):
     def token(self, path: str, *args: str) -> str:
         """What a preview with the same flags prints for --expect-revision, read with the mock's set failures
         held back and its calls left out. A plan that prints none, refused or with nothing to change, gets
-        the revision alone: such an apply stops before it reads the token."""
+        the revision with a digest no plan has: --yes refuses it, as no person reviewed that plan."""
         held = {name: self.governance[name] for name in ("fail", "lose", "cut", "land", "on", "raw")}
         calls = len(self.governance["calls"])
         self.governance.update(fail={}, lose=set(), cut=set(), land={}, on={}, raw={})
@@ -166,6 +166,33 @@ class PlanTests(RulesCase):
         result = self.apply("--rules", self.file(self.with_probe(rule("deny"))))
         self.assertIn(f"--url {self.base} --rules starter.json --yes", result.stdout)
 
+    def test_the_printed_command_never_names_another_file(self) -> None:
+        # The last mask would print rules-****.json: a command for another file. Print none instead.
+        for name in (f"rules-{'0123456789abcdef' * 2}.json", "rules\x1b[2K.json"):
+            with self.subTest(name=name):
+                result = self.apply("--rules", self.file(self.with_probe(rule("deny")), name=name))
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertNotIn("--expect-revision", result.stdout)
+                self.assertIn("the apply command is not shown", result.stdout)
+                self.assertEqual(self.writes(), [])
+
+    def test_the_printed_command_is_never_broken_by_the_mask(self) -> None:
+        # A masked revision or flag value would print a command whose token or plan no longer matches.
+        hexed = "0123456789abcdef" * 2
+        for case in ("revision", "drop"):
+            with self.subTest(case=case):
+                self.setUp()
+                args: tuple = ()
+                if case == "revision":
+                    self.mock_policy["revision_id"] = hexed
+                else:
+                    args = ("--drop", hexed)
+                result = self.apply("--rules", self.file(self.with_probe(rule("deny"))), *args)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertNotIn("--expect-revision", result.stdout)
+                self.assertIn("the apply command is not shown", result.stdout)
+                self.assertEqual(self.writes(), [])
+
     def test_a_file_edited_after_the_plan_is_refused(self) -> None:
         # Another rule, or the same content in other bytes: the token binds the file the review read.
         for edit in ("rule", "bytes"):
@@ -180,6 +207,19 @@ class PlanTests(RulesCase):
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn("the plan differs from the one reviewed; preview again", result.stdout)
                 self.assertEqual(self.writes(), [])
+
+    def test_yes_reports_no_success_for_a_plan_it_did_not_review(self) -> None:
+        path = self.file(self.with_probe(rule("deny")))
+        reviewed = self.token(path)
+        # The file is edited after the review, and someone applies the edited file: the policy holds it now.
+        self.file(self.with_probe(rule("allow", {"op": "eq", "value": "Write"})))
+        self.assertEqual(self.apply_yes(path).returncode, 0)
+        self.governance["calls"].clear()
+        result = self.apply("--rules", path, "--yes", "--expect-revision", reviewed)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertNotIn("ok    policy apply", result.stdout)
+        self.assertIn("review the plan again", result.stdout)
+        self.assertEqual(self.writes(), [])
 
     def test_the_token_binds_every_flag_that_changes_the_plan(self) -> None:
         # A token a preview printed applies only the plan that preview showed: another approval channel,
@@ -345,6 +385,26 @@ class PlanTests(RulesCase):
         self.assertIn(f"  keep     deny claude_code tool eq Write (rule_id {kept['rule_id']})", result.stdout)
         self.assertNotIn("conflict", result.stdout)
 
+    def test_a_kept_rule_on_disjoint_arguments_is_no_conflict(self) -> None:
+        # A kept deny of rm and the file's allow of ls never match one call: the file's deny default agrees.
+        def program(op: str, value: object) -> list:
+            return [{"field": "program", "op": op, "value": value}]
+        cases = (
+            (program("eq", "ls"), False),
+            (program("in", ["ls", "cat"]), False),
+            # Arguments that can match one call: in shares rm, another field says nothing of program.
+            (program("in", ["ls", "rm"]), True),
+            ([{"field": "path", "op": "eq", "value": "/tmp"}], True),
+            (program("neq", "ls"), True),
+        )
+        for args, conflict in cases:
+            with self.subTest(args=args):
+                kept = mock_governance.compiled(rule("deny", args=program("eq", "rm")))
+                self.mock_policy["rules"] = [self.seeded, kept]
+                result = self.apply("--rules", self.file(self.with_probe(rule("allow", args=args)), default="deny"))
+                self.assertEqual(result.returncode, 1 if conflict else 0, result.stdout)
+                self.assertEqual(f"conflict rule_id {kept['rule_id']}" in result.stdout, conflict, result.stdout)
+
     def test_the_files_default_is_written_with_no_drop_needed(self) -> None:
         self.mock_policy["default_action"] = {"recourse": "allow"}
         self.mock_policy["rules"] = []
@@ -396,7 +456,7 @@ class PlanTests(RulesCase):
                 self.assertEqual(body["default_action"], written)
                 self.assertEqual(self.mock_policy["default_action"], written)
                 # The same file again finds the policy holds it.
-                self.assertIn("nothing to change", self.apply_yes(path).stdout)
+                self.assertIn("nothing to change", self.apply("--rules", path).stdout)
 
     def test_a_legacy_rule_is_refused_by_id_unless_dropped(self) -> None:
         legacy = {"rule_id": mock_governance.object_id(), "recourse": "deny", "text": "forbid (...);"}
@@ -425,7 +485,7 @@ class PlanTests(RulesCase):
         ids = sorted(item["rule_id"] for item in self.mock_policy["rules"])
         self.assertEqual(len(ids), 250)
         self.governance["calls"].clear()
-        result = self.apply_yes(path)
+        result = self.apply("--rules", path)
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("nothing to change", result.stdout)
         self.assertEqual(self.writes(), [])
@@ -434,7 +494,7 @@ class PlanTests(RulesCase):
     def test_a_description_only_change_is_written(self) -> None:
         rules = self.with_probe()
         channels = [{"type": "slack", "hook_id": "hook-example-1"}]
-        result = self.apply_yes(self.file(rules, name="plain.json", hitl_approval_channels=channels))
+        result = self.apply("--rules", self.file(rules, name="plain.json", hitl_approval_channels=channels))
         self.assertIn("nothing to change", result.stdout)
         for wanted, stored in (("A new description", "A new description"), ("", None)):
             with self.subTest(description=wanted):
@@ -446,7 +506,7 @@ class PlanTests(RulesCase):
                 self.assertIn("  describe ", result.stdout)
                 self.assertEqual(self.mock_policy["description"], stored)
                 self.governance["calls"].clear()
-                self.assertIn("nothing to change", self.apply_yes(path).stdout)
+                self.assertIn("nothing to change", self.apply("--rules", path).stdout)
                 self.assertEqual(self.writes(), [])
 
     def test_more_than_250_rules_is_refused_before_any_write(self) -> None:
@@ -574,7 +634,7 @@ class FreshAgentTests(RulesCase):
         self.assertEqual(first.returncode, 0, first.stdout)
         self.governance["calls"].clear()
         # Now the agent has the policy: the plan reads its revision, and the content is the file's.
-        result = self.apply_yes(self.path, "--channel", "hook-example-1")
+        result = self.apply("--rules", self.path, "--channel", "hook-example-1")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("nothing to change", result.stdout)
         self.assertEqual(self.writes(), [])
@@ -851,6 +911,21 @@ class DraftTests(RulesCase):
         self.assertIn("left open", result.stdout)
         self.assertNotIn("DELETE", [method for method, _ in self.writes()])
         self.assertIsNotNone(self.mock_policy["draft"])
+
+    def test_an_accept_whose_revision_lookup_fails_claims_nothing(self) -> None:
+        # The accept lands with no answer, then the lookup gets none, or a 500: the draft may be published.
+        for fail in (0, 500):
+            with self.subTest(fail=fail):
+                self.setUp()
+                self.governance["lose"].add("PATCH")
+                self.governance["on"][("PATCH", self.root)] = lambda state, fail=fail: state["fail"].update(GET=fail)
+                result = self.apply_yes(self.path)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertNotIn("left open", result.stdout)
+                self.assertNotIn("accepted (checked", result.stdout)
+                self.assertIn("its result is unknown", result.stdout)
+                self.assertIn("may be open or published", result.stdout)
+                self.assertNotIn("DELETE", [method for method, _ in self.writes()])
 
     def test_yes_writes_kept_rules_with_ids_and_the_files_rules(self) -> None:
         kept = mock_governance.compiled(rule("deny", {"op": "eq", "value": "Write"}))

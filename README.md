@@ -332,25 +332,31 @@ shows as its length only. The plan refuses when:
   `--channel <hook_id or channel_id>` picks one from the account's channels, and
   `--no-channel` clears every selected channel and holds calls with no notice.
   Approval notices show each held call's arguments in the channel.
+- the apply command's URL, file path, revision or a flag value holds text
+  shaped like a Mezmo key, or a control character: no line shows it, so
+  the command cannot be printed; rename the file or change that value.
 
 The plan ends with the command to apply it, with `--url` set to the API it
 read and `--yes --expect-revision <revision>@<plan digest>`; for an agent
 with no policy the revision is `none:<agent_id>`. The digest covers the
 whole plan: the revision, the file, the target agent, the rules, default
 action, description, approval channels and drops. Apply refuses before any
-write when the policy has moved to another revision, or the plan differs
-from the one previewed, as with another `--channel`, `--no-channel` or
-`--drop`. An agent with no policy, as on a fresh trial, gets a
-new policy named `<file name> apply <id>` with the file's rules, then is
-assigned it. If that stops halfway, run the same command again: it finds the
+write, and before it reports a policy already in place, when the policy
+has moved to another revision, or the plan differs from the one
+previewed, as with another `--channel`, `--no-channel` or `--drop`.
+To check a policy holds the file, preview it again. An agent with no
+policy, as on a fresh trial, gets a new policy named
+`<file name> apply <id>` with the file's rules, then is assigned it.
+If that stops halfway, run the same command again: it finds the
 unassigned policy by its name, `<file name> apply <8 hex digits>`, its
 content and no approver role, and assigns it. An agent with a policy gets
 the file through a draft opened on the planned revision; a rule the policy
 already has keeps its `rule_id`, so applying the same file twice changes
 nothing. If a write gets no answer or a 5xx, such as a gateway's 502, apply
 reads back what it wrote: the accepted revision tells whether the accept
-landed, and the draft stays open when it cannot tell; the agent tells
-whether the assign landed.
+landed; when that revision cannot be read, apply says the result is
+unknown and leaves the draft for you to check; the agent tells whether
+the assign landed.
 Mezmo has no call that tells a key's own rights, so a key that may create
 policies but not update agents leaves the new policy unassigned: rerun with a
 key that may, and it reuses that policy.

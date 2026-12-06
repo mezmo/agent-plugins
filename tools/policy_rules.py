@@ -329,17 +329,40 @@ def within(inner: Optional[Names], outer: Optional[Names]) -> bool:
     return outer.negative and outer.names <= inner.names
 
 
-def outcomes(kept: dict, file_rules: list, default: str) -> set:
-    """The outcomes the file alone gives the calls a kept rule matches, from tool and namespace only.
+def chosen_values(args: Any) -> dict:
+    """Each field an eq or in check of args names, with the values it allows, in a loose form: 1, "1" and
+    true are one value, so two rules are apart only when no comparison could match both."""
+    found: dict = {}
+    for arg in args if isinstance(args, list) else []:
+        arg = as_dict(arg)
+        if arg.get("op", "eq") in ("eq", "in"):
+            value = arg.get("value")
+            values = {str(item).lower() for item in (value if isinstance(value, list) else [value])}
+            field = str(arg.get("field"))
+            # The service joins a rule's checks with and: two checks of one field allow only what both do.
+            found[field] = found[field] & values if field in found else values
+    return found
 
-    A kept rule's argument checks narrow its calls, so ignoring them can only list more outcomes, never fewer.
+
+def apart(a: Any, b: Any) -> bool:
+    """Whether two rules' argument checks can match no call together: one field each allows a value of,
+    by eq or in, with no value in common. Any other check is taken to overlap, so a conflict is never hidden."""
+    mine, theirs = chosen_values(a), chosen_values(b)
+    return any(not (mine[field] & theirs[field]) for field in mine.keys() & theirs.keys())
+
+
+def outcomes(kept: dict, file_rules: list, default: str) -> set:
+    """The outcomes the file alone gives the calls a kept rule matches, from tool, namespace and the
+    argument checks that set two rules apart.
+
+    Ignoring an argument check can only list more outcomes, never fewer.
     """
     tool, space = names_of(kept.get("tool")), names_of(kept.get("namespace"))
     found = set()
     covered = False
     for rule in file_rules:
         rule_tool, rule_space = names_of(rule.get("tool")), names_of(rule.get("namespace"))
-        if overlap(tool, rule_tool) and overlap(space, rule_space):
+        if overlap(tool, rule_tool) and overlap(space, rule_space) and not apart(kept.get("args"), rule.get("args")):
             found.add(rule["recourse"])
             if not rule.get("args") and within(tool, rule_tool) and within(space, rule_space):
                 covered = True
@@ -750,11 +773,17 @@ def settle_accept(http: Http, parent: str, root: str, draft_id: str, content: di
     """
     try:
         status, body = http.call("look up the revision", "GET", f"{root}/revision/{quote(draft_id, safe='')}")
-    except Refused:
-        status, body = 404, {}
+    except Refused as error:
+        status, body, lost = 0, {}, error
+    else:
+        lost = None
     if status == 404:
         raise Refused(f"accept the draft: its result is unknown; draft {safe(draft_id)} is left open. Run {show}, then"
                       " accept or delete it in Mezmo")
+    if status != 200:
+        # No answer or another error is no proof either way: the accept may have landed.
+        raise Refused(f"accept the draft: its result is unknown, and {unknown_text(status, body, lost, 'look up the revision')};"
+                      f" draft {safe(draft_id)} may be open or published. Run {show}")
     revision = server_content("data", checked((status, body), (200,), "look up the revision").get("data"))
     shaped("data.parent_revision_id", revision.get("parent_revision_id"), str)
     if str(revision.get("parent_revision_id") or "none") != parent:
@@ -860,17 +889,25 @@ def apply(base: str, path: str, http: Http, yes: bool, expect: Optional[str], pi
     if found.refusals:
         out("Nothing changed.")
         return 1
-    if not found.changes:
-        out("ok    policy apply: the policy already holds this file, nothing to change")
-        return 0
     if not yes:
+        if not found.changes:
+            out("ok    policy apply: the policy already holds this file, nothing to change")
+            return 0
         flags = "".join(f" --drop {shlex.quote(rule_id)}" for rule_id in drops)
         flags += "".join(f" --channel {shlex.quote(wanted)}" for wanted in picked)
         flags += " --no-channel" if no_channel else ""
         # --url pins the environment the plan read: the shell's MEZMO_GOVERNANCE_URL may name another by then.
-        out(f"Nothing changed. To apply this plan, run: ./mezmo-governance policy apply --url {shlex.quote(base)}"
-            f" --rules {shlex.quote(path)} --yes"
-            f" --expect-revision {shlex.quote(safe(found.revision) + '@' + found.digest)}{flags}")
+        command = (f"./mezmo-governance policy apply --url {shlex.quote(base)} --rules {shlex.quote(path)} --yes"
+                   f" --expect-revision {shlex.quote(found.revision + '@' + found.digest)}{flags}")
+        if safe(command) != command:
+            # The last mask would print a command for another file or another plan, or a control character would
+            # reach the terminal: print none.
+            out("FAIL  policy apply: the apply command is not shown: its URL, rules file path, revision or a flag"
+                " value holds text shaped like a Mezmo key, or a control character, which no line shows;"
+                " rename the file or change that value, then preview again")
+            out("Nothing changed.")
+            return 1
+        out(f"Nothing changed. To apply this plan, run: {command}")
         return 0
     revision, _, digest = (expect or "").rpartition("@") if "@" in (expect or "") else (expect or "", "", "")
     if revision != found.revision:
@@ -879,6 +916,10 @@ def apply(base: str, path: str, http: Http, yes: bool, expect: Optional[str], pi
     if digest != found.digest:
         out("FAIL  policy apply: the plan differs from the one reviewed; preview again")
         return 1
+    # Only after the token: --yes reports success only for the plan a person reviewed.
+    if not found.changes:
+        out("ok    policy apply: the policy already holds this file, nothing to change")
+        return 0
     if found.policy is None:
         policy_id = create_and_assign(http, found)
         out(f"ok    policy apply: policy {safe(policy_id)} assigned to {safe(found.agent.get('name'))}")
