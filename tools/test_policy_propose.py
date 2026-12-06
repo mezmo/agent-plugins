@@ -115,7 +115,7 @@ class EvidenceTests(ProposeCase):
         # exits 0 after grep failed, and `true || date` skips date. Only one simple command is evidence.
         compound = {
             "grep -q missing /dev/null; true": "compound", "grep -q x f;": "compound", "true || date": "compound",
-            "git status && make": "compound", "ls | wc -l": "compound", "make |& tee log": "compound",
+            "git status && make": "compound", "ls | wc -l": "compound", "jq . f |& tee log": "compound",
             "grep -q x f &": "compound", "sleep 9 & ls": "compound", "grep -q x f\ntrue": "compound",
             "eval ls": "never", "(grep -q x f)": "unreadable", "{ grep -q x f; }": "unreadable",
             "ls $(date)": "unreadable", "ls `date`": "unreadable", "ls $HOME": "unreadable",
@@ -129,9 +129,46 @@ class EvidenceTests(ProposeCase):
 
     def test_one_simple_command_is_learned(self) -> None:
         # Row 2: a redirection to /dev/null or another stream, a comment and a line continuation keep it simple.
+        # make is simple too, but a Makefile chooses what it runs, so it is never learned.
         self.assertEqual(self.programs(*call("grep -q x f 2>/dev/null", 1), *call("make 2>&1", 2),
                                        *call("jq . f # a; b", 3), *call("tar \\\n -tf a.tar", 4)),
-                         ["grep", "jq", "make", "tar"])
+                         ["grep", "jq", "tar"])
+        self.assertIn("  skipped 1: program never learned", self.lines)
+
+    # Every program whose behaviour a file, script or argument it runs chooses: a rule on its name alone
+    # would allow code the evidence never covered, such as another checkout's Makefile.
+    RUNS_WHAT_IT_IS_GIVEN = {
+        "shells": ["sh", "bash", "dash", "ksh", "zsh", "fish"],
+        "interpreters": ["python", "python3", "python3.12", "python2.7", "node", "ruby", "perl", "php", "deno",
+                         "bun", "lua", "lua5.4", "Rscript", "awk"],
+        "build and task runners": ["make", "gmake", "ninja", "cmake", "just", "rake", "gradle", "mvn", "ant",
+                                   "bazel"],
+        "package runners and managers": ["npm", "npx", "pnpm", "yarn", "pip", "pip3", "pipx", "uv", "uvx",
+                                         "poetry", "cargo", "go", "gem", "bundle", "brew", "apt", "apt-get",
+                                         "dnf", "yum"],
+        "container and remote runners": ["docker", "podman", "kubectl", "ssh", "scp", "rsync"],
+        "runners of other commands": ["xargs", "find", "parallel", "watch", "nohup", "nice", "time", "exec",
+                                      "command", "builtin", "eval", "source", "."],
+    }
+
+    def test_no_program_that_runs_what_it_is_given_is_learned(self) -> None:
+        for kind, programs in self.RUNS_WHAT_IT_IS_GIVEN.items():
+            for program in programs:
+                with self.subTest(kind=kind, program=program):
+                    self.assertTrue(policy_propose.never_learned(program))
+                    self.assertTrue(policy_propose.never_learned(f"/usr/local/bin/{program}"))
+        # The hook reads the program a wrapper such as nohup or xargs runs, so the rule would name that one:
+        # each call runs make, which a Makefile steers, and none is learned.
+        commands = [f"{program} make" for programs in self.RUNS_WHAT_IT_IS_GIVEN.values() for program in programs
+                    if program not in (".", "eval", "source")]
+        records = [record for n, command in enumerate(commands) for record in call(command, n)]
+        self.assertEqual(self.programs(*records), [])
+        self.assertIn(f"  skipped {len(commands)}: program never learned", self.lines)
+
+    def test_git_and_plain_tools_stay_learnable(self) -> None:
+        for program in ("git", "ls", "jq", "grep", "tar", "gofmt", "makeinfo", "pythonish"):
+            with self.subTest(program=program):
+                self.assertFalse(policy_propose.never_learned(program))
 
     def test_paths_and_wrappers_reach_the_never_learn_list(self) -> None:
         # Row 3: program names keep paths, and a wrapper the parser keeps runs what follows it.

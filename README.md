@@ -379,10 +379,13 @@ one simple command: with `;`, `&&`, `||`, `|`, `&`, a newline, a subshell or
 a substitution its exit status need not be the first program's.
 It never learns a shell, an interpreter, a wrapper such as `sudo`, `env` or
 `timeout`, or a program such as `rm` or `curl`, by its name with any path
-or wrapper taken off. It stops, writing nothing, when the agent's calls ran
-with a key from an environment variable rather than the plugin option. The
-file is new each run, `propose-<agent_id>-<time>.json` in this folder, and
-never replaces a file. Read and edit it, then apply it.
+or wrapper taken off. Nor does it learn a program that runs whatever a file,
+script or argument tells it to, such as `make`, `npm`, `cargo`, `docker` or
+`ssh`: a rule on its name would also allow another Makefile's recipes. It
+stops, writing nothing, when the agent's calls ran with a key from an
+environment variable rather than the plugin option. The file is new each
+run, `propose-<agent_id>-<time>.json` in this folder, and never replaces a
+file. Read and edit it, then apply it.
 
 `policy` reads the key from `MEZMO_GOVERNANCE_ADMIN_KEY`, or asks for it in a
 terminal, and never prints it. It never uses `MEZMO_GOVERNANCE_TOKEN`: every

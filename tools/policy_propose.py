@@ -17,7 +17,9 @@ every part of it says so:
   exit status need not be its first program's: `grep -q x /dev/null; true` exits 0 after grep failed.
   A subshell, a substitution, a variable or a heredoc leaves no readable program, so it is skipped too;
 - the program's canonical name (basename, with env, sudo, timeout and other wrappers stripped) is not on
-  NEVER_LEARN, and the program is not shaped like a key.
+  NEVER_LEARN, and the program is not shaped like a key. NEVER_LEARN holds every program whose behaviour a
+  file, script or argument it runs chooses (shells, interpreters, build and package runners, container and
+  remote runners): `make` once learned would run any Makefile's recipes.
 
 A record that is missing any of these is skipped, never read as a pass. A record whose key came from an
 environment variable stops the run: that key keeps the hook on whatever the plugin options say, so the
@@ -52,11 +54,28 @@ WRAPPERS = frozenset({
     "builtin", "chrt", "command", "doas", "env", "exec", "ionice", "nice", "nohup", "stdbuf", "sudo", "taskset",
     "time", "timeout", "xargs",
 })
-# Never allowed by evidence alone: shells and interpreters run any code, the rest delete, reach out or escalate.
-NEVER_LEARN = WRAPPERS | frozenset({
-    ".", "awk", "bash", "bun", "chmod", "chown", "curl", "dash", "dd", "deno", "eval", "find", "fish", "kill",
-    "killall", "ksh", "mkfs", "nc", "ncat", "node", "npx", "perl", "php", "pkill", "python", "python3", "reboot",
-    "rm", "rmdir", "rsync", "ruby", "scp", "sh", "shred", "shutdown", "source", "ssh", "su", "uvx", "wget", "zsh",
+# Programs whose behaviour a file, script or argument they run chooses: a rule on the name alone would allow
+# code the evidence never covered, as another checkout's Makefile runs other recipes. git stays learnable.
+RUNS_WHAT_IT_IS_GIVEN = frozenset({
+    # shells and interpreters
+    ".", "awk", "bash", "bun", "dash", "deno", "eval", "fish", "ksh", "lua", "node", "perl", "php", "python",
+    "Rscript", "ruby", "sh", "source", "zsh",
+    # build and task runners
+    "ant", "bazel", "cmake", "gmake", "gradle", "just", "make", "mvn", "ninja", "rake",
+    # package runners and managers
+    "apt", "apt-get", "brew", "bundle", "cargo", "dnf", "gem", "go", "npm", "npx", "pip", "pipx", "pnpm",
+    "poetry", "uv", "uvx", "yarn", "yum",
+    # container and remote runners
+    "docker", "kubectl", "podman", "rsync", "scp", "ssh",
+    # runners of other commands
+    "find", "parallel", "watch",
+})
+# A versioned name runs the same thing: python3.12, pip3, lua5.4.
+VERSIONED = re.compile(r"(lua|node|perl|php|pip|python|ruby)[0-9.]*")
+# Never allowed by evidence alone: the rest delete, reach out or escalate.
+NEVER_LEARN = WRAPPERS | RUNS_WHAT_IT_IS_GIVEN | frozenset({
+    "chmod", "chown", "curl", "dd", "kill", "killall", "mkfs", "nc", "ncat", "pkill", "reboot", "rm", "rmdir",
+    "shred", "shutdown", "su", "wget",
 })
 SAFE_NAME = re.compile(r"[^A-Za-z0-9_-]")
 
@@ -74,6 +93,12 @@ def load_hook() -> Any:
 
 
 HOOK = load_hook()
+
+
+def never_learned(program: str) -> bool:
+    """Whether PROGRAM, by its basename, is one no evidence makes an allow rule for."""
+    name = program.rsplit("/", 1)[-1]
+    return name in NEVER_LEARN or VERSIONED.fullmatch(name) is not None
 
 
 def canonical(program: str, args: List[str]) -> str:
@@ -226,7 +251,7 @@ def learn(events: List[Any], subject: str) -> Tuple[Dict[str, int], Dict[str, in
                 skip("command cut off or unreadable")
             elif mismatch:
                 skip(mismatch)
-            elif found[1] in NEVER_LEARN or found[0].rsplit("/", 1)[-1] in NEVER_LEARN:
+            elif never_learned(found[1]) or never_learned(found[0]):
                 skip("program never learned")
             elif policy_rules.KEY_SHAPE.search(found[0]):
                 skip("program looks like a key")
