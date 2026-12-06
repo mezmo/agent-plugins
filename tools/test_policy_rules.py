@@ -19,6 +19,7 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 import mock_governance  # noqa: E402
+import policy_rules  # noqa: E402
 from test_mezmo_governance_cli import ADMIN, LAUNCHER, CliTestCase  # noqa: E402
 
 # A value a person typed into a rule, which no output line may show.
@@ -808,6 +809,24 @@ class DraftTests(RulesCase):
         self.assertEqual([method for method, _ in self.writes()], ["POST", "PUT", "DELETE"])
         self.assertEqual(self.mock_policy["rules"], [self.seeded])
 
+    def test_a_write_reply_of_another_shape_deletes_the_draft(self) -> None:
+        # A gateway's 200 names the open draft but holds rules or channels that are no list: a mismatch, never
+        # a crash that leaves the draft open.
+        for odd in ({"rules": 1}, {"rules": [], "hitl_approval_channels": 1}):
+            with self.subTest(odd=odd):
+                self.setUp()
+
+                def reply(state: dict, odd: dict = odd) -> None:
+                    draft = state["policies"][0]["draft"]
+                    state["raw"][("PUT", f"{self.root}/draft/{draft}")] = (200, {"data": {"draft_id": draft, **odd}})
+                self.governance["on"][("POST", f"{self.root}/draft")] = reply
+                result = self.apply_yes(self.path)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertIn("left unpublished", result.stdout)
+                self.assertIn("deleted the draft. The published policy is unchanged", result.stdout)
+                self.assertIsNone(self.mock_policy["draft"])
+
     def test_a_write_answered_200_without_landing_is_never_published(self) -> None:
         # A gateway answers the draft PUT 200 with a body that is no draft and never forwards it: the draft
         # still holds the old rules, so publishing it would report success for rules nobody reviewed.
@@ -1040,6 +1059,42 @@ class ShowLineTests(RulesCase):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("could not be read back", result.stdout)
         self.assertIn(f"Run {self.show}", result.stdout)
+
+
+class UnexpectedStopTests(unittest.TestCase):
+    """An exception no check names, between the draft open and the accept, still reaches the cleanup."""
+
+    def run_draft(self, fail_on: str) -> tuple:
+        calls: list = []
+        draft = {"draft_id": "d1", "base_revision_id": "r1", "name": "p", "rules": [], "default_action": {"recourse": "deny"}}
+
+        def call(what: str, method: str, path: str, body: object = None) -> tuple:
+            calls.append((method, path))
+            if method == fail_on:
+                raise ValueError("a reply no check expected")
+            if method == "POST":
+                return 201, {"data": draft}
+            if method == "GET":
+                return 200, {"data": {"policy_id": "p1", "revision_id": "r1", "rules": [], "draft": None}}
+            if method == "PUT":
+                return 200, {"data": draft}  # the reply shows the written draft: no read-back
+            return 200, {}
+        plan_ = policy_rules.Plan({"agent_id": "a1"}, {"policy_id": "p1", "name": "p"}, "r1", "x", [], {"recourse": "deny"},
+                                  [], None, None, "p", True, [], [])
+        with self.assertRaises(policy_rules.Refused) as caught:
+            policy_rules.through_draft(policy_rules.Http(call, lambda path, what: []), plan_, "SHOW")
+        return str(caught.exception), calls
+
+    def test_an_unexpected_write_error_deletes_the_draft(self) -> None:
+        message, calls = self.run_draft("PUT")
+        self.assertIn("write the draft: stopped on a reply of a shape no check expected (ValueError)", message)
+        self.assertIn(("DELETE", "/policy/p1/draft/d1"), calls)
+        self.assertNotIn("a reply no check expected", message)
+
+    def test_an_unexpected_error_after_the_accept_leaves_the_draft(self) -> None:
+        message, calls = self.run_draft("GET")
+        self.assertNotIn("DELETE", [method for method, _ in calls])
+        self.assertIn("may be open or published. Run SHOW", message)
 
 class ServerReplyTests(RulesCase):
     """A server reply of another shape stops the run by its field, before any write, never a crash."""

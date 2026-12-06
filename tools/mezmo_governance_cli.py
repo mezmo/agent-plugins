@@ -1655,17 +1655,22 @@ def write_rules(base: str, key: str, policy: dict, names: list, show: str = "./m
         unknown = not policy_rules.settled(status, (200,)) or (status == 200 and not policy_rules.published(body, draft_id))
         if not unknown:
             answer((status, as_dict(body)), 200, "accept the draft")
-    except Failure as error:
+    except Exception as error:
+        # Any stop after the draft opened, an unexpected one too, deletes it: left open, it blocks every later apply.
         # Any reply to the delete, even none, is checked by a read-back: it alone says the draft and the policy now.
         policy_rules.sent(http, "delete the draft", "DELETE", f"{path}/draft/{quote(draft_id, safe='')}")
         parent = str(policy.get("revision_id") or "none")
-        raise Failure(f"{error}; {policy_rules.standing(http, parent, path, draft_id, show)}") from error
+        stop = error if isinstance(error, Failure) else policy_rules.unexpected("write the draft", error)
+        raise Failure(f"{stop}; {policy_rules.standing(http, parent, path, draft_id, show)}") from error
     if unknown:
         # The accept may have landed: only the revision read-back certifies it, and the draft stays open otherwise.
         try:
             policy_rules.settle_accept(http, str(policy.get("revision_id") or "none"), path, draft_id, content, show)
         except policy_rules.Refused as error:
             raise Failure(str(error)) from error
+        except Exception as error:
+            raise Failure(f"{policy_rules.unexpected('accept the draft', error)}; its result is unknown, and draft"
+                          f" {draft_id} may be open or published. Run {show}") from error
     return added, kept
 
 

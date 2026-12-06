@@ -468,14 +468,22 @@ def differences(record: Any, want: dict) -> list:
     """
     record = as_dict(record)
     found = []
+
+    def items(field: str) -> Optional[list]:
+        # Absent or null is none; any other shape, such as a gateway's 1, holds otherwise, never a crash.
+        value = record.get(field)
+        return [] if value is None else value if isinstance(value, list) else None
+
     if "rules" in want:
-        current = sorted(canonical(as_dict(as_dict(rule).get("definition"))) for rule in record.get("rules") or [])
+        rules = items("rules")
+        current = None if rules is None else sorted(canonical(as_dict(as_dict(rule).get("definition"))) for rule in rules)
         if current != sorted(canonical(rule) for rule in want["rules"]):
             found.append("rules")
     if "default_action" in want and not same_default(record.get("default_action"), want["default_action"]):
         found.append("default_action")
     if "hitl_approval_channels" in want:
-        current = sorted(channel_key(as_dict(channel)) for channel in record.get("hitl_approval_channels") or [])
+        channels = items("hitl_approval_channels")
+        current = None if channels is None else sorted(channel_key(as_dict(channel)) for channel in channels)
         if current != sorted(channel_key(as_dict(channel)) for channel in want["hitl_approval_channels"]):
             found.append("hitl_approval_channels")
     for field in ("description", "name"):
@@ -883,30 +891,41 @@ def through_draft(http: Http, plan_: Plan, show: str = "policy show") -> str:
         sent(http, "delete the draft", "DELETE", path)
         return Refused(f"{error}; {standing(http, plan_.revision, root, draft_id, show)}")
 
+    # From here until the accept is sent, any stop, an unexpected one too, deletes the draft: left open, it
+    # blocks every later apply.
     try:
         for field in ("base_revision_id", "name"):
             shaped(f"data.{field}", draft.get(field), str)
-    except Refused as error:
-        raise undo(error) from error
-    if str(draft.get("base_revision_id") or "none") != plan_.revision:
-        raise undo(Refused(f"someone published revision {safe(draft.get('base_revision_id'))} since the plan read {safe(plan_.revision)}"))
-    content = {"name": draft.get("name") or policy.get("name"), "default_action": plan_.default, "rules": plan_.rules,
-               "hitl_approval_channels": plan_.channels}
-    if plan_.description:
-        content["description"] = plan_.description
-    try:
+        if str(draft.get("base_revision_id") or "none") != plan_.revision:
+            raise Refused(f"someone published revision {safe(draft.get('base_revision_id'))} since the plan read {safe(plan_.revision)}")
+        content = {"name": draft.get("name") or policy.get("name"), "default_action": plan_.default, "rules": plan_.rules,
+                   "hitl_approval_channels": plan_.channels}
+        if plan_.description:
+            content["description"] = plan_.description
         written = checked(http.call("write the draft", "PUT", path, content), (200,), "write the draft")
         confirm_draft(http, root, draft_id, content, written)
-    except Refused as error:
-        raise undo(error) from error
+    except Exception as error:
+        raise undo(error if isinstance(error, Refused) else unexpected("write the draft", error)) from error
     status, body, _ = sent(http, "accept the draft", "PATCH", root, {"draft_id": draft_id})
     if not settled(status, (200,)) or (status == 200 and not published(body, draft_id)):
-        return settle_accept(http, plan_.revision, root, draft_id, content, show)
+        try:
+            return settle_accept(http, plan_.revision, root, draft_id, content, show)
+        except Refused:
+            raise
+        except Exception as error:
+            # The accept may have landed: no delete, the draft stays for a person, as after no answer.
+            raise Refused(f"{unexpected('accept the draft', error)}; its result is unknown, and draft {safe(draft_id)}"
+                          f" may be open or published. Run {show}") from error
     try:
         checked((status, body), (200,), "accept the draft")
     except Refused as error:
         raise undo(error) from error
     return "accepted"
+
+
+def unexpected(what: str, error: Exception) -> Refused:
+    """A stop for an exception no check named, by its type only: its text can quote a server's reply."""
+    return Refused(f"{what}: stopped on a reply of a shape no check expected ({type(error).__name__})")
 
 
 def apply(base: str, path: str, http: Http, yes: bool, expect: Optional[str], picked: list, drops: list, no_channel: bool,

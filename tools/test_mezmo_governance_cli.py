@@ -2086,6 +2086,22 @@ class PolicyTests(CliTestCase):
                 self.assertIsNone(self.mock_policy["draft"])
                 self.assertEqual(self.governance["drafts"], {})
 
+    def test_a_write_reply_of_another_shape_deletes_the_draft(self) -> None:
+        # A gateway's 200 names the open draft with rules that are no list: a mismatch, never a crash.
+        self.cli("install", "claude-code")
+        root = f"/v3/governance/policy/{self.mock_policy['policy_id']}"
+
+        def reply(state: dict) -> None:
+            draft = state["policies"][0]["draft"]
+            state["raw"][("PUT", f"{root}/draft/{draft}")] = (200, {"data": {"draft_id": draft, "rules": 1}})
+        self.governance["on"][("POST", f"{root}/draft")] = reply
+        result = self.policy("apply", "--yes")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("left unpublished", result.stdout)
+        self.assertIn("deleted the draft. The published policy is unchanged", result.stdout)
+        self.assertIsNone(self.mock_policy["draft"])
+
     def test_a_write_answered_200_without_landing_is_never_published(self) -> None:
         # A gateway answers the draft PUT 200 and never forwards it: the draft lacks the starter rules.
         self.cli("install", "claude-code")
