@@ -527,7 +527,7 @@ class CliTest(CliCase):
             "MEZMO_LEDGER_URL": PROD_LEDGER_URL + "/",
             # A key naming its scheme is sent as given: Bearer, not the saved key's Token.
             "MEZMO_GOVERNANCE_ACCESS_KEY": "Bearer " + KEY,
-            "MEZMO_GOVERNANCE_TOKEN": "Token " + KEY,
+            "MEZMO_GOVERNANCE_TOKEN": "Bearer " + KEY,
             "MEZMO_LEDGER_KEY": "bearer " + KEY,
             # The MCP server reads its variables raw and adds "Bearer " itself.
             "MEZMO_MCP_KEY": "Bearer " + KEY,
@@ -547,6 +547,17 @@ class CliTest(CliCase):
                 self.assertEqual(len(warnings), 1, out)
                 self.assertIn(f"Warning: {name} in the env of user settings", warnings[0])
                 self.assertNotIn(KEY, warnings[0])
+
+    def test_configure_takes_a_key_sent_as_the_same_header_as_no_override(self):
+        # The hooks send a key as "Token <key>" unless it names its scheme, so "Token <key>" is the
+        # header the saved key gives: setup_notice.read_as says so, and configure must agree.
+        for name in ("MEZMO_GOVERNANCE_ACCESS_KEY", "MEZMO_GOVERNANCE_TOKEN", "MEZMO_LEDGER_KEY"):
+            for value in ("Token " + KEY, " Token " + KEY + "\n"):
+                with self.subTest(name=name, value=value):
+                    self.settings.write_text(json.dumps({"env": {name: value}}))
+                    code, out, err = self.run_cli("configure", "--key", KEY)
+                    self.assertEqual(code, 0, err)
+                    self.assertNotIn("Warning:", out)
 
     def test_configure_names_project_settings_and_unreadable_files_that_may_override(self):
         # Claude Code started in this folder lays the project's settings env over the user settings,
