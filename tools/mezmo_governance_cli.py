@@ -1959,8 +1959,8 @@ def main(argv: Optional[list] = None) -> int:
         print(file=sys.stderr)
         print(HELP, end="", file=sys.stderr)
         return 2
-    if verb in ("install", "setup") and not as_json:
-        setup_output.emit_notice()
+    if verb in ("install", "setup"):
+        setup_output.emit_notice()  # on stderr, so --json stdout stays one object
     if verb == "policy":
         command, handler = f"policy {parsed[0]}", lambda: policy(*parsed)
     else:

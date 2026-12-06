@@ -1092,6 +1092,12 @@ class CommandTests(CliTestCase):
         self.assertEqual(stop["nextStep"], f"{LAUNCHER} help")
         self.assertIn("unknown agent: nope", stop["userMessage"])
 
+    def test_install_json_still_shows_the_trust_notice_on_stderr(self) -> None:
+        result = self.cli("install", "opencode", "--dry-run", "--json")
+        self.assertIn("Before this changes anything", result.stderr)
+        self.assertNotIn("Before this changes anything", result.stdout)
+        json.loads(result.stdout)
+
     def test_every_next_step_the_cli_prints_is_a_command_line(self) -> None:
         stops = [cli.json_default(verb) for verb in (*cli.FLAGS, "policy")]
         stops.append(cli.policy_stop(cli.Failure("x")))
