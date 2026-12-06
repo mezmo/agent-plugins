@@ -949,7 +949,8 @@ def new_account(s: Session, email: str, password: str, run: str, prompt: Prompt,
                 out: Output) -> Optional[Made]:
     """Sign up and make the trial; None when the address already has an account."""
     status, _, raw = s.call("POST", "/ext/account-signup/log-analysis", body={"email": email, "password": password})
-    if status != 200 and EXISTS in why(raw):
+    # Only a refusal says the address has an account: a 5xx is an outage, whatever its text says.
+    if 400 <= status < 500 and EXISTS in why(raw):
         return None
     if status != 200:
         raise Stop(f"sign up {email}: HTTP {status}{why(raw)}", "the Mezmo web app to take the sign-up",

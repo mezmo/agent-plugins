@@ -361,6 +361,22 @@ class NewTrialTests(SignupCase):
         self.assertEqual(len(self.app.objects[OLD_ACCT]["agent"]), 1)
         self.assertIsNotNone(signup.so.tag_run(self.app.objects[OLD_ACCT]["agent"][0]["name"]))
 
+    def test_an_outage_that_names_an_existing_account_is_a_stop_not_a_sign_in(self) -> None:
+        # Only a refusal says the address has an account: a 5xx is an outage, whatever its text says.
+        self.app.users["operator@example.test"] = (PASSWORD, OLD_ACCT)
+        for status in (500, 502, 503):
+            with self.subTest(status=status):
+                self.app.calls.clear()
+                self.app.signup_reply = (status, {"error": "could not check if you already have an account"})
+                code, stop, _ = self.signup("--email", "operator@example.test")
+                self.assertEqual(code, 1)
+                self.assertIn(f"sign up operator@example.test: HTTP {status}", stop["failed"])
+                self.assertNotIn("/auth/localsignin/account", [path for _, path, _, _ in self.app.calls])
+        # A refusal still takes the existing-account path.
+        self.app.signup_reply = (409, {"error": "You already have an account"})
+        code, result, err = self.signup("--email", "operator@example.test")
+        self.assertEqual((code, result.get("account")), (0, OLD_ACCT), err)
+
     def test_a_failed_wiring_keeps_the_key_file_and_names_the_command_that_finishes(self) -> None:
         self.wire_code = 4
         code, stop, err = self.signup("--email", "operator@example.test")
