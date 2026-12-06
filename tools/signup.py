@@ -1455,7 +1455,9 @@ def kept_report(made: Made, run: str, app: str, api: str, mcp_url: Optional[str]
         "userMessage": (f"Mezmo account {made.account} has agent {so.run_tag(run)} and its key, but Claude Code "
                         "already holds a key (or that could not be checked), so this test run did not replace it. "
                         f"This run's key waits in {made.key_file}; the next step saves it instead. The run's "
-                        "teardown deletes it once the plugin holds a key other than this run's."),
+                        "teardown deletes the key once the plugin holds a key other than this run's, but not "
+                        "its file, which it has no record of: after that teardown, remove the file with "
+                        f"rm -r {shlex.quote(str(made.key_file.parent))}"),
     }
 
 

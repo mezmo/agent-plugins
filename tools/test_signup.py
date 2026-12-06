@@ -593,6 +593,21 @@ class SavedKeyTests(SignupCase):
                 self.assertIn("--key-file", result["nextStep"])
                 self.assertIn("did not replace", result["userMessage"])
 
+    def test_a_kept_key_file_outlives_teardown_and_the_message_names_its_removal(self) -> None:
+        # Teardown holds no record of where the run's key file is: it deletes the key, not the file. The
+        # message says so and names the step that removes the file once the teardown has run.
+        self.saved = True
+        code, result, err = self.signup("--email", "operator@example.test", "--test-run", "run1")
+        self.assertEqual(code, 0, err)
+        path = self.key_file(result)
+        self.saved = False
+        code, _, err = self.signup("--email", "operator@example.test", "--test-run", "run1", "--teardown",
+                                   NEW_ACCT, "--key-restored")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(path.exists())
+        self.assertNotIn("teardown deletes it", result["userMessage"])
+        self.assertIn(f"rm -r {shlex.quote(str(path.parent))}", result["userMessage"])
+
     def test_replace_key_or_a_real_signup_still_wires(self) -> None:
         self.saved = True
         code, _, err = self.signup("--email", "operator@example.test", "--test-run", "run1", "--replace-key")
