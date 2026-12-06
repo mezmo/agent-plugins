@@ -419,6 +419,23 @@ class PlanTests(RulesCase):
                 self.assertEqual(result.returncode, 1 if conflict else 0, result.stdout)
                 self.assertEqual(f"conflict rule_id {kept['rule_id']}" in result.stdout, conflict, result.stdout)
 
+    def test_every_rule_keeps_its_id_through_twins_and_a_default_change(self) -> None:
+        # Two stored rules with one definition: a map by definition kept one id and wrote the other rule anew.
+        args = [{"field": "program", "op": "eq", "value": "rm"}]
+        first, second = (mock_governance.compiled(rule("deny", args=args)) for _ in range(2))
+        # One copy in the file with another default: the twin it does not pair is matched, call for call, by
+        # the file's copy, so it is kept, not a conflict a --drop would remove.
+        for copies, default in ((2, "deny"), (1, "allow"), (1, "deny"), (0, "deny")):
+            with self.subTest(copies=copies, default=default):
+                self.setUp()
+                self.mock_policy["rules"] = [self.seeded, first, second]
+                path = self.file(self.with_probe(*[rule("deny", args=args)] * copies), default=default)
+                result = self.apply_yes(path)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                (body,) = self.bodies("PUT")
+                ids = sorted(str(item.get("rule_id")) for item in body["rules"])
+                self.assertEqual(ids, sorted([self.seeded["rule_id"], first["rule_id"], second["rule_id"]]))
+
     def test_the_files_default_is_written_with_no_drop_needed(self) -> None:
         self.mock_policy["default_action"] = {"recourse": "allow"}
         self.mock_policy["rules"] = []

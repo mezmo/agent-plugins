@@ -366,7 +366,9 @@ def outcomes(kept: dict, file_rules: list, default: str) -> set:
         rule_tool, rule_space = names_of(rule.get("tool")), names_of(rule.get("namespace"))
         if overlap(tool, rule_tool) and overlap(space, rule_space) and not apart(kept.get("args"), rule.get("args")):
             found.add(rule["recourse"])
-            if not rule.get("args") and within(tool, rule_tool) and within(space, rule_space):
+            # A rule with the kept one's own argument checks, or none, matches every call the kept one does.
+            same_args = normal({"args": rule.get("args")}) == normal({"args": kept.get("args")})
+            if (not rule.get("args") or same_args) and within(tool, rule_tool) and within(space, rule_space):
                 covered = True
     if not covered:
         found.add(default)
@@ -609,10 +611,14 @@ def plan(path: str, http: Http, picked: list, drops: list, no_channel: bool) -> 
         for rule in twins:
             lines.append(f"  add      {rule_text(rule)}")
     # Kept first, then the file's rules in its order; one the policy already has keeps its rule_id.
-    ids = {canonical(definition): rule_id for rule_id, definition in final}
+    # Twins, stored rules with one definition, each keep their own: a map by definition alone kept one id.
+    ids: dict = {}
+    for rule_id, definition in final:
+        ids.setdefault(canonical(definition), []).append(rule_id)
     rules = [{**definition, "rule_id": rule_id} for rule_id, definition in kept]
     for rule in data["rules"]:
-        rule_id = ids.pop(canonical(rule), None)
+        twins = ids.get(canonical(rule))
+        rule_id = twins.pop(0) if twins else None
         rules.append({**rule, "rule_id": rule_id} if rule_id else dict(rule))
     stored = as_dict((policy or {}).get("default_action"))
     # Code and message by field name only: a message can hold what should not reach a terminal or a log.
