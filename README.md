@@ -392,7 +392,9 @@ terminal, and never prints it. It never uses `MEZMO_GOVERNANCE_TOKEN`: every
 governed agent can read that token, and an agent holding policy rights could
 remove its own rules. Keep the admin key out of the shell that starts your
 agents. The API is `https://api.mezmo.com/v3/governance`, or the host of
-`MEZMO_GOVERNANCE_URL`, or `--url <base>`.
+`MEZMO_GOVERNANCE_URL`, or `--url <base>`. A URL with a user, password,
+query or fragment is refused before any request: a printed retry would
+copy it.
 
 ## Install options
 

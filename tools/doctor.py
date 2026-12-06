@@ -35,7 +35,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NamedTuple, Optional
 from urllib.error import HTTPError
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 from urllib.request import Request, build_opener
 
 REPO = Path(__file__).resolve().parent.parent
@@ -498,7 +498,33 @@ def local_url(url: str) -> bool:
     return parsed.scheme == "http" and parsed.hostname in LOCAL_HOSTS
 
 
+# A user, password, query or fragment in a URL may hold a key, and a printed retry or a log line would
+# copy it: every URL a command takes is refused with one, before any request.
+URL_SECRET = "has a user, password, query or fragment in it; give it with none"
+
+
+def url_secret(url: str) -> bool:
+    """Whether URL carries a user, password, query or fragment; one that cannot be read counts."""
+    try:
+        parsed = urlsplit(url.strip())
+    except ValueError:
+        return True
+    return "@" in parsed.netloc or "?" in url or "#" in url
+
+
+def url_origin(url: str) -> str:
+    """Only the scheme and host of URL, for a message that refuses it."""
+    try:
+        parsed = urlsplit(url.strip())
+        host = parsed.hostname or ""
+    except ValueError:
+        return "(a URL that cannot be read)"
+    return f"{parsed.scheme}://{host}" if parsed.scheme and host else "(a URL with no scheme or host)"
+
+
 def url_problem(url: str) -> Optional[str]:
+    if url_secret(url):
+        return URL_SECRET
     parsed = urlparse(url)
     if parsed.scheme == "https" and parsed.hostname:
         return None

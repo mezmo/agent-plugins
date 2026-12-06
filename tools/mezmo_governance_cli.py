@@ -146,7 +146,8 @@ Settings:
   FACTORY_HOME_OVERRIDE (Droid), else HOME.
   policy reads MEZMO_GOVERNANCE_ADMIN_KEY, or asks for it, and never MEZMO_GOVERNANCE_TOKEN: every
   governed agent can read that one. --url BASE sets the policy API, else it comes from
-  MEZMO_GOVERNANCE_URL, else https://api.mezmo.com/v3/governance.
+  MEZMO_GOVERNANCE_URL, else https://api.mezmo.com/v3/governance. Every command refuses a --url,
+  MEZMO_GOVERNANCE_URL or MEZMO_LEDGER_URL with a user, password, query or fragment in it.
 
 Libraries ({', '.join(name for name, _ in LIBRARIES)}) are set up in app code: see each README.
 `python3 tools/doctor.py` is the same check as `doctor`.
@@ -154,7 +155,25 @@ Libraries ({', '.join(name for name, _ in LIBRARIES)}) are set up in app code: s
 
 
 class Usage(Exception):
-    pass
+    """A command given wrong. NEED, when set, says what to change; else the help shows it."""
+
+    def __init__(self, message: str, need: Optional[str] = None) -> None:
+        super().__init__(message)
+        self.need = need
+
+
+# The URL variables a command or its doctor reads. signup checks its own, which include these.
+URL_ENVS = ("MEZMO_GOVERNANCE_URL", "MEZMO_LEDGER_URL")
+
+
+def url_inputs(url: Optional[str]) -> None:
+    """Refuse, before any request, a --url or URL variable with a user, password, query or fragment: a
+    printed retry would copy it. The refusal names only its scheme and host."""
+    given = [("--url", url)] if url else []
+    for label, value in given + [(name, os.environ.get(name) or "") for name in URL_ENVS]:
+        if value.strip() and doctor.url_secret(value):
+            raise Usage(f"{label} {doctor.url_origin(value)} {doctor.URL_SECRET}",
+                        f"{label} set to the URL with no user, password, query or fragment")
 
 
 class Failure(Exception):
@@ -1753,6 +1772,7 @@ def policy_args(args: list) -> tuple:
         if "--yes" in flags and not rules["expect"]:
             raise Usage("policy apply --rules: --yes needs --expect-revision, the revision the plan printed")
     pick(names, False, "policy")
+    url_inputs(one.get("--url"))
     return action, names, "--yes" in flags, one.get("--url"), one.get("--agent"), rules
 
 
@@ -1980,6 +2000,7 @@ def main(argv: Optional[list] = None) -> int:
         else:
             if verb not in FLAGS:
                 raise Usage(f"unknown command: {verb}")
+            url_inputs(None)
             flags = [arg for arg in args if arg.startswith("-")]
             names = [arg for arg in args if not arg.startswith("-")]
             if set(flags) - FLAGS[verb]:
@@ -1994,8 +2015,8 @@ def main(argv: Optional[list] = None) -> int:
                 if problem:
                     raise Usage(f"doctor: {problem}")
     except Usage as error:
-        stop = setup_output.Stop(str(error), "the command corrected, as the launcher's help shows",
-                                 setup_output.WHO_YOU, command_line("help"))
+        stop = setup_output.Stop(str(error), error.need or "the command corrected, as the launcher's help shows",
+                                 setup_output.WHO_YOU, None if error.need else command_line("help"))
         if as_json:
             setup_output.emit_stop(stop, verb, True)
             return 2

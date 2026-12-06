@@ -22,6 +22,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
+from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
 TOOLS = Path(__file__).resolve().parent
@@ -2484,6 +2485,89 @@ class WrapperTests(CliTestCase):
         self.assertTrue(WRAPPER.read_text().startswith("#!/bin/sh\n"))
         self.assertLessEqual(len(WRAPPER.read_text().splitlines()), 25)
         self.assertEqual(subprocess.run(["sh", "-n", str(WRAPPER)], check=False).returncode, 0)
+
+
+class UrlSecretTests(CliTestCase):
+    """Every URL the CLI, the doctor or propose takes: one with a user, password, query or fragment is
+    refused before any request, and no output names more of it than its scheme and host."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.hits: list = []
+        hits = self.hits
+
+        class Record(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                hits.append(self.path)
+                self.send_response(500)
+                self.end_headers()
+
+            do_POST = do_PUT = do_PATCH = do_DELETE = do_GET
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Record)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.host = f"127.0.0.1:{server.server_port}"
+
+    def secret_urls(self, path: str) -> list:
+        return [f"http://user:sekrit@{self.host}{path}", f"http://sekrit@{self.host}{path}",
+                f"http://{self.host}{path}?key=sekrit", f"http://{self.host}{path}#sekrit",
+                f"https://user:sekrit@api.example.test{path}"]
+
+    def assert_refused(self, result: subprocess.CompletedProcess, url: str) -> None:
+        said = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 2, said)
+        self.assertNotIn("sekrit", said)
+        parts = urlsplit(url)
+        self.assertIn(f"{parts.scheme}://{parts.hostname}", said)
+        self.assertEqual(self.hits, [])
+
+    def test_a_policy_url_with_a_secret_is_refused_before_any_request(self) -> None:
+        rules = self.tmp / "rules.json"
+        rules.write_text("{}")
+        verbs = (("show",), ("apply", "claude-code", "--yes"), ("apply", "--rules", str(rules)),
+                 ("propose", "--agent", "a1"))
+        for verb in verbs:
+            for url in self.secret_urls("/v3/governance"):
+                for json_flag in ((), ("--json",)):
+                    with self.subTest(verb=verb, url=url, json=bool(json_flag)):
+                        result = self.cli("policy", *verb, "--url", url, *json_flag, stdin="",
+                                          MEZMO_GOVERNANCE_ADMIN_KEY=ADMIN)
+                        self.assert_refused(result, url)
+
+    def test_a_url_variable_with_a_secret_is_refused_by_every_verb(self) -> None:
+        verbs = (("agents",), ("status",), ("install", "--dry-run", "claude-code"),
+                 ("uninstall", "--dry-run", "claude-code"), ("doctor",), ("setup", "codex"), ("smoke",),
+                 ("policy", "show"), ("policy", "propose", "--agent", "a1"))
+        paths = {"MEZMO_GOVERNANCE_URL": "/governance/workflow/authorize", "MEZMO_LEDGER_URL": "/v1/audit/events"}
+        for name, path in paths.items():
+            for url in self.secret_urls(path):
+                for verb in verbs:
+                    with self.subTest(name=name, url=url, verb=verb):
+                        result = self.cli(*verb, stdin="", MEZMO_GOVERNANCE_ADMIN_KEY=ADMIN, **{name: url})
+                        self.assert_refused(result, url)
+                        self.assertIn(name, result.stdout + result.stderr)
+
+    def test_the_doctor_on_its_own_fails_such_a_url_and_sends_nothing(self) -> None:
+        import doctor
+
+        for url in self.secret_urls("/governance/workflow/authorize"):
+            with self.subTest(url=url):
+                self.assertEqual(doctor.url_problem(url), doctor.URL_SECRET)
+                result = subprocess.run([sys.executable, str(TOOLS / "doctor.py")], stdin=subprocess.DEVNULL,
+                                        env={**self.env, "MEZMO_GOVERNANCE_URL": url}, cwd=self.tmp,
+                                        capture_output=True, text=True, timeout=120, check=False)
+                said = [line for line in (result.stdout + result.stderr).splitlines() if "MEZMO_GOVERNANCE_URL" in line]
+                self.assertNotIn("sekrit", result.stdout + result.stderr)
+                self.assertTrue(any(doctor.URL_SECRET in line for line in said), said)
+                self.assertEqual(self.hits, [])
+        for url in ("https://api.mezmo.com/v3/governance", f"http://{self.host}/v1/audit/events"):
+            with self.subTest(url=url):
+                self.assertIsNone(doctor.url_problem(url))
 
 
 if __name__ == "__main__":
