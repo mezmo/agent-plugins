@@ -182,6 +182,7 @@ class FakeApp:
         if method == "GET" and url.path == "/v3/governance/agent":
             return send(200, self.listing(url, [{"agent_id": o["agent_id"], "name": o["name"],
                                                  "description": o.get("body", {}).get("description"),
+                                                 "service_account_id": o.get("body", {}).get("service_account_id"),
                                                  "policy_id": o.get("policy_id")}
                                                 for o in objs["agent"]]))
         if method == "GET" and url.path.startswith("/v1/config/"):
@@ -919,7 +920,8 @@ class TeardownTests(SignupCase):
         note = signup.agent_note(run, trial, "ingest0", sid)
         objs = self.app.objects[OLD_ACCT]
         objs["svc"].append({"service_account_id": sid, "name": name})
-        objs["agent"].append({"agent_id": self.app.oid(), "name": name, "body": {"description": note}})
+        objs["agent"].append({"agent_id": self.app.oid(), "name": name,
+                              "body": {"description": note, "service_account_id": sid}})
 
     def full(self, acct: str = OLD_ACCT, *more: str) -> tuple:
         return self.signup("--email", "operator@example.test", "--test-run", "run1", "--teardown", acct, *more)
@@ -1385,6 +1387,41 @@ class TeardownOwnershipTests(SignupCase):
         self.assertIn("web app", stop["needs"])
         self.assertEqual(self.deleted(), [("DELETE", f"/v3/governance/agent/{agent['agent_id']}")])
         self.assertEqual(self.app.objects[NEW_ACCT]["svc"], [svc])
+
+    def test_a_note_naming_another_service_account_than_its_agent_holds_touches_neither(self) -> None:
+        # The note is the agent's description, which anyone who may edit the agent can write: it names a
+        # service account the run's only while the agent itself holds that one.
+        for more in (("--keep-account",), ()):
+            with self.subTest(more=more):
+                self.app.users.pop("operator+run1@example.test", None)
+                self.app.objects[NEW_ACCT] = {"svc": [], "agent": []}
+                svc, agent = self.made()
+                other = {"service_account_id": self.app.oid(), "name": "ops-bot"}
+                self.app.objects[NEW_ACCT]["svc"].append(other)
+                agent["body"]["description"] = signup.agent_note("run1", True, "ingest0", other["service_account_id"])
+                code, stop, _ = self.full(NEW_ACCT, *more)
+                self.assertEqual(code, 1)
+                self.assertEqual(self.deleted(), [])
+                self.assertEqual(self.app.objects[NEW_ACCT]["svc"], [svc, other])
+                self.assertEqual(len(self.app.objects[NEW_ACCT]["agent"]), 1)
+                self.assertIn(other["service_account_id"], stop["failed"])
+                self.assertIn(svc["service_account_id"], stop["failed"])
+                self.assertIn("changed nothing", stop["failed"])
+                self.assertIn("web app", stop["needs"])
+
+    def test_an_agent_the_list_names_no_service_account_for_touches_neither(self) -> None:
+        # Unknown is no match: an agent list that answers no service_account_id proves nothing.
+        for more in (("--keep-account",), ()):
+            with self.subTest(more=more):
+                self.app.users.pop("operator+run1@example.test", None)
+                self.app.objects[NEW_ACCT] = {"svc": [], "agent": []}
+                svc, agent = self.made()
+                del agent["body"]["service_account_id"]
+                code, stop, _ = self.full(NEW_ACCT, *more)
+                self.assertEqual(code, 1)
+                self.assertEqual(self.deleted(), [])
+                self.assertIn(svc["service_account_id"], stop["failed"])
+                self.assertIn("changed nothing", stop["failed"])
 
     def test_the_runs_own_objects_are_deleted(self) -> None:
         for more in (("--keep-account",), ()):

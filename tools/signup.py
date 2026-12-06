@@ -768,6 +768,7 @@ class Item(NamedTuple):
     name: str
     note: str  # the description, "" when the list answers none
     policy: bool = False  # the list names a policy for it: any value but an absent, null or empty policy_id
+    holder: str = ""  # an agent's service_account_id as the list answers it, "" when it answers none
 
 
 def next_link(d: dict, label: str) -> Optional[str]:
@@ -836,8 +837,10 @@ def list_tagged(s: Session, acct: str, path: str, id_field: str, label: str) -> 
     for i in list_all(s, acct, path, label):
         i = i if isinstance(i, dict) else {}
         name, note = i.get("name"), i.get("description")
+        holder = i.get("service_account_id") if id_field != "service_account_id" else None
         found.append(Item(field(i, id_field, "list " + label, SVC_ID_RE), name if isinstance(name, str) else "",
-                          note if isinstance(note, str) else "", i.get("policy_id") not in (None, "")))
+                          note if isinstance(note, str) else "", i.get("policy_id") not in (None, ""),
+                          holder if isinstance(holder, str) else ""))
     return found
 
 
@@ -1138,9 +1141,9 @@ def wire(made: Made, api: str, mcp_url: Optional[str], runner: Callable[[List[st
 def teardown(s: Session, email: str, password: str, acct: str, run: str, keep_account: bool, out: Output,
              key_restored: bool = False) -> None:
     """Remove what RUN made in ACCT. Nothing is deleted on an inference or a name: an agent goes only when
-    its whole description is RUN's note, a service account only when that note records its id, and the
-    account only when the note records that the run made it, the run's user lands in it, and nothing else
-    is in it."""
+    its whole description is RUN's note, a service account only when that note records its id and the
+    agent holds that same one, and the account only when the note records that the run made it, the
+    run's user lands in it, and nothing else is in it."""
     if not ID_RE.fullmatch(acct):
         raise Stop(f"--teardown {clean(acct, 80)} is not an account id", "the account id signup printed")
     keep = out.again(teardown=acct, keep_account=True)
@@ -1162,6 +1165,17 @@ def teardown(s: Session, email: str, password: str, acct: str, run: str, keep_ac
     # what only the name ties to the run is never deleted, but named for the web app.
     records, own_svcs, own_agts, named = run_parts(run, svcs, agts)
     unrecorded = any(r.service_account is None for r in records)
+    # The note is the agent's description, which anyone who may edit the agent can write: the service
+    # account it names is the run's only while the agent holds that same one. On any other, or none the
+    # list answers, teardown touches neither.
+    crossed = [(x, r.service_account) for x in own_agts for r in [run_record(run, x.note)]
+               if r is not None and r.service_account is not None and x.holder != r.service_account]
+    if crossed:
+        shown = "; ".join(f"agent {clean(x.name, 80)} ({x.id}) holds service account "
+                          f"{clean(x.holder, 80) or 'none the list names'}, but its note names service account {sid}"
+                          for x, sid in crossed)
+        raise Stop(f"{shown}; teardown changed nothing", "each checked, and removed in the web app if this run "
+                   "made it", so.WHO_YOU)
     if not keep_account:
         def refuse(why_not: str) -> Stop:
             return Stop(f"{why_not}; teardown changed nothing", "--keep-account, to remove only this run's part, "

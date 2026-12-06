@@ -563,7 +563,8 @@ the key waits in a private file and the stop names the cleanup.
 `--test-run RUN` (address `you+RUN@domain`) and `--teardown ACCOUNT
 --test-run RUN [--keep-account]` are for test runs only. Teardown
 deletes only what the run's agent note records: that agent, and the
-service account whose id the note names. An object that only carries the
+service account whose id the note names, only while the agent holds
+that one; on any other it deletes neither. An object that only carries the
 run's name stays, and the stop names it for the web app; so does the
 service account of a note an older build wrote. A full teardown
 closes an account only when the run's agent records that the run made
