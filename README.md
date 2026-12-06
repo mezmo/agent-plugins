@@ -361,6 +361,27 @@ Mezmo has no call that tells a key's own rights, so a key that may create
 policies but not update agents leaves the new policy unassigned: rerun with a
 key that may, and it reuses that policy.
 
+#### Propose a rules file from the Ledger
+
+```bash
+./mezmo-governance policy propose --agent <agent_id>
+```
+
+`propose` writes a rules file for `policy apply --rules` from what a Claude
+Code agent did in the last 30 days: one allow rule per Bash program it ran,
+and `approval_required` for everything else. It reads the agent's records in
+the Ledger, matched to the agent by the service account the Mezmo gateway
+stamps on each one, so two Claude Code agents in one account stay apart. A
+call counts only when it ran with exit status 0, no person answered a
+Governance hold for it, and its whole command was recorded; only the first
+part of `a && b`, `a || b` or `a; b` counts, since the rest may not have run.
+It never learns a shell, an interpreter, a wrapper such as `sudo`, `env` or
+`timeout`, or a program such as `rm` or `curl`, by its name with any path
+or wrapper taken off. It stops, writing nothing, when the agent's calls ran
+with a key from an environment variable rather than the plugin option. The
+file is new each run, `propose-<agent_id>-<time>.json` in this folder, and
+never replaces a file. Read and edit it, then apply it.
+
 `policy` reads the key from `MEZMO_GOVERNANCE_ADMIN_KEY`, or asks for it in a
 terminal, and never prints it. It never uses `MEZMO_GOVERNANCE_TOKEN`: every
 governed agent can read that token, and an agent holding policy rights could

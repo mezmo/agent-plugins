@@ -1327,6 +1327,31 @@ def _duration_ms(*, value: Any) -> Optional[Union[int, float]]:
     return value if finite and value >= 0 else None
 
 
+def decided_by_person(*, hook_input: Mapping[str, Any], decision_id: str) -> Optional[bool]:
+    """Whether a person decided this call: a Governance hold (207) answered by a person. None when unknown.
+
+    Only a call governance decides has an answer. With governance off nobody decided it, so False. With it
+    on, the answer governance_hook.record_result kept for this decision_id; none kept (a lost write, an
+    unreadable state) is unknown, never False. Never raises.
+    """
+    try:
+        if not governed(hook_input):
+            return None
+        if load_governance_config() is None:
+            return False
+        decided = _session_state(hook_input=hook_input).get("decided")
+        answer = decided.get(decision_id) if isinstance(decided, dict) else None
+        return answer if isinstance(answer, bool) else None
+    except Exception:
+        return None
+
+
+def key_source() -> str:
+    """"option" when the hooks' keys come only from the plugin options, else "env": an environment key, the
+    ledger's or governance's, keeps the hooks on whatever the plugin options say."""
+    return "env" if _setting(LEDGER_KEY_ENV, *KEY_ENVS) is not None else "option"
+
+
 def ledger_event(
     *,
     config: LedgerConfig,
@@ -1370,6 +1395,12 @@ def ledger_event(
             shared["url"] = _shareable_url(shared["url"])
         extra["arguments"] = ledger_json(shared if limited else tool.arguments)
     extra["call_id"] = identity.decision_id
+    if kind in ("failed", "ran"):
+        # policy propose learns only from calls no person decided, run with the plugin option's key.
+        decided = decided_by_person(hook_input=hook_input, decision_id=identity.decision_id)
+        if decided is not None:
+            extra["decided_by_person"] = decided
+        extra["key_source"] = key_source()
     # Only a call governance decides has a decision to point at.
     if load_governance_config() is not None and governed(hook_input):
         extra["decision_id"] = identity.decision_id

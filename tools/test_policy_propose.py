@@ -1,0 +1,330 @@
+"""./mezmo-governance policy propose --agent ID: a rules file learned from the agent's Ledger records.
+
+One test per row of the failure table in the pull request: each piece of evidence a call must carry, a reply
+that cannot be read, the file's name and its round trip through policy apply --rules.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlparse
+
+TOOLS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS))
+import policy_propose  # noqa: E402
+import policy_rules  # noqa: E402
+from policy_rules import Refused  # noqa: E402
+
+AGENT_ID = "65a1b2c3d4e5f6a7b8c9d0e1"
+SERVICE = "65a1b2c3d4e5f6a7b8c9d0ff"
+OTHER = "65a1b2c3d4e5f6a7b8c9d000"
+NOW = datetime(2026, 12, 5, 17, 0, 0, tzinfo=timezone.utc)
+# A Mezmo key shape: no output line may show it.
+CANARY = "sts_" + "C4nary0000000000"
+
+
+def agent(**more: Any) -> dict:
+    return {"agent_id": AGENT_ID, "name": "Claude Code on example.test", "status": "active",
+            "service_account_id": SERVICE, **more}
+
+
+def call(command: str, n: int, subject: str = SERVICE, **ran: Any) -> List[dict]:
+    """A started and a ran record of one Bash call, as the gateway returns them."""
+    stamp = {"access_subject_id": subject, "access_subject_type": "service", "agent": "claude_code",
+             "call_id": f"call-{n}", "tool_namespace": "claude_code", "tool_name": "Bash"}
+    application = {"name": policy_propose.APPLICATION, "version": "0.12.0"}
+    started = {"event": policy_propose.STARTED, "application": application,
+               "extra": {**stamp, "arguments": json.dumps({"command": command, "description": "x"})}}
+    end = {"exit_status": 0, "decided_by_person": False, "key_source": "option", **ran}
+    finished = {"event": policy_propose.RAN, "application": application,
+                "extra": {**stamp, **{key: value for key, value in end.items() if value is not DROP}}}
+    return [finished, started]
+
+
+DROP = object()
+
+
+class Ledger:
+    """GET /v1/audit/events: each answer in turn, (status, body); the queries it was asked, in order."""
+
+    def __init__(self, *answers: Tuple[int, Any]) -> None:
+        self.answers = list(answers)
+        self.queries: List[Dict[str, List[str]]] = []
+
+    def __call__(self, what: str, path: str) -> Tuple[int, Any]:
+        self.queries.append(parse_qs(urlparse(path).query))
+        return self.answers.pop(0)
+
+
+def page(*records: dict, cursor: Optional[str] = None) -> Tuple[int, Any]:
+    return 200, {"events": list(records), "next_cursor": cursor}
+
+
+class ProposeCase(unittest.TestCase):
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.dir = Path(scratch.name)
+        self.lines: List[str] = []
+        self.agents = [agent()]
+
+    def run_propose(self, ledger: Ledger) -> Path:
+        return policy_propose.propose(AGENT_ID, lambda path, what: self.agents, ledger, self.dir,
+                                      self.lines.append, now=NOW)
+
+    def proposal(self, *records: dict) -> dict:
+        path = self.run_propose(Ledger(page(*records)))
+        return json.loads(path.read_text())
+
+    def programs(self, *records: dict) -> List[str]:
+        return [rule["args"][0]["value"] for rule in self.proposal(*records)["rules"]]
+
+    def refused(self, ledger: Ledger) -> str:
+        with self.assertRaises(Refused) as caught:
+            self.run_propose(ledger)
+        self.assertEqual(list(self.dir.iterdir()), [], "nothing written")
+        return str(caught.exception)
+
+
+class EvidenceTests(ProposeCase):
+    def test_learns_a_plain_call(self) -> None:
+        self.assertEqual(self.programs(*call("ls -la", 1), *call("ls", 2), *call("jq .a f", 3)), ["ls", "jq"])
+
+    def test_an_approved_hold_is_not_learned(self) -> None:
+        # Row 1: a person answered a Governance hold; the call ran with exit 0 all the same.
+        self.assertEqual(self.programs(*call("make deploy", 1, decided_by_person=True)), [])
+        self.assertIn("  skipped 1: a person decided it", self.lines)
+
+    def test_an_unknown_decision_is_not_learned(self) -> None:
+        # Row 1: no answer kept (a lost state write) is unknown, not no.
+        self.assertEqual(self.programs(*call("make", 1, decided_by_person=DROP), *call("make", 2, decided_by_person=None)), [])
+
+    def test_only_the_first_part_of_a_chain_counts(self) -> None:
+        # Row 2: `true || date` skips date with exit 0; `false && x` skips x.
+        self.assertEqual(self.programs(*call("true || date", 1), *call("git status && make", 2),
+                                       *call("cat a; tee b", 3), *call("ls | wc -l", 4)), ["cat", "git", "ls", "true"])
+
+    def test_paths_and_wrappers_reach_the_never_learn_list(self) -> None:
+        # Row 3: program names keep paths, and a wrapper the parser keeps runs what follows it.
+        commands = ["/bin/rm -rf x", "timeout 5 rm -rf x", "env A=1 curl x", "sudo ls", "nohup rm x",
+                    "/usr/bin/env python3 x.py", "doas ls", "bash -c 'ls'", "nice -n 5 rm x"]
+        records = [record for n, command in enumerate(commands) for record in call(command, n)]
+        self.assertEqual(self.programs(*records), [])
+        self.assertIn(f"  skipped {len(commands)}: program never learned", self.lines)
+
+    def test_canonical_names(self) -> None:
+        cases = [("/usr/bin/ls", [], "ls"), ("timeout", ["5", "rm"], "rm"), ("env", ["A=1", "-i", "/bin/curl"], "curl"),
+                 ("sudo", [], "sudo"), ("nice", ["-n", "5", "rm"], "rm")]
+        for program, args, name in cases:
+            with self.subTest(program=program, args=args):
+                self.assertEqual(policy_propose.canonical(program, args), name)
+
+    def test_a_path_program_keeps_its_path_in_the_rule(self) -> None:
+        # The rule matches the program field as the hook sends it.
+        self.assertEqual(self.programs(*call("/usr/local/bin/jq . f", 1)), ["/usr/local/bin/jq"])
+
+    def test_another_agents_records_are_not_learned(self) -> None:
+        # Row 4: two Claude Code agents in one account; only the gateway's stamp tells them apart.
+        unstamped = call("make", 3)
+        for record in unstamped:
+            del record["extra"]["access_subject_id"]
+        personal = call("tar x", 4)
+        for record in personal:
+            record["extra"]["access_subject_type"] = "access"
+        self.assertEqual(self.programs(*call("make", 1, subject=OTHER), *unstamped, *personal), [])
+
+    def test_the_query_asks_for_the_agents_service_account(self) -> None:
+        ledger = Ledger(page())
+        self.run_propose(ledger)
+        (query,) = ledger.queries
+        self.assertEqual(query["extra.access_subject_id"], [SERVICE])
+        self.assertEqual(query["extra.access_subject_type"], ["service"])
+        self.assertEqual(query["event"], [f"{policy_propose.STARTED},{policy_propose.RAN}"])
+        self.assertEqual(query["application"], [policy_propose.APPLICATION])
+        self.assertEqual(query["from"], ["2026-11-05T17:00:00Z"])
+
+    def test_an_env_key_refuses(self) -> None:
+        # Row 5: an environment key keeps the hook on for an agent the plugin options turned off.
+        reason = self.refused(Ledger(page(*call("ls", 1), *call("ls", 2, key_source="env"))))
+        self.assertIn("1 of the agent's calls ran with a key from an environment variable", reason)
+
+    def test_an_older_plugins_records_are_not_learned(self) -> None:
+        self.assertEqual(self.programs(*call("ls", 1, key_source=DROP)), [])
+        self.assertIn("  skipped 1: no key source (an older plugin)", self.lines)
+
+    def test_a_failed_or_odd_exit_is_not_learned(self) -> None:
+        self.assertEqual(self.programs(*call("ls", 1, exit_status=1), *call("ls", 2, exit_status=False),
+                                       *call("ls", 3, exit_status=DROP), *call("ls", 4, exit_status="0")), [])
+
+    def test_a_cut_or_missing_command_is_not_learned(self) -> None:
+        cut = call("ls", 1)
+        cut[1]["extra"]["arguments"] = '{"command":"ls -la /very/long'
+        alone = call("ls", 2)[:1]
+        unreadable = call("echo $(date)", 3)
+        self.assertEqual(self.programs(*cut, *alone, *unreadable), [])
+
+    def test_mcp_calls_are_not_learned(self) -> None:
+        mcp = call("ls", 1)
+        for record in mcp:
+            record["extra"].update(tool_namespace="kubernetes", tool_name="pods_delete")
+        self.assertEqual(self.programs(*mcp), [])
+
+
+class ReplyTests(ProposeCase):
+    def test_paging_is_followed(self) -> None:
+        ledger = Ledger(page(*call("ls", 1), cursor="c1"), page(*call("jq . f", 2)))
+        path = self.run_propose(ledger)
+        self.assertEqual([rule["args"][0]["value"] for rule in json.loads(path.read_text())["rules"]], ["jq", "ls"])
+        self.assertEqual(ledger.queries[1]["cursor"], ["c1"])
+        self.assertNotIn("cursor", ledger.queries[0])
+
+    def test_paging_stops_at_the_cap_and_says_so(self) -> None:
+        answers = [page(*call("ls", n), cursor=f"c{n}") for n in range(policy_propose.MAX_PAGES)]
+        ledger = Ledger(*answers)
+        self.run_propose(ledger)
+        self.assertEqual(len(ledger.queries), policy_propose.MAX_PAGES)
+        self.assertTrue(any(line.startswith(f"note  stopped after {policy_propose.MAX_PAGES} pages") for line in self.lines))
+
+    def test_a_repeated_cursor_refuses(self) -> None:
+        reason = self.refused(Ledger(page(cursor="c1"), page(cursor="c1")))
+        self.assertIn("next_cursor repeats", reason)
+
+    def test_an_unreadable_reply_refuses(self) -> None:
+        for answer in [(200, []), (200, {"events": {}, "next_cursor": None}), (200, {"next_cursor": None}),
+                       (200, {"events": [], "next_cursor": 5}), (200, "text")]:
+            with self.subTest(answer=answer):
+                self.assertIn("Mezmo's reply has", self.refused(Ledger(answer)))
+
+    def test_an_http_error_refuses_without_its_text(self) -> None:
+        reason = self.refused(Ledger((403, {"error": f"forbidden for {CANARY}"})))
+        self.assertIn("HTTP 403", reason)
+        self.assertNotIn(CANARY, reason)
+
+    def test_an_unknown_agent_refuses(self) -> None:
+        for agents in ([], [agent(status="inactive")], [agent(agent_id=OTHER)], [agent(service_account_id=None)]):
+            with self.subTest(agents=agents):
+                self.agents = agents
+                self.refused(Ledger(page()))
+
+    def test_an_agent_list_of_another_shape_refuses(self) -> None:
+        for agents in ({"data": []}, [{"name": "no id"}]):
+            with self.subTest(agents=agents):
+                self.agents = agents  # type: ignore[assignment]
+                self.refused(Ledger(page()))
+
+
+class FileTests(ProposeCase):
+    def test_the_file_is_one_apply_reads_unchanged(self) -> None:
+        path = self.run_propose(Ledger(page(*call("ls", 1), *call("/usr/local/bin/jq . f", 2))))
+        read = policy_rules.read_file(str(path))
+        written = json.loads(path.read_text())
+        self.assertEqual({key: read[key] for key in written}, written)
+        self.assertEqual(written["agent"], AGENT_ID)
+        self.assertEqual(written["default_action"], {"recourse": "approval_required"})
+        self.assertEqual({rule["recourse"] for rule in written["rules"]}, {"allow"})
+
+    def test_an_existing_file_is_never_overwritten(self) -> None:
+        # Row 6: the same second twice, or a person's file of that name.
+        name = f"propose-{AGENT_ID}-20261205T170000Z.json"
+        (self.dir / name).write_text("a person's edits")
+        with self.assertRaises(Refused) as caught:
+            self.run_propose(Ledger(page(*call("ls", 1))))
+        self.assertIn("exists; nothing written", str(caught.exception))
+        self.assertEqual((self.dir / name).read_text(), "a person's edits")
+
+    def test_a_failed_write_leaves_no_file(self) -> None:
+        with patch.object(policy_propose.os, "fdopen", side_effect=OSError("disk full")):
+            self.refused(Ledger(page(*call("ls", 1))))
+
+    def test_the_rule_budget_holds(self) -> None:
+        records = [record for n in range(policy_rules.RULES_MAX + 3) for record in call(f"tool{n} x", n)]
+        self.assertEqual(len(self.programs(*records)), policy_rules.RULES_MAX)
+        self.assertIn("note  3 more programs left out: a policy holds 250 rules", self.lines)
+
+
+class MaskTests(ProposeCase):
+    def test_no_line_or_file_shows_a_key(self) -> None:
+        # Row 8: a program named like a key, a key in a record's other fields, an agent name holding one.
+        self.agents = [agent(name=f"agent {CANARY}")]
+        keyed = call(f"{CANARY} --flag", 1)
+        noisy = call("ls", 2)
+        noisy[0]["message"] = f"ls: ok - {CANARY}"
+        path = self.run_propose(Ledger(page(*keyed, *noisy)))
+        self.assertNotIn(CANARY, "\n".join(self.lines))
+        self.assertNotIn(CANARY, path.read_text())
+        self.assertIn("  skipped 1: program looks like a key", self.lines)
+
+    def test_a_name_cannot_forge_a_line(self) -> None:
+        self.programs(*call("printf\\nok x", 1))
+        self.assertTrue(all("\n" not in line for line in self.lines))
+
+
+class CliTests(unittest.TestCase):
+    """./mezmo-governance policy propose, against the mock's agents and a Ledger beside them."""
+
+    def setUp(self) -> None:
+        import threading
+        from http.server import ThreadingHTTPServer
+
+        import mock_governance
+        from test_mezmo_governance_cli import ADMIN, CliTestCase
+
+        self.admin = ADMIN
+        governance = mock_governance.governance_state()
+        (self.agent,) = governance["agents"]
+        subject = self.agent["service_account_id"]
+        self.records = call("ls -la", 1, subject=subject)
+        records = self.records
+        base = mock_governance.make_handler([], [], governance)
+
+        class Handler(base):  # type: ignore[valid-type, misc]
+            def do_GET(self) -> None:
+                if self.path.startswith(policy_propose.AUDIT_PATH + "?"):
+                    self.reply(200, {"events": records, "next_cursor": None})
+                else:
+                    super().do_GET()
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.base = f"http://127.0.0.1:{server.server_port}/v3/governance"
+        self.case = CliTestCase()
+        self.case.setUp()
+        self.addCleanup(self.case.doCleanups)
+        self.case.env["MEZMO_GOVERNANCE_ADMIN_KEY"] = ADMIN
+
+    def test_propose_writes_a_file_apply_reads(self) -> None:
+        result = self.case.cli("policy", "propose", "--url", self.base, "--agent", self.agent["agent_id"], stdin="")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn(self.admin, result.stdout + result.stderr)
+        (path,) = self.case.tmp.glob("propose-*.json")
+        self.assertIn(f"ok    wrote {path.name}", result.stdout)
+        self.assertEqual([rule["args"][0]["value"] for rule in policy_rules.read_file(str(path))["rules"]], ["ls"])
+        plan = self.case.cli("policy", "apply", "--url", self.base, "--rules", path.name, stdin="")
+        # apply reads the file and plans against the policy; the mock's own probe rule then conflicts.
+        self.assertIn(f"target   {self.agent['name']}", plan.stdout)
+        self.assertNotIn("rules file", plan.stdout)
+
+    def test_propose_needs_an_agent(self) -> None:
+        for args, why in (([], "give --agent ID"), (["claude-code", "--agent", "x"], "give --agent ID"),
+                          (["--agent", "x", "--yes"], "unknown option --yes")):
+            with self.subTest(args=args):
+                result = self.case.cli("policy", "propose", *args, stdin="")
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(f"policy propose: {why}", result.stderr)
+
+    def test_help_names_propose(self) -> None:
+        self.assertIn("policy propose --agent ID", self.case.cli("help").stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
