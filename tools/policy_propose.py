@@ -9,7 +9,9 @@ every part of it says so:
   agents in one account each keep their own records;
 - it is a `ran` record with exit_status 0, decided_by_person false (no person answered a Governance hold),
   and key_source "option" (the hook's key is the plugin option's), paired by call_id with its `started`
-  record, whose arguments hold the whole command as JSON;
+  record, a Bash call whose arguments hold the whole command as JSON;
+- the ran record's input_digest is the digest of those arguments: another hook can rewrite a call after
+  its start was recorded, and the end of `rtk git status` pairs with the start of `git status`;
 - only the command's first part counts, as the hook splits it (governance_hook.bash_items): in
   `true || date` or `false && x` a later part may never run, whatever the exit status;
 - the program's canonical name (basename, with env, sudo, timeout and other wrappers stripped) is not on
@@ -38,6 +40,7 @@ from policy_rules import Refused, shaped
 AUDIT_PATH = "/v1/audit/events"
 APPLICATION = "mezmo-claude-code-plugin"
 STARTED, RAN = "agent.tool_call.started", "agent.tool_call.ran"
+BASH = ("claude_code", "Bash")  # (tool_namespace, tool_name) of a Bash call
 WINDOW_DAYS = 30
 PAGE_SIZE = 1000  # audit-service's largest page
 MAX_PAGES = 20  # past this many the run stops paging and says so: older calls only add rules
@@ -143,14 +146,27 @@ def bound(record: Any, subject: str) -> Optional[dict]:
     return extra
 
 
-def command_of(started: dict) -> Optional[str]:
-    """The Bash command a started record's arguments hold; None when they were cut or are of another shape."""
+def command_of(started: dict) -> Optional[Tuple[str, dict]]:
+    """(the Bash command, the whole input) a started record's arguments hold; None when they were cut or are of
+    another shape."""
     try:
         arguments = json.loads(started.get("arguments"))
     except (TypeError, ValueError):
         return None
     command = arguments.get("command") if isinstance(arguments, dict) else None
-    return command if isinstance(command, str) and command.strip() else None
+    return (command, arguments) if isinstance(command, str) and command.strip() else None
+
+
+def ran_as_started(extra: dict, arguments: dict) -> Optional[str]:
+    """None when the ran record's input_digest is the started input's, else why the call is skipped. Another hook
+    can rewrite a call after its start was recorded (`git status` to `rtk git status`): its end still pairs with
+    the start, but the start's program never ran."""
+    digest = extra.get("input_digest")
+    if not isinstance(digest, str) or not digest:
+        return "no record of the command that ran (an older plugin)"
+    if digest != HOOK.call_digest(*BASH, arguments):
+        return "the command that ran is not the one started"
+    return None
 
 
 def learn(events: List[Any], subject: str) -> Tuple[Dict[str, int], Dict[str, int]]:
@@ -172,7 +188,7 @@ def learn(events: List[Any], subject: str) -> Tuple[Dict[str, int], Dict[str, in
         skipped[reason] = skipped.get(reason, 0) + 1
 
     for extra in ran:
-        if (extra.get("tool_namespace"), extra.get("tool_name")) != ("claude_code", "Bash"):
+        if (extra.get("tool_namespace"), extra.get("tool_name")) != BASH:
             skip("not a Bash call")
         elif extra.get("key_source") == "env":
             skip("key from an environment variable")
@@ -186,11 +202,16 @@ def learn(events: List[Any], subject: str) -> Tuple[Dict[str, int], Dict[str, in
             skip("no exit status 0")
         elif extra["call_id"] not in started:
             skip("no started record")
+        elif (started[extra["call_id"]].get("tool_namespace"), started[extra["call_id"]].get("tool_name")) != BASH:
+            skip("the started record is not a Bash call")
         else:
-            command = command_of(started[extra["call_id"]])
-            found = first_program(command) if command is not None else None
+            read = command_of(started[extra["call_id"]])
+            found = first_program(read[0]) if read is not None else None
+            mismatch = ran_as_started(extra, read[1]) if read is not None else None
             if found is None:
                 skip("command cut off or unreadable")
+            elif mismatch:
+                skip(mismatch)
             elif found[1] in NEVER_LEARN or found[0].rsplit("/", 1)[-1] in NEVER_LEARN:
                 skip("program never learned")
             elif policy_rules.KEY_SHAPE.search(found[0]):

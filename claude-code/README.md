@@ -347,7 +347,10 @@ For Bash and MCP calls, `ran` and `failed` also carry `decided_by_person`: true 
 Governance held the call and a person answered, false when a policy decided it or governance is
 off, and left out when the hook could not tell. Every `ran` and `failed` carries `key_source`:
 `option` when the key is the plugin option's, `env` when an environment variable sets one.
-`mezmo-governance policy propose` learns only from calls no person decided, run with the option.
+A `ran` or `failed` that is not such a limited call also carries `input_digest`, a hash of the input
+the call ended with: another hook can rewrite a call after its `started` was recorded.
+`mezmo-governance policy propose` learns only from calls no person decided, run with the option,
+whose `input_digest` matches the arguments their `started` recorded.
 
 Each record also carries your git email (`git config user.email`) when one is set, so the ledger
 can show who ran the session.
