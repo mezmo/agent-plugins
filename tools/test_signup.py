@@ -1572,9 +1572,10 @@ class OddReplyTests(SignupCase):
 
     def test_a_malformed_308_location_urllib_leaves_unread_is_a_stop(self) -> None:
         # Python 3.9 and 3.10 urllib follows no 308 itself, so its Location reaches signup unread.
-        saved = urllib.request.HTTPRedirectHandler.__dict__["http_error_308"]
-        del urllib.request.HTTPRedirectHandler.http_error_308
-        self.addCleanup(setattr, urllib.request.HTTPRedirectHandler, "http_error_308", saved)
+        saved = urllib.request.HTTPRedirectHandler.__dict__.get("http_error_308")
+        if saved is not None:  # Python 3.11+ follows a 308; take that away to act as 3.9 does
+            del urllib.request.HTTPRedirectHandler.http_error_308
+            self.addCleanup(setattr, urllib.request.HTTPRedirectHandler, "http_error_308", saved)
         for where in (("GET", "/account/signin"), ("POST", "/auth/localsignin/account")):
             with self.subTest(where=where):
                 self.app.locations = {where: (308, "http://[::1/x")}
