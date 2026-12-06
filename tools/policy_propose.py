@@ -12,8 +12,10 @@ every part of it says so:
   record, a Bash call whose arguments hold the whole command as JSON;
 - the ran record's input_digest is the digest of those arguments: another hook can rewrite a call after
   its start was recorded, and the end of `rtk git status` pairs with the start of `git status`;
-- only the command's first part counts, as the hook splits it (governance_hook.bash_items): in
-  `true || date` or `false && x` a later part may never run, whatever the exit status;
+- the command is one simple command, as the hook's parser reads it (governance_hook._Scanner): one
+  part and no separator at all, so no `;`, `&&`, `||`, `|`, `|&`, `&` or newline. A compound command's
+  exit status need not be its first program's: `grep -q x /dev/null; true` exits 0 after grep failed.
+  A subshell, a substitution, a variable or a heredoc leaves no readable program, so it is skipped too;
 - the program's canonical name (basename, with env, sudo, timeout and other wrappers stripped) is not on
   NEVER_LEARN, and the program is not shaped like a key.
 
@@ -84,6 +86,17 @@ def canonical(program: str, args: List[str]) -> str:
             continue
         name = word.rsplit("/", 1)[-1]
     return name
+
+
+def simple(command: str) -> bool:
+    """Whether COMMAND is one simple command: the hook's parser reads one part and no separator, not even a
+    trailing `;` or `&`, so its exit status is that part's program's. A command it cannot split is not."""
+    try:
+        scanner = HOOK._Scanner(command)
+        parts = scanner.run()
+    except Exception:
+        return False
+    return len(parts) == 1 and scanner.after is None
 
 
 def first_program(command: str) -> Optional[Tuple[str, str]]:
@@ -216,6 +229,8 @@ def learn(events: List[Any], subject: str) -> Tuple[Dict[str, int], Dict[str, in
                 skip("program never learned")
             elif policy_rules.KEY_SHAPE.search(found[0]):
                 skip("program looks like a key")
+            elif not simple(read[0]):
+                skip("not one simple command")
             else:
                 learned[found[0]] = learned.get(found[0], 0) + 1
     return learned, skipped

@@ -110,10 +110,28 @@ class EvidenceTests(ProposeCase):
         # Row 1: no answer kept (a lost state write) is unknown, not no.
         self.assertEqual(self.programs(*call("make", 1, decided_by_person=DROP), *call("make", 2, decided_by_person=None)), [])
 
-    def test_only_the_first_part_of_a_chain_counts(self) -> None:
-        # Row 2: `true || date` skips date with exit 0; `false && x` skips x.
-        self.assertEqual(self.programs(*call("true || date", 1), *call("git status && make", 2),
-                                       *call("cat a; tee b", 3), *call("ls | wc -l", 4)), ["cat", "git", "ls", "true"])
+    def test_a_compound_command_is_not_learned(self) -> None:
+        # Row 2: a compound command's exit status need not be its first program's: `grep -q x /dev/null; true`
+        # exits 0 after grep failed, and `true || date` skips date. Only one simple command is evidence.
+        compound = {
+            "grep -q missing /dev/null; true": "compound", "grep -q x f;": "compound", "true || date": "compound",
+            "git status && make": "compound", "ls | wc -l": "compound", "make |& tee log": "compound",
+            "grep -q x f &": "compound", "sleep 9 & ls": "compound", "grep -q x f\ntrue": "compound",
+            "eval ls": "never", "(grep -q x f)": "unreadable", "{ grep -q x f; }": "unreadable",
+            "ls $(date)": "unreadable", "ls `date`": "unreadable", "ls $HOME": "unreadable",
+            "diff <(ls) f": "unreadable", "cat <<EOF\nx\nEOF": "unreadable", "! grep -q x f": "unreadable",
+        }
+        records = [record for n, command in enumerate(compound) for record in call(command, n)]
+        self.assertEqual(self.programs(*records), [])
+        counts = {kind: list(compound.values()).count(kind) for kind in set(compound.values())}
+        self.assertIn(f"  skipped {counts['compound']}: not one simple command", self.lines)
+        self.assertIn(f"  skipped {counts['unreadable']}: command cut off or unreadable", self.lines)
+
+    def test_one_simple_command_is_learned(self) -> None:
+        # Row 2: a redirection to /dev/null or another stream, a comment and a line continuation keep it simple.
+        self.assertEqual(self.programs(*call("grep -q x f 2>/dev/null", 1), *call("make 2>&1", 2),
+                                       *call("jq . f # a; b", 3), *call("tar \\\n -tf a.tar", 4)),
+                         ["grep", "jq", "make", "tar"])
 
     def test_paths_and_wrappers_reach_the_never_learn_list(self) -> None:
         # Row 3: program names keep paths, and a wrapper the parser keeps runs what follows it.
