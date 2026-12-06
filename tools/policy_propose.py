@@ -281,7 +281,8 @@ def propose(agent_id: str, listed: Callable[[str, str], list], get: AuditGet, ou
     say(f"ok    wrote {path.name}: default approval_required, {len(kept)} allow rule{'' if len(kept) == 1 else 's'}")
     # --url pins the environment this run read: without it the apply goes to MEZMO_GOVERNANCE_URL or production,
     # and the admin key with it.
-    command = "./mezmo-governance policy apply" + (f" --url {shlex.quote(base)}" if base else "") + f" --rules {shlex.quote(path.name)}"
+    command = (f"{policy_rules.LAUNCHER} policy apply" + (f" --url {shlex.quote(base)}" if base else "")
+               + f" --rules {shlex.quote(str(path.resolve()))}")
     if policy_rules.safe(command) != command:
         say("next  read it, edit it, then apply it with policy apply --url and --rules; the command is not shown:"
             " its URL holds text shaped like a Mezmo key, or a control character")

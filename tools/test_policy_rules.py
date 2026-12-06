@@ -178,7 +178,19 @@ class PlanTests(RulesCase):
 
     def test_the_printed_command_names_the_environment_the_plan_read(self) -> None:
         result = self.apply("--rules", self.file(self.with_probe(rule("deny"))))
-        self.assertIn(f"--url {self.base} --rules starter.json --yes", result.stdout)
+        self.assertIn(f"--url {self.base} --rules {(self.tmp / 'starter.json').resolve()} --yes", result.stdout)
+
+    def test_the_printed_command_runs_from_any_folder(self) -> None:
+        # A person pastes it in another folder: a ./ launcher or a relative rules path would name nothing there.
+        result = self.apply("--rules", self.file(self.with_probe(rule("deny"))))
+        command = result.stdout.split("To apply this plan, run: ", 1)[1].strip()
+        elsewhere = self.tmp / "elsewhere"
+        elsewhere.mkdir()
+        ran = subprocess.run(command, shell=True, cwd=elsewhere, env=self.env, capture_output=True, text=True,
+                             timeout=120, check=False)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertIn("ok    policy apply:", ran.stdout)
+        self.assertEqual([method for method, _ in self.writes()], ["POST", "PUT", "PATCH"])
 
     def test_the_printed_command_never_names_another_file(self) -> None:
         # The last mask would print rules-****.json: a command for another file. Print none instead.

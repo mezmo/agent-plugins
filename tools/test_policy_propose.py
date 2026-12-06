@@ -355,7 +355,7 @@ class MaskTests(ProposeCase):
                                       self.lines.append, now=NOW, base=f"https://{CANARY}.example.test/v3/governance")
         self.assertTrue(path.exists())
         self.assertNotIn(CANARY, "\n".join(self.lines))
-        self.assertFalse(any("then: ./mezmo-governance policy apply" in line for line in self.lines))
+        self.assertFalse(any(f"then: {policy_rules.LAUNCHER} policy apply" in line for line in self.lines))
         self.assertIn("the command is not shown", "\n".join(self.lines))
 
     def test_a_name_cannot_forge_a_line(self) -> None:
@@ -415,7 +415,7 @@ class CliTests(unittest.TestCase):
         result = self.case.cli("policy", "propose", "--url", self.base, "--agent", self.agent["agent_id"], stdin="")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         (path,) = self.case.tmp.glob("propose-*.json")
-        self.assertIn(f"then: ./mezmo-governance policy apply --url {self.base} --rules {path.name}", result.stdout)
+        self.assertIn(f"then: {policy_rules.LAUNCHER} policy apply --url {self.base} --rules {path.resolve()}", result.stdout)
         unknown = self.case.cli("policy", "propose", "--url", self.base, "--agent", "65a1b2c3d4e5f6a7b8c9d0aa", stdin="")
         self.assertEqual(unknown.returncode, 1, unknown.stdout)
         self.assertIn(f"policy show --url {self.base} lists them", unknown.stdout)

@@ -41,6 +41,8 @@ CHANNEL_FIELDS = {"slack": ("hook_id",), "teams": ("team_id", "channel_id")}
 # Mezmo service keys and tokens: rules are stored and audited in Mezmo, so a key in one would be kept there.
 KEY_SHAPE = re.compile(r"sts_[A-Za-z0-9]{8,}|(?<![0-9A-Za-z])[0-9a-fA-F]{32,}(?![0-9A-Za-z])|(?i:(?:token|bearer)\s+\S{16,})")
 STEM_MAX = 96
+# Every printed command names the launcher and the rules file by absolute path: a person may paste it anywhere.
+LAUNCHER = shlex.quote(str(Path(__file__).resolve().parent.parent / "mezmo-governance"))
 # The field names a path may show; any other name in the file is shown as <unknown field>, never as typed.
 KNOWN_NAMES = FILE_FIELDS | RULE_FIELDS | DEFAULT_FIELDS | {"op", "value", "field", "type", "hook_id", "team_id", "channel_id"}
 
@@ -956,7 +958,7 @@ def apply(base: str, path: str, http: Http, yes: bool, expect: Optional[str], pi
         flags += "".join(f" --channel {shlex.quote(wanted)}" for wanted in picked)
         flags += " --no-channel" if no_channel else ""
         # --url pins the environment the plan read: the shell's MEZMO_GOVERNANCE_URL may name another by then.
-        command = (f"./mezmo-governance policy apply --url {shlex.quote(base)} --rules {shlex.quote(path)} --yes"
+        command = (f"{LAUNCHER} policy apply --url {shlex.quote(base)} --rules {shlex.quote(str(Path(path).resolve()))} --yes"
                    f" --expect-revision {shlex.quote(found.revision + '@' + found.digest)}{flags}")
         if safe(command) != command:
             # The last mask would print a command for another file or another plan, or a control character would
