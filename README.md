@@ -591,18 +591,16 @@ agent's note is the one record that a run made its trial: a stop after
 the trial and before the agent leaves none, so the retry adds its agent
 to that account, and the stop says to close the account by hand.
 `--test-run RUN` (address `you+RUN@domain`) and `--teardown ACCOUNT
---test-run RUN [--keep-account]` are for test runs only. Teardown
+--test-run RUN --keep-account` are for test runs only. Teardown
 deletes only what the run's agent note records: that agent, and the
 service account whose id the note names, only while the agent holds
 that one; on any other it deletes neither. An object that only carries the
 run's name stays, and the stop names it for the web app; so does the
-service account of a note an older build wrote. A full teardown
-closes an account only when the run's agent records that the run made
-it; an account the run only added its agent to takes `--keep-account`.
-It also refuses an account that holds a pipeline, Governance policy (such
-as one `policy apply` assigned to the run's agent), view or alert, a member
-other than the run's user, or an ingestion key past the one a trial
-comes with; a list it cannot read refuses too.
+service account of a note an older build wrote. No teardown closes
+the account: the trial's own ingestion key may have sent logs, and no
+Mezmo API proves it sent none. Without `--keep-account` it changes
+nothing; close the account by hand in the web app when no log in it
+is needed.
 A sign-up never replaces a key Claude Code already holds, or may hold:
 no script can read a saved plugin key back. A plain sign-up stops before
 it makes anything, and its next step adds `--replace-key`, your yes to
