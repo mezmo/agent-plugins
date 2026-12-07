@@ -2011,6 +2011,18 @@ class OtherHookAgentTests(DoctorTestCase):
         result = self.doctor()
         self.assertIn("not installed", self.lines(result, "Antigravity CLI")[-1])
 
+    def test_an_antigravity_command_that_only_contains_the_hook_name_is_not_ours(self) -> None:
+        # A user's own script whose name holds ours, like other agents' handlers, is not the hook.
+        sys.path.insert(0, str(DOCTOR.parent))
+        import doctor
+
+        for command in ("python3 ~/bin/not_mezmo_governance_hook.py", "python3 ~/.gemini/hooks/mezmo_governance_hook.py.bak"):
+            with self.subTest(command=command):
+                config = {"mine": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": command}]}]}}
+                self.assertEqual(doctor.antigravity_hooks(config), [])
+        ours = {"mine": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": 'python3 "$HOME/.gemini/hooks/mezmo_governance_hook.py"'}]}]}}
+        self.assertEqual(len(doctor.antigravity_hooks(ours)), 1)
+
     def test_gemini_needs_the_guard(self) -> None:
         self.agent("gemini", "0.64.0")
         self.copy_hook("gemini-cli", ".gemini/hooks/mezmo_governance_hook.py")

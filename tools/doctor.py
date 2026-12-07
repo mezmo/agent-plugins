@@ -502,10 +502,17 @@ def mezmo_handlers(groups: Any, field: str = "command", script: str = HOOK_FILE)
         nested = "hooks" in group
         for h, handler in enumerate(as_list(group["hooks"]) if nested else [group]):
             handler = as_dict(handler)
-            # The script name as a whole path part, so a user's `not_mezmo_governance_hook.py.wrapper` is not ours.
-            if re.search(rf"(?:^|[\s/\\\"'=}}]){re.escape(script)}(?=$|[\s\"'}}])", str(handler.get(field, ""))):
+            if runs_script(str(handler.get(field, "")), script):
                 found.append((g, h, group, handler))
     return found
+
+
+def runs_script(command: str, script: str = HOOK_FILE) -> bool:
+    """Whether a hook command names the script as a whole path part.
+
+    So a user's `not_mezmo_governance_hook.py.wrapper` is not ours.
+    """
+    return bool(re.search(rf"(?:^|[\s/\\\"'=}}]){re.escape(script)}(?=$|[\s\"'}}])", command))
 
 
 def hook_path(command: str, script: str = HOOK_FILE) -> Path:
@@ -2012,7 +2019,7 @@ def antigravity_hooks(config: Any) -> list:
         for group in as_list(spec.get("pretooluse")):
             for handler in as_list(go_fields(as_dict(group)).get("hooks")):
                 command = go_fields(as_dict(handler)).get("command")
-                if isinstance(command, str) and HOOK_FILE in command:
+                if isinstance(command, str) and runs_script(command):
                     found.append((name, spec, command))
     return found
 
