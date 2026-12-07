@@ -7,6 +7,7 @@ including what each leaves behind after an uninstall.
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -2318,6 +2319,16 @@ class PolicyTests(CliTestCase):
             with self.subTest(words=words), mock.patch.object(cli, "api", side_effect=[(200, page) for page in pages]):
                 with self.assertRaisesRegex(cli.Failure, words):
                     cli.listed("https://example.test/v3/governance", ADMIN, "/policy", "read policies")
+
+    def test_no_list_is_read_past_listed(self) -> None:
+        # as_list turns a malformed page into an empty one; listed checks each page instead.
+        source = (REPO / "tools" / "mezmo_governance_cli.py").read_text(encoding="utf-8")
+        reads = [
+            f"line {node.lineno}" for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "as_list"
+            and '"data"' in (ast.get_source_segment(source, node) or "")
+        ]
+        self.assertEqual(reads, [], "read a Mezmo list with listed()")
 
     def test_a_page_error_never_names_the_link_or_cursor(self) -> None:
         # A server's next link can carry a signed query, userinfo or fragment, and a cursor is opaque: an

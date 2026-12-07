@@ -731,6 +731,18 @@ def refuse_exposed_token(url: str, authorization: str) -> None:
         )
 
 
+def without_key(value: Any, authorization: str) -> Any:
+    """`value` with the key replaced wherever a reply echoes it, so no message shows it."""
+    key = authorization.split(" ", 1)[-1].strip()
+    if isinstance(value, str):
+        return value.replace(key, "<redacted>") if key else value
+    if isinstance(value, dict):
+        return {name: without_key(item, authorization) for name, item in value.items()}
+    if isinstance(value, list):
+        return [without_key(item, authorization) for item in value]
+    return value
+
+
 def http_json(
     method: str,
     url: str,
@@ -753,13 +765,13 @@ def http_json(
     request = Request(url, data=body, headers=headers, method=method)
     try:
         with build_opener(RefuseRedirect).open(request, timeout=timeout) as response:
-            return response.status, parse_object(response.read())
+            return response.status, without_key(parse_object(response.read()), authorization)
     except HTTPError as error:
         try:
             parsed = parse_object(error.read())
         except HookContractError:
             parsed = {}
-        return error.code, parsed
+        return error.code, without_key(parsed, authorization)
     except TimeoutError:
         raise
     except URLError as error:
