@@ -829,7 +829,13 @@ def own_agent(plan_: Plan, body: dict) -> dict:
 def assign(http: Http, plan_: Plan, policy_id: str, show: str = "policy show") -> None:
     """Assign the new policy to the agent: read it again, PUT name and service account with the policy, read back."""
     path = f"/agent/{quote(str(plan_.agent.get('agent_id')), safe='')}"
-    agent = own_agent(plan_, checked(http.call("read the agent", "GET", path), (200,), "read the agent"))
+    # The policy exists before the assign starts, created by this run or an earlier one: a stop before the
+    # PUT changed no agent, and names that policy rather than say nothing was written.
+    left = f"the agent was not changed, and policy {safe(policy_id)} stays unassigned. Run {show}"
+    try:
+        agent = own_agent(plan_, checked(http.call("read the agent", "GET", path), (200,), "read the agent"))
+    except Refused as error:
+        raise Refused(f"{error}; {left}") from error
     if agent.get("policy_id") == policy_id:
         return
     if agent.get("policy_id"):
@@ -840,8 +846,7 @@ def assign(http: Http, plan_: Plan, policy_id: str, show: str = "policy show") -
     # every field the read gave, the two the PUT requires among them, and the read-back proves each kept.
     for field in ("name", "service_account_id"):
         if not isinstance(agent.get(field), str) or not agent.get(field):
-            raise Refused(f"Mezmo's agent read has no data.{field}, which the assign must send; nothing was written."
-                          f" Run {show}")
+            raise Refused(f"Mezmo's agent read has no data.{field}, which the assign must send; {left}")
     body = {key: agent[key] for key in fields if agent.get(key) is not None}
     body["policy_id"] = policy_id
     rerun = (f"policy {safe(policy_id)} exists unassigned: preview again, with a key that may update agents if this"

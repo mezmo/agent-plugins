@@ -695,6 +695,22 @@ class FreshAgentTests(RulesCase):
         self.assertEqual({key: self.agent.get(key) for key in kept}, kept)
         self.assertEqual(self.agent["description"], "A stand-in agent")
 
+    def test_an_assign_that_stops_before_its_put_names_the_policy_it_created(self) -> None:
+        # The create landed, so "nothing was written" would be false: the stop names the unassigned policy.
+        for partial, words in ((True, "no data.service_account_id"), (False, "read the agent: HTTP 500")):
+            with self.subTest(words=words):
+                self.setUp()
+                agent_path = f"/v3/governance/agent/{self.agent['agent_id']}"
+                data = {key: self.agent[key] for key in ("agent_id", "name", "status")}
+                self.governance["raw"][("GET", agent_path)] = (200, {"data": data}) if partial else (500, {})
+                result = self.apply_yes(self.path, "--channel", "hook-example-1")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                (created,) = self.ours()
+                self.assertIn(words, result.stdout)
+                self.assertNotIn("nothing was written", result.stdout)
+                self.assertIn(f"policy {created['policy_id']} stays unassigned", result.stdout)
+                self.assertEqual([method for method, _ in self.writes()], ["POST"])
+
     def test_an_assign_that_reads_back_a_changed_field_stops(self) -> None:
         # The read-back proves the PUT kept each field it carried, not only the policy.
         agent_path = f"/v3/governance/agent/{self.agent['agent_id']}"
