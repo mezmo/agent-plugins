@@ -19,6 +19,7 @@ prints the lines as one JSON object with those ids.
 from __future__ import annotations
 
 import argparse
+import http.client
 import importlib.util
 import json
 import os
@@ -1532,8 +1533,11 @@ def check_codex_mcp(report: Report) -> None:
         report.secrets += [secret for secret in (value, bare) if len(secret) >= 4]
     try:
         status, result = mcp_initialize(url, headers)
-    except (OSError, ValueError) as error:
-        report.line("warn", "Codex MCP connect", f"{shown_url(url)} was not reached: {getattr(error, 'reason', error)}")
+    except (OSError, ValueError, http.client.HTTPException) as error:
+        # A reply cut off in its status line or body raises an HTTPException, whose text can quote the
+        # server's bytes, such as BadStatusLine's line: name it by its type only.
+        cause = type(error).__name__ if isinstance(error, http.client.HTTPException) else getattr(error, "reason", error)
+        report.line("warn", "Codex MCP connect", f"{shown_url(url)} was not reached: {cause}")
         return
     if status in (401, 403):
         report.line("warn", "Codex MCP connect", f"{shown_url(url)} refused the key (HTTP {status})", CODEX_MCP_FIX)

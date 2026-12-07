@@ -1634,6 +1634,31 @@ class CodexTests(DoctorTestCase):
                 self.assertEqual(result.returncode, 0, result.stdout)
                 self.assertIn(words, self.assertStatus(result, subject, "warn"))
 
+    def test_a_cut_off_mcp_reply_is_a_warning_not_a_crash(self) -> None:
+        # http.client raises BadStatusLine, an HTTPException and no OSError, for a status line that is not HTTP.
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        self.addCleanup(listener.close)
+
+        def answer() -> None:
+            connection, _ = listener.accept()
+            with connection:
+                connection.recv(65536)
+                connection.sendall(b"server-line-example\r\n\r\n")
+
+        threading.Thread(target=answer, daemon=True).start()
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}/mcp"
+        self.install(extra=f'\n[mcp_servers.mezmo]\nurl = "{url}"\nhttp_headers = {{ Authorization = "Token wrong" }}\n')
+
+        result = self.doctor()
+
+        self.assertNotIn("Traceback", result.stderr)
+        line = self.assertStatus(result, "Codex MCP connect", "warn")
+        self.assertIn("BadStatusLine", line)
+        # Its text is the server's line: named by type only.
+        self.assertNotIn("server-line-example", result.stdout)
+
 
 class CodexPluginTests(DoctorTestCase):
     """The native plugin: `codex app-server` hooks/list answers for trust, as Codex 0.163.0 did live."""
