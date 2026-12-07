@@ -72,6 +72,7 @@ hook = load_hook()
 # The Codex settings loader and setup command, which the hook just put on sys.path.
 codex_settings = hook.mezmo_settings
 import mezmo_setup  # noqa: E402
+import setup_output  # noqa: E402  (beside this file)
 # The ledger hook beside it, for the marker ledger_investigation.py launch sets beside the incident key.
 import mezmo_ledger_hook  # noqa: E402
 
@@ -169,7 +170,9 @@ class Report:
         key = str(key or "").strip()
         bare = re.sub(r"^(token|bearer) +", "", key, flags=re.I)
         pieces = [piece for piece in re.split(r"[\s\x00-\x1f\x7f]+", bare) if len(piece) >= 8]
-        found = {secret for secret in (key, bare, *pieces) if len(secret) >= 4}
+        # Each also as a reply may quote it, JSON-escaped or URL-encoded (setup_output.encoded_forms).
+        found = {form for secret in (key, bare, *pieces) for form in setup_output.encoded_forms(secret)
+                 if len(form) >= 4}
         self.secrets = sorted(set(self.secrets) | found, key=len, reverse=True)
 
     def redact(self, text: str) -> str:

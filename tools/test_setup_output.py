@@ -162,6 +162,19 @@ class SecretTests(unittest.TestCase):
         so.emit_stop(so.Stop("failed " + secret, "need", so.WHO_YOU), "c", False, out)
         self.assertNotIn(secret, out.getvalue())
 
+    def test_every_encoded_form_of_a_kept_secret_is_masked(self) -> None:
+        # A reply may quote a key or password as JSON, a form or a URL sent it, or as a printer escapes it.
+        import urllib.parse
+        for secret in ('key"wi\\th-q 1', "Token so\\b\"ack-\u00e9 2"):
+            so.keep_secret(secret)
+            bare = secret[len("Token "):] if secret.startswith("Token ") else secret
+            for form in (json.dumps(bare)[1:-1], json.dumps(bare, ensure_ascii=False)[1:-1],
+                         urllib.parse.quote_plus(bare), urllib.parse.quote(bare), urllib.parse.quote(bare, safe=""),
+                         bare.encode("unicode_escape").decode("ascii"), json.dumps(json.dumps(bare)[1:-1])[1:-1]):
+                with self.subTest(secret=secret, form=form):
+                    self.assertEqual(so.one_line(f"said {form}."), "said ***.")
+                    self.assertIsNone(so.whole_command(f"run {form}"))
+
     def test_short_or_empty_values_are_not_kept(self) -> None:
         for value in (None, "", "abc"):
             so.keep_secret(value)

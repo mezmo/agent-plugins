@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -1699,6 +1700,27 @@ class SecretTests(SignupCase):
                 code, stop, err = self.signup("--email", "operator@example.test")
                 self.assertEqual(code, 1)
                 self.assertNotIn(PASSWORD[:5], json.dumps(stop) + err)
+
+    def test_a_reply_that_quotes_the_request_body_shows_no_encoded_password(self) -> None:
+        # A 500 that quotes the JSON or form it was sent shows the password escaped: a quote, a backslash,
+        # a space and a non-ASCII letter each change its form, and no form may reach the screen or JSON.
+        password = 'pw"c\\an ary-\u00e9 7f'
+        self.prompt.answers.update({"Password for": password, "Again": password})
+        body = {"email": EMAIL, "password": password}
+        forms = {"json": json.dumps(body), "json utf-8": json.dumps(body, ensure_ascii=False),
+                 "form": urllib.parse.urlencode(body), "quote": urllib.parse.quote(password),
+                 "quote all": urllib.parse.quote(password, safe=""),
+                 "unicode escape": password.encode("unicode_escape").decode("ascii")}
+        for name, quoted in forms.items():
+            with self.subTest(form=name):
+                self.app.signup_reply = (500, {"error": "bad body " + quoted})
+                code, stop, err = self.signup("--email", EMAIL)
+                self.assertEqual(code, 1)
+                shown = stop["failed"] + stop["userMessage"] + err
+                self.assertIn("bad body", stop["failed"])
+                self.assertNotIn("an ary", shown)
+                self.assertNotIn("an+ary", shown)
+                self.assertNotIn("an%20ary", shown)
 
     def test_the_wiring_child_output_is_masked_before_it_reaches_the_terminal(self) -> None:
         out = signup.Output()

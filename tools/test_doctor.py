@@ -503,6 +503,16 @@ class ReportJsonTests(unittest.TestCase):
         self.assertEqual(report.results[0]["id"], "mezmo.mezmo-key")
         self.assertEqual(report.results[0]["fix"], "drop <redacted>\nnow")
 
+    def test_a_key_echoed_json_escaped_or_url_encoded_is_redacted(self) -> None:
+        # A reply body that quotes the key as JSON or a URL shows it escaped, not as typed.
+        import urllib.parse
+        key = 'doc"tor\\canary-91 x'
+        report = isolated_report()
+        report.secret(key)
+        for form in (json.dumps(key)[1:-1], urllib.parse.quote_plus(key), urllib.parse.quote(key, safe="")):
+            with self.subTest(form=form):
+                self.assertEqual(report.redact(f"saw {form}."), "saw <redacted>.")
+
     def test_a_key_that_is_a_check_name_keeps_the_check_id(self) -> None:
         # A key typed as "Mezmo" redacts the text, but --check mezmo.mezmo-token still shows its FAIL.
         report = isolated_report(("mezmo.mezmo-token",))

@@ -41,7 +41,11 @@ def redact(text: str, *secrets: Optional[str]) -> str:
     for secret in secrets:
         value = (secret or "").strip()
         bare = value.split(None, 1)[1] if value.lower().startswith(("token ", "bearer ")) and " " in value else value
-        for item in sorted({value, bare}, key=len, reverse=True):
+        # Each also as a reply may quote it: JSON-escaped, or URL-encoded as the OTLP header list holds it.
+        forms = {form for item in (value, bare) for form in (
+            item, json.dumps(item)[1:-1], json.dumps(item, ensure_ascii=False)[1:-1],
+            urllib.parse.quote(item), urllib.parse.quote(item, safe=""), urllib.parse.quote_plus(item))}
+        for item in sorted(forms, key=len, reverse=True):
             if len(item) >= 4:
                 text = text.replace(item, mask(item))
     return text

@@ -25,6 +25,19 @@ class MaskTest(unittest.TestCase):
         self.assertEqual(mc.mask(None), "(not set)")
 
 
+class RedactTest(unittest.TestCase):
+    def test_a_key_quoted_json_escaped_or_url_encoded_is_masked(self):
+        # A reply body that quotes the key as JSON, or as the OTLP header list encodes it, shows it changed.
+        import urllib.parse
+        for key in ('red"act\\canary-17 x', "redact+canary/17=="):
+            for form in (json.dumps(key)[1:-1], urllib.parse.quote(key), urllib.parse.quote(key, safe=""),
+                         urllib.parse.quote_plus(key)):
+                with self.subTest(key=key, form=form):
+                    shown = mc.redact(f"saw {form}.", f"Token {key}")
+                    self.assertNotIn(form, shown)
+                    self.assertNotIn("canary", shown)
+
+
 class ValidateKeyTest(unittest.TestCase):
     def test_strips_surrounding_whitespace(self):
         self.assertEqual(mc.validate_ingestion_key(f"  {KEY}\n"), KEY)

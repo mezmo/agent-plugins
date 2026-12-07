@@ -19,6 +19,7 @@ import os
 import re
 import sys
 import traceback
+import urllib.parse
 from typing import Callable, List, NamedTuple, Optional, TextIO
 
 # Who can give what a stop needs.
@@ -62,11 +63,24 @@ def lower_first(text: str) -> str:
     return text[:1].lower() + text[1:] if text[:1].isupper() and not text[1:2].isupper() else text
 
 
+def encoded_forms(text: str) -> set:
+    """TEXT as a reply may quote it: JSON-escaped, ASCII or not, and twice for JSON inside JSON; URL- and
+    form-encoded, as urllib sends a form or a path; and as unicode_escape prints it."""
+    forms = {text, urllib.parse.quote_plus(text), urllib.parse.quote(text), urllib.parse.quote(text, safe=""),
+             text.encode("unicode_escape").decode("ascii")}
+    for ascii_only in (True, False):
+        once = json.dumps(text, ensure_ascii=ascii_only)[1:-1]
+        forms.update((once, json.dumps(once, ensure_ascii=ascii_only)[1:-1]))
+    return forms
+
+
 def keep_secret(value: Optional[str]) -> Optional[str]:
-    """Mask VALUE, and its bare form after a Token or Bearer prefix, in every line from now on."""
+    """Mask VALUE, and its bare form after a Token or Bearer prefix, in every line from now on; each in
+    every form a request encodes it or a reply may quote it (encoded_forms)."""
     if value:
         bare = re.sub(r"^(token|bearer) +", "", value.strip(), flags=re.I)
-        SECRETS.update(v for v in (value, value.strip(), bare) if len(v) >= MIN_SECRET)
+        for v in (value, value.strip(), bare):
+            SECRETS.update(form for form in encoded_forms(v) if len(form) >= MIN_SECRET)
     return value
 
 
