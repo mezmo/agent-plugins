@@ -12,13 +12,11 @@ plugins repo, with these changes:
   program and positional arguments as fields a policy rule can match.
 - When auto mode's classifier blocks one of these calls (PermissionDenied), the hook counts it
   and logs it locally. Mezmo isn't asked: the call already didn't run.
-- Off until configured: with no access key, the hook allows every call and records
-  nothing, unless MEZMO_GOVERNANCE_REQUIRED=1, which denies instead. Once configured it
-  fails closed, as the adapter does.
-- Configuration comes from MEZMO_GOVERNANCE_* environment variables (managed settings) or,
-  failing that, from the plugin's options, which Claude Code exports to plugin hooks as
-  CLAUDE_PLUGIN_OPTION_API_URL and CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY. The authorize URL
-  is the API URL plus GOVERNANCE_PATH.
+- Off until /mezmo:setup turns it on: the hook then allows every call and records nothing.
+  Once on, it fails closed, as the adapter does: an unusable MCP URL or no saved governance
+  service token blocks every call.
+- mezmo_settings.py decides where to ask and with which key: the API host derived from the MCP
+  URL, and the governance service token saved for that host.
 - The service answers HTTP 207 while a person decides, with {approved, reason} on both the
   POST and the status GET. 207 means pending, whatever `approved` says. The adapter's
   {status: ...} poll body is still accepted.
@@ -51,10 +49,9 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse, urlunparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+import mezmo_settings
+
 AGENT = "claude_code"
-DEFAULT_API_URL = "https://api.mezmo.com"
-GOVERNANCE_PATH = "/governance/workflow/authorize"
-DEFAULT_URL = DEFAULT_API_URL + GOVERNANCE_PATH
 DEFAULT_TIMEOUT_SECONDS = 590.0
 # hooks.json gives the hook 600 seconds; deny before Claude Code stops it.
 MAX_TIMEOUT_SECONDS = 590.0
@@ -84,27 +81,21 @@ MAX_BASH_ARGS = 10
 ARGUMENT_NAME = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 ARGUMENT_NAME_MAX = 64
 
-URL_ENV = "MEZMO_GOVERNANCE_URL"
-KEY_ENVS = ("MEZMO_GOVERNANCE_ACCESS_KEY", "MEZMO_GOVERNANCE_TOKEN")
-REQUIRED_ENV = "MEZMO_GOVERNANCE_REQUIRED"
-API_URL_OPTION = "CLAUDE_PLUGIN_OPTION_API_URL"
-KEY_OPTION = "CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY"
-ENABLED_OPTION = "CLAUDE_PLUGIN_OPTION_GOVERNANCE_ENABLED"
-# Claude Code can't unset a sensitive option, so /mezmo:remove overwrites the key with this.
-REMOVED_KEY = "off"
-FALSE_VALUES = ("0", "false", "no", "off")
-
 ERROR_HINTS = {
-    # A session that outlives a reinstall of the plugin keeps sending a key that's gone, so name both fixes.
     401: (
-        "Mezmo rejected the governance access key. If the plugin was just reinstalled or its settings "
-        "changed, run /reload-plugins or start a new session. Otherwise run /mezmo:setup governance "
-        "with a current key"
+        "Mezmo rejected the governance service token. Every Bash and MCP call is blocked, /mezmo:setup included: "
+        "type /mezmo:governance-off, then run /mezmo:setup governance with a current one: "
+        + mezmo_settings.GOVERNANCE_WHERE
+    ),
+    403: (
+        "Mezmo refused the governance service token: its service account may lack Governance permissions. "
+        "Check it in Mezmo, or type /mezmo:governance-off, then run /mezmo:setup governance with another: "
+        + mezmo_settings.GOVERNANCE_WHERE
     ),
     402: "the Mezmo plan doesn't include governance",
-    "ENOAGENT": "no agent is registered for this access key",
-    "EAGENTINACTIVE": "the agent for this access key is inactive",
-    "EPOLICYUNASSIGNED": "the agent for this access key has no policy",
+    "ENOAGENT": "no agent is registered for this service token",
+    "EAGENTINACTIVE": "the agent for this service token is inactive",
+    "EPOLICYUNASSIGNED": "the agent for this service token has no policy",
 }
 
 HttpJson = Callable[[str, str, Optional[Mapping[str, Any]], float], Tuple[int, Dict[str, Any]]]
@@ -150,44 +141,41 @@ def _setting(*names: str) -> Optional[str]:
     return None
 
 
+def enabled() -> bool:
+    """Whether /mezmo:setup turned governance on. Off until then, so tool calls run unchecked."""
+    return mezmo_settings.governance_enabled()
+
+
 def load_config() -> Optional[Config]:
-    """The governance settings, or None when no access key is configured.
+    """The governance settings, or None when governance is off.
 
-    An environment key (managed or user settings) wins. A plugin-option key counts only while
-    the plugin's governance switch is on and the key isn't the placeholder remove leaves.
+    On, it raises HookContractError when they can't be used: an MCP URL with no Mezmo API, or no
+    governance service token saved for that API's host. The PreToolUse hook then blocks the call.
     """
-    key = _setting(*KEY_ENVS)
+    if not enabled():
+        return None
+    try:
+        url = mezmo_settings.governance_url(mezmo_settings.CLAUDE_CODE)
+        host = urlparse(url).netloc
+        key = mezmo_settings.saved_key(mezmo_settings.GOVERNANCE, host).value
+    except mezmo_settings.SettingsError as error:
+        raise HookContractError(f"Mezmo Governance is on, but {error}") from error
     if key is None:
-        if (_setting(ENABLED_OPTION) or "").lower() in FALSE_VALUES:
-            return None
-        key = option_key()
-        if key is None:
-            return None
-    return Config(_setting(URL_ENV) or api_url() + GOVERNANCE_PATH, key)
-
-
-def api_url() -> str:
-    """The Mezmo API URL from the plugin options, else production, with no trailing slash."""
-    return (_setting(API_URL_OPTION) or DEFAULT_API_URL).rstrip("/")
-
-
-def option_key() -> Optional[str]:
-    """The key in the plugin options, or None when it is unset or the placeholder remove leaves."""
-    key = _setting(KEY_OPTION)
-    return None if key is None or key.lower() == REMOVED_KEY else key
-
-
-def governance_required() -> bool:
-    return (_setting(REQUIRED_ENV) or "").lower() in ("1", "true", "yes")
+        reason = mezmo_settings.missing_key_reason(mezmo_settings.GOVERNANCE, host)
+        if (mezmo_settings.read_config() or {}).get("unreadable"):
+            # /mezmo:governance-off refuses an unreadable config.json too: only fixing the file helps.
+            raise HookContractError(f"Mezmo Governance is on, but {reason}. Every Bash and MCP call is blocked until then")
+        raise HookContractError(
+            f"Mezmo Governance is on, but {reason}. Every Bash and MCP call is blocked, /mezmo:setup included: type "
+            "/mezmo:governance-off, then run /mezmo:setup governance"
+        )
+    return Config(url, key)
 
 
 def required_config() -> Config:
     config = load_config()
     if config is None:
-        raise HookContractError(
-            "Mezmo Governance is required but not configured. Run /mezmo:setup, or ask your "
-            "administrator for the governance access key."
-        )
+        raise HookContractError("Mezmo Governance is off. Run /mezmo:setup governance to turn it on.")
     return config
 
 
@@ -1081,7 +1069,10 @@ def update_session_state(
                 counts.setdefault(name, 0)
             state.setdefault("pending", {})
             change(state)
-            config = load_config()
+            try:
+                config = load_config()
+            except HookContractError:
+                config = None
             state["host"] = urlparse(config.url).hostname if config else None
             state["updated"] = datetime.now(timezone.utc).isoformat()
             temporary = path.with_name(path.name + ".tmp")
@@ -1260,9 +1251,9 @@ def handle_event(
     event_name = event.get("hook_event_name")
     if event_name in {"PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionDenied"} and not governed(event):
         return None
-    configured = load_config() is not None
+    configured = enabled()
     if event_name == "PreToolUse":
-        if not configured and not governance_required():
+        if not configured:
             return None
         try:
             return handle_pre_tool_use(event, http, clock, sleep)

@@ -1,69 +1,62 @@
 ---
 name: test
-description: Check the Mezmo setup for Claude Code. Shows the Mezmo Governance configuration with the governance hook's last result, whether the Mezmo ledger is on with the ledger hook's last send, a check of its URL and records waiting to be resent, the telemetry settings with a test of the ingestion key against Mezmo's OpenTelemetry endpoint, and whether Claude Code connects to Mezmo's MCP server. Use when the user asks why a tool call was blocked by Mezmo Governance, whether Mezmo governance, telemetry or MCP works, or why Claude data is missing in Mezmo.
+description: Check the Mezmo setup for Claude Code. Shows the MCP URL in effect and which settings file set it, the Mezmo environment it leads to, whether a personal access token and (with governance on) a governance service token are saved for it, the ledger hook's last send, the governance hook's last result, a check of both tokens against Mezmo, the telemetry settings with a test of the ingestion key, and whether Mezmo MCP connects. Use when the user asks why a tool call was blocked by Mezmo Governance, whether the Mezmo ledger, governance, telemetry or MCP works, or why Claude data is missing in Mezmo.
 argument-hint: "[--check-only] [--signals traces logs metrics|--all-signals]"
 allowed-tools:
-  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_config.py" status*)
-  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_config.py" check*)
+  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" status*)
+  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" check*)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/claude_code_otel.py" status*)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_check.py" *)
-  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mcp_config.py" status*)
-  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_common.py" *)
 ---
 
 # Test the Mezmo setup
 
 Arguments: $ARGUMENTS
 
-## Governance
+## Ledger, governance and MCP
 
-1. Show the configuration, the latest session's counts, the hook's last result and the ledger:
-
-   ```bash
-   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_config.py" status
-   ```
-
-2. If the service account token comes from settings or the environment, check it. This asks Mezmo Governance about a random decision and sends the ledger an empty batch (`POST []`, answered `202` with `{"accepted": 0}`), and records nothing in either:
+1. Show the settings in effect:
 
    ```bash
-   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_config.py" check
+   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" status
    ```
 
-   A key saved as a sensitive plugin option (in the macOS Keychain, or `~/.claude/.credentials.json`) can't be read back. In that case the last result shows whether the hook is working, or the user can supply a private `--key-file` to check a token directly. Never put token text in Bash arguments. Follow setup's private-file procedure: create with `mezmo_common.py create-key-file`, fill via local user entry or Write (not Bash), and pass `--key-file "<KEY_FILE>" --delete-key-file`. If interrupted or parsing/cleanup fails, use `mezmo_common.py delete-key-file "<KEY_FILE>"`. File input protects Bash arguments, not past chat or all filesystem/process exposure.
+2. Check the saved tokens against Mezmo. It sends the ledger an empty batch and asks governance
+   (when it is on) about a random decision, and records nothing:
+
+   ```bash
+   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" check
+   ```
 
 3. Explain the results using this table:
 
    | What you see | What to tell the user |
    | --- | --- |
-   | Plugin configuration unavailable / state unknown | Report available settings and session results, but do not claim governance is off. Repair Claude Code's access to its plugin options; setup remains strict. |
-   | Governance is off | Bash and MCP tool calls run without a check. Run `/mezmo:setup governance` to turn it on. |
-   | Off right after the plugin was reinstalled or its marketplace changed | Reinstalling deletes the saved service account token. Run `/mezmo:setup governance` again. If tool calls are blocked with `HTTP 401` meanwhile, run `/reload-plugins` or start a new session first. |
-   | Required but not configured | Every Bash and MCP tool call is blocked until governance is configured. Ask their administrator for the service account token. |
-   | `HTTP 401` | Mezmo Governance rejected the service account token. Rerun `/mezmo:setup governance` with a current key. |
-   | `ENOAGENT`, `EAGENTINACTIVE` or `EPOLICYUNASSIGNED` | The key is valid, but no active agent with a policy is registered for it. An administrator fixes this in Mezmo Governance. |
-   | `approval still pending` | The policy sent the call to a person, and nobody decided in time. The decision is in Mezmo Governance. Approving it there lets the same call through when Claude retries it. |
-   | `argument name 'max-results' isn't accepted` | The service only accepts plain identifiers as argument names. MCP tool calls with such names are blocked until the service accepts them. |
-   | `Mezmo Governance is unavailable` | The machine can't reach the authorize URL. Check the URL, proxy, VPN or firewall. |
+   | `MCP URL: ... (default)` | Production. Every call goes to `api.mezmo.com`. |
+   | `MCP URL: ... (<settings file>)` | That file's `MEZMO_MCP_URL` points this directory (`.claude/settings.local.json`), or every directory (`~/.claude/settings.json`), at another Mezmo environment. All calls go there, with that environment's keys. If it's the wrong one, fix or remove it there, or run `/mezmo:setup --mcp-url <url> --here`. |
+   | `MCP URL: ... (the environment)` | `MEZMO_MCP_URL` comes from the shell or managed settings, not a settings file setup writes. |
+   | `This session still uses ...` | The settings changed after this session started. Start a new session for them to apply. |
+   | `... config.json can't be read` | The ledger is off and every Bash and MCP call is blocked. Fix or delete `~/.mezmo/config.json`, then run `/mezmo:setup`. |
+   | `Warning: MEZMO_LEDGER_INCIDENT_KEY=... is set ...` | Say this loudly. It isn't from `ledger_investigation.py launch`, so the hooks ignore it rather than file every call under that incident. Remove it where it's set, then restart Claude Code. To work on an incident, use `/mezmo:investigate`. |
+   | `can't tell the Mezmo API from the MCP URL` | The URL's host must start with `mcp.`. Nothing is sent until it does. |
+   | `Not set up` | Run `/mezmo:setup`. |
+   | `Personal access token for <host>: none` | The ledger and Mezmo MCP are off in this environment. Tell the user to create a token in Mezmo under **User Preferences > Access Tokens**, then run `/mezmo:setup`. |
+   | `rejected the personal access token` | A wrong or expired token, or one for another environment. Create a current one under **User Preferences > Access Tokens** and run `/mezmo:setup`. |
+   | `Ledger: last send ..., HTTP 202` | The ledger hook's last send worked: each tool call is recorded. |
+   | `FAIL: Ledger: last send ..., HTTP 401` (or `403`) | The ledger rejected the token. Records wait in the retry file and are resent once a working token is saved. |
+   | `FAIL: Ledger: last send ... failed` | The hook couldn't reach Mezmo. Check the proxy, VPN or firewall. |
+   | `Ledger: no send recorded yet` | In a new session, ask Claude to run `printf 'mezmo-onboarding-test\n'`, then run `/mezmo:test` again. |
+   | `Governance: off` | Bash and MCP tool calls run without a check. `/mezmo:setup governance` turns it on. |
+   | `governance is on, but no service token is saved` | Every Bash and MCP call is blocked. Claude can't run `/mezmo:setup` either, so tell the user to type `/mezmo:governance-off`, create the service account's token in Mezmo under **Organization > API Keys**, then run `/mezmo:setup governance`. |
+   | `rejected the service token` | The service token is wrong or revoked, so every Bash and MCP call is blocked, `/mezmo:setup` included. Tell the user to type `/mezmo:governance-off`, then run `/mezmo:setup governance` with a current one from **Organization > API Keys**. |
+   | `ENOAGENT`, `EAGENTINACTIVE` or `EPOLICYUNASSIGNED` in the last result | The token is valid, but its service account isn't bound to an active agent with a policy. An administrator fixes this in Mezmo Governance. |
+   | `approval still pending` | The policy sent the call to a person, and nobody decided in time. Approving it in Mezmo Governance lets the same call through when Claude retries it. |
+   | `Mezmo MCP: not connected` | Run `/reload-plugins`, or start a new session, after setup. If it still fails, the personal access token is missing or rejected (above). |
 
-## Ledger
-
-`status` above ends with the ledger: on or off and why, the URL it sends to, the ledger hook's last send, and how many records wait in its retry file. The last send, such as `Ledger: last send 16:14:40 UTC to api.mezmo.com, HTTP 202, 2 events`, proves the hooks themselves send, even when the token is a sensitive plugin option that `check` can't read. `check` sends the ledger the empty batch. Explain the results using this table:
-
-| What you see | What to tell the user |
-| --- | --- |
-| `Ledger: last send ..., HTTP 202` | The ledger hook's last send worked: each tool call is recorded. |
-| `FAIL: Ledger: last send ..., HTTP 401` (or `403`) | The ledger rejected the token: a wrong key, or a key for another account. Rerun `/mezmo:setup governance` with the right service account token. Records wait in the retry file meanwhile. |
-| `FAIL: Ledger: last send ... failed` | The hook couldn't reach the ledger. Check the API URL, proxy, VPN or firewall. |
-| `FAIL: Ledger: last send ..., HTTP <other>` | Anything but `202` is a failure. Check the API URL in `/plugin configure mezmo@mezmo`. |
-| `Ledger: no send recorded yet` | No session has sent anything since setup. In a new session, ask Claude to run `printf 'mezmo-onboarding-test\n'`, then run `/mezmo:test` again. |
-| On, and the check says the ledger accepted the token | Mezmo accepted the token. To verify built-in tool recording, run a harmless `Read` and confirm it appears in the ledger. |
-| Off: no service account token | The ledger uses the governance token. Run `/mezmo:setup governance`. |
-| Off: the `ledger_enabled` option is off | The user turned it off. `/plugin configure mezmo@mezmo` turns it back on. |
-| `rejected the service account token (HTTP 401)` | Rerun `/mezmo:setup governance` with a current token. Records wait in the retry file and are resent once the token works. |
-| `Unexpected answer` or `HTTP 404` | The API URL has no ledger. Check the API URL in `/plugin configure mezmo@mezmo`. |
-| Records waiting in the retry file | The ledger was unreachable or refused them. Later tool calls resend them, up to 10 at a time; the file keeps at most 200. |
-| `Warning: MEZMO_LEDGER_INCIDENT_KEY=... is set ..., but not by ledger_investigation.py launch` | Say this loudly. The ledger hooks ignore an incident key in the environment unless `ledger_investigation.py launch` set it, so calls outside an investigation are not filed under it. A key left over from testing would otherwise file every call under that incident. Tell the user to remove it from where status says it's set, then restart Claude Code. To work on an incident, use `/mezmo:investigate`. |
-| `Warning: MEZMO_LEDGER_ACCOUNT is set ...` | It's unused since 0.6.0: the ledger takes the account from the key. Tell the user to remove it. |
+4. Check whether this session has the MCP tools: whether a tool named
+   `mcp__plugin_mezmo_mezmo__get_ledger_investigation` is among your tools, loaded or deferred.
+   Don't call it. If not, tell the user: "Run /reload-plugins (or start a new Claude Code session)
+   to use the Mezmo MCP."
 
 ## Telemetry
 
@@ -101,27 +94,6 @@ Arguments: $ARGUMENTS
      ```bash
      claude -p "hello" --debug-file /tmp/claude-otel-debug.log && grep "3P telemetry" /tmp/claude-otel-debug.log
      ```
-
-## MCP
-
-1. Show whether the server is set up and connects:
-
-   ```bash
-   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mcp_config.py" status
-   ```
-
-2. Explain the result:
-
-   | What you see | What to tell the user |
-   | --- | --- |
-   | Not set up | The plugin brings the server once it has a service key: `/plugin configure mezmo@mezmo`, then `/reload-plugins`. |
-   | `✔ Connected` | Claude Code connects. This session has tools named `mcp__plugin_mezmo_mezmo__<tool>` (or `mcp__mezmo__<tool>` from an earlier setup's server). |
-   | Failed to connect, `401` | Mezmo rejected the service key, or none is set. Add a current key with `/plugin configure mezmo@mezmo`, then `/reload-plugins`. |
-   | A server called `mezmo` with another URL | Something else uses the name `mezmo`. Remove it if it's in user scope: `claude mcp remove mezmo -s user`. |
-   | Also has a `mezmo` server from an earlier setup | It duplicates the plugin's tools. Remove it with the command shown. |
-   | `off (HTTP)`, URL unset or invalid | Mezmo MCP was turned off (`--no-mcp` saves the MCP URL as `off`). To turn it on, set the plugin's MCP URL with `/plugin configure mezmo@mezmo`, then `/reload-plugins`. |
-
-3. If the server is set up, check whether this session has its tools: whether a tool named `mcp__plugin_mezmo_mezmo__get_ledger_investigation` (the plugin's server) or `mcp__mezmo__get_ledger_investigation` (an earlier setup's) is among your tools, loaded or deferred. Don't call it. If neither is available, tell the user: "Run /reload-plugins (or start a new Claude Code session) to use the Mezmo MCP."
 
 ## Verify arrival and an actual governed call
 

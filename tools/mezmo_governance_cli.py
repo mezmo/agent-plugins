@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -51,13 +52,29 @@ SMOKE_KEY = "smoke-test"
 CLI_SECONDS = 300
 POLICY_URL = "https://api.mezmo.com/v3/governance"
 ADMIN_KEY = "MEZMO_GOVERNANCE_ADMIN_KEY"
-# The Codex ledger is on wherever governance has a key, and follows the governance URL's host. A smoke call is not
-# one to record: its ledger goes to a closed port, and what it then saves for retry goes in the smoke's scratch folder.
-SMOKE_LEDGER_URL = "http://127.0.0.1:9/v1/audit/events"
+# setup codex's options, and whether each takes a value. The rest of the command line goes to mezmo_setup.py as it is.
+SETUP_OPTIONS = {
+    "--status": False, "--remove": False, "--no-ledger": False, "--keep-key": False, "--replace-mcp": False,
+    "--delete-key-file": False, "--mcp-url": True, "--key-file": True, "--governance": True, "--governance-key-file": True,
+}
 
 
 def smoke_ledger(scratch: Path) -> dict:
-    return {"MEZMO_LEDGER_URL": SMOKE_LEDGER_URL, "MEZMO_LEDGER_SPOOL": str(scratch / "ledger-spool.jsonl")}
+    """A smoke call is not one to record: the stand-in home has the ledger off, and anything a ledger hook would
+    still keep for retry goes in the smoke's scratch folder."""
+    return {"MEZMO_LEDGER_SPOOL": str(scratch / "ledger-spool.jsonl")}
+
+
+def stand_in(scratch: Path, url: str, key: str) -> dict:
+    """HOME, CODEX_HOME and MEZMO_MCP_URL for a stand-in home where Mezmo setup turned governance on for url, with key.
+
+    The Claude Code and Codex hooks read only what setup saved, never MEZMO_GOVERNANCE_URL or _TOKEN, so the smoke
+    points them there; its ledger is off. The other hooks read the variables and ignore it.
+    """
+    try:
+        return doctor.setup_home(scratch / "home", url, key)
+    except ValueError as error:
+        raise Failure(f"{error}: the Claude Code and Codex hooks only follow a URL Mezmo setup derives from an MCP URL") from error
 PAGE_LIMIT = 50  # the most policies Mezmo returns a page
 # The starter rules policy apply adds, keyed by the agent's tool they list; an agent without that tool gets none.
 STARTER = {
@@ -75,9 +92,10 @@ Commands:
   install <agent...>|--all add the Mezmo hook to each agent's user config; --dry-run shows the changes only
   uninstall <agent...>|--all
                            remove only what install added; --dry-run shows the changes only
-  setup codex              ask for the Mezmo API URL and key, check both, and save them for the Codex
-                           hooks (key in the OS key store); --remove deletes them; --no-ledger saves
-                           the ledger as off
+  setup codex [option...]  set up Mezmo for the Codex plugin (codex/mezmo_setup.py): ask for the personal
+                           access token and whether to turn governance on, check them, and save them
+                           (keys in the OS key store); --status, --remove, --no-ledger, --mcp-url URL,
+                           --governance on|off and the key-file options go to it as they are
   doctor [agent...]        check the settings, Mezmo and each agent; --probe sends Mezmo one test call;
                            --json prints every check as one JSON document
   mock [--deny PATTERN...] start a local stand-in for Mezmo and print the two export lines
@@ -108,10 +126,10 @@ Examples:
 
 Settings:
   MEZMO_GOVERNANCE_URL and MEZMO_GOVERNANCE_TOKEN come from the shell that starts the agent.
-  Codex can instead use what setup codex saves (~/.mezmo/codex.json plus the key store); the
-  variables still win.
-  The Claude Code plugin can keep its own copy (/mezmo:setup); OpenCode 2.x reads plugin
-  options in opencode.json, with the key in a file. Install never writes the key.
+  The Claude Code and Codex plugins read neither: their Mezmo setup (/mezmo:setup, setup codex)
+  saves ~/.mezmo/config.json and the keys for the API host of one MCP URL, and governance is off
+  until it turns it on. OpenCode 2.x reads plugin options in opencode.json, with the key in a
+  file. Install never writes the key.
   Config folders follow each agent's override: CLAUDE_CONFIG_DIR, CODEX_HOME, GEMINI_CLI_HOME,
   COPILOT_HOME, GOOSE_PATH_ROOT, XDG_CONFIG_HOME (OpenCode), PI_CODING_AGENT_DIR,
   FACTORY_HOME_OVERRIDE (Droid), else HOME.
@@ -932,7 +950,7 @@ INSTALLERS = {
     "codex": file_hook_agent(
         "codex", doctor.codex_dir, "PreToolUse",
         "Start codex, run /hooks, and trust the five Mezmo hook entries, two for governance and three for the ledger:"
-        " Codex skips a hook until you trust it. Run ./mezmo-governance setup codex first, unless you export the variables.",
+        " Codex skips a hook until you trust it. Run ./mezmo-governance setup codex to set up Mezmo.",
         trust_by_position=True, ledger=True,
     ),
     # Cursor's own hooks.json may hold only its version, so uninstall keeps what is left: it cannot tell who wrote the file.
@@ -1146,18 +1164,20 @@ def plugin_options(name: str, env: dict, live: bool) -> dict:
     return {key: re.sub(r"\{file:([^}]+)\}", read, value) if isinstance(value, str) else value for key, value in options.items()}
 
 
-def live_env(scratch: Path) -> dict:
+def live_env(scratch: Path, names: Optional[list] = None) -> dict:
     """The user's environment for smoke --live: their URL and token, a 15 s limit unless they set one, a scratch audit log.
 
-    Their ledger settings stay out: with them, a hook that denies would record the smoke call in the real ledger.
+    Their ledger settings stay out, and the Claude Code and Codex hooks get a stand-in home with the ledger off:
+    otherwise a hook that denies would record the smoke call in the real ledger. Only when names (all agents when None)
+    include one of them: the other hooks take URLs setup can't derive.
     """
     env = {key: value for key, value in os.environ.items() if not key.startswith("MEZMO_LEDGER_")}
-    # The Claude Code plugin's ledger is on wherever governance has a key, unless switched off.
-    env["CLAUDE_PLUGIN_OPTION_LEDGER_ENABLED"] = "false"
     env.update(smoke_ledger(scratch))
     for name in ("MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN"):
         if not (env.get(name) or "").strip():
             raise Failure(f"set {name} in this shell, as for the hooks")
+    if names is None or any(name in doctor.OWN_SETUP for name in names):
+        env.update(stand_in(scratch, env["MEZMO_GOVERNANCE_URL"].strip(), env["MEZMO_GOVERNANCE_TOKEN"].strip()))
     if not (env.get("MEZMO_GOVERNANCE_TIMEOUT_SECONDS") or "").strip():
         # A call held for approval then reports pending after 15 s, not 590.
         env["MEZMO_GOVERNANCE_TIMEOUT_SECONDS"] = "15"
@@ -1195,14 +1215,24 @@ def live_outcome(result: subprocess.CompletedProcess) -> tuple:
     return "error", doctor.hook.error_detail(next((text for text in reversed(texts) if text.strip()), "no output"))
 
 
+class Stopped(Exception):
+    """SIGTERM or SIGHUP during a smoke run: raised so its cleanup still runs."""
+
+
+def _stop(signum: int, frame: Any) -> None:
+    raise Stopped(signal.Signals(signum).name)
+
+
 def smoke(names: list, live: bool = False) -> int:
     scratch = Path(tempfile.mkdtemp(prefix="mezmo-governance-smoke-"))
     server = None
     seconds = 30.0
+    # A live run writes the user's token into scratch: a closed terminal or a kill must still delete it.
+    previous = {sig: signal.signal(sig, _stop) for sig in (signal.SIGTERM, signal.SIGHUP)} if os.name == "posix" else {}
     try:
         if live:
             try:
-                env = live_env(scratch)
+                env = live_env(scratch, names)
             except Failure as error:
                 print(f"FAIL  smoke --live: {error}", flush=True)
                 return 1
@@ -1217,7 +1247,7 @@ def smoke(names: list, live: bool = False) -> int:
             threading.Thread(target=server.serve_forever, daemon=True).start()
             url = f"http://127.0.0.1:{server.server_port}{mock_governance.PATH}"
             # No ledger settings either: the call the mock denies is not one to record in the real ledger.
-            env = {key: value for key, value in os.environ.items() if not key.startswith(("MEZMO_GOVERNANCE_", "MEZMO_LEDGER_", "CLAUDE_PLUGIN_OPTION_"))}
+            env = {key: value for key, value in os.environ.items() if not key.startswith(("MEZMO_GOVERNANCE_", "MEZMO_LEDGER_"))}
             env.update(
                 {
                     "MEZMO_GOVERNANCE_URL": url,
@@ -1226,18 +1256,22 @@ def smoke(names: list, live: bool = False) -> int:
                     # Keep the smoke calls out of the user's audit log and the plugin's status display.
                     "MEZMO_GOVERNANCE_AUDIT_LOG": str(scratch / "audit.jsonl"),
                     "MEZMO_GOVERNANCE_STATE_DIR": str(scratch / "state"),
-                    # The Claude Code plugin's ledger is on wherever governance has a key, unless switched off.
-                    "CLAUDE_PLUGIN_OPTION_LEDGER_ENABLED": "false",
                     **smoke_ledger(scratch),
+                    **stand_in(scratch, url, SMOKE_KEY),
                 }
             )
             print(f"mock  Mezmo stand-in on {url}, denies {', '.join(SHELL_TOOLS)}", flush=True)
         return smoke_calls(names, env, live, seconds)
+    except Stopped as stopped:
+        print(f"stopped by {stopped}", file=sys.stderr, flush=True)
+        return 1
     finally:
         if server is not None:
             server.shutdown()
             server.server_close()
         shutil.rmtree(scratch, ignore_errors=True)
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
 
 
 def smoke_calls(names: list, env: dict, live: bool, seconds: float) -> int:
@@ -1661,9 +1695,28 @@ FLAGS = {
     "install": {"--all", "--dry-run"},
     "uninstall": {"--all", "--dry-run"},
     "doctor": {"--probe", "--json"},
-    "setup": {"--remove", "--no-ledger"},
     "smoke": {"--live"},
 }
+
+
+def setup_args(args: list) -> list:
+    """The options after `setup codex`, checked against SETUP_OPTIONS. Raises Usage."""
+    if not args or args[0] != "codex":
+        raise Usage("setup: only codex has a setup command: ./mezmo-governance setup codex")
+    options = args[1:]
+    i = 0
+    while i < len(options):
+        name, given = options[i].split("=", 1)[0], "=" in options[i]
+        if name not in SETUP_OPTIONS:
+            raise Usage(f"setup codex: unknown {'option' if name.startswith('-') else 'argument'} {name}")
+        if SETUP_OPTIONS[name] and not given:
+            if i + 1 == len(options):
+                raise Usage(f"setup codex: {name} needs a value")
+            i += 1
+        elif given and not SETUP_OPTIONS[name]:
+            raise Usage(f"setup codex: {name} takes no value")
+        i += 1
+    return options
 
 
 def main(argv: Optional[list] = None) -> int:
@@ -1674,6 +1727,15 @@ def main(argv: Optional[list] = None) -> int:
         return 0
     if verb == "mock":
         return mock_governance.main(args)
+    if verb == "setup":
+        try:
+            options = setup_args(args)
+        except Usage as error:
+            print(f"mezmo-governance: {error}\n", file=sys.stderr)
+            print(HELP, end="", file=sys.stderr)
+            return 2
+        # In the user's terminal: a key is typed into getpass or read from a private file, never passed as an argument.
+        return subprocess.call([sys.executable, str(REPO / "codex" / "mezmo_setup.py"), *options])
     try:
         if verb == "policy":
             parsed = policy_args(args)
@@ -1684,8 +1746,6 @@ def main(argv: Optional[list] = None) -> int:
             names = [arg for arg in args if not arg.startswith("-")]
             if set(flags) - FLAGS[verb]:
                 raise Usage(f"{verb}: unknown option {' '.join(sorted(set(flags) - FLAGS[verb]))}")
-            if verb == "setup" and names != ["codex"]:
-                raise Usage("setup: only codex has a setup command: ./mezmo-governance setup codex")
             if verb in ("install", "uninstall") and not names and "--all" not in flags:
                 raise Usage(f"{verb}: name at least one agent, or pass --all")
             chosen = pick(names, "--all" in flags, verb)
@@ -1697,9 +1757,6 @@ def main(argv: Optional[list] = None) -> int:
         return policy(*parsed)
     if verb in ("agents", "status"):
         return agents(chosen, "--json" in flags)
-    if verb == "setup":
-        # In the user's terminal: the key is typed into getpass, never passed as an argument.
-        return subprocess.call([sys.executable, str(REPO / "codex" / "mezmo_setup.py"), *flags])
     if verb == "doctor":
         return doctor.run(tuple(AGENTS[name] for name in chosen), "--probe" in flags, "--json" in flags)
     if verb == "smoke":
