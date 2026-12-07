@@ -417,6 +417,28 @@ class PlanTests(RulesCase):
                 self.assertEqual(result.returncode, 0, result.stdout)
                 self.assertNotIn(kept["rule_id"], [item["rule_id"] for item in self.mock_policy["rules"]])
 
+    def test_a_kept_rule_a_stricter_file_rule_outranks_is_no_conflict(self) -> None:
+        # Mezmo takes the most restrictive matched rule: an old Bash allow under the file's Bash deny, or an
+        # approval under its deny, gives no call another outcome, so keeping it is no conflict (sd:12820).
+        # An allow under an approval that covers only some calls still frees the rest from the default.
+        rm = [{"field": "program", "op": "eq", "value": "rm"}]
+        cases = (("allow", [rule("deny")], "approval_required", False),
+                 ("approval_required", [rule("deny")], "allow", False),
+                 ("allow", [rule("approval_required")], "deny", False),
+                 ("allow", [rule("deny", args=rm)], "approval_required", True),
+                 ("allow", [rule("deny", args=rm)], "allow", False),
+                 ("deny", [rule("approval_required")], "deny", True))
+        for old, rules, default, conflict in cases:
+            with self.subTest(old=old, rules=rules, default=default):
+                kept = mock_governance.compiled(rule(old))
+                self.mock_policy["rules"] = [self.seeded, kept]
+                result = self.apply("--rules", self.file(self.with_probe(*rules), default=default))
+                self.assertEqual(result.returncode, 1 if conflict else 0, result.stdout)
+                self.assertEqual(f"conflict rule_id {kept['rule_id']}" in result.stdout, conflict, result.stdout)
+                if not conflict:
+                    self.assertIn(f"  keep     {old} claude_code tool eq Bash (rule_id {kept['rule_id']})",
+                                  result.stdout)
+
     def test_a_kept_rule_the_file_agrees_with_is_no_conflict(self) -> None:
         kept = mock_governance.compiled(rule("deny", {"op": "eq", "value": "Write"}))
         self.mock_policy["rules"] = [self.seeded, kept]
@@ -1511,14 +1533,15 @@ class SecretEchoTests(RulesCase):
         self.agent["name"] = keys[0]
         self.mock_policy["name"] = keys[1]
         self.seeded["rule_id"] = keys[2]
-        other = mock_governance.compiled(rule("allow", {"op": "eq", "value": keys[4]}))
+        # A kept deny the file's allow does not outrank: a conflict, whose line names the rule.
+        other = mock_governance.compiled(rule("deny", {"op": "eq", "value": keys[4]}))
         other["rule_id"] = keys[3]
         self.mock_policy["rules"].append(other)
         self.mock_policy["hitl_approval_channels"] = [{"type": "slack", "hook_id": keys[5]}]
         self.governance["channels"] = [{"type": "slack", "hook_id": keys[6]}]
         self.mock_policy["revision_id"] = keys[7]
         content = {"agent": self.agent["agent_id"], "default_action": {"recourse": "approval_required"},
-                   "rules": [self.seeded["definition"], rule("deny", {"op": "neq", "value": "Read"})]}
+                   "rules": [self.seeded["definition"], rule("allow", {"op": "neq", "value": "Read"})]}
         result = self.run_file(content)
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("conflict", result.stdout)

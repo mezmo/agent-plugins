@@ -361,6 +361,24 @@ def outcomes(kept: dict, file_rules: list, default: str) -> set:
 
     Ignoring an argument check can only list more outcomes, never fewer.
     """
+    found, covered = rule_outcomes(kept, file_rules)
+    return found if covered else found | {default}
+
+
+def changes_a_decision(kept: dict, file_rules: list, default: str) -> bool:
+    """Whether keeping the rule can give some call another outcome than the file alone. Mezmo takes the most
+    restrictive recourse of the rules a call matches, and the default only when it matches none: a call a
+    file rule matches changes only when the kept rule is stricter than that rule, and a call left to the
+    default changes when the kept rule differs from the default."""
+    found, covered = rule_outcomes(kept, file_rules)
+    rank = RECOURSES.index(kept.get("recourse")) if kept.get("recourse") in RECOURSES else len(RECOURSES)
+    stricter = any(rank > RECOURSES.index(recourse) for recourse in found)
+    return stricter or (not covered and kept.get("recourse") != default)
+
+
+def rule_outcomes(kept: dict, file_rules: list) -> tuple:
+    """The recourses of the file's rules that may match a call the kept rule matches, and whether one of
+    them surely matches every such call, so no call is left to the default."""
     tool, space = names_of(kept.get("tool")), names_of(kept.get("namespace"))
     found = set()
     covered = False
@@ -372,9 +390,7 @@ def outcomes(kept: dict, file_rules: list, default: str) -> set:
             same_args = normal({"args": rule.get("args")}) == normal({"args": kept.get("args")})
             if (not rule.get("args") or same_args) and within(tool, rule_tool) and within(space, rule_space):
                 covered = True
-    if not covered:
-        found.add(default)
-    return found
+    return found, covered
 
 
 # --- what the plan shows ---------------------------------------------------------
@@ -608,8 +624,8 @@ def plan(path: str, http: Http, picked: list, drops: list, no_channel: bool) -> 
         if rule_id in drops:
             lines.append(f"  drop     {rule_text(definition)} (rule_id {safe(rule_id)})")
             continue
-        found = outcomes(definition, data["rules"], default["recourse"])
-        if found != {definition.get("recourse")}:
+        if changes_a_decision(definition, data["rules"], default["recourse"]):
+            found = outcomes(definition, data["rules"], default["recourse"])
             refusals.append(f"conflict rule_id {safe(rule_id)}: {rule_text(definition)} gives {safe(definition.get('recourse'))}"
                             f" where this file gives {' or '.join(map(safe, sorted(found, key=str)))}: add it to the file,"
                             f" or --drop {safe(rule_id)}")
