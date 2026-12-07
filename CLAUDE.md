@@ -6,7 +6,7 @@ per agent or SDK; `README.md` lists them, `docs/protocol.md` the wire format.
 ## Rules
 
 - Fail closed: a denied, unanswered or unreadable call must not run
-  (`SECURITY.md` sets the boundary).
+  where the agent allows it (`SECURITY.md` lists the known limits).
 - Keep the hook adapters on Python 3.9 and the standard library: they install
   without pip.
 - Keep shared code identical across its copies; drift tests fail otherwise
