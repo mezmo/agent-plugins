@@ -388,7 +388,12 @@ def propose(agent_id: str, listed: Callable[[str, str], list], get: AuditGet, ou
     }
     stem = SAFE_NAME.sub("-", agent_id)[:policy_rules.STEM_MAX]
     path = out_dir / f"propose-{stem}-{now.strftime('%Y%m%dT%H%M%SZ')}.json"
-    write_new(path, (json.dumps(content, indent=2) + "\n").encode())
+    data = (json.dumps(content, indent=2) + "\n").encode()
+    # apply reads at most FILE_MAX bytes: a file past it would be refused by the command this run prints.
+    if len(data) > policy_rules.FILE_MAX:
+        raise Refused(f"the proposal is {len(data)} bytes, over the {policy_rules.FILE_MAX} bytes policy apply reads; "
+                      "name fewer MCP servers with --mcp-server, then propose again; nothing written")
+    write_new(path, data)
     say(f"ok    read {len(events)} Ledger records of agent {agent.get('name') or agent_id} since {since.date().isoformat()}")
     for rule in mcp_rules:
         server, tools = rule["namespace"]["value"], rule["tool"]["value"]

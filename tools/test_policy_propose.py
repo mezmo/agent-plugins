@@ -317,6 +317,15 @@ class McpTests(ProposeCase):
         self.assertIn("  allow  MCP server kubernetes tools get_pods, list_nodes  (3 calls)", self.lines)
         self.assertIn("  skipped 1: MCP server github not named with --mcp-server", self.lines)
 
+    def test_a_proposal_apply_cannot_read_is_never_written(self) -> None:
+        # apply reads at most FILE_MAX bytes: many long MCP tool names can pass it, so propose stops first.
+        self.servers = ["kubernetes"]
+        records = [r for n in range(40) for r in mcp_call("kubernetes", f"get_{'x' * 100}_{n}", n)]
+        with patch.object(policy_rules, "FILE_MAX", 2000):
+            said = self.refused(Ledger(page(*records)))
+        self.assertIn("over the 2000 bytes policy apply reads", said)
+        self.assertIn("nothing written", said)
+
     def test_mezmo_is_learned_only_when_named(self) -> None:
         records = mcp_call("mezmo", "get_logs", 1)
         self.assertEqual(self.mcp_rules(*records), [])
