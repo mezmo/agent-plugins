@@ -83,9 +83,16 @@ def parse_object(raw: bytes) -> dict[str, Any]:
     return parsed
 
 
+def resolve_env(name: str) -> str | None:
+    """The one reader of a MEZMO_* setting from the environment, so its precedence lives in one place.
+
+    A lint among the repo's tests fails on a read anywhere else."""
+    return os.environ.get(name)
+
+
 def authorize_url() -> str:
     return required_string(
-        os.environ.get("MEZMO_GOVERNANCE_URL"),
+        resolve_env("MEZMO_GOVERNANCE_URL"),
         "MEZMO_GOVERNANCE_URL",
     )
 
@@ -114,7 +121,7 @@ def status_url(decision_id: str, base: str | None = None) -> str:
 
 def authorization_header() -> str:
     key = required_string(
-        os.environ.get("MEZMO_GOVERNANCE_TOKEN"),
+        resolve_env("MEZMO_GOVERNANCE_TOKEN"),
         "MEZMO_GOVERNANCE_TOKEN",
     )
     if key.lower().startswith("token ") or key.lower().startswith("bearer "):
@@ -123,7 +130,7 @@ def authorization_header() -> str:
 
 
 def positive_seconds(environment_name: str, default: float) -> float:
-    configured = os.environ.get(environment_name)
+    configured = resolve_env(environment_name)
     if configured is None:
         return default
     try:
@@ -156,7 +163,7 @@ def poll_interval_seconds() -> float:
 
 
 def audit_log_path() -> Path:
-    configured = os.environ.get("MEZMO_GOVERNANCE_AUDIT_LOG")
+    configured = resolve_env("MEZMO_GOVERNANCE_AUDIT_LOG")
     if configured:
         return Path(configured).expanduser()
     return DEFAULT_AUDIT_LOG

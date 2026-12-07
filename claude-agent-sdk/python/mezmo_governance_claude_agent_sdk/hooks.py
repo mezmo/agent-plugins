@@ -22,6 +22,7 @@ from mezmo_governance_claude_agent_sdk.client import (
     call_identity,
     httpx_json,
     required_string,
+    resolve_env,
     split_tool_name,
 )
 
@@ -81,7 +82,7 @@ def hook_payload(input_data: Any, tool_use_id: str | None) -> dict[str, Any]:
 
 
 def audit_log_path() -> Path:
-    configured = os.environ.get("MEZMO_GOVERNANCE_AUDIT_LOG")
+    configured = resolve_env("MEZMO_GOVERNANCE_AUDIT_LOG")
     if configured:
         return Path(configured).expanduser()
     return DEFAULT_AUDIT_LOG

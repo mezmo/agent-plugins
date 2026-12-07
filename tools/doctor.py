@@ -97,12 +97,19 @@ def codex_source(source: str) -> str:
     return source or "nowhere"
 
 
+def resolve_env(name: str) -> str | None:
+    """The one reader of a MEZMO_* setting from the environment, so its precedence lives in one place.
+
+    A lint among the repo's tests fails on a read anywhere else."""
+    return os.environ.get(name)
+
+
 def setting(name: str) -> tuple:
     """(value, " (from ...)") for MEZMO_GOVERNANCE_URL or _TOKEN: the shell's, else what setup codex saved.
 
     Only the Codex hooks read the saved settings, so they count only once setup codex has run.
     """
-    value = (os.environ.get(name) or "").strip()
+    value = (resolve_env(name) or "").strip()
     if value:
         return value, ""
     if codex_settings.config_path().is_file():
@@ -161,7 +168,7 @@ class Report:
         except hook.HookContractError:
             pass
         for name in SECRET_NAMES:
-            self.secret(os.environ.get(name))
+            self.secret(resolve_env(name))
 
     def secret(self, key: object) -> None:
         """Redact this key from every line: whole, without its Token or Bearer prefix, and each piece of it.
@@ -367,7 +374,7 @@ CONFIG_OVERRIDES = (
 
 
 def env_dir(name: str, default: Path) -> Path:
-    value = os.environ.get(name)
+    value = resolve_env(name)
     return Path(os.path.expanduser(value)) if value else default
 
 
@@ -522,7 +529,7 @@ def hook_path(command: str, script: str = HOOK_FILE) -> Path:
     token = match.group(0) if match else script
     fallback = "${MEZMO_GOVERNANCE_HOOK:-"
     if token.startswith(fallback):
-        token = os.environ.get("MEZMO_GOVERNANCE_HOOK") or token[len(fallback):]
+        token = resolve_env("MEZMO_GOVERNANCE_HOOK") or token[len(fallback):]
     return Path(os.path.expanduser(os.path.expandvars(token)))
 
 
@@ -697,7 +704,7 @@ def check_settings(report: Report) -> bool:
         except hook.HookContractError as error:
             report.line("FAIL", name, str(error), "unset it, or set a number of seconds above zero", stops=False)
             continue
-        raw = os.environ.get(name)
+        raw = resolve_env(name)
         if raw is None:
             report.line("ok", name, f"{seconds:g} s (default)")
         elif float(raw) != seconds:
@@ -1067,7 +1074,7 @@ def ledger_leftovers(report: Report, agent: str, sources: list, fix: str = "") -
 
 def state_folder(default: Path) -> Path:
     """Where a ledger hook keeps its session state: MEZMO_GOVERNANCE_STATE_DIR, else `default` under HOME."""
-    configured = (os.environ.get("MEZMO_GOVERNANCE_STATE_DIR") or "").strip()
+    configured = (resolve_env("MEZMO_GOVERNANCE_STATE_DIR") or "").strip()
     return Path(configured).expanduser() if configured else home() / default
 
 
@@ -1091,7 +1098,7 @@ def claude_key(report: Report, plugin: str, settings: dict, path: Path) -> bool:
         f'add "{CLAUDE_REQUIRED}": "1" under env in {shown(path)}, so a call with no key is denied,'
         " then run /mezmo:setup governance; an export in your shell does not reach Claude Code started from the Dock or another app"
     )
-    shell = required(os.environ.get(CLAUDE_REQUIRED)) or any((os.environ.get(name) or "").strip() for name in CLAUDE_KEYS)
+    shell = required(resolve_env(CLAUDE_REQUIRED)) or any((resolve_env(name) or "").strip() for name in CLAUDE_KEYS)
     if shell:
         detail = f"a key or {CLAUDE_REQUIRED} is set only in this shell; Claude Code started without it lets every call run"
         report.line("warn", "Claude Code key", detail, fix)
@@ -1467,13 +1474,13 @@ def codex_mcp_headers(server: dict) -> tuple:
     headers = {str(name): str(value) for name, value in as_dict(server.get("http_headers")).items()}
     how = "a static http_headers Authorization" if any(name.lower() == "authorization" for name in headers) else "no Authorization header"
     for name, variable in as_dict(server.get("env_http_headers")).items():
-        headers[str(name)] = os.environ.get(str(variable), "")
+        headers[str(name)] = (resolve_env(str(variable)) or "")
         how = f"env_http_headers from {variable}"
     variable = server.get("bearer_token_env_var")
     if isinstance(variable, str) and variable:
-        if not os.environ.get(variable):
+        if not resolve_env(variable):
             return None, f"bearer_token_env_var {variable}, which this shell does not set (and Codex's daemon may not either)"
-        headers["Authorization"] = "Bearer " + os.environ[variable]
+        headers["Authorization"] = "Bearer " + resolve_env(variable)
         how = f"bearer_token_env_var {variable}"
     return headers, how
 

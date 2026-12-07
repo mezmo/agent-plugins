@@ -45,8 +45,15 @@ def required_string(value: Any, field: str) -> str:
     return value.strip()
 
 
+def resolve_env(name: str) -> str | None:
+    """The one reader of a MEZMO_* setting from the environment, so its precedence lives in one place.
+
+    A lint among the repo's tests fails on a read anywhere else."""
+    return os.environ.get(name)
+
+
 def authorize_url() -> str:
-    return required_string(os.environ.get("MEZMO_GOVERNANCE_URL"), "MEZMO_GOVERNANCE_URL")
+    return required_string(resolve_env("MEZMO_GOVERNANCE_URL"), "MEZMO_GOVERNANCE_URL")
 
 
 def is_loopback(host: str) -> bool:
@@ -80,7 +87,7 @@ def checked_url(url: str) -> str:
 
 
 def authorization_header(access_key: str | None = None) -> str:
-    key = access_key or os.environ.get("MEZMO_GOVERNANCE_TOKEN")
+    key = access_key or resolve_env("MEZMO_GOVERNANCE_TOKEN")
     key = required_string(key, "MEZMO_GOVERNANCE_TOKEN")
     # A line break would split the header, and httpx would quote the key in its error.
     if not (key.isascii() and key.isprintable()):
@@ -91,7 +98,7 @@ def authorization_header(access_key: str | None = None) -> str:
 
 
 def positive_seconds(name: str, default: float) -> float:
-    configured = os.environ.get(name)
+    configured = resolve_env(name)
     if configured is None:
         return default
     try:

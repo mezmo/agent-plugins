@@ -62,8 +62,15 @@ def warn(message: str) -> None:
         pass
 
 
+def resolve_env(name: str) -> str | None:
+    """The one reader of a MEZMO_* setting from the environment, so its precedence lives in one place.
+
+    A lint among the repo's tests fails on a read anywhere else."""
+    return os.environ.get(name)
+
+
 def _env(name: str) -> Optional[str]:
-    value = os.environ.get(name, "").strip()
+    value = (resolve_env(name) or "").strip()
     return value or None
 
 

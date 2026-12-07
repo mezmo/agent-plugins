@@ -212,7 +212,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _key(args_key: Optional[str], environ: Mapping[str, str]) -> str:
-    key = args_key or environ.get(KEY_ENV)
+    key = args_key or mc.resolve_env(KEY_ENV, environ)
     if not key:
         raise ValueError(f"No service key. Pass --key or set {KEY_ENV}.")
     return clean_key(key)

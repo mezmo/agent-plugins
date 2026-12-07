@@ -10,6 +10,7 @@ import uuid
 from langchain.agents import create_agent
 from langchain.messages import AIMessage
 from langchain.tools import tool
+from mezmo_governance.client import resolve_env
 from mezmo_governance.middleware import (
     MezmoGovernanceMiddleware,
     reset_current_turn_id,
@@ -25,8 +26,8 @@ def echo(text: str) -> str:
 
 async def interactive() -> int:
     middleware = MezmoGovernanceMiddleware(
-        os.environ.get("MEZMO_GOVERNANCE_URL"),
-        access_key=os.environ.get("MEZMO_GOVERNANCE_TOKEN"),
+        resolve_env("MEZMO_GOVERNANCE_URL"),
+        access_key=resolve_env("MEZMO_GOVERNANCE_TOKEN"),
         matched_pattern="*",
     )
     model = os.environ.get("OPENAI_MODEL", "gpt-4.1-mini")

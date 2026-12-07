@@ -18,6 +18,8 @@ import urllib.parse
 import urllib.request
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
+from governance_hook import resolve_env  # one reader of MEZMO_* settings for the plugin's scripts
+
 MEZMO_OTEL_ENDPOINT = "https://logs.mezmo.com/otel"
 MEZMO_AUTH_HEADER = "apikey"
 KEY_ENV_VAR = "MEZMO_INGESTION_KEY"
@@ -274,7 +276,7 @@ def key_file_main(argv: Optional[Sequence[str]] = None) -> int:
 
 def resolve_key(explicit: Optional[str], environ: Mapping[str, str] = os.environ) -> Optional[str]:
     """An explicit --key, else MEZMO_INGESTION_KEY."""
-    return explicit or environ.get(KEY_ENV_VAR) or None
+    return explicit or resolve_env(KEY_ENV_VAR, environ) or None
 
 
 class RefuseRedirect(urllib.request.HTTPRedirectHandler):

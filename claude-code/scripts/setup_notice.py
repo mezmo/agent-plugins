@@ -109,7 +109,7 @@ def _has_server(scope: Any, host: Optional[str]) -> bool:
 
 def mcp_url_of(environ: Mapping[str, str]) -> str:
     """The MCP URL Claude Code connects the plugin's server to: MEZMO_MCP_URL, else the option."""
-    return (environ.get(MCP_URL_ENV) or "").strip() or (environ.get(MCP_URL_OPTION) or "").strip()
+    return (governance_hook.resolve_env(MCP_URL_ENV, environ) or "").strip() or (governance_hook.resolve_env(MCP_URL_OPTION, environ) or "").strip()
 
 
 def old_server_scope(*, cwd: str, environ: Mapping[str, str]) -> Optional[str]:
@@ -131,9 +131,9 @@ def key_mismatch(*, environ: Mapping[str, str], plugin_key: Optional[str]) -> Op
     whitespace and Token/Bearer prefix clean_key drops. A key clean_key refuses, such as one with
     a space inside, can't be compared, so it says nothing.
     """
-    env_name = next((name for name in governance_hook.KEY_ENVS if (environ.get(name) or "").strip()), None)
-    hook_key = environ[env_name] if env_name else plugin_key
-    mcp_env = (environ.get(MCP_KEY_ENV) or "").strip()
+    env_name = next((name for name in governance_hook.KEY_ENVS if (governance_hook.resolve_env(name, environ) or "").strip()), None)
+    hook_key = governance_hook.resolve_env(env_name, environ) if env_name else plugin_key
+    mcp_env = (governance_hook.resolve_env(MCP_KEY_ENV, environ) or "").strip()
     mcp_key = mcp_env or plugin_key
     if not hook_key or not mcp_key:
         return None
@@ -179,7 +179,7 @@ def overrides(environ: Mapping[str, str], *, key: str, api: str, mcp_url: str) -
     saved[MCP_URL_ENV] = mcp_url
     found = []
     for name in sorted(saved):
-        value = read_as(name, environ.get(name))
+        value = read_as(name, governance_hook.resolve_env(name, environ))
         if value is not None and value != read_as(name, saved[name]):
             found.append(name)
     return found
@@ -199,13 +199,13 @@ def _environment_overrides(environ: Mapping[str, str], *, named: str = "") -> Op
     A key variable the notice before it already names, as KEY_MISMATCH does, is left out, so
     each variable is named once.
     """
-    key = (environ.get(governance_hook.KEY_OPTION) or "").strip()
+    key = (governance_hook.resolve_env(governance_hook.KEY_OPTION, environ) or "").strip()
     if not key or key.lower() == governance_hook.REMOVED_KEY:
         return None
     # The options as written: the MCP server substitutes them raw, and read_as strips for the hooks.
     found = overrides(
-        environ, key=environ[governance_hook.KEY_OPTION],
-        api=(environ.get(governance_hook.API_URL_OPTION) or "").strip() or governance_hook.DEFAULT_API_URL,
+        environ, key=governance_hook.resolve_env(governance_hook.KEY_OPTION, environ) or "",
+        api=(governance_hook.resolve_env(governance_hook.API_URL_OPTION, environ) or "").strip() or governance_hook.DEFAULT_API_URL,
         mcp_url=environ.get(MCP_URL_OPTION) or PRODUCTION_MCP_URL,
     )
     return override_warning([name for name in found if f"the key in {name}," not in named])
@@ -225,19 +225,19 @@ def _missing(*, cwd: str, environ: Mapping[str, str]) -> Optional[str]:
     """What's missing from the setup, or None."""
     plugin_key = governance_hook.option_key()
     if governance_hook.load_config() is None and plugin_key is None:
-        enabled = (environ.get(governance_hook.ENABLED_OPTION) or "").strip().lower()
+        enabled = (governance_hook.resolve_env(governance_hook.ENABLED_OPTION, environ) or "").strip().lower()
         # Turned off on purpose, as the plugin options allow: say nothing.
         return None if enabled in governance_hook.FALSE_VALUES else NO_KEY
     mcp_url = mcp_url_of(environ)
     if mcp_url.lower() == "off":
         return None
     scope = old_server_scope(cwd=cwd, environ=environ)
-    if plugin_key is None and not (environ.get(MCP_KEY_ENV) or "").strip():
+    if plugin_key is None and not (governance_hook.resolve_env(MCP_KEY_ENV, environ) or "").strip():
         # The key is in settings: a mezmo server of the user's own is then the one that works.
         return None if scope else NO_PLUGIN_KEY
     if scope:
         return OLD_SERVER.format(scope=scope)
-    api = (environ.get(governance_hook.API_URL_OPTION) or "").strip()
+    api = (governance_hook.resolve_env(governance_hook.API_URL_OPTION, environ) or "").strip()
     # _host reads a URL urlparse cannot, such as an unclosed IPv6 bracket, as no host, not a crash.
     mcp_host = _host(mcp_url) if mcp_url else PRODUCTION_MCP_HOST
     if api and _host(api) not in (None, PRODUCTION_API_HOST) and mcp_host == PRODUCTION_MCP_HOST:

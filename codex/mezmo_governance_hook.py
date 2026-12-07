@@ -32,6 +32,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mezmo_settings  # noqa: E402
+from mezmo_settings import resolve_env  # noqa: E402
 
 AGENT = "codex"
 DEFAULT_TIMEOUT_SECONDS = 590.0
@@ -136,7 +137,7 @@ def authorization_header() -> str:
 
 
 def positive_seconds(environment_name: str, default: float) -> float:
-    configured = os.environ.get(environment_name)
+    configured = resolve_env(environment_name)
     if configured is None:
         return default
     try:
@@ -169,7 +170,7 @@ def poll_interval_seconds() -> float:
 
 
 def audit_log_path() -> Path:
-    configured = os.environ.get("MEZMO_GOVERNANCE_AUDIT_LOG")
+    configured = resolve_env("MEZMO_GOVERNANCE_AUDIT_LOG")
     if configured:
         return Path(configured).expanduser()
     return DEFAULT_AUDIT_LOG

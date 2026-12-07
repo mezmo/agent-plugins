@@ -621,7 +621,7 @@ def setup(ledger: bool = True, send: Optional[Http] = None, platform: Optional[s
             print(f"warn  could not delete the old key from {store_name(previous)}: {error}; delete it by hand", file=sys.stderr)
     if not ledger:
         print("the ledger is off; run setup again without --no-ledger to turn it on")
-    if any(os.environ.get(name) for name in ("MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN", "MEZMO_LEDGER_URL", "MEZMO_LEDGER_KEY")):
+    if any(mezmo_settings.resolve_env(name) for name in ("MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN", "MEZMO_LEDGER_URL", "MEZMO_LEDGER_KEY")):
         print("note: MEZMO_* variables set in this shell still win over these settings")
     code = 0
     mcp_changed = False

@@ -145,9 +145,15 @@ class Decision(NamedTuple):
     reason: Optional[str]
 
 
+def resolve_env(name: str, environ: Mapping[str, str] | None = None) -> str | None:
+    """The one reader of a MEZMO_* setting from the environment, os.environ or the mapping given, so its
+    precedence lives in one place. A lint among the repo's tests fails on a read anywhere else."""
+    return (os.environ if environ is None else environ).get(name)
+
+
 def _setting(*names: str) -> Optional[str]:
     for name in names:
-        value = os.environ.get(name, "").strip()
+        value = (resolve_env(name) or "").strip()
         if value:
             return value
     return None
@@ -251,7 +257,7 @@ def authorization_header(*, key: str) -> str:
 
 
 def positive_seconds(environment_name: str, default: float) -> float:
-    configured = os.environ.get(environment_name)
+    configured = resolve_env(environment_name)
     if configured is None:
         return default
     try:
@@ -275,14 +281,14 @@ def poll_interval_seconds() -> float:
 
 
 def audit_log_path() -> Path:
-    configured = os.environ.get("MEZMO_GOVERNANCE_AUDIT_LOG")
+    configured = resolve_env("MEZMO_GOVERNANCE_AUDIT_LOG")
     if configured:
         return Path(configured).expanduser()
     return DEFAULT_AUDIT_LOG
 
 
 def state_dir() -> Path:
-    configured = os.environ.get("MEZMO_GOVERNANCE_STATE_DIR")
+    configured = resolve_env("MEZMO_GOVERNANCE_STATE_DIR")
     return Path(configured).expanduser() if configured else DEFAULT_STATE_DIR
 
 

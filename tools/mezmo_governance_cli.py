@@ -172,7 +172,7 @@ def url_inputs(url: Optional[str]) -> None:
     """Refuse, before any request, a --url or URL variable with a user, password, query or fragment: a
     printed retry would copy it. The refusal names only its scheme and host."""
     given = [("--url", url)] if url else []
-    for label, value in given + [(name, os.environ.get(name) or "") for name in URL_ENVS]:
+    for label, value in given + [(name, doctor.resolve_env(name) or "") for name in URL_ENVS]:
         if value.strip() and doctor.url_secret(value):
             raise Usage(f"{label} {doctor.url_origin(value)} {doctor.URL_SECRET}",
                         f"{label} set to the URL with no user, password, query or fragment")
@@ -624,7 +624,7 @@ def opencode() -> Installer:
         # An entry the user already has keeps its options, such as an EU URL, their own key file or a timeout.
         mine = next((as_dict(item) for item in as_list(load_object(config).get("plugins")) if ours(item)), {})
         options = {
-            "MEZMO_GOVERNANCE_URL": os.environ.get("MEZMO_GOVERNANCE_URL") or doctor.DEFAULT_URL,
+            "MEZMO_GOVERNANCE_URL": doctor.resolve_env("MEZMO_GOVERNANCE_URL") or doctor.DEFAULT_URL,
             "MEZMO_GOVERNANCE_TOKEN": f"{{file:{key_file}}}",
             **as_dict(mine.get("options")),
         }
@@ -1386,7 +1386,7 @@ KEY_BREAK = re.compile(r"[\s\x00-\x1f\x7f]")
 
 def admin_key(show: str = "./mezmo-governance policy show") -> str:
     """The admin key; with none, the stop's next step reads it, then runs SHOW, the policy show for the --url given."""
-    key = (os.environ.get(ADMIN_KEY) or "").strip()
+    key = (doctor.resolve_env(ADMIN_KEY) or "").strip()
     if not key and sys.stdin.isatty():
         key = getpass.getpass(f"{ADMIN_KEY} (a Mezmo key that may write policies; not shown): ").strip()
     # A reply may echo the key: every stop masks it from here on.
@@ -1417,7 +1417,7 @@ def admin_key(show: str = "./mezmo-governance policy show") -> str:
 def policy_base(url: Optional[str]) -> str:
     """--url, else MEZMO_GOVERNANCE_URL with the authorize path swapped for the policy API's, else Mezmo's."""
     base = url or POLICY_URL
-    hook_url = (os.environ.get("MEZMO_GOVERNANCE_URL") or "").strip()
+    hook_url = (doctor.resolve_env("MEZMO_GOVERNANCE_URL") or "").strip()
     if not url and hook_url:
         parsed = doctor.readable_url(hook_url)
         if parsed is None:
@@ -2044,7 +2044,7 @@ def main(argv: Optional[list] = None) -> int:
     as_json = "--json" in args
     # The shell's keys: a stop that quotes a reply or a hook masks them.
     for name in SECRET_ENVS:
-        setup_output.keep_secret(os.environ.get(name))
+        setup_output.keep_secret(doctor.resolve_env(name))
     args = [arg for arg in args if arg != "--json"]
     # The command as given, for a stop's next step: parsing below takes options out of args.
     given = list(args)

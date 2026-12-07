@@ -509,7 +509,7 @@ def ledger_report(
         "on": False, "why": None, "url": None, "key": "(not set)", "source": None, "readable_key": None,
         "switched_off": False,
     }
-    spool = pathlib.Path(environ.get(LEDGER_SPOOL_ENV) or DEFAULT_LEDGER_SPOOL).expanduser()
+    spool = pathlib.Path(gh.resolve_env(LEDGER_SPOOL_ENV, environ) or DEFAULT_LEDGER_SPOOL).expanduser()
     try:
         report["waiting"] = sum(1 for line in spool.read_text(encoding="utf-8", errors="replace").splitlines() if line.strip())
     except OSError:
@@ -783,7 +783,7 @@ def _codex_api_url(environ: Mapping[str, str]) -> Optional[str]:
 
 
 def _key_from(args_key: Optional[str], environ: Mapping[str, str]) -> Optional[str]:
-    return args_key or next((environ[k] for k in KEY_ENVS if environ.get(k, "").strip()), None)
+    return args_key or next((value for value in (gh.resolve_env(k, environ) for k in KEY_ENVS) if (value or "").strip()), None)
 
 
 def main(
@@ -840,7 +840,8 @@ def main(
                 # switch turns nothing off, so saving it would claim a check is off that still runs.
                 # The project's files too: a Claude session started in this folder applies them, though a
                 # plain terminal's shell holds none of their keys.
-                environment = {name: environ[name] for name in KEY_ENVS + (REQUIRED_ENV,) if name in environ}
+                environment = {name: value for name in KEY_ENVS + (REQUIRED_ENV,)
+                               if (value := gh.resolve_env(name, environ)) is not None}
                 managed_unread: List[str] = []
                 settings = settings_envs(cco.read_settings(settings_file), managed_files,
                                          f"user settings ({settings_file})", unread=managed_unread)
@@ -1083,7 +1084,7 @@ def main(
             report.pop("readable_key")
             report["required_by"] = is_required(sources)
             report["plugin_installed"] = None if plugin_error else options is not None
-            state_dir = args.state_dir or pathlib.Path(environ.get("MEZMO_GOVERNANCE_STATE_DIR") or DEFAULT_STATE_DIR)
+            state_dir = args.state_dir or pathlib.Path(gh.resolve_env("MEZMO_GOVERNANCE_STATE_DIR", environ) or DEFAULT_STATE_DIR)
             session = latest_session(pathlib.Path(state_dir).expanduser())
             report["latest_session"] = None if session is None else {
                 "session_id": session.get("session_id"),

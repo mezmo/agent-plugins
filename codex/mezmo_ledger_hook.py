@@ -61,6 +61,7 @@ from mezmo_governance_hook import (  # noqa: E402
     refuse_exposed_token,
 )
 import mezmo_settings  # noqa: E402
+from mezmo_settings import resolve_env  # noqa: E402
 
 GOVERNANCE_TOKEN_ENV = "MEZMO_GOVERNANCE_TOKEN"
 GOVERNANCE_URL_ENV = "MEZMO_GOVERNANCE_URL"
@@ -271,7 +272,7 @@ LedgerHttp = Callable[..., Tuple[int, bytes]]
 
 def _setting(*names: str) -> Optional[str]:
     for name in names:
-        value = os.environ.get(name, "").strip()
+        value = (resolve_env(name) or "").strip()
         if value:
             return value
     return None
@@ -358,7 +359,7 @@ def ledger_spool_path() -> Path:
 
 
 def state_dir() -> Path:
-    configured = os.environ.get("MEZMO_GOVERNANCE_STATE_DIR")
+    configured = resolve_env("MEZMO_GOVERNANCE_STATE_DIR")
     return Path(configured).expanduser() if configured else DEFAULT_STATE_DIR
 
 
@@ -367,7 +368,7 @@ def session_state_path(session_id: str) -> Path:
 
 
 def call_state_dir() -> Path:
-    configured = os.environ.get("MEZMO_GOVERNANCE_STATE_DIR")
+    configured = resolve_env("MEZMO_GOVERNANCE_STATE_DIR")
     return Path(configured).expanduser() / "codex-calls" if configured else DEFAULT_CALL_STATE_DIR
 
 
