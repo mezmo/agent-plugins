@@ -1112,7 +1112,8 @@ def main(
                 if plugin_error:
                     print(f"Cannot check the token: {plugin_error} Supply --key-file or a configured environment token.", file=sys.stderr)
                     return EXIT_ERROR
-                if report["configured"]:
+                # A key saved with the switch off (--governance-off, --mcp-only) is still a saved key.
+                if report["configured"] or (options and options.get("key_set")):
                     # Not a failure: /mezmo:test runs check, and a failed exit would land in the ledger.
                     print("skip  the service account token is a sensitive plugin option, which this script can't "
                           "read. status shows the hooks' last result; pass --key-file to check the token itself.")

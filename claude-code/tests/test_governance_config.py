@@ -878,6 +878,15 @@ class CliTest(CliCase):
         self.assertIn("--key-file", out)
         self.assertEqual((err, http.calls), ("", []))
 
+    def test_check_skips_a_sensitive_option_key_with_governance_off(self):
+        # configure --governance-off and --mcp-only save the key with the switch off: the key is still set.
+        http = FakeHttp()
+        code, out, err = self.run_cli("check", claude=FakeClaude(key_set=True, enabled=False), http=http)
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("isn't configured", err)
+        self.assertIn("skip  the service account token is a sensitive plugin option", out)
+        self.assertEqual(http.calls, [])
+
     def test_check_without_any_key_still_fails(self):
         code, _, err = self.run_cli("check")
         self.assertEqual(code, gc.EXIT_USAGE)
