@@ -58,11 +58,12 @@ MAX_PAGES = 20  # past this many the run stops paging and says so: older calls o
 # The only programs propose learns: each reads or prints and runs nothing it is given. A deny list cannot
 # name every program that runs other code (pytest runs conftest.py, git its hooks and aliases, tar
 # --to-command), so anything not here is skipped. Left out on doubt: sort (--compress-program), rg (--pre),
-# yq, file (-z), uniq (writes its output file), hostname (sets it). The name must match exactly: on macOS
+# yq, file (-z), uniq (writes its output file), hostname (sets it), diff (--output writes a file), date
+# (-s sets the clock). The name must match exactly: on macOS
 # RM runs rm, and on a case-sensitive disk LS is another program; a path names a file the evidence did not pin.
 LEARNABLE = frozenset({
-    "basename", "cat", "cmp", "cut", "date", "df", "diff", "dirname", "du", "echo", "egrep", "fgrep", "grep",
-    "head", "id", "jq", "ls", "printf", "pwd", "realpath", "stat", "tail", "tr", "uname", "wc", "which", "whoami",
+    "basename", "cat", "cmp", "cut", "df", "dirname", "du", "echo", "egrep", "fgrep", "grep", "head", "id",
+    "jq", "ls", "printf", "pwd", "realpath", "stat", "tail", "tr", "uname", "wc", "which", "whoami",
 })
 SAFE_NAME = re.compile(r"[^A-Za-z0-9_-]")
 # An MCP tool is learned only when its first word is one of these and no word is in WRITE_WORDS. Left out:
