@@ -1687,6 +1687,21 @@ class CodexTests(DoctorTestCase):
         self.assertNotIn("server-line-example", result.stdout)
 
 
+    def test_a_malformed_mcp_header_is_named_by_type_never_quoted(self) -> None:
+        # http.client refuses a header value with a line break by a ValueError that quotes the value, escaped:
+        # a token's pieces can be too short to redact, so the error is named by its type only.
+        url = self.stub.url.rsplit("/governance/", 1)[0] + "/mcp"
+        self.install(extra=f'\n[mcp_servers.mezmo]\nurl = "{url}"\nenv_http_headers = {{ Authorization = "EXAMPLE_MCP_AUTH" }}\n')
+
+        result = self.doctor(EXAMPLE_MCP_AUTH="Token mcp7\nx9z2")
+
+        self.assertNotIn("Traceback", result.stderr)
+        line = self.assertStatus(result, "Codex MCP connect", "warn")
+        self.assertIn("ValueError", line)
+        self.assertNotIn("x9z2", result.stdout)
+        self.assertNotIn("mcp7", result.stdout)
+
+
 class CodexPluginTests(DoctorTestCase):
     """The native plugin: `codex app-server` hooks/list answers for trust, as Codex 0.163.0 did live."""
 

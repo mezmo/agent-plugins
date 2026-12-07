@@ -1540,14 +1540,16 @@ def check_codex_mcp(report: Report) -> None:
         return
     report.line("info", "Codex MCP auth", how)
     for value in headers.values():
-        bare = re.sub(r"^(token|bearer) +", "", value, flags=re.I)
-        report.secrets += [secret for secret in (value, bare) if len(secret) >= 4]
+        # Whole, bare, in pieces and in each encoded form, as every other key the doctor holds.
+        report.secret(value)
     try:
         status, result = mcp_initialize(url, headers)
     except (OSError, ValueError, http.client.HTTPException) as error:
         # A reply cut off in its status line or body raises an HTTPException, whose text can quote the
-        # server's bytes, such as BadStatusLine's line: name it by its type only.
-        cause = type(error).__name__ if isinstance(error, http.client.HTTPException) else getattr(error, "reason", error)
+        # server's bytes, such as BadStatusLine's line, and http.client refuses a header with a line break
+        # by a ValueError that quotes the header, escaped: name each by its type only. Only an OSError,
+        # such as a refused connection, keeps its reason, which names no header.
+        cause = getattr(error, "reason", error) if isinstance(error, OSError) else type(error).__name__
         report.line("warn", "Codex MCP connect", f"{shown_url(url)} was not reached: {cause}")
         return
     if status in (401, 403):
