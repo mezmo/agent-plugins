@@ -89,9 +89,9 @@ class CheckTest(unittest.TestCase):
     def test_no_check_message_shows_the_key_even_at_the_cut(self):
         for padding in (0, 186, 192):
             echoed = "x" * padding + f"Bearer {KEY}"
-            for http in (FakeHttp(status=500, body=echoed), FakeHttp(error=OSError(echoed))):
-                with self.subTest(padding=padding, error=bool(http.error)):
-                    self.assertNotIn(KEY[:8], mcp.check_key(KEY, http).detail)
+            for fake in (FakeHttp(status=500, body=echoed), FakeHttp(error=OSError(echoed))):
+                with self.subTest(padding=padding, error=bool(fake.error)):
+                    self.assertNotIn(KEY[:8], mcp.check_key(KEY, fake).detail)
 
     def test_rejected_key(self):
         result = mcp.check_key(KEY, send=FakeHttp(401, '{"message":"Unauthorized","code":"EAUTH"}'))

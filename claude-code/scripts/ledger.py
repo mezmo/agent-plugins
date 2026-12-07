@@ -600,7 +600,7 @@ def _started_identity(*, hook_input: Mapping[str, Any], identity: Any) -> Any:
         if _request_head(request_id) != _request_head(identity.request_id):
             return identity
         return identity._replace(decision_id=decision_id, request_id=request_id)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return identity
 
 
@@ -1343,7 +1343,7 @@ def decided_by_person(*, hook_input: Mapping[str, Any], decision_id: str) -> Opt
         decided = _session_state(hook_input=hook_input).get("decided")
         answer = decided.get(decision_id) if isinstance(decided, dict) else None
         return answer if isinstance(answer, bool) else None
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
 
 

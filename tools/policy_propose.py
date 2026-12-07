@@ -103,7 +103,7 @@ def simple(command: str) -> bool:
     try:
         scanner = HOOK._Scanner(command)
         parts = scanner.run()
-    except Exception:
+    except Exception:  # noqa: BLE001
         return False
     return len(parts) == 1 and scanner.after is None
 
@@ -354,7 +354,10 @@ def propose(agent_id: str, listed: Callable[[str, str], list], get: AuditGet, ou
     MCP_SERVERS are the servers whose read tools it may learn; none by default."""
     servers = check_servers(list(mcp_servers or []))
     now = now or datetime.now(timezone.utc)
-    say = (lambda line, out=say: out(policy_rules.safe(line)))  # every line masked, a name never forges one
+    out = say
+
+    def say(line: str) -> None:  # every line masked, a name never forges one
+        out(policy_rules.safe(line))
     records = policy_rules.server_list(policy_rules.server_agent, shaped("agents", listed("/agent", "read agents"), list, True))
     agent = find_agent(records, agent_id, show)
     subject = agent["service_account_id"]

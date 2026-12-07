@@ -314,7 +314,7 @@ def _keep_call_ids(*, deadline: float, event: Mapping[str, Any], hook_input: Map
             partial(ledger.keep_call_ids, event=event, tool_use_id=tool_use_id),
             lock_timeout=_lock_timeout(deadline=deadline),
         )
-    except Exception:
+    except Exception:  # noqa: BLE001, S110
         pass
 
 

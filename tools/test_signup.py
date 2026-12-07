@@ -533,7 +533,7 @@ class NewTrialTests(SignupCase):
         # configure runs in-process on signup's own command, with a stand-in claude CLI and network.
         sys.path.insert(0, str(signup.CONFIG_SCRIPT.parent))
         self.addCleanup(sys.path.remove, str(signup.CONFIG_SCRIPT.parent))
-        import governance_config as gc  # noqa: E402: the plugin's script, as signup runs it
+        import governance_config as gc  # noqa: E402 -- the plugin's script, as signup runs it
 
         dev = "https://mcp.dev.example.test/mcp"
         servers = {"mezmo": {"scope": "user", "url": dev}}
@@ -1019,7 +1019,7 @@ class StrandedKeyTests(SignupCase):
         code, stop, _ = self.signup("--email", "operator@example.test")
         self.assertEqual(code, 1)
         (svc,) = self.app.objects[NEW_ACCT]["svc"]
-        self.assertIn(f"service account mezmo-setup-", stop["needs"])
+        self.assertIn("service account mezmo-setup-", stop["needs"])
         self.assertIn(svc["service_account_id"], stop["needs"])
         self.assertIn("in the Mezmo web app", stop["needs"])
         self.assert_plain_retry(stop)

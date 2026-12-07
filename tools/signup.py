@@ -1044,12 +1044,12 @@ def run_wire(command: List[str]) -> int:
 def legacy_hooks() -> Optional[Path]:
     """The Claude Code settings file whose Mezmo PreToolUse hooks make install claude-code report Claude Code
     installed, as its installer reads them; None when it holds none or cannot be read."""
-    import doctor  # noqa: E402: only this stop needs it
+    import doctor  # noqa: E402 -- only this stop needs it
 
     path = doctor.claude_dir() / "settings.json"
     try:
         hooks = doctor.as_dict(doctor.as_dict(doctor.read_json(path)).get("hooks"))
-    except Exception:  # noqa: BLE001: an unreadable file is unknown, and the stop keeps its plain step
+    except Exception:  # noqa: BLE001 -- an unreadable file is unknown, and the stop keeps its plain step
         return None
     return path if doctor.mezmo_handlers(hooks.get("PreToolUse")) else None
 

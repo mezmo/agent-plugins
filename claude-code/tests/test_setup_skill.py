@@ -116,7 +116,12 @@ class GuidedSetupTests(unittest.TestCase):
 
     def status_report(self, states: dict, sid: object) -> dict:
         """What status --json reports for these sessions' state files, called from session `sid`."""
-        import contextlib, io, json, os, sys, tempfile
+        import contextlib
+        import io
+        import json
+        import os
+        import sys
+        import tempfile
         from unittest.mock import patch
         sys.path.insert(0, str(ROOT / "scripts"))
         import governance_config as gc
@@ -211,7 +216,12 @@ class GuidedSetupTests(unittest.TestCase):
     def test_g3_passes_on_what_sign_up_saved_with_governance_off(self) -> None:
         # Sign-up saves the key with --governance-off: status must still name the saved options as the
         # key's source and sign-up's API URL, or every fresh guided setup stops at G3.
-        import contextlib, io, json, shutil, sys, tempfile
+        import contextlib
+        import io
+        import json
+        import shutil
+        import sys
+        import tempfile
         sys.path.insert(0, str(ROOT / "scripts"))
         sys.path.insert(0, str(ROOT.parent / "tools"))
         import governance_config as gc
