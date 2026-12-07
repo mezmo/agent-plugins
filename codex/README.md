@@ -142,7 +142,9 @@ default_tools_approval_mode = "auto"
 - Setup changes only that table, and keeps the previous file as
   `config.toml.mezmo-backup`. If `config.toml` already has a `mezmo` server
   setup did not write, setup saves nothing and exits 4; `--replace-mcp`
-  replaces it.
+  replaces it. A line inside another server's multi-line string is never
+  read as a table, and on Python 3.11 or later setup changes nothing when
+  the edit would change any other table.
 - For an API URL other than production, give `--mcp-url`, or setup skips the
   MCP and says so.
 

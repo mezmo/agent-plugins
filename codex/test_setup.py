@@ -723,6 +723,69 @@ class NonInteractiveTests(SettingsCase):
         self.assertIn("[other]\na = 1", config)
         self.assertEqual((self.codex / "config.toml.mezmo-backup").read_text(encoding="utf-8"), mine)
 
+    # Another server's multi-line argument holds lines that read like table headers, the mezmo one too.
+    OTHER = ('[mcp_servers.other]\ncommand = "sh"\nargs = ["-c", """\n[mcp_servers.mezmo]\necho kept\n'
+             '[ -f x ] && echo \\"ok\\" \'\'\'\n""", \'\'\'\n[mcp_servers.mezmo.env]\n\'\'\']\n')
+
+    def edited(self, mine: str, url: "str | None", replace: bool = False, parse: bool = True) -> str:
+        (self.codex / "config.toml").write_text(mine, encoding="utf-8")
+        backup = self.codex / "config.toml.mezmo-backup"
+        if backup.exists():
+            backup.unlink()
+        if parse:
+            mezmo_setup.edit_mcp(url, replace=replace)
+        else:
+            with patch.object(mezmo_setup, "tomllib", None):
+                mezmo_setup.edit_mcp(url, replace=replace)
+        return self.codex_config()
+
+    def test_replace_mcp_never_changes_another_servers_arguments(self) -> None:
+        # The line scan once deleted the quoted header with the real table and cut that argument short.
+        self.codex.mkdir()
+        mine = '[mcp_servers.mezmo]\nurl = "https://mcp.mezmo.com/mcp"\n\n' + self.OTHER
+        for parse in (True, False):
+            with self.subTest(tomllib=parse):
+                config = self.edited(mine, "https://mcp.example.test/mcp", replace=True, parse=parse)
+                self.assertIn(self.OTHER, config)
+                self.assertIn('url = "https://mcp.example.test/mcp"', config)
+                self.assertNotIn("https://mcp.mezmo.com/mcp", config)
+
+    def test_removing_setups_mcp_never_changes_another_servers_arguments(self) -> None:
+        # The same scan runs when setup deletes the table it wrote (--remove, or an API with no MCP),
+        # and when it rewrites its own table for a new URL.
+        self.codex.mkdir()
+        mine = mezmo_setup.MCP_MARKER + '\n[mcp_servers.mezmo]\nurl = "https://mcp.mezmo.com/mcp"\n\n' + self.OTHER
+        for parse in (True, False):
+            with self.subTest(tomllib=parse, edit="remove"):
+                self.assertEqual(self.edited(mine, None, parse=parse).lstrip("\n"), self.OTHER)
+            with self.subTest(tomllib=parse, edit="rewrite"):
+                config = self.edited(mine, "https://mcp.example.test/mcp", parse=parse)
+                self.assertIn(self.OTHER, config)
+                self.assertNotIn("https://mcp.mezmo.com/mcp", config)
+
+    def test_a_quoted_header_is_no_table_of_setups(self) -> None:
+        # With only a quoted header, config.toml has no mezmo server: setup adds one, and refuses nothing.
+        self.codex.mkdir()
+        for parse in (True, False):
+            with self.subTest(tomllib=parse):
+                config = self.edited(self.OTHER, "https://mcp.example.test/mcp", parse=parse)
+                self.assertTrue(config.startswith(self.OTHER), config)
+                self.assertIn(mezmo_setup.MCP_MARKER, config)
+
+    def test_an_edit_that_would_change_another_table_changes_nothing(self) -> None:
+        # Where tomllib parses the file, it backs the scan: a change to any other table refuses the edit.
+        if mezmo_setup.tomllib is None:
+            self.skipTest("the parse check needs tomllib, Python 3.11 or later")
+        self.codex.mkdir()
+        mine = '[mcp_servers.mezmo]\nurl = "https://mcp.mezmo.com/mcp"\n\n[other]\na = 1\n'
+        (self.codex / "config.toml").write_text(mine, encoding="utf-8")
+        with patch.object(mezmo_setup, "mcp_tables", lambda lines: ([(0, len(lines))], False)):
+            with self.assertRaises(mezmo_setup.SetupError) as raised:
+                mezmo_setup.edit_mcp("https://mcp.example.test/mcp", replace=True)
+        self.assertIn("other than the mezmo MCP server", str(raised.exception))
+        self.assertEqual(self.codex_config(), mine)
+        self.assertFalse((self.codex / "config.toml.mezmo-backup").exists())
+
     def test_the_helper_prints_the_header_from_the_saved_key_as_codex_runs_it(self) -> None:
         if os.name == "nt":
             self.skipTest("POSIX shell")

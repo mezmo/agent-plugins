@@ -35,7 +35,7 @@ import subprocess
 import sys
 import uuid
 from pathlib import Path
-from typing import Any, Callable, List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Set, Tuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import ParseResult, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -327,6 +327,42 @@ def mcp_block(url: str) -> List[str]:
     ]
 
 
+def string_lines(lines: List[str]) -> Set[int]:
+    """The indexes of the lines that start inside a TOML multi-line string: such a line is text, never a
+    table header, though it may read like one. Python before 3.11 has no tomllib to parse the file."""
+    inside: Set[int] = set()
+    open_: Optional[str] = None  # the delimiter of the multi-line string the scan is in
+    for number, line in enumerate(lines):
+        if open_:
+            inside.add(number)
+        index = 0
+        while index < len(line):
+            if open_:
+                if open_ == '"""' and line[index] == "\\":
+                    index += 2
+                elif line.startswith(open_, index):
+                    # A run of up to five quotes closes it: the last three are the delimiter.
+                    run = len(line[index:]) - len(line[index:].lstrip(open_[0]))
+                    index, open_ = index + min(run, 5), None
+                else:
+                    index += 1
+                continue
+            char = line[index]
+            if char == "#":
+                break
+            if line.startswith('"""', index) or line.startswith("'''", index):
+                open_, index = line[index:index + 3], index + 3
+            elif char in "\"'":
+                # A one-line string: skip to its closing quote, past escapes in a basic one.
+                index += 1
+                while index < len(line) and line[index] != char:
+                    index += 2 if char == '"' and line[index] == "\\" else 1
+                index += 1
+            else:
+                index += 1
+    return inside
+
+
 def mcp_tables(lines: List[str]) -> Tuple[List[Tuple[int, int]], bool]:
     """([start, end) line ranges of [mcp_servers.mezmo] and its sub-tables, whether setup wrote them).
 
@@ -334,14 +370,15 @@ def mcp_tables(lines: List[str]) -> Tuple[List[Tuple[int, int]], bool]:
     that end it, which may belong to the next table."""
     ranges: List[Tuple[int, int]] = []
     owned = False
+    quoted = string_lines(lines)
     index = 0
     while index < len(lines):
-        match = MCP_HEADER.match(lines[index])
+        match = None if index in quoted else MCP_HEADER.match(lines[index])
         if not match:
             index += 1
             continue
         start, end = index, index + 1
-        while end < len(lines) and not TABLE_HEADER.match(lines[end]):
+        while end < len(lines) and (end in quoted or not TABLE_HEADER.match(lines[end])):
             end += 1
         index = end
         while end > start + 1 and (not lines[end - 1].strip() or lines[end - 1].lstrip().startswith("#")):
@@ -401,11 +438,18 @@ def write_codex_config(path: Path, old: str, new: str) -> Optional[Path]:
     return backup
 
 
+def without_mezmo(data: dict) -> dict:
+    """config.toml's data without [mcp_servers.mezmo], and without [mcp_servers] once that is empty."""
+    servers = {name: value for name, value in (data.get("mcp_servers") or {}).items() if name != "mezmo"}
+    rest = {name: value for name, value in data.items() if name != "mcp_servers"}
+    return {**rest, "mcp_servers": servers} if servers else rest
+
+
 def edit_mcp(url: Optional[str], replace: bool = False) -> Optional[Path]:
     """Write [mcp_servers.mezmo] for url, or with url None delete the one setup wrote. Every other line
     of config.toml stays as it was. Returns the backup, or None when nothing changed."""
     path, text = read_codex_config()
-    parse_toml(text, path)
+    before = parse_toml(text, path)
     lines = text.splitlines()
     ranges, owned = mcp_tables(lines)
     if ranges and not owned and not replace:
@@ -428,6 +472,9 @@ def edit_mcp(url: Optional[str], replace: bool = False) -> Optional[Path]:
     data = parse_toml(new, path)
     if data is not None and url is not None and (data.get("mcp_servers") or {}).get("mezmo", {}).get("url") != url:
         raise SetupError(f"could not write the mezmo MCP server into {path}; nothing was changed")
+    if data is not None and before is not None and without_mezmo(data) != without_mezmo(before):
+        # Where Python has tomllib, a parse backs the line scan: no other table may change.
+        raise SetupError(f"the edit would change {path} other than the mezmo MCP server; nothing was changed")
     try:
         return write_codex_config(path, text, new)
     except OSError as error:
