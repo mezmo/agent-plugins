@@ -717,7 +717,7 @@ class FreshAgentTests(RulesCase):
             with self.subTest(words=words):
                 self.setUp()
                 agent_path = f"/v3/governance/agent/{self.agent['agent_id']}"
-                data = {key: self.agent[key] for key in ("agent_id", "name", "status")}
+                data = {key: self.agent[key] for key in ("agent_id", "name", "status", "policy_id")}
                 self.governance["raw"][("GET", agent_path)] = (200, {"data": data}) if partial else (500, {})
                 result = self.apply_yes(self.path, "--channel", "hook-example-1")
                 self.assertEqual(result.returncode, 1, result.stdout)
@@ -879,6 +879,43 @@ class FreshAgentTests(RulesCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.agent["policy_id"], self.ours()[0]["policy_id"])
 
+    def test_an_agent_list_without_policy_id_plans_no_new_policy(self) -> None:
+        # Absent is unknown, never unassigned: only null says the agent has no policy.
+        del self.agent["policy_id"]
+        for args in ((), ("--yes", "--expect-revision", "x")):
+            with self.subTest(args=args):
+                result = self.apply("--rules", self.path, "--channel", "hook-example-1", *args)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"agent {self.agent['name']} ({self.agent['agent_id']}) shows no policy_id", result.stdout)
+                self.assertIn(f"/agent/{self.agent['agent_id']}", result.stdout)
+                self.assertNotIn("no policy yet", result.stdout)
+                self.assertEqual(self.writes(), [])
+
+    def test_an_agent_read_without_policy_id_puts_nothing(self) -> None:
+        # The list shows null, the assign's own read leaves the field out: no PUT replaces what it may hold.
+        agent_path = f"/v3/governance/agent/{self.agent['agent_id']}"
+        data = {key: self.agent[key] for key in ("agent_id", "name", "service_account_id", "status")}
+        self.governance["raw"][("GET", agent_path)] = (200, {"data": data})
+        result = self.apply_yes(self.path, "--channel", "hook-example-1")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        (created,) = self.ours()
+        self.assertIn(f"agent {self.agent['name']} ({self.agent['agent_id']}) shows no policy_id", result.stdout)
+        self.assertIn(f"policy {created['policy_id']} stays unassigned", result.stdout)
+        self.assertEqual([method for method, _ in self.writes()], ["POST"])
+
+    def test_a_failed_assign_read_back_without_policy_id_is_unknown(self) -> None:
+        # A 502 to the PUT, then a read-back that leaves policy_id out: that is no proof the agent is unassigned.
+        agent_path = f"/v3/governance/agent/{self.agent['agent_id']}"
+        data = {key: self.agent[key] for key in ("agent_id", "name", "service_account_id", "status")}
+        self.governance["fail"]["PUT"] = 502
+        self.governance["on"][("GET", agent_path)] = lambda state: state["raw"].update(
+            {("GET", agent_path): (200, {"data": data})})
+        result = self.apply_yes(self.path, "--channel", "hook-example-1")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertNotIn("exists unassigned", result.stdout)
+        self.assertIn("its result is unknown", result.stdout)
+        self.assertIn("shows no policy_id", result.stdout)
+
     def test_an_assign_refused_by_a_502_or_no_answer_is_unassigned_by_the_read_back(self) -> None:
         for fail in (502, 0):
             with self.subTest(fail=fail):
@@ -895,6 +932,15 @@ class DraftTests(RulesCase):
         super().setUp()
         self.path = self.file(self.with_probe(rule("deny")))
         self.root = f"/v3/governance/policy/{self.mock_policy['policy_id']}"
+
+    def test_a_policy_and_draft_without_a_name_write_nothing(self) -> None:
+        # The write sends a name: one neither the policy read nor the draft shows is unknown, never none.
+        self.mock_policy["name"] = None
+        result = self.apply_yes(self.path)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("shows no name", result.stdout)
+        self.assertNotIn("PUT", [method for method, _ in self.writes()])
+        self.assertNotIn("PATCH", [method for method, _ in self.writes()])
 
     def test_a_policy_published_since_the_plan_deletes_the_draft(self) -> None:
         def publish(state: dict) -> None:

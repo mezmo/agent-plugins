@@ -118,6 +118,18 @@ def server_agent(where: str, agent: Any) -> dict:
     return agent
 
 
+def assignable_agent(where: str, agent: Any) -> dict:
+    """An agent whose policy the plan or assign acts on: policy_id text, or null for none, as Mezmo sends it.
+    A reply that leaves policy_id out says nothing of the assignment, so the run stops before any write rather
+    than plan or PUT a policy over it."""
+    agent = server_agent(where, agent)
+    if "policy_id" not in agent:
+        path = f"/agent/{quote(str(agent.get('agent_id')), safe='')}"
+        raise Refused(f"Mezmo's reply for agent {safe(agent.get('name'))} ({safe(agent.get('agent_id'))}) shows no policy_id,"
+                      f" so whether it has a policy is unknown; the run stops rather than guess. Check the agent at {path}")
+    return agent
+
+
 def server_channel(where: str, channel: Any) -> dict:
     return shaped(where, channel, dict, True)
 
@@ -642,7 +654,7 @@ def whole_policy(http: Http, listed: dict) -> dict:
 
 def plan(path: str, http: Http, picked: list, drops: list, no_channel: bool) -> Plan:
     data = read_file(path)
-    agents = server_list(server_agent, http.listed("/agent", "read agents"))
+    agents = server_list(assignable_agent, http.listed("/agent", "read agents"))
     policies = server_list(server_policy, http.listed("/policy", "read policies"))
     agent = find_agent(agents, data["agent"])
     policy = next((item for item in map(as_dict, policies) if agent.get("policy_id") and item.get("policy_id") == agent.get("policy_id")), None)
@@ -831,7 +843,7 @@ def checked_text(status: int, body: Any, what: str) -> str:
 
 def own_agent(plan_: Plan, body: dict) -> dict:
     """The agent a read sent back, checked, and the plan's own: a PUT built from another would replace it."""
-    agent = server_agent("data", body.get("data"))
+    agent = assignable_agent("data", body.get("data"))
     if agent.get("agent_id") != plan_.agent.get("agent_id"):
         raise Refused("Mezmo's reply has an unusable data.agent_id, not the plan's agent; the run stops rather than guess")
     return agent
@@ -1080,6 +1092,10 @@ def through_draft(http: Http, plan_: Plan, show: str = "policy show") -> str:
             if field in unread(policy) or field in unread(draft) or held_value(field, policy[field]) != held_value(field, draft[field]):
                 raise Refused(f"the draft opened with {field} other than the plan read, so the write would replace"
                               " them unseen. Preview again")
+        if not (draft.get("name") or policy.get("name")):
+            # The write sends a name: one neither read shows is unknown, and a null would clear it.
+            raise Refused("the draft and the policy read each shows no name, so the write would replace it unseen."
+                          " Preview again")
         content = {"name": draft.get("name") or policy.get("name"), "default_action": plan_.default, "rules": plan_.rules,
                    "hitl_approval_channels": plan_.channels}
         if plan_.description:
