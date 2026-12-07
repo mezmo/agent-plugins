@@ -13,6 +13,7 @@ import ast
 import contextlib
 import hashlib
 import json
+from urllib.parse import quote, quote_plus
 import os
 import re
 import shutil
@@ -1863,6 +1864,19 @@ class LastSendTests(LedgerTestCase):
     def test_a_network_error_is_kept_without_the_key(self) -> None:
         self.run_hook(hook_input("PreToolUse"), self.fake(OSError(f"refused for {LEDGER_KEY}")))
         self.assertEqual((self.last()["status"], self.last()["error"]), (None, "refused for <key>"))
+
+    def test_a_network_error_holds_the_key_in_no_encoded_form(self) -> None:
+        # sd:12815: an error may quote the key URL- or JSON-encoded, or bare after a Token prefix.
+        bare = 'sts_ab/c+d"e\\f\u00e9 gh'
+        key = "Token " + bare
+        forms = {bare, quote(bare), quote(bare, safe=""), quote_plus(bare), json.dumps(bare)[1:-1],
+                 json.dumps(bare, ensure_ascii=False)[1:-1], key}
+        for form in sorted(forms):
+            with self.subTest(form=form):
+                sent = [(1, {"status": None, "error": f"refused for {form} at once"})]
+                error = ledger.last_send(config=ledger.LedgerConfig(key, "https://api.example.test/v1/audit/events"),
+                                         sends=sent)["error"]
+                self.assertEqual(error, "refused for <key> at once")
 
     def test_the_state_holds_neither_the_key_nor_the_call(self) -> None:
         self.run_hook(hook_input("PostToolUse", tool_input={"command": "echo private-argument"}), self.fake((202, b"{}")))
