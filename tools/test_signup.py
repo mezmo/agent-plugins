@@ -272,6 +272,12 @@ class SignupCase(unittest.TestCase):
                                   create=True)
         files.start()
         self.addCleanup(files.stop)
+        # Claude Code's own settings: an empty folder unless a test writes one, never this machine's.
+        claude = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, claude)
+        config = mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(claude)})
+        config.start()
+        self.addCleanup(config.stop)
         # What Claude Code already holds: no key unless a test says so.
         self.saved = False
         saved = mock.patch.object(signup, "saved_key_state", lambda: self.saved, create=True)
@@ -395,6 +401,22 @@ class NewTrialTests(SignupCase):
         self.app.signup_reply = (409, {"error": "You already have an account"})
         code, result, err = self.signup("--email", "operator@example.test")
         self.assertEqual((code, result.get("account")), (0, OLD_ACCT), err)
+
+    def test_a_legacy_settings_hook_install_names_its_removal_not_a_looping_install(self) -> None:
+        # With Mezmo hooks in settings.json and no plugin, install claude-code reports it installed and does
+        # nothing, so "install claude-code && <wiring>" would exit 4 again on every run.
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        settings = folder / "settings.json"
+        settings.write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [
+            {"type": "command", "command": "python3 /opt/example/mezmo_governance_hook.py"}]}]}}))
+        self.wire_code = 4
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(folder)}):
+            code, stop, _ = self.signup("--email", "operator@example.test")
+        self.assertEqual(code, 1)
+        self.assertNotIn("install claude-code", stop["nextStep"])
+        self.assertIn(str(settings), stop["needs"])
+        self.assertIn("--key-file", stop["nextStep"])
 
     def test_a_failed_wiring_keeps_the_key_file_and_names_the_command_that_finishes(self) -> None:
         self.wire_code = 4

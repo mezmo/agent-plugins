@@ -1032,6 +1032,19 @@ def run_wire(command: List[str]) -> int:
     return result.returncode
 
 
+def legacy_hooks() -> Optional[Path]:
+    """The Claude Code settings file whose Mezmo PreToolUse hooks make install claude-code report Claude Code
+    installed, as its installer reads them; None when it holds none or cannot be read."""
+    import doctor  # noqa: E402: only this stop needs it
+
+    path = doctor.claude_dir() / "settings.json"
+    try:
+        hooks = doctor.as_dict(doctor.as_dict(doctor.read_json(path)).get("hooks"))
+    except Exception:  # noqa: BLE001: an unreadable file is unknown, and the stop keeps its plain step
+        return None
+    return path if doctor.mezmo_handlers(hooks.get("PreToolUse")) else None
+
+
 def wire(made: Made, api: str, mcp_url: Optional[str], runner: Callable[[List[str]], int], out: Output) -> None:
     """Save the key in the plugin's options with the Governance check off. Every failure leaves the key
     file and names the line that finishes the wiring; that line may fail and run again."""
@@ -1061,7 +1074,14 @@ def wire(made: Made, api: str, mcp_url: Optional[str], runner: Callable[[List[st
             out.say(f"warn  the key is saved, but its private file is still there: remove {key_file.parent}")
         return
     failed = f"saving the key in the plugin's options failed (exit {code})"
-    if code == 4:
+    legacy = legacy_hooks() if code == 4 else None
+    if legacy is not None:
+        # install claude-code finds these hooks, reports Claude Code installed and adds no plugin: run before
+        # the wiring, it would exit 4 again on every run.
+        need = (f"the Mezmo hooks removed from {legacy} (the plugin replaces them), then the wiring run again, "
+                "which then names the plugin install")
+        next_step = shown
+    elif code == 4:
         need = "the Claude Code plugin installed, then the wiring run again"
         next_step = f"{LAUNCHER} install claude-code && {shown}"
     elif code == KEY_IN_EFFECT:
