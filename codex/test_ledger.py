@@ -1702,6 +1702,25 @@ class SettingsTests(LedgerTestCase):
                 self.assertEqual(headers.get("Accept"), "application/json")
                 self.assertEqual(recorder.requests[-1]["body"], [{"a": 1}])
 
+    def test_a_bad_status_line_is_kept_by_its_type_not_the_servers_text(self) -> None:
+        # BadStatusLine's text is the server's line; the error is stored in session state and shown.
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        self.addCleanup(listener.close)
+
+        def answer() -> None:
+            connection, _ = listener.accept()
+            with connection:
+                connection.recv(65536)
+                connection.sendall(b"server-line-example\r\n\r\n")
+
+        threading.Thread(target=answer, daemon=True).start()
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}/v1/audit/events"
+        with self.assertRaises(OSError) as raised:
+            ledger.post_ledger_events(events=[{"a": 1}], key="abc", timeout=2.0, url=url)
+        self.assertEqual(str(raised.exception), "BadStatusLine")
+
     def sent_authorization(self, name: str = "PostToolUse") -> str | None:
         """The Authorization header ledger.handle sends to a server defined here, or None when it sends nothing."""
         recorder = Recorder()

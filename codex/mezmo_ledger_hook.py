@@ -1333,8 +1333,9 @@ def post_ledger_events(*, events: Sequence[Mapping[str, Any]], key: Optional[str
         except (HTTPException, OSError):
             return error.code, b""
     except HTTPException as error:
-        # A reply cut short is a network failure too.
-        raise OSError(str(error) or type(error).__name__) from error
+        # A reply cut short is a network failure too. Its text can quote the server's bytes, such as
+        # BadStatusLine's line, and this error is kept in session state: name it by its type only.
+        raise OSError(type(error).__name__) from error
 
 
 def _ledger_statuses(body: Any) -> Optional[Dict[int, str]]:
