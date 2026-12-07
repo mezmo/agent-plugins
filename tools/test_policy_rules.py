@@ -1293,7 +1293,7 @@ class ShowLineTests(RulesCase):
 class UnexpectedStopTests(unittest.TestCase):
     """An exception no check names, between the draft open and the accept, still reaches the cleanup."""
 
-    def run_draft(self, fail_on: str) -> tuple:
+    def run_draft(self, fail_on: str, error: type = ValueError, caught_as: type = policy_rules.Refused) -> tuple:
         calls: list = []
         draft = {"draft_id": "d1", "base_revision_id": "r1", "name": "p", "rules": [], "default_action": {"recourse": "deny"},
                  "hitl_approval_channels": [], "description": "d"}
@@ -1301,7 +1301,7 @@ class UnexpectedStopTests(unittest.TestCase):
         def call(what: str, method: str, path: str, body: object = None) -> tuple:
             calls.append((method, path))
             if method == fail_on:
-                raise ValueError("a reply no check expected")
+                raise error("a reply no check expected")
             if method == "POST":
                 return 201, {"data": draft}
             if method == "GET":
@@ -1313,9 +1313,19 @@ class UnexpectedStopTests(unittest.TestCase):
         held = {"default_action": {"recourse": "deny"}, "hitl_approval_channels": [], "rules": [], "description": "d"}
         plan_ = policy_rules.Plan({"agent_id": "a1"}, {"policy_id": "p1", "name": "p", **held}, "r1", "x", [],
                                   {"recourse": "deny"}, [], "d", None, "p", True, [], [])
-        with self.assertRaises(policy_rules.Refused) as caught:
+        with self.assertRaises(caught_as) as caught:
             policy_rules.through_draft(policy_rules.Http(call, lambda path, what: []), plan_, "SHOW")
         return str(caught.exception), calls
+
+    def test_ctrl_c_during_the_write_deletes_the_draft_and_goes_on(self) -> None:
+        # Left open, the draft blocks every later apply; the interrupt still ends the run (sd:12994).
+        _, calls = self.run_draft("PUT", KeyboardInterrupt, KeyboardInterrupt)
+        self.assertEqual(calls[-1], ("DELETE", "/policy/p1/draft/d1"))
+
+    def test_ctrl_c_during_the_accept_leaves_the_draft(self) -> None:
+        # The accept may have landed: no delete, as after no answer.
+        _, calls = self.run_draft("PATCH", KeyboardInterrupt, KeyboardInterrupt)
+        self.assertNotIn("DELETE", [method for method, _ in calls])
 
     def test_an_unexpected_write_error_deletes_the_draft(self) -> None:
         message, calls = self.run_draft("PUT")

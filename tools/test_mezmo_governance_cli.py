@@ -1917,6 +1917,38 @@ def flat(tool: dict, recourse: str, namespace: dict = None) -> dict:
     return mock_governance.compiled(definition)
 
 
+class StarterDraftInterruptTests(unittest.TestCase):
+    """policy apply's starter-rule draft: Ctrl-C before the accept is sent deletes the draft (sd:12994)."""
+
+    def run_write(self, fail_on: str) -> list:
+        calls: list = []
+        draft = {"draft_id": "d1", "base_revision_id": "r1", "name": "p", "rules": [], "description": "d",
+                 "default_action": {"recourse": "deny"}, "hitl_approval_channels": []}
+
+        def api(what: str, key: str, method: str, url: str, body: object = None) -> tuple:
+            calls.append((method, urlsplit(url).path))
+            if method == fail_on:
+                raise KeyboardInterrupt
+            if method == "POST":
+                return 201, {"data": draft}
+            if method == "PUT":
+                draft.update(body)  # the reply shows the written draft: no read-back
+            return 200, {"data": draft}
+        policy = {"policy_id": "p1", "revision_id": "r1", "name": "p", "rules": []}
+        with mock.patch.object(cli, "api", api), self.assertRaises(KeyboardInterrupt):
+            cli.write_rules("https://example.test/v3/governance", "k" * 12, policy, [], "SHOW")
+        return calls
+
+    def test_ctrl_c_during_the_write_deletes_the_draft_and_goes_on(self) -> None:
+        calls = self.run_write("PUT")
+        self.assertEqual(calls[-1], ("DELETE", "/v3/governance/policy/p1/draft/d1"))
+
+    def test_ctrl_c_during_the_accept_leaves_the_draft(self) -> None:
+        calls = self.run_write("PATCH")
+        self.assertIn("PATCH", [method for method, _ in calls])
+        self.assertNotIn("DELETE", [method for method, _ in calls])
+
+
 class PolicyTests(CliTestCase):
     """policy show and apply against the mock's in-memory agent and policy."""
 

@@ -1726,6 +1726,8 @@ def write_rules(base: str, key: str, policy: dict, names: list, show: str = "./m
     draft_id = str(draft.get("draft_id") or "")
     if not draft_id:
         raise Failure("Mezmo opened a draft but sent no draft_id; finish or delete it in Mezmo")
+    # Set as the accept is sent: from then on the accept may have landed, so a Ctrl-C leaves the draft.
+    accepting = False
     try:
         try:
             # The write replaces the draft's rules: a draft read wrong would drop every rule it kept.
@@ -1758,6 +1760,7 @@ def write_rules(base: str, key: str, policy: dict, names: list, show: str = "./m
             policy_rules.confirm_draft(http, path, draft_id, content, written)
         except policy_rules.Refused as error:
             raise Failure(str(error)) from error
+        accepting = True
         status, body, _ = policy_rules.sent(http, "accept the draft", "PATCH", path, {"draft_id": draft_id})
         # A 200 that shows no policy at the draft's revision holding the written content is read back like no
         # answer at all: the revision id alone does not show the rules Mezmo kept.
@@ -1772,6 +1775,11 @@ def write_rules(base: str, key: str, policy: dict, names: list, show: str = "./m
         parent = str(policy.get("revision_id") or "none")
         stop = error if isinstance(error, Failure) else policy_rules.unexpected("write the draft", error)
         raise Failure(f"{stop}; {policy_rules.standing(http, parent, path, draft_id, show)}") from error
+    except BaseException:
+        # Ctrl-C before the accept was sent: delete the draft too, then let the interrupt end the run.
+        if not accepting:
+            policy_rules.drop_draft(http, f"{path}/draft/{quote(draft_id, safe='')}")
+        raise
     if unknown:
         # The accept may have landed: only the revision read-back certifies it, and the draft stays open otherwise.
         try:

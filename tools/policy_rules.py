@@ -1143,6 +1143,10 @@ def through_draft(http: Http, plan_: Plan, show: str = "policy show") -> str:
         confirm_draft(http, root, draft_id, content, written)
     except Exception as error:
         raise undo(error if isinstance(error, Refused) else unexpected("write the draft", error)) from error
+    except BaseException:
+        # Ctrl-C before the accept was sent: delete the draft too, then let the interrupt end the run.
+        drop_draft(http, path)
+        raise
     status, body, _ = sent(http, "accept the draft", "PATCH", root, {"draft_id": draft_id})
     if not settled(status, (200,)) or (status == 200 and not published(body, draft_id, content, policy_of(root))):
         try:
@@ -1158,6 +1162,15 @@ def through_draft(http: Http, plan_: Plan, show: str = "policy show") -> str:
     except Refused as error:
         raise undo(error) from error
     return "accepted"
+
+
+def drop_draft(http: Http, path: str) -> None:
+    """Delete the draft at PATH as a run stops on Ctrl-C. A failed delete leaves it open, and the next run stops on it,
+    naming it; the interrupt, not this, is what the caller raises."""
+    try:
+        sent(http, "delete the draft", "DELETE", path)
+    except Exception:  # noqa: BLE001, S110 - the interrupt goes on whatever the delete did
+        pass
 
 
 def unexpected(what: str, error: Exception) -> Refused:
