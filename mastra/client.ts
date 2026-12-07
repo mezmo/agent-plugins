@@ -807,6 +807,23 @@ async function parseObject(response: { status: number; text(): Promise<string> }
   throw new GovernanceError("Mezmo Governance returned a non-object response");
 }
 
+// `value` with the key replaced wherever a reply echoes it, so no message shows it.
+function withoutKey(value: unknown, authorization: string): unknown {
+  const key = authorization.split(" ").slice(1).join(" ").trim() || authorization.trim();
+  if (typeof value === "string") {
+    return key ? value.split(key).join("<redacted>") : value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => withoutKey(item, authorization));
+  }
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([name, item]) => [name, withoutKey(item, authorization)]),
+    );
+  }
+  return value;
+}
+
 export async function httpJson(
   method: string,
   url: string,
@@ -833,7 +850,8 @@ export async function httpJson(
       // to another URL.
       redirect: "manual",
     });
-    return { status: response.status, body: await parseObject(response) };
+    const body = withoutKey(await parseObject(response), headers.Authorization);
+    return { status: response.status, body: body as Record<string, unknown> };
   } catch (error) {
     if (controller.signal.aborted || (error instanceof Error && error.name === "AbortError")) {
       throw new TimeoutError("Mezmo Governance request timed out");
