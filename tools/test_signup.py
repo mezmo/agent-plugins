@@ -231,6 +231,13 @@ class Prompt(signup.Prompt):
         raise signup.Stop(f"no answer to {text}", "an answer")
 
 
+# Runs governance_config's main with the managed settings files a test names, so no test reads the
+# machine's own: Claude Code reads those for every user, and one with a key would change the outcome.
+WIRE_SHIM = ("import json, pathlib, sys; sys.path.insert(0, sys.argv[1]); config = __import__(sys.argv[2]); "
+             "files = [pathlib.Path(f) for f in json.loads(sys.argv[3])]; "
+             "sys.exit(config.main(sys.argv[4:], managed_files=files))")
+
+
 class SignupCase(unittest.TestCase):
     def setUp(self) -> None:
         self.app = FakeApp()
@@ -273,6 +280,8 @@ class SignupCase(unittest.TestCase):
                                   create=True)
         files.start()
         self.addCleanup(files.stop)
+        # The managed settings files the real wiring reads: none unless a test writes one.
+        self.managed_files: list = []
         # Claude Code's own settings: an empty folder unless a test writes one, never this machine's.
         claude = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, claude)
@@ -499,6 +508,15 @@ class NewTrialTests(SignupCase):
     def test_required_governance_in_the_project_settings_stops_the_real_wiring(self) -> None:
         self.check_required_stop({"MEZMO_GOVERNANCE_REQUIRED": "true"}, {}, "local project settings")
 
+    def test_required_governance_in_managed_settings_stops_the_real_wiring(self) -> None:
+        # The wiring reads the test's managed settings, never this machine's (sd:12821).
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        managed = folder / "managed-settings.json"
+        managed.write_text(json.dumps({"env": {"MEZMO_GOVERNANCE_REQUIRED": "true"}}))
+        self.managed_files.append(managed)
+        self.check_required_stop({}, {}, f"managed settings ({managed})")
+
     def check_required_stop(self, project_env: dict, shell_env: dict, source: str) -> None:
         self.real_wiring(project_env, shell_env)
         code, stop, err = self.signup("--email", "operator@example.test")
@@ -534,8 +552,14 @@ class NewTrialTests(SignupCase):
         env = mock.patch.dict(os.environ, shell, clear=True)
         env.start()
         self.addCleanup(env.stop)
-        self.runner = lambda command: (SignupCase.runner(self, command), signup.run_wire(command))[1]
+        self.runner = lambda command: (SignupCase.runner(self, command), signup.run_wire(self.isolated(command)))[1]
         return folder, local
+
+    def isolated(self, command: list) -> list:
+        """The wiring command run with the test's managed settings files in place of this machine's."""
+        script = Path(command[1])
+        return [command[0], "-c", WIRE_SHIM, str(script.parent), script.stem,
+                json.dumps([str(f) for f in self.managed_files]), *command[2:]]
 
     def test_an_interrupted_wiring_keeps_the_key_file_and_names_it(self) -> None:
         self.wire_code = "interrupt"
