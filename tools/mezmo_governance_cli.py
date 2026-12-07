@@ -1544,13 +1544,18 @@ def matches(condition: Any, value: str) -> bool:
     )
 
 
+def rule_recourse(rule: Any) -> Any:
+    """A stored rule's recourse: its definition holds it, and the wrapper need not repeat it."""
+    return as_dict(as_dict(rule).get("definition")).get("recourse") or as_dict(rule).get("recourse")
+
+
 def covering(rules: list, namespace: str, tool: str) -> Optional[dict]:
     """The rule that decides every call of the tool in the namespace: the most restrictive match without argument checks.
 
     A rule with argument checks decides only some calls, so it covers none.
     """
     def rank(rule: dict) -> int:
-        recourse = as_dict(rule).get("recourse") or as_dict(as_dict(rule).get("definition")).get("recourse")
+        recourse = rule_recourse(rule)
         # A recourse it does not know counts as the most restrictive, so it never hides a deny.
         return RESTRICTIVE.index(recourse) if recourse in RESTRICTIVE else len(RESTRICTIVE)
 
@@ -1648,7 +1653,7 @@ def policy_show(records: list, policies: list, fixed: Optional[dict]) -> int:
             for kind in [kind for kind in STARTER if getattr(agent, kind)]:
                 tool = getattr(agent, kind)
                 rule = covering(as_list(policy.get("rules")), agent.namespace, tool)
-                parts.append(f"{kind} {tool} " + (f"covered ({rule.get('recourse')}, rule_id {rule.get('rule_id')})" if rule else "not covered"))
+                parts.append(f"{kind} {tool} " + (f"covered ({rule_recourse(rule)}, rule_id {rule.get('rule_id')})" if rule else "not covered"))
             print(f"cover   {name} in {policy.get('name')}: {'; '.join(parts)}", flush=True)
     return 0
 

@@ -1891,6 +1891,15 @@ class PolicyTests(CliTestCase):
                 result = self.policy("show")
                 self.assertIn(f"shell Bash covered ({want})", result.stdout)
 
+    def test_coverage_reads_the_recourse_from_the_rule_definition(self) -> None:
+        # A rule wrapper need not repeat the recourse: the definition holds it, as a revision's rules do.
+        self.cli("install", "claude-code")
+        deny = flat({"op": "eq", "value": "Bash"}, "deny")
+        del deny["recourse"]
+        self.policy_rules([deny])
+        result = self.policy("show")
+        self.assertIn(f"shell Bash covered (deny, rule_id {deny['rule_id']})", result.stdout)
+
     def policy_rules(self, rules: list) -> None:
         self.mock_policy["rules"] = [self.seeded, *rules]
 
