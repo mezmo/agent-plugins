@@ -26,6 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 PATH = "/governance/workflow/authorize"
+LEDGER_PATH = "/v1/audit/events"
 API = "/v3/governance"
 RULE_FIELDS = {"rule_id", "name", "tool", "namespace", "args", "recourse", "code", "error_message"}
 BODY_FIELDS = {"name", "description", "default_action", "approver_role_id", "hitl_approval_channels", "rules"}
@@ -210,6 +211,19 @@ def make_handler(deny: list[str], hold: list[str], governance: dict | None = Non
         def do_POST(self) -> None:
             if urlparse(self.path).path.startswith(API + "/"):
                 return self.policy_api("POST")
+            if urlparse(self.path).path == LEDGER_PATH:
+                # The Mezmo ledger, so setup's personal access token check works: takes events, keeps none.
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length)
+                if not (self.headers.get("Authorization") or "").strip():
+                    return self.reply(401, {"error": "no token"})
+                try:
+                    events = json.loads(body or b"[]")
+                except ValueError:
+                    events = None
+                if not isinstance(events, list):
+                    return self.reply(400, {"error": "not a JSON array"})
+                return self.reply(202, {"accepted": len(events)})
             if urlparse(self.path).path != PATH:
                 return self.reply(404, {})
             if not self.authorized():

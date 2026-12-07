@@ -115,11 +115,11 @@ deny. `--port` sets the port (default 8787).
    ```
 
    Claude Code needs Python 3.9+ and Claude Code 2.1.295+. Marketplace installation alone
-   does not check that the runtime can safely govern calls. Claude Code also reads these
-   variables. After step 5 you can instead run
-   `/mezmo:setup governance`, which keeps the key in the system credential
-   store. OpenCode 2.x takes them as plugin options in `opencode.json`
-   (see [opencode/](opencode/)), because its tools run in a background
+   does not check that the runtime can safely govern calls. The Claude Code and Codex plugins
+   don't read these variables: after step 5, run their setup (`/mezmo:setup governance` in
+   Claude Code), which saves the token in the system credential store. Their ledger and Mezmo
+   MCP need only a personal access token, with no agent or policy. OpenCode 2.x takes them as
+   plugin options in `opencode.json` (see [opencode/](opencode/)), because its tools run in a background
    service that does not see your shell.
 5. Install the plugin for your agent, from this repository. The install
    governs every session of that agent on this machine, so try a new policy
@@ -379,12 +379,14 @@ in your local audit log.
 /plugin install mezmo@mezmo
 ```
 
-Then run `/mezmo:setup governance`, which keeps the key in the system
-credential store and connects Mezmo MCP with it, so you can ask Claude to
-investigate and it reads the ledger first. `/mezmo:test` shows the ledger's
-last send. Until it has a key, from setup or `MEZMO_GOVERNANCE_TOKEN`,
-the plugin lets every call run; `MEZMO_GOVERNANCE_REQUIRED=1` makes it deny
-instead. Details: [claude-code/](claude-code/).
+Then run `/mezmo:setup` with a Mezmo personal access token (User Preferences >
+Access Tokens). It keeps the token in the system credential store, turns on
+the ledger and connects Mezmo MCP with it, so you can ask Claude to
+investigate and it reads the ledger first. Governance is optional:
+`/mezmo:setup governance` turns it on with a service token. `/mezmo:test`
+shows the ledger's last send. The plugin reads none of the variables below:
+setup is its only configuration, and `MEZMO_MCP_URL` picks another Mezmo
+environment. Details: [claude-code/](claude-code/).
 
 ### Codex CLI, Copilot CLI and Droid
 
@@ -410,8 +412,8 @@ does not fit your setup.
 
 | Agent | Hook | Fails closed? | Install |
 | --- | --- | --- | --- |
-| [Claude Code](claude-code/) | `PreToolUse` command hook (plugin), Bash and MCP calls only: Read, Edit, Write and other built-in tools run ungoverned | on a crash or timeout yes, with `onFailure: "block"`, on Claude Code 2.1.295 and later; with no key it lets every call run unless `MEZMO_GOVERNANCE_REQUIRED=1` (see [Fail behavior](claude-code/README.md#fail-behavior)) | `/plugin marketplace add mezmo/agent-plugins`, then `/plugin install mezmo@mezmo` and `/mezmo:setup governance` |
-| [Codex CLI](codex/) | `PreToolUse` command hook | on a crash yes (with the `\|\| exit 2` guard); on a timeout no; an untrusted hook is skipped, also in headless `codex exec`; with no key it lets every call run unless `MEZMO_GOVERNANCE_REQUIRED=1` (see [Fail behavior](codex/README.md#fail-behavior)) | copy the two scripts, merge `hooks.example.json`, trust the four entries in `/hooks` |
+| [Claude Code](claude-code/) | `PreToolUse` command hook (plugin), Bash and MCP calls only: Read, Edit, Write and other built-in tools run ungoverned | on a crash or timeout yes, with `onFailure: "block"`, on Claude Code 2.1.295 and later, once governance is on; until `/mezmo:setup governance` turns it on, it lets every call run (see [Fail behavior](claude-code/README.md#fail-behavior)) | `/plugin marketplace add mezmo/agent-plugins`, then `/plugin install mezmo@mezmo` and `/mezmo:setup` |
+| [Codex CLI](codex/) | `PreToolUse` command hook | on a crash yes (with the `\|\| exit 2` guard); on a timeout no; an untrusted hook is skipped, also in headless `codex exec`; until setup turns governance on, it lets every call run (see [Fail behavior](codex/README.md#fail-behavior)) | copy the two scripts, merge `hooks.example.json`, trust the five entries in `/hooks` |
 | [Cursor](cursor/) | `preToolUse` hook | yes, with `failClosed: true`; cloud agents do not load `~/.cursor/hooks.json` and run ungoverned (see [Fail behavior](cursor/README.md#fail-behavior)) | copy the script, merge `hooks.example.json` |
 | [Gemini CLI](gemini-cli/) | `BeforeTool` command hook | on a crash yes (with the `\|\| exit 2` guard); on a timeout no | `gemini extensions install ./gemini-cli`, or copy the script and merge `settings.example.json` |
 | [GitHub Copilot](copilot/) | `preToolUse` hook (CLI, cloud agent, VS Code on the Copilot and Local harnesses) | on a crash yes (VS Code Local needs the `\|\| exit 2` guard); on a timeout no | copy the script, add `hooks.example.json` to `~/.copilot/hooks/` |
@@ -447,11 +449,10 @@ adapter at your installed `claude` with `CLAUDE_CODE_EXECUTABLE`. See
 | `MEZMO_GOVERNANCE_POLL_INTERVAL_SECONDS` | no | `5` |
 | `MEZMO_GOVERNANCE_AUDIT_LOG` | no | `~/.mezmo/governance-audit.jsonl` |
 
-The Claude Code plugin differs: `MEZMO_GOVERNANCE_URL` defaults to its Mezmo
-API URL option plus `/governance/workflow/authorize`, so
-`https://api.mezmo.com/governance/workflow/authorize`, and it reads the key
-from `MEZMO_GOVERNANCE_ACCESS_KEY` first, then `MEZMO_GOVERNANCE_TOKEN`
-(see [claude-code/](claude-code/#governance)).
+The Claude Code and Codex plugins differ: they read neither variable. Their
+setup saves a personal access token and an optional governance service token
+for one Mezmo environment, and the URLs come from that environment's MCP URL
+(see [claude-code/](claude-code/#mezmo-mcp) and [codex/](codex/README.md#setup)).
 
 The hook examples set a 600 second hook timeout, so the plugin's own deadline
 ends first and returns a clear deny. Windsurf has no hook timeout. Antigravity CLI
@@ -479,30 +480,25 @@ Not every plugin sends only that, and not only to the Governance service:
   the Governance service. While your settings point it at Mezmo, the plugin's
   status display also posts an empty body to that endpoint once per session
   to check the ingestion key. See [claude-code/README.md](claude-code/README.md#telemetry).
-- Claude Code's ledger sending is on whenever the plugin has a service account
-  token, unless its `ledger_enabled` option is off. It sends the ledger service,
-  at the Mezmo API URL plus `/v1/audit/events` (or `MEZMO_LEDGER_URL`), a record
-  when each tool call is requested and one when it ends. Bash and MCP calls
+- Claude Code's ledger sending is on once `/mezmo:setup` saves a personal
+  access token, unless setup turned it off. It sends the ledger service, at the
+  Mezmo API next to the MCP URL plus `/v1/audit/events`, a record when each
+  tool call is requested and one when it ends. Bash and MCP calls
   carry their arguments and the result or error, each cut at 4,096
   characters. Other built-in tools carry only their file path, search path,
   URL host, description or subagent type and whether they worked. In an
   investigation it also sends what Claude writes between calls, cut at
   2,000 characters, read from the session's transcript. Records that
-  can't be sent wait in a local retry file. This happens with governance's own
-  switch on or off. When `MEZMO_LEDGER_KEY` isn't set, it sends the governance
-  key, so with `MEZMO_LEDGER_URL` set the key goes to that host, whatever it
-  is. See [claude-code/README.md](claude-code/README.md#ledger).
-- Codex's ledger sending is on whenever its hooks have a key, from
-  `./mezmo-governance setup codex` or `MEZMO_GOVERNANCE_TOKEN`, including
-  setups that only export the governance variables. It sends to the Mezmo API
-  URL plus `/v1/audit/events`: the URL setup saved, else the host of
-  `MEZMO_GOVERNANCE_URL`, else `https://api.mezmo.com` (or
-  `MEZMO_LEDGER_URL`). It uses the same limits and retry file, and records
+  can't be sent wait in a local retry file. This happens with governance on or
+  off. The token only ever goes to the host it was saved for. See
+  [claude-code/README.md](claude-code/README.md#ledger).
+- Codex's ledger sending is on once its setup saves a personal access token.
+  It sends to the Mezmo API next to the MCP URL in Codex's `config.toml`, plus
+  `/v1/audit/events`. It uses the same limits and retry file, and records
   every tool Codex runs a hook for, such as `apply_patch`, `Bash`, MCP tools
-  and `update_plan`, not only Bash and MCP calls. When `MEZMO_LEDGER_KEY` isn't
-  set, it sends the governance key to that URL, whatever host that is. Turn it
-  off with `./mezmo-governance setup codex --no-ledger`, which saves
-  `ledger_enabled` false. See [codex/README.md](codex/README.md#ledger).
+  and `update_plan`, not only Bash and MCP calls. Turn it off with
+  `./mezmo-governance setup codex --no-ledger`. See
+  [codex/README.md](codex/README.md#ledger).
 - Antigravity CLI sends its built-in tools' arguments as it gets them,
   including the model's `toolAction` and `toolSummary` notes.
 
@@ -518,7 +514,7 @@ or Mastra setup, which lives in app code; for those, run
 
 | You see | Cause | Fix |
 | --- | --- | --- |
-| Every call runs and the mock prints nothing | the hook never ran | check the path in the hook config; Codex: trust the hook in `/hooks`; Claude Code: with no key the hook returns silently, so the plugin never saw one (a Dock or GUI launch does not pass your shell's exports): run `/mezmo:setup governance`, or set `MEZMO_GOVERNANCE_REQUIRED=1` to deny until it has one; Copilot: install in `~/.copilot/hooks/`, not `.github/hooks/`; Gemini CLI: use `~/.gemini/settings.json` or trust the folder; Goose: put the plugin in `~/.agents/plugins/` and use no `"*"` matcher; Droid: check the **Effective** tab of `/hooks` and trust the folder; Windsurf: trust the workspace, since no hook loads in Restricted Mode, and run `doctor`; Antigravity CLI: run `agy -p /hooks` and `doctor` |
+| Every call runs and the mock prints nothing | the hook never ran | check the path in the hook config; Codex: trust the hook in `/hooks`; Claude Code: governance is off until `/mezmo:setup governance` turns it on, and the hook returns silently until then; Copilot: install in `~/.copilot/hooks/`, not `.github/hooks/`; Gemini CLI: use `~/.gemini/settings.json` or trust the folder; Goose: put the plugin in `~/.agents/plugins/` and use no `"*"` matcher; Droid: check the **Effective** tab of `/hooks` and trust the folder; Windsurf: trust the workspace, since no hook loads in Restricted Mode, and run `doctor`; Antigravity CLI: run `agy -p /hooks` and `doctor` |
 | Every call is denied: `MEZMO_GOVERNANCE_URL must be a non-empty string` (Python) or `MEZMO_GOVERNANCE_URL is required` (TypeScript) | the agent did not inherit the variables | export them in the shell that starts the agent, or use the agent's own settings `env` block |
 | `Mezmo Governance returned HTTP 401 EAUTH` | wrong or revoked service account token, or a service account without Governance permissions | give the agent's service account Governance permissions, then copy a fresh token from the service account in Mezmo |
 | `Mezmo Governance returned HTTP 403 ENOAGENT: no agent is registered for these credentials` | Mezmo accepts the token, but no agent uses its service account | register an agent in Mezmo Governance and use the token of the service account that agent uses |

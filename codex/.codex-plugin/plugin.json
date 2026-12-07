@@ -1,7 +1,7 @@
 {
   "name": "mezmo-governance",
-  "description": "Govern Codex's local tool calls with your Mezmo policies, keep a shared activity record across agents, and draw on memory of past investigations when Codex works an incident.",
-  "version": "0.11.0",
+  "description": "Keep a shared activity record across agents, draw on memory of past investigations when Codex works an incident, and optionally govern Codex's local tool calls with your Mezmo policies.",
+  "version": "0.12.0",
   "author": {
     "name": "Mezmo"
   },

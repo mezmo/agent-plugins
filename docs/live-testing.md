@@ -60,7 +60,11 @@ Run these from the root of this repository.
    `smoke` must print one denied and one approved line. It calls no model.
    For Claude Code, skip `install`, which governs every Claude Code session
    on the machine. Start `claude --plugin-dir ./claude-code` from this
-   repository instead.
+   repository instead. The Claude Code and Codex plugins don't read the two
+   variables: point them at the mock with
+   `MEZMO_MCP_URL=http://127.0.0.1:8787/mcp` (Codex: `mezmo_setup.py --mcp-url
+   http://127.0.0.1:8787/mcp`), then run their setup with `local-test` as the
+   governance service token and turn governance on.
 
 The two prompts used in every test:
 

@@ -18,11 +18,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import StringIO
 from typing import Any, Dict, List, Tuple
 from unittest.mock import patch
+from urllib.parse import urlparse
 
 SCRIPTS = pathlib.Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import ledger_investigation  # noqa: E402
+import mezmo_env  # noqa: E402
 
 INCIDENT_KEY = "pagerduty:Q34FCCWSTU9OI2"
 # Prints the incident key launch sets, and the investigation id older releases set, as the command sees them.
@@ -160,6 +162,9 @@ class LaunchTests(unittest.TestCase):
         git_config.touch()
         # Built from nothing, so no setting of the developer's own reaches the script. Git reads
         # an empty config and no repository, so it reports no user email.
+        server = urlparse(serve(self, self.recorder))
+        self.host = server.netloc
+        self.save_settings()
         self.env = {
             "GIT_CONFIG_GLOBAL": str(git_config),
             "GIT_CONFIG_NOSYSTEM": "1",
@@ -167,12 +172,16 @@ class LaunchTests(unittest.TestCase):
             "HOME": str(self.dir),
             "MEZMO_GOVERNANCE_AUDIT_LOG": str(self.dir / "audit.jsonl"),
             "MEZMO_GOVERNANCE_STATE_DIR": str(self.dir / "sessions"),
-            "MEZMO_LEDGER_KEY": "sts_ledger_test",
             "MEZMO_LEDGER_SPOOL": str(self.spool),
-            "MEZMO_LEDGER_URL": serve(self, self.recorder),
+            "MEZMO_MCP_URL": f"http://{server.netloc}/mcp",
             "NO_PROXY": "*",
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         }
+
+    def save_settings(self) -> None:
+        mezmo_env.write_settings(
+            str(self.dir), governance=False, ledger=True, pat="sta_ledger_test", governance_key=None, host=self.host,
+        )
 
     def launch(self, *argv: str) -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -266,12 +275,17 @@ class LaunchTests(unittest.TestCase):
             ("no command", ["launch", "--incident-key", INCIDENT_KEY], {}, 2),
             ("an empty command", ["launch", "--incident-key", INCIDENT_KEY, "--"], {}, 2),
             ("no key argument", ["launch", *self.touch()], {}, 2),
-            ("no URL and no key", ["launch", "--incident-key", INCIDENT_KEY, *self.touch()],
-             {"MEZMO_LEDGER_KEY": "", "MEZMO_LEDGER_URL": ""}, 2),
-            ("a URL and no key", ["launch", "--incident-key", INCIDENT_KEY, *self.touch()], {"MEZMO_LEDGER_KEY": ""}, 2),
+            ("not set up", ["launch", "--incident-key", INCIDENT_KEY, *self.touch()], {"setup": "none"}, 2),
+            ("no personal access token", ["launch", "--incident-key", INCIDENT_KEY, *self.touch()], {"setup": "no-pat"}, 2),
             ("a command that does not exist", ["launch", "--incident-key", INCIDENT_KEY, *missing], {}, 127),
             ("an abbreviated key argument", ["join", "--incident", INCIDENT_KEY], {}, 2),
         ):
+            setup = env.pop("setup", None)
+            if setup:
+                mezmo_env.write_settings(
+                    str(self.dir), governance=None if setup == "none" else False, ledger=None if setup == "none" else True,
+                    pat=None, governance_key=None, host=self.host,
+                )
             with self.subTest(case=case), patch.dict(self.env, env):
                 result = self.launch(*argv)
                 self.assertEqual(result.returncode, code, result.stderr)
@@ -279,6 +293,8 @@ class LaunchTests(unittest.TestCase):
                 self.assertFalse(self.marker.exists())
                 self.assertEqual(self.recorder.requests, [])
                 self.assertFalse(self.spool.exists())
+            if setup:
+                self.save_settings()
         with self.subTest(case="a failed send"):
             self.recorder.status = 503
             result = self.launch("launch", "--incident-key", INCIDENT_KEY, *self.touch())

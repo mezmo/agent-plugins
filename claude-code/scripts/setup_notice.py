@@ -1,26 +1,26 @@
 #!/usr/bin/env python3
 """SessionStart and UserPromptSubmit hook: say what's missing from the Mezmo setup, once per session.
 
-Installing the plugin with a key turns on governance, the ledger and Mezmo MCP (the plugin brings
-the `mezmo` server), with no restart. No hook runs on install, so a plugin installed mid-session
-speaks first on the next prompt, and one installed before the session at its start. It names:
+No hook runs on install, so a plugin installed mid-session speaks first on the next prompt, and one
+installed before the session at its start. It names:
 
-- no key: governance, the ledger and Mezmo MCP are all off, and how to add it;
-- a key only in settings (managed or the settings file's env), which the plugin's MCP server can't
-  use: how to give the plugin the key, unless a `mezmo` server of the user's own already works;
+- no setup yet: run /mezmo:setup;
+- an MCP URL with no Mezmo API to derive, or no personal access token saved for its API host (a
+  directory pointed at another environment needs that environment's token);
+- governance turned on with no service token saved for that host, which blocks every Bash and MCP call;
 - a `mezmo` server an earlier setup added to Claude Code's user or local config: it duplicates the
-  plugin's tools, and how to remove it;
-- a Mezmo API URL other than production with the MCP URL still production's: the key would go to
-  production's MCP, so how to set the right one.
+  plugin's tools, and how to remove it.
 
-It says nothing when governance is turned off in the plugin options (and no key is set), when Mezmo
-MCP is turned off (its URL saved as `off`), or when nothing is missing. It reads local files only, never the network or the `claude` CLI, and always
-exits 0.
+With a non-production MCP URL it also says which environment the session uses and which settings
+file set MEZMO_MCP_URL, so a directory pointed at the wrong one shows at once. It reads local files
+and the key store only, never the network or the `claude` CLI, and always exits 0.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 import sys
@@ -32,31 +32,32 @@ from typing import Any, Mapping, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import governance_hook  # noqa: E402
+import mezmo_settings  # noqa: E402
 
 SERVER = "mezmo"
-NO_KEY = (
-    "Mezmo is installed but has no service key, so Mezmo Governance, the Mezmo ledger and Mezmo MCP are off. "
-    "Run /plugin configure mezmo@mezmo to add it, then /reload-plugins."
+NOT_SET_UP = (
+    "Mezmo isn't set up, so the Mezmo ledger, Mezmo MCP and Mezmo Governance are off. "
+    "Run /mezmo:setup to set it up."
+)
+BAD_URL = "Mezmo is off in this session: {error}. Fix MEZMO_MCP_URL ({source}), or run /mezmo:setup."
+NO_PAT = (
+    "Mezmo has no personal access token for {host}, so the Mezmo ledger and Mezmo MCP are off here. "
+    "Run /mezmo:setup and paste one in: " + mezmo_settings.PAT_WHERE + "."
+)
+NO_GOVERNANCE_KEY = (
+    "Mezmo Governance is on, but no governance service token is saved for {host}, so every Bash and MCP "
+    "call is blocked, /mezmo:setup included. Type /mezmo:governance-off, then run /mezmo:setup governance "
+    "and paste one in (" + mezmo_settings.GOVERNANCE_WHERE + ")."
 )
 OLD_SERVER = (
     "Claude Code has a mezmo MCP server an earlier Mezmo setup added, and the plugin now brings its own, so "
     "their tools are duplicated. Remove the old one: claude mcp remove mezmo -s {scope}"
 )
-NO_PLUGIN_KEY = (
-    "Mezmo's key comes from your settings, not the plugin's options, so the plugin's Mezmo MCP server can't "
-    "connect. Add the key with /plugin configure mezmo@mezmo, then /reload-plugins."
+ENVIRONMENT = "Mezmo: this session uses {host} (MEZMO_MCP_URL from {source})."
+UNREADABLE = (
+    "Mezmo can't read {path}, so the Mezmo ledger is off and, as governance can't be known to be off, every "
+    "Bash and MCP call is blocked. Fix or delete it, then run /mezmo:setup."
 )
-OTHER_API = (
-    "Mezmo MCP points at production, but your Mezmo API URL is {api}. Set that environment's MCP URL with "
-    "/plugin configure mezmo@mezmo, then /reload-plugins."
-)
-MCP_URL_OPTION = "CLAUDE_PLUGIN_OPTION_MCP_URL"
-# Override the mcp_url option and the key the MCP server connects with, so one directory can use
-# another environment's MCP server. The key is bare: plugin.json adds the Bearer scheme.
-MCP_URL_ENV = "MEZMO_MCP_URL"
-MCP_KEY_ENV = "MEZMO_MCP_KEY"
-PRODUCTION_API_HOST = "api.mezmo.com"
-PRODUCTION_MCP_HOST = "mcp.mezmo.com"
 # Markers of sessions already told, kept this long.
 MARKER_SECONDS = 7 * 24 * 3600
 
@@ -89,15 +90,46 @@ def _has_server(scope: Any, host: Optional[str]) -> bool:
 
 
 def mcp_url_of(environ: Mapping[str, str]) -> str:
-    """The MCP URL Claude Code connects the plugin's server to: MEZMO_MCP_URL, else the option."""
-    return (environ.get(MCP_URL_ENV) or "").strip() or (environ.get(MCP_URL_OPTION) or "").strip()
+    """The MCP URL Claude Code connects the plugin's server to: MEZMO_MCP_URL, else production's."""
+    return (environ.get(mezmo_settings.MCP_URL_ENV) or "").strip() or mezmo_settings.PRODUCTION_MCP_URL
+
+
+def managed_dir() -> Path:
+    if sys.platform == "darwin":
+        return Path("/Library/Application Support/ClaudeCode")
+    if os.name == "nt":
+        return Path(r"C:\Program Files\ClaudeCode")
+    return Path("/etc/claude-code")
+
+
+def settings_files(cwd: str, environ: Mapping[str, str]) -> list:
+    """Claude Code's settings files that can set an `env`, highest precedence first."""
+    folder = (environ.get("CLAUDE_CONFIG_DIR") or "").strip()
+    user = Path(folder).expanduser() if folder else Path.home() / ".claude"
+    managed = managed_dir()
+    # Claude Code merges managed-settings.json, then the drop-ins A to Z, skipping hidden ones: a later file wins.
+    drop_ins = managed / "managed-settings.d"
+    later = sorted((path for path in drop_ins.glob("*.json") if not path.name.startswith(".")), reverse=True) \
+        if drop_ins.is_dir() else []
+    project = Path(cwd) / ".claude"
+    return [*later, managed / "managed-settings.json", project / "settings.local.json", project / "settings.json",
+            user / "settings.json"]
+
+
+def mcp_url_source(cwd: str, environ: Mapping[str, str]) -> str:
+    """The settings file whose env sets MEZMO_MCP_URL, else "the environment"."""
+    for path in settings_files(cwd, environ):
+        env = _json(path).get("env")
+        if isinstance(env, dict) and str(env.get(mezmo_settings.MCP_URL_ENV) or "").strip():
+            return str(path)
+    return "the environment"
 
 
 def old_server_scope(*, cwd: str, environ: Mapping[str, str]) -> Optional[str]:
     """"user" or "local" when Claude Code's own config has a mezmo server at the plugin's MCP host, else None."""
     folder = (environ.get("CLAUDE_CONFIG_DIR") or "").strip()
     config = _json(Path(folder).expanduser() / ".claude.json" if folder else Path.home() / ".claude.json")
-    host = _host(mcp_url_of(environ)) or PRODUCTION_MCP_HOST
+    host = _host(mcp_url_of(environ))
     if _has_server(config, host):
         return "user"
     projects = config.get("projects")
@@ -107,27 +139,34 @@ def old_server_scope(*, cwd: str, environ: Mapping[str, str]) -> Optional[str]:
 def notice(*, cwd: str, environ: Mapping[str, str]) -> Optional[str]:
     """What's missing, or None. Never raises."""
     try:
-        plugin_key = governance_hook.option_key()
-        if governance_hook.load_config() is None and plugin_key is None:
-            enabled = (environ.get(governance_hook.ENABLED_OPTION) or "").strip().lower()
-            # Turned off on purpose, as the plugin options allow: say nothing.
-            return None if enabled in governance_hook.FALSE_VALUES else NO_KEY
-        mcp_url = mcp_url_of(environ)
-        if mcp_url.lower() == "off":
-            return None
-        scope = old_server_scope(cwd=cwd, environ=environ)
-        if plugin_key is None and not (environ.get(MCP_KEY_ENV) or "").strip():
-            # The key is in settings: a mezmo server of the user's own is then the one that works.
-            return None if scope else NO_PLUGIN_KEY
-        if scope:
-            return OLD_SERVER.format(scope=scope)
-        api = (environ.get(governance_hook.API_URL_OPTION) or "").strip()
-        mcp_host = urlparse(mcp_url).hostname if mcp_url else PRODUCTION_MCP_HOST
-        if api and urlparse(api).hostname not in (None, PRODUCTION_API_HOST) and mcp_host == PRODUCTION_MCP_HOST:
-            return OTHER_API.format(api=api.rstrip("/"))
-        return None
+        # Its warnings go in the notice itself, not on stderr.
+        with contextlib.redirect_stderr(io.StringIO()):
+            return _notice(cwd=cwd, environ=environ)
     except Exception:
         return None
+
+
+def _notice(*, cwd: str, environ: Mapping[str, str]) -> Optional[str]:
+    if mezmo_settings.read_config() is None:
+        return NOT_SET_UP
+    url = mcp_url_of(environ)
+    custom = bool((environ.get(mezmo_settings.MCP_URL_ENV) or "").strip())
+    source = mcp_url_source(cwd, environ) if custom else "default"
+    try:
+        host = mezmo_settings.api_host(url)
+    except mezmo_settings.SettingsError as error:
+        return BAD_URL.format(error=error, source=source)
+    lines = [ENVIRONMENT.format(host=host, source=source)] if custom else []
+    if (mezmo_settings.read_config() or {}).get("unreadable"):
+        return " ".join(lines + [UNREADABLE.format(path=mezmo_settings.config_path())])
+    if mezmo_settings.governance_enabled() and not mezmo_settings.saved_key(mezmo_settings.GOVERNANCE, host).value:
+        lines.append(NO_GOVERNANCE_KEY.format(host=host))
+    if not mezmo_settings.saved_key(mezmo_settings.PAT, host).value:
+        lines.append(NO_PAT.format(host=host))
+    scope = old_server_scope(cwd=cwd, environ=environ)
+    if scope:
+        lines.append(OLD_SERVER.format(scope=scope))
+    return " ".join(lines) or None
 
 
 def first_time(session_id: Any) -> bool:

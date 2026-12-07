@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Codex PreToolUse / PostToolUse hook for Mezmo Governance.
 
-Off until a key is configured (MEZMO_GOVERNANCE_TOKEN, or a key store in ~/.mezmo/codex.json): until
-then it allows every call, records nothing and warns once a session, unless MEZMO_GOVERNANCE_REQUIRED=1,
-which denies instead. Once configured it fails closed.
+Off unless Mezmo setup turned it on: until then it allows every call and records nothing, and before
+setup has run at all it says so once a session. Once on, it fails closed: an MCP URL with no Mezmo API
+to derive, or no governance service token saved for that API's host, blocks every call.
+mezmo_settings.py decides where to ask and with which key.
 """
 
 from __future__ import annotations
@@ -94,11 +95,20 @@ def parse_object(raw: bytes) -> dict[str, Any]:
     return parsed
 
 
+# The authorize URL this run resolved. config.toml can change during an approval wait, so every request
+# and its key keep to the URL the run started with.
+_RESOLVED_URL: list = []
+
+
 def authorize_url() -> str:
-    return required_string(
-        mezmo_settings.governance_url().value,
-        "MEZMO_GOVERNANCE_URL",
-    )
+    if _RESOLVED_URL:
+        return _RESOLVED_URL[0]
+    try:
+        url = mezmo_settings.governance_url(mezmo_settings.CODEX)
+    except mezmo_settings.SettingsError as error:
+        raise HookContractError(f"Mezmo Governance is on, but {error}") from error
+    _RESOLVED_URL.append(url)
+    return url
 
 
 def post_url(base: str | None = None) -> str:
@@ -124,11 +134,12 @@ def status_url(decision_id: str, base: str | None = None) -> str:
 
 
 def authorization_header() -> str:
-    key = mezmo_settings.governance_key().value
+    host = urlparse(authorize_url()).netloc
+    key = mezmo_settings.saved_key(mezmo_settings.GOVERNANCE, host).value
     if not key:
+        reason = mezmo_settings.missing_key_reason(mezmo_settings.GOVERNANCE, host)
         raise HookContractError(
-            "no Mezmo key could be read from where setup saved it: run ~/.mezmo/bin/mezmo-setup"
-            " (./mezmo-governance setup codex) again, or set MEZMO_GOVERNANCE_TOKEN"
+            f"Mezmo Governance is on, but {reason}. Run ~/.mezmo/bin/mezmo-setup, or turn governance off there"
         )
     if key.lower().startswith("token ") or key.lower().startswith("bearer "):
         return key
@@ -1013,14 +1024,9 @@ def handle_post_tool_use(event: Mapping[str, Any]) -> None:
     )
 
 
-GOVERNANCE_OFF = (
-    "Mezmo Governance is off until you set up Mezmo: no Mezmo key is configured, so Codex runs tool calls"
-    " without asking Mezmo or recording them. Ask Codex to set up Mezmo, or run ~/.mezmo/bin/mezmo-setup"
-    " in a terminal."
-)
-GOVERNANCE_REQUIRED = (
-    "Mezmo Governance is required (MEZMO_GOVERNANCE_REQUIRED=1) but no Mezmo key is configured: run"
-    " ~/.mezmo/bin/mezmo-setup in a terminal, or set MEZMO_GOVERNANCE_TOKEN"
+NOT_SET_UP = (
+    "Mezmo isn't set up, so the Mezmo ledger, Mezmo MCP and Mezmo Governance are off. Ask Codex to set"
+    " up Mezmo, or run ~/.mezmo/bin/mezmo-setup in a terminal."
 )
 
 
@@ -1031,7 +1037,7 @@ def notice_path(session: str) -> Path:
 
 
 def unconfigured_output(event: Mapping[str, Any]) -> dict[str, Any] | None:
-    """With no key configured: allow, and tell the user once per session. Never raises.
+    """Before Mezmo setup has run: allow, and tell the user once per session. Never raises.
 
     The first time in a session it also writes the setup launcher, if it is missing, so the command
     the notice names exists.
@@ -1050,7 +1056,7 @@ def unconfigured_output(event: Mapping[str, Any]) -> dict[str, Any] | None:
     except OSError:
         pass
     # Codex shows a hook's systemMessage as a warning and runs the tool.
-    return {"systemMessage": GOVERNANCE_OFF}
+    return {"systemMessage": NOT_SET_UP}
 
 
 def deny_output(reason: str) -> dict[str, Any]:
@@ -1089,15 +1095,12 @@ def handle_event(
     refusal: list[tuple[str, str]] | None = None,
 ) -> dict[str, Any] | None:
     """Decide one hook event. Each refusal is noted in `refusal` as (outcome, reason)."""
+    _RESOLVED_URL.clear()
     event_name = event.get("hook_event_name")
-    if event_name in ("PreToolUse", "PostToolUse") and not mezmo_settings.governance_configured():
-        # Off until configured, as in Claude Code: allow and record nothing, unless it is required.
-        if event_name == "PostToolUse":
+    if event_name in ("PreToolUse", "PostToolUse") and not mezmo_settings.governance_enabled():
+        # Off unless setup turned it on, as in Claude Code: allow and record nothing.
+        if event_name == "PostToolUse" or mezmo_settings.read_config() is not None:
             return None
-        if mezmo_settings.governance_required():
-            if refusal is not None:
-                refusal.append(("error", GOVERNANCE_REQUIRED))
-            return deny_output(f"Mezmo Governance blocked this tool call: {GOVERNANCE_REQUIRED}")
         return unconfigured_output(event)
     if event_name == "PreToolUse":
         try:
@@ -1105,9 +1108,12 @@ def handle_event(
         except Exception as error:
             if refusal is not None:
                 refusal.append(("error", str(error)))
+            # A rejected service token: say where a current one comes from.
+            rejected = "HTTP 401" in str(error) or "HTTP 403" in str(error)
+            hint = f". Run ~/.mezmo/bin/mezmo-setup with a current service token: {mezmo_settings.GOVERNANCE_WHERE}" if rejected else ""
             return deny_output(
                 "Mezmo Governance could not authorize this exact tool call, so "
-                f"Codex blocked it: {error}"
+                f"Codex blocked it: {error}{hint}"
             )
     if event_name == "PostToolUse":
         try:
