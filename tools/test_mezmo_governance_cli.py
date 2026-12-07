@@ -2417,6 +2417,24 @@ class PolicyTests(CliTestCase):
         self.assertEqual(puts[0].get("description"), "Guards the shell")
         self.assertEqual(self.mock_policy["description"], "Guards the shell")
 
+    def test_a_draft_without_its_description_on_a_later_revision_is_not_written(self) -> None:
+        # The list's description is the draft's only when the draft opened on the revision the list read: on a
+        # later one, the description may have changed since, so the write would replace it unseen.
+        self.cli("install", "claude-code")
+        self.mock_policy["description"] = "Guards the shell"
+        root = f"/v3/governance/policy/{self.mock_policy['policy_id']}"
+
+        def later(state: dict) -> None:
+            (draft,) = state["drafts"].values()
+            draft.pop("description")
+            draft["base_revision_id"] = "later-revision"
+        self.governance["on"][("POST", f"{root}/draft")] = later
+        result = self.policy("apply", "--yes")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual([method for method, _, _, _ in self.governance["calls"] if method == "PUT"], [])
+        self.assertIn(f"{root}/draft/", result.stdout)
+        self.assertIn("nothing was written", result.stdout)
+
     def test_a_draft_whose_rules_are_not_a_list_is_deleted_never_written(self) -> None:
         # A draft with no rules list would be written back with the starter rules alone: every kept rule gone.
         self.cli("install", "claude-code")

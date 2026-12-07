@@ -1310,7 +1310,7 @@ class UnexpectedStopTests(unittest.TestCase):
                 return 200, {"data": draft}  # the reply shows the written draft: no read-back
             return 200, {}
         # The plan read the default and channels the draft opens with.
-        held = {"default_action": {"recourse": "deny"}, "hitl_approval_channels": []}
+        held = {"default_action": {"recourse": "deny"}, "hitl_approval_channels": [], "rules": [], "description": "d"}
         plan_ = policy_rules.Plan({"agent_id": "a1"}, {"policy_id": "p1", "name": "p", **held}, "r1", "x", [],
                                   {"recourse": "deny"}, [], "d", None, "p", True, [], [])
         with self.assertRaises(policy_rules.Refused) as caught:
@@ -1350,7 +1350,8 @@ class PartialPolicyReadTests(unittest.TestCase):
                                   [], None, None, "p", True, [], [])
         with self.assertRaises(policy_rules.Refused) as caught:
             policy_rules.through_draft(policy_rules.Http(call, lambda path, what: []), plan_, "SHOW")
-        self.assertIn("would clear its description", str(caught.exception))
+        self.assertIn("description other than the plan read", str(caught.exception))
+        self.assertIn("nothing was written", str(caught.exception))
         self.assertNotIn("PUT", [method for method, _ in calls])
         self.assertIn(("DELETE", "/policy/p1/draft/d1"), calls)
 
@@ -1750,6 +1751,28 @@ class ListOmitsFieldsTests(RulesCase):
                 self.assertEqual(self.writes(), [])
 
 
+class DraftRulesTests(RulesCase):
+    """The write's rules are built from the plan's read: a draft that opens at the same revision with other
+    rules would lose what it holds unseen, so the run stops before the write and names the draft."""
+
+    def test_a_draft_holding_a_rule_the_read_left_out_is_not_written(self) -> None:
+        editor = mock_governance.compiled({"recourse": "deny", "tool": {"op": "eq", "value": "editor"}})
+        self.mock_policy["rules"].append(editor)
+        listed = {**self.mock_policy, "rules": [self.seeded]}
+        self.governance["raw"][("GET", "/v3/governance/policy")] = (200, {"meta": {"page": {"next": None}}, "data": [listed]})
+        path = self.file(self.with_probe({"recourse": "allow", "tool": {"op": "eq", "value": "reader"}}))
+        shown = self.apply("--rules", path)
+        token = re.search(r"--expect-revision (\S+)", shown.stdout)
+        self.assertIsNotNone(token, shown.stdout)
+        result = self.apply("--rules", path, "--yes", "--expect-revision", token.group(1))
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(self.bodies("PUT"), [])
+        self.assertNotIn(("PATCH", f"/v3/governance/policy/{self.mock_policy['policy_id']}"), self.writes())
+        self.assertIn(f"/policy/{self.mock_policy['policy_id']}/draft/", result.stdout)
+        self.assertIn("nothing was written", result.stdout)
+        self.assertIn(editor["rule_id"], [rule["rule_id"] for rule in self.mock_policy["rules"]])
+
+
 class DraftBaseTests(unittest.TestCase):
     """The write is built from what the plan read: a draft that opens with other approval channels or another
     default action than the plan read, or with one the plan never saw, is deleted unwritten."""
@@ -1792,9 +1815,25 @@ class DraftBaseTests(unittest.TestCase):
                     self.assertIn(field, message)
                     self.assertNotIn("PUT", [method for method, _ in calls])
                     self.assertIn(("DELETE", "/policy/p1/draft/d1"), calls)
-        message, calls = self.run_draft(held)
+        message, calls = self.run_draft({**held, "rules": [], "description": "d"})
         self.assertEqual(message, "")
         self.assertIn("PUT", [method for method, _ in calls])
+
+    def test_a_draft_with_other_rules_or_description_than_the_read_is_not_written(self) -> None:
+        held = {"default_action": {"recourse": "deny", "code": "existing"},
+                "hitl_approval_channels": [{"type": "slack", "hook_id": "current"}], "rules": [], "description": "d"}
+        stored = {"rule_id": "r9", "recourse": "deny", "definition": {"recourse": "deny", "tool": {"op": "eq", "value": "x"}}}
+        for field, value in (("rules", [stored]), ("rules", None), ("description", "other"), ("description", None)):
+            with self.subTest(field=field, value=value):
+                policy = {k: v for k, v in held.items() if k != field or value is not None}
+                if value is not None:
+                    policy[field] = value
+                message, calls = self.run_draft(policy)
+                self.assertIn(field, message)
+                self.assertIn("/policy/p1/draft/d1", message)
+                self.assertIn("nothing was written", message)
+                self.assertNotIn("PUT", [method for method, _ in calls])
+                self.assertIn(("DELETE", "/policy/p1/draft/d1"), calls)
 
 
 def arg(value: object, op: str = "eq") -> list:

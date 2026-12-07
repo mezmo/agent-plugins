@@ -1699,7 +1699,12 @@ def write_rules(base: str, key: str, policy: dict, names: list, show: str = "./m
         added = starter_rules(rules, names)
         content = {"name": draft.get("name"), "default_action": draft.get("default_action"), "rules": kept + added}
         # Mezmo clears a description the write leaves out. A reply without one shows none, so the policy's
-        # own, as the list read it, is kept: the draft was opened from it.
+        # own, as the list read it, is kept, but only from a draft opened on the revision the list read: on a
+        # later one the description may have changed since, and the write would replace it unseen.
+        if "description" not in draft and draft.get("base_revision_id") != policy.get("revision_id"):
+            raise Failure(f"draft {root}/draft/{quote(draft_id, safe='')} shows no description and opened on another"
+                          " revision than the policy list read, so the write would replace its description unseen;"
+                          " nothing was written. Run this again")
         description = draft["description"] if "description" in draft else policy.get("description")
         if description:
             content["description"] = description

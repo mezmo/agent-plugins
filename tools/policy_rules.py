@@ -638,6 +638,16 @@ def held_value(field: str, value: Any) -> Any:
     return sorted(channel_key(as_dict(channel)) for channel in value)
 
 
+def rule_keys(rules: Any) -> Optional[list]:
+    """A read's rules by rule_id and definition, sorted, to compare two reads of one policy; None when the read
+    shows no list: unknown, never empty."""
+    if not isinstance(rules, list):
+        return None
+    return sorted((str(as_dict(rule).get("rule_id")), canonical(as_dict(rule)["definition"])
+                   if isinstance(as_dict(rule).get("definition"), dict) else json.dumps(as_dict(rule).get("definition"), default=str))
+                  for rule in rules)
+
+
 def whole_policy(http: Http, listed: dict) -> dict:
     """The policy read on its own, for a list reply that left out a HELD field. Refused when that read leaves
     one out too: a write from it would replace what the policy holds, unseen."""
@@ -1109,16 +1119,18 @@ def through_draft(http: Http, plan_: Plan, show: str = "policy show") -> str:
                           f" the plan's revision {safe(plan_.revision)}")
         if str(draft.get("base_revision_id") or "none") != plan_.revision:
             raise Refused(f"someone published revision {safe(draft.get('base_revision_id'))} since the plan read {safe(plan_.revision)}")
-        if not plan_.description and not policy.get("description") and draft.get("description"):
-            # Mezmo clears a description the write leaves out: one the plan's read omitted was never shown to clear.
-            raise Refused("the policy read showed no description, but the draft opened from it holds one; the write"
-                          " would clear its description, which the plan never showed. Preview again")
-        for field in HELD:
-            # The write replaces each: a draft holding another value than the plan read, or a plan that read
-            # none, would lose what the draft holds unseen.
-            if field in unread(policy) or field in unread(draft) or held_value(field, policy[field]) != held_value(field, draft[field]):
-                raise Refused(f"the draft opened with {field} other than the plan read, so the write would replace"
-                              " them unseen. Preview again")
+        # The write replaces each field below with what the plan built from its read: a draft that opens on the
+        # same revision holding another value, or a read or draft that shows none, would lose it unseen. Mezmo
+        # clears a description the write leaves out, so a description the read omitted counts too.
+        drifted = [field for field in HELD if field in unread(policy) or field in unread(draft)
+                   or held_value(field, policy[field]) != held_value(field, draft[field])]
+        if rule_keys(draft.get("rules")) is None or rule_keys(draft.get("rules")) != rule_keys(policy.get("rules")):
+            drifted.append("rules")
+        if (draft.get("description") or None) != (policy.get("description") or None):
+            drifted.append("description")
+        if drifted:
+            raise Refused(f"draft {path} opened with {' and '.join(drifted)} other than the plan read, so the write"
+                          " would replace them unseen; nothing was written. Preview again")
         if not (draft.get("name") or policy.get("name")):
             # The write sends a name: one neither read shows is unknown, and a null would clear it.
             raise Refused("the draft and the policy read each shows no name, so the write would replace it unseen."
