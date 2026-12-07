@@ -429,12 +429,48 @@ copy it.
 Node 22.18+ for the OpenCode and Pi smoke tests.
 
 Every stop prints what failed, what is needed, who can give it and the
-next step (`FAIL`, `need`, `who`, `next`). With `--json`, stdout is one
-JSON object and the rest goes to stderr: a stop (`ok` false, `failed`,
-`needs`, `who`, `nextStep`, `userMessage`), so an agent can tell its
-person what to do, or `ok` true. `install` and
-`setup` first print a short notice of what leaves the machine and why
+next step (`FAIL`, `need`, `who`, `next`). `install` and `setup` first
+print a short notice of what leaves the machine and why
 ([below](#what-leaves-your-machine)).
+
+#### JSON output
+
+For other programs, such as an agent running setup or `mzm plugin list`,
+`--json` on any command makes stdout one JSON object and sends the rest to
+stderr. Read it rather than parsing the text, which can change. The exit
+codes are the same as without `--json`. Every string in it is masked like
+the text: a key never shows.
+
+- Every object has `ok` and `command`. A stop has `ok` false plus `failed`,
+  `needs`, `who`, `nextStep` and `userMessage`, so an agent can tell its
+  person what to do.
+- `agents --json` (or `status --json`) adds `"schema": 1`, `running_in`
+  (the agent this shell runs in, or `null` when unknown) and `agents`, one
+  entry per agent in the same order as the lines. Each entry has:
+  - `agent`, the adapter name such as `codex`;
+  - `name`, the display name;
+  - `binary`, and `path` and `version`, which are `null` when the binary is not
+    on `PATH`;
+  - `installed`, which is `null` when a config file could not be read; the
+    reason is then in `error`;
+  - `installed_at`;
+  - `fails_closed`: `true`, `false`, or `null` when it does not apply or the
+    plugin is not installed;
+  - `problems`, the number of `FAIL` checks; `doctor <agent>` shows them.
+- `doctor --json` adds `"schema": 1` and `checks`, one check for each line
+  the text shows, in order. `tools/doctor.py --json` prints
+  `{"schema": 1, "ok": ..., "checks": [...]}` alone. Each check has:
+  - `id`, its stable `<group>.<subject>` id, and `group` (see `--check`
+    [below](#doctor));
+  - `status`: `ok`, `warn`, `fail`, `skip` or `info`;
+  - `subject`;
+  - `agent`, the adapter name, or `null` for the settings, Mezmo, `mws`,
+    `python3` and libraries checks;
+  - `detail`;
+  - `fix`, or `null`.
+
+`schema` goes up only when a field is removed or changes meaning; a new
+field does not change it.
 
 `install` writes into each agent's user config folder and honors the agent's
 own override: `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`,
@@ -533,12 +569,9 @@ when a Claude Code line failed, such as a disabled plugin or its
 switch off, as the full report fails.
 When the doctor could not read the script or tell its agent, the smoke
 gives a `warn`.
-`--json` prints the lines as one object, `{"ok": ..., "checks": [...]}`,
-each with `id`, `group`, `status`, `subject`, `detail` and `fix`; a
-check that `--check` found stopped keeps only the line naming the cause.
-Through
-`./mezmo-governance doctor --json`, `checks` joins the stop or ok object
-above. The
+`--json` prints the lines shown as checks, as [JSON output](#json-output)
+lists them; a check that `--check` found stopped keeps only the line
+naming the cause. The
 doctor exits 1 when a line shown is `FAIL`; `warn`, `skip` and `info` pass.
 An unknown group, or an id whose subject is not lower case with dashes,
 exits 2 from both `doctor` and `tools/doctor.py`; a well-formed id that

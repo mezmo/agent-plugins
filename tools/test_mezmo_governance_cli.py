@@ -1072,7 +1072,7 @@ class CommandTests(CliTestCase):
             with self.subTest(args=args):
                 result = self.cli(*args)
                 self.assertEqual(result.returncode, 0)
-                for word in ("agents", "install", "uninstall", "doctor", "mock", "smoke", "policy show", "policy apply", "--agent NAME|ID", "smoke [agent...] [--live]",
+                for word in ("agents", "install", "uninstall", "doctor", "mock", "smoke", "policy show", "policy apply", "--agent NAME|ID", "smoke [agent...] [--live]", "--json",
                              "MEZMO_GOVERNANCE_ADMIN_KEY", *AGENTS, "CODEX_HOME", "FACTORY_HOME_OVERRIDE"):
                     self.assertIn(word, result.stdout)
 
@@ -1252,6 +1252,17 @@ class CommandTests(CliTestCase):
         self.assertIn("claude-code, gemini-cli", lines[-1])
         self.assertIn("which agent", lines[-1])
 
+    def test_agents_json_names_the_harness_it_runs_in(self) -> None:
+        # One object: main's schema and agents, this branch's running_in, ok and command.
+        result = self.cli("agents", "codex", "--json", CLAUDECODE="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        answer = self.one_object(result.stdout)
+        self.assertEqual((answer["ok"], answer["command"], answer["schema"]), (True, "agents", 1))
+        self.assertEqual(answer["running_in"], "claude-code")
+        self.assertEqual([entry["agent"] for entry in answer["agents"]], ["codex"])
+        self.assertIn("running in: claude-code", result.stderr)
+        self.assertIsNone(self.one_object(self.cli("agents", "codex", "--json").stdout)["running_in"])
+
     def test_agents_says_a_disabled_install_does_not_fail_closed(self) -> None:
         self.cli("install", "claude-code")
         settings = self.tmp / "claude/settings.json"
@@ -1260,6 +1271,82 @@ class CommandTests(CliTestCase):
         self.assertIn("installed: yes", line)
         self.assertIn("fails closed: no", line)
         self.assertIn("problems: 1", line)
+
+    def agents_json(self, *args: str) -> dict:
+        result = self.cli(*args, "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["schema"], 1)
+        return {entry["agent"]: entry for entry in report["agents"]}
+
+    def test_agents_json_has_the_same_values_as_the_lines(self) -> None:
+        (self.bin / "goose").unlink()
+        self.cli("install", "codex", "pi")
+        (self.tmp / "codex/config.toml").write_text(f'[hooks.state."{self.tmp}/codex/hooks.json:pre_tool_use:0:0"]\ntrusted_hash = "sha256:00"\n')
+        agents = self.agents_json("agents")
+        self.assertEqual(list(agents), list(AGENTS))
+        self.assertEqual(agents, self.agents_json("status"))
+        codex = agents["codex"]
+        self.assertEqual(codex["name"], "Codex")
+        self.assertEqual(codex["version"], "0.162.1")
+        self.assertEqual(codex["path"], str(self.bin / "codex"))
+        self.assertIs(codex["installed"], True)
+        self.assertIn("hooks.json", codex["installed_at"])
+        self.assertIs(codex["fails_closed"], True)
+        self.assertEqual(codex["problems"], 0)
+        self.assertIsNone(codex["error"])
+        goose = agents["goose"]
+        self.assertIsNone(goose["path"])
+        self.assertIsNone(goose["version"])
+        self.assertIs(goose["installed"], False)
+        self.assertIsNone(goose["fails_closed"])
+        self.assertIs(agents["pi"]["installed"], True)
+        self.assertIsNone(agents["pi"]["fails_closed"])
+        only = self.agents_json("agents", "codex")
+        self.assertEqual(list(only), ["codex"])
+
+    def test_agents_json_says_a_disabled_install_does_not_fail_closed(self) -> None:
+        self.cli("install", "claude-code")
+        settings = self.tmp / "claude/settings.json"
+        settings.write_text(json.dumps({**json.loads(settings.read_text()), "enabledPlugins": {"mezmo-governance@mezmo": False}}))
+        claude = self.agents_json("agents", "claude-code")["claude-code"]
+        self.assertIs(claude["installed"], True)
+        self.assertIs(claude["fails_closed"], False)
+        self.assertEqual(claude["problems"], 1)
+
+    def test_doctor_json_tags_each_check_with_its_agent(self) -> None:
+        self.cli("install", "codex")
+        result = self.cli("doctor", "codex", "--json", MEZMO_GOVERNANCE_URL="http://127.0.0.1:9/governance/workflow/authorize")
+        report = json.loads(result.stdout)
+        self.assertEqual(report["schema"], 1)
+        self.assertEqual(result.returncode, 0 if report["ok"] else 1)
+        smoke = [check for check in report["checks"] if check["subject"] == "Codex smoke"]
+        self.assertEqual(len(smoke), 1, report)
+        self.assertEqual(smoke[0]["status"], "ok")
+        self.assertEqual(smoke[0]["agent"], "codex")
+        self.assertLessEqual({check["agent"] for check in report["checks"]}, {"codex", None})
+        self.assertIn(None, {check["agent"] for check in report["checks"]})
+
+    def test_doctor_json_fails_with_lowercase_statuses(self) -> None:
+        result = self.cli("doctor", "codex", "--json", MEZMO_GOVERNANCE_TOKEN="")
+        report = json.loads(result.stdout)
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(report["ok"])
+        statuses = {check["status"] for check in report["checks"]}
+        self.assertIn("fail", statuses)
+        self.assertEqual(statuses, {status.lower() for status in statuses})
+
+    def test_json_on_other_commands_gives_the_ok_or_stop_object(self) -> None:
+        # --json on a command other than agents, status and doctor is PR #60's global stop object:
+        # the same exit code as without it, one object with ok and command, and no schema or payload.
+        for args in (("install", "codex"), ("smoke",)):
+            with self.subTest(args=args):
+                plain = self.cli(*args).returncode
+                result = self.cli(*args, "--json")
+                self.assertEqual(result.returncode, plain, result.stdout + result.stderr)
+                answer = self.one_object(result.stdout)
+                self.assertEqual((answer["ok"], answer["command"]), (plain == 0, args[0]))
+                self.assertNotIn("schema", answer)
 
     def test_doctor_checks_only_the_named_agents(self) -> None:
         self.cli("install", "codex")
@@ -1308,7 +1395,7 @@ class CommandTests(CliTestCase):
         self.assertEqual((answer["ok"], answer["command"]), (False, "doctor"))
         self.assertIn("MEZMO_GOVERNANCE_URL: not set", answer["failed"])
         self.assertEqual({check["group"] for check in answer["checks"]}, {"settings"})
-        self.assertIn(("settings.mezmo-governance-url", "FAIL"),
+        self.assertIn(("settings.mezmo-governance-url", "fail"),
                       [(check["id"], check["status"]) for check in answer["checks"]])
 
     def test_setup_is_for_codex_and_runs_its_setup_script(self) -> None:
