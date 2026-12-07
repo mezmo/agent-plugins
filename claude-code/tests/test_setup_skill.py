@@ -85,6 +85,15 @@ class GuidedSetupTests(unittest.TestCase):
         self.assertIn("`Ledger` line", account)
         self.assertIn("`ENOAGENT`", account)
 
+    def test_another_agents_shell_settings_fail_is_no_stop_for_claude_code(self) -> None:
+        # With the key only in the plugin's options, the doctor fails shell settings for any other agent whose
+        # hooks read them, such as Codex: that line is the other agent's, so it stops neither G2 nor G7.
+        account = self.guided[self.guided.index("### G2."):self.guided.index("### G3.")]
+        finish = self.guided[self.guided.index("### G7."):]
+        for section in (account, finish):
+            self.assertIn("a `FAIL` on the `shell settings` line names other agents' hooks, not Claude Code's", section)
+            self.assertIn("each named agent needs its own setup", section)
+
     def test_a_registered_shell_key_whose_agent_needs_only_a_policy_gets_no_second_sign_up(self) -> None:
         # doctor --probe answers such a key's test call FAIL Mezmo agent with EPOLICYUNASSIGNED: the
         # key works and its agent exists, so G2 must not send it to sign-up, which would make another.

@@ -78,7 +78,9 @@ A key kept only in the plugin's options, as sign-up saves it, passes another way
 `MEZMO_GOVERNANCE_*` lines say `skip`, and it cannot send the probe. Status must show no `FAIL`
 on its `Ledger` line, and no last check saying no agent is registered (`ENOAGENT`). While the
 agent has no policy, the doctor's one `FAIL` is `Claude Code key` saying the governance switch
-is off: that is a finished sign-up, so go on at G4 and never start a second one.
+is off: that is a finished sign-up, so go on at G4 and never start a second one. With another
+agent installed, such as Codex, a `FAIL` on the `shell settings` line names other agents' hooks,
+not Claude Code's: it does not count here, and each named agent needs its own setup.
 
 Sign-up asks for a password and a mailed code, and a hook with a broken key blocks your own
 Bash, so the person runs it in a plain terminal. Give them this one line (the clone is skipped
@@ -178,7 +180,9 @@ was chosen. It must exit 0; without mws it prints `skip  mws: not chosen`, which
 failure. With the key only in the plugin's options, its `MEZMO_GOVERNANCE_*` lines say `skip`,
 which is not a failure either. If the person stopped before assigning a policy, its one `FAIL`
 is `Claude Code key` saying the governance switch is off: say the check stays off until they
-assign one. Any other `FAIL` is a stop.
+assign one. With the key only in the plugin's options, a `FAIL` on the `shell settings` line names
+other agents' hooks, not Claude Code's, and leaves a nonzero exit: tell the person each named agent
+needs its own setup, and go on. Any other `FAIL` is a stop.
 
 ## 1. Check prerequisites before looking at configuration
 
