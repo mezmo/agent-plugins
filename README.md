@@ -591,9 +591,12 @@ It also refuses an account that holds a pipeline, Governance policy (such
 as one `policy apply` assigned to the run's agent), view or alert, a member
 other than the run's user, or an ingestion key past the one a trial
 comes with; a list it cannot read refuses too.
-A test run never replaces a key Claude Code already holds: its key
-waits in a private file, and the result names the command that saves
-it; `--replace-key` saves it anyway. No script can read a saved plugin
+A sign-up never replaces a key Claude Code already holds, or may hold:
+no script can read a saved plugin key back. A plain sign-up stops before
+it makes anything, and its next step adds `--replace-key`, your yes to
+replace the key. A test run's key waits in a private file instead, and
+the result names the command that saves it; `--replace-key` saves it
+anyway. No script can read a saved plugin
 key back, so teardown stops before any delete while a key is saved or
 that cannot be checked: the plugin is never left on a deleted key.
 `--key-restored` says the plugin holds your own key, not the run's.

@@ -93,6 +93,10 @@ another environment. An address with an account signs in and gets only this run'
 it stops, read its `need`, `who` and `next` lines to the person; when a key was made but not
 saved, `next` names the one command that finishes, so never start a second sign-up.
 
+While Claude Code holds a key, or that cannot be checked, sign-up stops before it makes
+anything: the plugin cannot give a saved key back. Tell the person the old key is lost once
+replaced. Only on their yes do they run its `next` line, which adds `--replace-key`.
+
 ### G3. Wire
 
 Sign-up saves the key in the plugin's options with the Governance check off, because an agent

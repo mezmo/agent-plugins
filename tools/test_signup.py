@@ -608,14 +608,27 @@ class SavedKeyTests(SignupCase):
         self.assertNotIn("teardown deletes it", result["userMessage"])
         self.assertIn(f"rm -r {shlex.quote(str(path.parent))}", result["userMessage"])
 
-    def test_replace_key_or_a_real_signup_still_wires(self) -> None:
+    def test_replace_key_saves_over_a_held_key(self) -> None:
         self.saved = True
         code, _, err = self.signup("--email", "operator@example.test", "--test-run", "run1", "--replace-key")
         self.assertEqual(code, 0, err)
         self.assertEqual(len(self.wired), 1)
-        code, _, err = self.signup("--email", "other@example.test")
+        code, _, err = self.signup("--email", "other@example.test", "--replace-key")
         self.assertEqual(code, 0, err)
         self.assertEqual(len(self.wired), 2)
+
+    def test_a_real_signup_stops_before_it_makes_anything_while_a_key_is_held(self) -> None:
+        # No script can read a saved plugin key back, a sensitive option included: a real sign-up over
+        # one would lose it and turn Governance off. It stops before any password is sent; the next
+        # step is the same run with --replace-key, the person's yes.
+        for held, email in ((True, "held@example.test"), (None, "unknown@example.test")):
+            with self.subTest(held=held):
+                self.saved = held
+                code, stop, _ = self.signup("--email", email)
+                self.assertEqual((code, stop["ok"], self.wired), (1, False, []))
+                self.assertNotIn(email, self.app.users)
+                self.assertEqual(stop["nextStep"], again("--email", email, "--replace-key"))
+                self.assertIn("cannot give", stop["failed"])
 
     def test_a_text_mode_test_run_prints_the_step_that_saves_its_kept_key(self) -> None:
         # Its message says the next step saves the kept key: text mode prints that step too.
@@ -1925,7 +1938,7 @@ class CommandTests(unittest.TestCase):
 
     def test_a_bad_option_with_json_is_one_json_object(self) -> None:
         # A flag out of place stops before anything is asked, as --keep-account without --teardown does.
-        for args in (["--json", "--replace-key"], ["--json", "--test-run", "r1", "--key-restored"],
+        for args in (["--json", "--test-run", "r1", "--key-restored"],
                      ["--json", "--test-run", "r1", "--teardown", "0123456789", "--replace-key"]):
             with self.subTest(args=args):
                 out = io.StringIO()

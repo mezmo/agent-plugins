@@ -104,10 +104,12 @@ AGAIN = f"{LAUNCHER} signup"
 
 
 def again_line(args: Optional[argparse.Namespace], account: Optional[str] = None,
-               teardown: Optional[str] = None, keep_account: bool = False, key_restored: bool = False) -> str:
+               teardown: Optional[str] = None, keep_account: bool = False, key_restored: bool = False,
+               replace_key: bool = False) -> str:
     """signup again with every option ARGS gave, so a test run's retry stays a test run; --json only shapes
     the output. ACCOUNT names the account to add to; TEARDOWN makes it that account's teardown, which takes
-    no --account or --replace-key. Only what the retry must change differs from ARGS."""
+    no --account or --replace-key; REPLACE_KEY adds --replace-key. Only what the retry must change differs
+    from ARGS."""
     if args is None:
         return AGAIN
     teardown = teardown or args.teardown
@@ -118,7 +120,7 @@ def again_line(args: Optional[argparse.Namespace], account: Optional[str] = None
         words += ["--account", account or args.account]
     if args.test_run is not None:
         words += ["--test-run", args.test_run]
-    if teardown is None and args.replace_key:
+    if teardown is None and (replace_key or args.replace_key):
         words.append("--replace-key")
     if teardown is not None:
         words += ["--teardown", teardown]
@@ -1330,8 +1332,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--test-run", metavar="RUN", help="test runs only: sign up as you+RUN@domain and tag with RUN")
     p.add_argument("--teardown", metavar="ACCOUNT", help="test runs only, with --test-run: remove what that run made")
     p.add_argument("--keep-account", action="store_true", help="with --teardown: keep the account, remove the run's part")
-    p.add_argument("--replace-key", action="store_true", help="with --test-run: save this run's key even when "
-                   "Claude Code already holds one")
+    p.add_argument("--replace-key", action="store_true", help="save this run's key even when Claude Code "
+                   "already holds one, which no script can read back")
     p.add_argument("--key-restored", action="store_true", help="with --teardown: the plugin does not hold the "
                    "run's key, so teardown may delete it")
     p.add_argument("--json", action="store_true", help="print the result, or the stop, as one JSON object")
@@ -1365,8 +1367,8 @@ def check_args(args: argparse.Namespace) -> None:
         raise usage("--keep-account goes with --teardown")
     if args.key_restored and args.teardown is None:
         raise usage("--key-restored goes with --teardown")
-    if args.replace_key and (args.test_run is None or args.teardown is not None):
-        raise usage("--replace-key goes with --test-run, not with --teardown")
+    if args.replace_key and args.teardown is not None:
+        raise usage("--replace-key goes with a sign-up, not with --teardown")
     if args.account is not None and (args.teardown is not None or not ID_RE.fullmatch(args.account)):
         raise usage("--account takes an account id, and does not go with --teardown")
 
@@ -1406,6 +1408,8 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Dict[str, str]]
             # the agent's record says whether its key went into the plugin.
             if args.test_run is not None and not args.replace_key:
                 out.wires = saved_key_state() is False
+            elif not args.replace_key:
+                refuse_held_key(out)
             made = account_and_key(s, args, email, run, prompt, env, out)
             if out.wires:
                 result = wire_and_report(made, run, app, api, mcp_url, runner, out)
@@ -1429,6 +1433,19 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Dict[str, str]]
         if next_step:
             print(f"next  {next_step}", flush=True)
     return 0
+
+
+def refuse_held_key(out: Output) -> None:
+    """A real sign-up saves its key in the plugin: while Claude Code holds a key, or that cannot be
+    checked, it stops before anything is made. No script can read a saved key back, a sensitive
+    plugin option included, so only the person's --replace-key lets the run save over it."""
+    held = saved_key_state()
+    if held is False:
+        return
+    what = "already holds a Mezmo key" if held else "may hold a Mezmo key (governance_config status could not tell)"
+    raise Stop(f"Claude Code {what}; this sign-up would save its own key over it, and the plugin cannot give "
+               "the old key back; nothing was made", "your yes to replace that key, or a copy of it kept "
+               "first", so.WHO_YOU, out.again(replace_key=True))
 
 
 def wire_and_report(made: Made, run: str, app: str, api: str, mcp_url: Optional[str],
