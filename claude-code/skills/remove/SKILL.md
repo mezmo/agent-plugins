@@ -45,7 +45,8 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_config.py" remove --mcp-only
 
 This turns off the plugin's `mezmo` MCP server by saving its MCP URL as `off`, so it connects
 nowhere, and removes a user-scope `mezmo` server an earlier setup added. Governance and the ledger
-keep their key. Removing governance (above) turns the MCP server off too, since it shares the key.
+keep their key. Removing governance (above) turns the MCP server off too, since it shares the key:
+it saves the MCP URL as `removed`, which tells `status` the key is gone.
 A `mezmo` server from a project's `.mcp.json` or local config isn't the plugin's: the user removes
 it there.
 

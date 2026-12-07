@@ -59,6 +59,9 @@ MCP_OFF = "off"
 # Claude Code keeps a sensitive option's value when given "", so remove overwrites the key
 # with this placeholder, which governance_hook treats as unset, and turns the switch off.
 REMOVED_KEY = "off"
+# The MCP URL remove saves with the placeholder: like MCP_OFF a URL Claude Code refuses, but one no
+# configure saves, so status can tell the placeholder from a real key the CLI hides (sd:12828).
+MCP_REMOVED = "removed"
 URL_ENV = "MEZMO_GOVERNANCE_URL"
 KEY_ENVS = ("MEZMO_GOVERNANCE_ACCESS_KEY", "MEZMO_GOVERNANCE_TOKEN")
 REQUIRED_ENV = "MEZMO_GOVERNANCE_REQUIRED"
@@ -284,10 +287,11 @@ def plugin_options(claude: ClaudeRunner, plugin_id: str) -> Optional[Dict[str, A
 
 
 def removal_left(options: Optional[Mapping[str, Any]]) -> bool:
-    """Whether the options are what remove saves: the CLI hides the key, so only this shape tells its
-    placeholder from a real key. With every switch off and MCP off, no hook or server reads the key."""
+    """Whether the options are what remove saves: the CLI hides the key, so only its MCP_REMOVED marker
+    tells the placeholder from a real key. configure --mcp-only then remove --mcp-only leaves a real key
+    with every switch off and MCP_OFF, so that shape alone is a key (sd:12828)."""
     return bool(options and options.get("key_set") and not options.get("enabled") and not options.get("api_url")
-                and not options.get("ledger_enabled") and options.get("mcp_url") == MCP_OFF)
+                and not options.get("ledger_enabled") and options.get("mcp_url") == MCP_REMOVED)
 
 
 def available_plugin_options(claude: ClaudeRunner, plugin_id: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
@@ -1012,8 +1016,9 @@ def main(
                 try:
                     save_plugin_options(claude, args.plugin_id, {
                         KEY_OPTION: REMOVED_KEY, API_URL_OPTION: "", ENABLED_OPTION: "false", LEDGER_ENABLED_OPTION: "false",
-                        # The plugin's MCP server would otherwise keep connecting, with the placeholder as its key.
-                        MCP_URL_OPTION: MCP_OFF,
+                        # The plugin's MCP server would otherwise keep connecting, with the placeholder as its key;
+                        # the marker, not MCP_OFF, tells status the key is the placeholder.
+                        MCP_URL_OPTION: MCP_REMOVED,
                     })
                     removed.append(f"the {args.plugin_id} plugin options (the saved key is overwritten)")
                 except (RuntimeError, OSError, NotInstalled):

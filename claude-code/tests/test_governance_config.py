@@ -666,8 +666,9 @@ class CliTest(CliCase):
         # An empty string can't clear a sensitive option, so the key is overwritten and the switch turned off.
         self.assertEqual(json.loads(saved(claude)), {
             "governance_access_key": "off", "api_url": "", "governance_enabled": "false", "ledger_enabled": "false",
-            # The plugin's MCP server would otherwise keep connecting with "Bearer off".
-            "mcp_url": "off",
+            # The plugin's MCP server would otherwise keep connecting with "Bearer off"; "removed", which
+            # no configure saves, tells status the key is the placeholder (sd:12828).
+            "mcp_url": "removed",
         })
         self.assertEqual(json.loads(self.settings.read_text()), {"model": "opus", "env": {"FOO": "1"}})
         code, out, _ = self.run_cli("status", "--json", claude=claude)
@@ -692,6 +693,27 @@ class CliTest(CliCase):
         self.assertEqual(report["source"], "plugin options")
         claude.enabled, claude.mcp_url = False, None
         self.assertIs(json.loads(self.run_cli("status", "--json", claude=claude)[1])["switched_off"], True)
+
+    def test_a_real_key_with_mcp_removed_is_still_a_saved_key(self):
+        # configure --mcp-only on production, then remove --mcp-only, leaves a real key with both switches
+        # off, no API URL and MCP off: the options remove saves looked the same but for the key, which the
+        # CLI hides. Read as no key, signup would save over it and teardown revoke it (sd:12828).
+        claude = FakeClaude()
+        self.assertEqual(self.run_cli("configure", "--key", KEY, "--mcp-only", claude=claude)[0], 0)
+        code, _, err = self.run_cli("remove", "--mcp-only", claude=claude)
+        self.assertEqual(code, 0, err)
+        code, out, _ = self.run_cli("status", "--json", claude=claude)
+        report = json.loads(out)
+        self.assertIs(report["switched_off"], True)
+        self.assertEqual(report["source"], "plugin options")
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "tools"))
+        import signup
+
+        done = signup.subprocess.CompletedProcess([], 0, out, "")
+        with patch.object(signup.subprocess, "run", return_value=done):
+            self.assertIs(signup.saved_key_state(), True)
+            with self.assertRaises(signup.Stop):
+                signup.refuse_held_key(signup.Output())
 
     def test_remove_mcp_only_turns_off_the_plugins_server_and_an_earlier_one(self):
         claude = FakeClaude(key_set=True)
