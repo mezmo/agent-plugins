@@ -1366,7 +1366,7 @@ class CommandTests(CliTestCase):
         self.assertEqual({check["group"] for check in data["checks"]}, {"smoke"})
         self.assertIn("smoke.codex-smoke", [check["id"] for check in data["checks"]])
         (group,) = [check for check in data["checks"] if check["id"] == "smoke.smoke"]
-        self.assertEqual(group["status"], "FAIL")
+        self.assertEqual(group["status"], "fail")
         self.assertIn("codex.codex-trust failed", group["detail"])
         # --check=ID works too, and a group outside the named agents is refused.
         only = self.cli("doctor", "codex", "--check=codex", MEZMO_GOVERNANCE_URL=url)
