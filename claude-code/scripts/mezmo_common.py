@@ -307,6 +307,23 @@ def refuse_exposed_key(url: str, headers: Mapping[str, str]) -> None:
         raise OSError("a key holds a character an HTTP header cannot carry")
 
 
+def http_request_bytes(
+    method: str,
+    url: str,
+    headers: Mapping[str, str],
+    body: Optional[bytes] = None,
+    timeout: float = 15.0,
+) -> Tuple[int, bytes]:
+    """Send a request and return (status, raw body bytes). Raises OSError on network failures."""
+    refuse_exposed_key(url, headers)
+    request = urllib.request.Request(url, data=body, headers=dict(headers), method=method)
+    try:
+        with urllib.request.build_opener(RefuseRedirect).open(request, timeout=timeout) as response:
+            return response.status, response.read()
+    except urllib.error.HTTPError as err:
+        return err.code, err.read()
+
+
 def http_request(
     method: str,
     url: str,
@@ -315,13 +332,8 @@ def http_request(
     timeout: float = 15.0,
 ) -> Tuple[int, str]:
     """Send a request and return (status, body). Raises OSError on network failures."""
-    refuse_exposed_key(url, headers)
-    request = urllib.request.Request(url, data=body, headers=dict(headers), method=method)
-    try:
-        with urllib.request.build_opener(RefuseRedirect).open(request, timeout=timeout) as response:
-            return response.status, response.read().decode("utf-8", "replace")
-    except urllib.error.HTTPError as err:
-        return err.code, err.read().decode("utf-8", "replace")
+    status, raw = http_request_bytes(method, url, headers, body, timeout)
+    return status, raw.decode("utf-8", "replace")
 
 
 def claude_executable() -> str:

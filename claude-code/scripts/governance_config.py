@@ -208,6 +208,8 @@ def check_agent(key: str, url: str, send: Transport = mc.http_request) -> CheckR
     Mezmo logs it like any call, and a policy may send it to a person. ok means Mezmo found the agent
     and its policy; the detail says what else it answered. Never stops a save: it only warns.
     """
+    # The hook reads raw bytes: the text transport would turn a byte that is not UTF-8 into U+FFFD, valid text.
+    send = mc.http_request_bytes if send is mc.http_request else send
     run = str(uuid.uuid4())
     payload = gh.approval_payload({
         "hook_event_name": "PreToolUse", "session_id": f"setup-{run}", "tool_use_id": f"probe-{run}",
@@ -220,12 +222,10 @@ def check_agent(key: str, url: str, send: Transport = mc.http_request) -> CheckR
     except (OSError, http.client.HTTPException) as err:
         # http.client raises IncompleteRead or BadStatusLine for a cut-off reply: a note, never a stopped save.
         return CheckResult(False, None, mc.redact(f"Couldn't check the service account's Governance agent: {err}", key))
-    # The hook's own parser, on the bytes the hook would read. The transport replaced any byte that is not
-    # UTF-8 with U+FFFD, where the hook fails on the raw byte: such a reply is unread here too.
+    # The hook's own parser, on the raw bytes the hook would read: a byte that is not UTF-8 fails it, while
+    # a literal U+FFFD is valid text it reads.
     try:
-        if "\ufffd" in text:
-            raise gh.HookContractError("Mezmo Governance returned a reply that is not UTF-8")
-        body = gh.parse_object(text.encode("utf-8"))
+        body = gh.parse_object(text if isinstance(text, bytes) else text.encode("utf-8"))
     except (gh.HookContractError, ValueError):
         if status in (200, 207):
             return CheckResult(False, status, f"Couldn't check the service account's Governance agent: Mezmo "

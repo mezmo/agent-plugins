@@ -236,10 +236,11 @@ class CheckTest(unittest.TestCase):
         self.assertIn("waits for a person", result.detail)
 
     def test_the_agent_check_takes_only_a_reply_the_live_hook_reads(self):
-        # The transport replaces bytes that are not UTF-8; the hook reads the raw bytes and fails on them,
-        # so every Bash and MCP call would be blocked. A UTF-8 BOM the hook reads must pass here too.
-        for status, text, ok in ((200, '{"approved":true,"reason":"\ufffd"}', False),
-                                 (207, '{"approved":false,"reason":"\ufffd"}', False),
+        # The hook reads the raw bytes and fails on a byte that is not UTF-8, so every Bash and MCP call
+        # would be blocked. A UTF-8 BOM and a literal U+FFFD are valid text the hook reads: they pass.
+        for status, text, ok in ((200, b'{"approved":true,"reason":"\xff"}', False),
+                                 (207, b'{"approved":false,"reason":"\xff"}', False),
+                                 (200, '{"approved":true,"reason":"\ufffd"}', True),
                                  (200, '\ufeff{"approved":true}', True),
                                  (200, '{"approved":true}', True)):
             with self.subTest(status=status, text=text):
@@ -247,6 +248,15 @@ class CheckTest(unittest.TestCase):
                 self.assertEqual(result.ok, ok, result.detail)
                 if not ok:
                     self.assertIn("the hook cannot read", result.detail)
+
+    def test_the_agent_check_reads_the_raw_bytes_on_the_real_transport(self):
+        # configure passes the text transport, which turns a byte that is not UTF-8 into U+FFFD: the
+        # agent check must read the raw bytes instead, as the hook does.
+        for raw, ok in ((b'{"approved":true,"reason":"\xff"}', False),
+                        ('{"approved":true,"reason":"\ufffd"}'.encode(), True)):
+            with self.subTest(raw=raw), patch.object(gc.mc, "http_request_bytes", return_value=(200, raw)):
+                result = gc.check_agent(KEY, OTHER_URL, send=gc.mc.http_request)
+                self.assertEqual(result.ok, ok, result.detail)
 
     def test_the_api_url_is_the_scheme_and_host_of_any_url_on_it(self):
         for url in (OTHER_API, OTHER_API + "/", OTHER_URL, f" {OTHER_LEDGER_URL}?x=1 "):
