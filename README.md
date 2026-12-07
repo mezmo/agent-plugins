@@ -366,7 +366,7 @@ key that may, and it reuses that policy.
 #### Propose a rules file from the Ledger
 
 ```bash
-./mezmo-governance policy propose --agent <agent_id>
+./mezmo-governance policy propose --agent <agent_id> [--mcp-server <name>]...
 ```
 
 `propose` writes a rules file for `policy apply --rules` from what a Claude
@@ -389,6 +389,22 @@ stops, writing nothing, when the agent's calls ran with a key from an
 environment variable rather than the plugin option. The file is new each
 run, `propose-<agent_id>-<time>.json` in this folder, and never replaces a
 file. Read and edit it, then apply it.
+
+By default `propose` learns no MCP tools: for each MCP server the records
+show, it prints how many calls it skipped. Name a server with
+`--mcp-server <name>`, as many times as you like, to learn its read tools
+as one allow rule: the server as the namespace and the tools it learned,
+with no argument checks. The name is the server's as the Ledger records
+it, such as `kubernetes`; Mezmo's own server is `mezmo`, and it too is
+learned only when named. A tool counts only when its name's first word is
+`get`, `list`, `search`, `read`, `describe` or `show`, and no word in it
+writes, such as `create`, `delete`, `update` or `set`: `get_pods`,
+`getPods` and `get-pods` count, `get_or_create_pod` does not. `fetch`,
+`query`, `watch` and `find` never count. Words split at `_`, `-`, `.` and
+a change to upper case. An MCP call needs the same evidence as a Bash
+call. A call whose result was an error is recorded as failed and is
+never learned. A name is only a name: read each tool the file lists
+before you apply it.
 
 `policy` reads the key from `MEZMO_GOVERNANCE_ADMIN_KEY`, or asks for it in a
 terminal, and never prints it. It never uses `MEZMO_GOVERNANCE_TOKEN`: every

@@ -109,11 +109,13 @@ Commands:
                            Both take --agent NAME|ID: the Mezmo agent whose policy applies to every
                            installed agent. Without it, the only Mezmo agent, else the one whose
                            Runtime Name is the agent's.
-  policy propose --agent ID
+  policy propose --agent ID [--mcp-server NAME]...
                            write a rules file policy apply --rules reads, learned from the agent's
                            Claude Code calls in the Ledger (30 days): an allow rule per Bash program
                            it ran with no person deciding, default approval_required. Writes a new
-                           propose-<agent>-<time>.json here, never over a file
+                           propose-<agent>-<time>.json here, never over a file. --mcp-server NAME
+                           (repeatable) also learns that MCP server's read tools (get, list, search,
+                           read, describe, show) as one rule; other servers are only counted
 
 Output for agents:
   Every stop names what failed, what is needed and who can give it (FAIL, need, who, next).
@@ -1760,14 +1762,15 @@ def policy_args(args: list) -> tuple:
     if action not in ("show", "apply", "propose"):
         raise Usage("policy: say show, apply or propose")
     values: dict = {}
-    for option in ("--url", "--agent") + (RULES_OPTIONS if action == "apply" else ()):
+    extra = RULES_OPTIONS if action == "apply" else ("--mcp-server",) if action == "propose" else ()
+    for option in ("--url", "--agent") + extra:
         while option in args:
             at = args.index(option)
             if at + 1 == len(args):
                 raise Usage(f"policy: {option} needs a value")
             values.setdefault(option, []).append(args.pop(at + 1))
             args.pop(at)
-            if option not in ("--drop", "--channel") and len(values[option]) > 1:
+            if option not in ("--drop", "--channel", "--mcp-server") and len(values[option]) > 1:
                 raise Usage(f"policy: give {option} once")
     flags = [arg for arg in args if arg.startswith("-")]
     names = [arg for arg in args if not arg.startswith("-")]
@@ -1779,9 +1782,13 @@ def policy_args(args: list) -> tuple:
     one = {option: values[option][0] for option in ("--url", "--agent", "--rules", "--expect-revision") if option in values}
     if action == "propose" and (names or "--agent" not in one):
         raise Usage("policy propose: give --agent ID, the Mezmo agent's agent_id, and no other names")
+    try:
+        servers = policy_propose.check_servers(values.get("--mcp-server", []))
+    except policy_rules.Refused as error:
+        raise Usage(f"policy propose: {error}") from None
     rules = {
         "path": one.get("--rules"), "expect": one.get("--expect-revision"), "drops": values.get("--drop", []),
-        "channels": values.get("--channel", []), "no_channel": "--no-channel" in flags,
+        "channels": values.get("--channel", []), "no_channel": "--no-channel" in flags, "mcp_servers": servers,
     }
     if not rules["path"]:
         if any(option in values for option in RULES_OPTIONS) or rules["no_channel"]:
@@ -1825,7 +1832,8 @@ def apply_rules(base: str, key: str, yes: bool, rules: dict, show: str = "./mezm
         return 1
 
 
-def propose_rules(base: str, key: str, agent_id: str, show: str = "./mezmo-governance policy show") -> int:
+def propose_rules(base: str, key: str, agent_id: str, show: str = "./mezmo-governance policy show",
+                  servers: Optional[list] = None) -> int:
     """policy propose: the agents from the policy API, the calls from the Ledger at the same API origin."""
     if not base.endswith(mock_governance.API):
         raise Failure(f"{doctor.shown_url(base)} does not end in {mock_governance.API}, so the Ledger's URL is unknown")
@@ -1840,7 +1848,7 @@ def propose_rules(base: str, key: str, agent_id: str, show: str = "./mezmo-gover
     try:
         # The apply command it prints pins this base, and each stop names the policy show for it.
         policy_propose.propose(agent_id, rules_http(base, key).listed, get, Path.cwd(),
-                               lambda line: print(line, flush=True), base=base, show=show)
+                               lambda line: print(line, flush=True), base=base, show=show, mcp_servers=servers)
         return 0
     except policy_rules.Refused as error:
         print(policy_rules.masked(f"FAIL  policy propose: {error}"), flush=True)
@@ -1860,7 +1868,8 @@ def policy(action: str, names: list, yes: bool, url: Optional[str], chosen_agent
             return apply_rules(base, key, yes, rules, show)
         if action == "propose":
             # Its stops list the agents, so their policy show names no --agent.
-            return propose_rules(base, key, chosen_agent or "", policy_show_line(pinned, None))
+            return propose_rules(base, key, chosen_agent or "", policy_show_line(pinned, None),
+                                 (rules or {}).get("mcp_servers", []))
         records = shaped_list("read agents", policy_rules.server_agent, listed(base, key, "/agent", "read agents"))
         policies = shaped_list("read policies", policy_rules.server_policy, listed(base, key, "/policy", "read policies"))
         fixed = mezmo_agent(records, chosen_agent)

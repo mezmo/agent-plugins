@@ -1,8 +1,8 @@
 """`policy propose --agent ID`: a rules file for `policy apply --rules`, learned from the agent's Ledger records.
 
 It reads the agent's Claude Code tool calls from GET /v1/audit/events over the last WINDOW_DAYS and writes one
-allow rule per learnable Bash program the agent ran, with approval_required as the default. A call is
-evidence only when every part of it says so:
+allow rule per learnable Bash program the agent ran, and one per MCP server the person named with
+--mcp-server, with approval_required as the default. A call is evidence only when every part of it says so:
 
 - the gateway stamped the record with the agent's service account (extra.access_subject_id, type service),
   which is how Mezmo Governance itself finds the agent: the plugin cannot forge it, and two Claude Code
@@ -20,6 +20,12 @@ evidence only when every part of it says so:
   nothing they are given, such as ls, cat, grep and jq. No deny list can name every program that runs
   other code: `make` runs a Makefile, `pytest` a conftest.py, `git` its hooks and aliases. The name must
   match exactly, so `RM`, `Make` and a path such as `./ls` are skipped.
+
+An MCP call carries the same evidence: a ran record (an isError result or a PostToolUseFailure ends as
+agent.tool_call.failed, which propose never reads), its started record's arguments whole, and the ran
+record's input_digest the digest of those arguments. Its server must be one the person named, Mezmo's own
+too, and its tool a read: read_tool says which. Each named server gets one rule, its namespace and the
+tools learned, with no argument checks. A server not named is only counted.
 
 A record that is missing any of these is skipped, never read as a pass. A record whose key came from an
 environment variable stops the run: that key keeps the hook on whatever the plugin options say, so the
@@ -59,6 +65,20 @@ LEARNABLE = frozenset({
     "head", "id", "jq", "ls", "printf", "pwd", "realpath", "stat", "tail", "tr", "uname", "wc", "which", "whoami",
 })
 SAFE_NAME = re.compile(r"[^A-Za-z0-9_-]")
+# An MCP tool is learned only when its first word is one of these and no word is in WRITE_WORDS. Left out:
+# fetch (a URL can change state), query (SQL can write), watch (it may not end) and find. The write words
+# catch a name that reads and then writes, such as get_or_create; no such list is complete, which is why
+# only servers the person names are learned.
+READ_VERBS = frozenset({"get", "list", "search", "read", "describe", "show"})
+WRITE_WORDS = frozenset({
+    "add", "append", "apply", "approve", "cancel", "clear", "commit", "copy", "create", "delete", "deploy",
+    "disable", "drop", "edit", "enable", "exec", "execute", "insert", "install", "invoke", "kill", "merge",
+    "modify", "move", "patch", "post", "publish", "purge", "push", "put", "remove", "rename", "replace", "reset",
+    "restart", "rollback", "run", "save", "scale", "send", "set", "start", "stop", "submit", "terminate",
+    "trigger", "truncate", "undo", "uninstall", "update", "upload", "upsert", "write",
+})
+# The tool names read_tool reads: a letter, then letters, digits, _, - and . only.
+TOOL_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,127}")
 
 # (what, path and query) -> (status, body): one GET against the API's origin.
 AuditGet = Callable[[str, str], Tuple[int, Any]]
@@ -85,6 +105,34 @@ def simple(command: str) -> bool:
     except Exception:
         return False
     return len(parts) == 1 and scanner.after is None
+
+
+def tool_words(name: str) -> List[str]:
+    """NAME's words, in lower case: a word ends at _, -, . or a change from lower case or a digit to upper case,
+    and an upper-case run before a capitalized word is a word (getURLList: get, url, list)."""
+    spaced = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", name)
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", spaced)
+    return [word.lower() for word in re.split(r"[^A-Za-z0-9]+", spaced) if word]
+
+
+def read_tool(name: Any) -> bool:
+    """Whether an MCP tool NAME reads only, by its name: its first word a read verb, no word a write word.
+    A name of another shape, or one shaped like a Mezmo key, is not read: the rule would carry it."""
+    if not isinstance(name, str) or not TOOL_NAME.fullmatch(name) or policy_rules.KEY_SHAPE.search(name):
+        return False
+    words = tool_words(name)
+    return bool(words) and words[0] in READ_VERBS and not WRITE_WORDS.intersection(words)
+
+
+def check_servers(servers: List[str]) -> List[str]:
+    """The --mcp-server names, checked: each a server's name as the Ledger records it."""
+    for server in servers:
+        if not isinstance(server, str) or not server.strip() or server != server.strip() \
+                or server.startswith(HOOK.MCP_TOOL_PREFIX):
+            raise Refused("give --mcp-server the server's name as the Ledger records it, such as kubernetes")
+        if server.lower() == BASH[0]:
+            raise Refused(f"--mcp-server {BASH[0]} names the agent's own tools, not an MCP server")
+    return sorted(set(servers))
 
 
 def first_program(command: str) -> Optional[str]:
@@ -143,31 +191,77 @@ def bound(record: Any, subject: str) -> Optional[dict]:
     return extra
 
 
-def command_of(started: dict) -> Optional[Tuple[str, dict]]:
-    """(the Bash command, the whole input) a started record's arguments hold; None when they were cut or are of
-    another shape."""
+def arguments_of(started: dict) -> Optional[dict]:
+    """The whole input a started record's arguments hold; None when they were cut or are of another shape."""
     try:
         arguments = json.loads(started.get("arguments"))
     except (TypeError, ValueError):
         return None
-    command = arguments.get("command") if isinstance(arguments, dict) else None
+    return arguments if isinstance(arguments, dict) else None
+
+
+def command_of(started: dict) -> Optional[Tuple[str, dict]]:
+    """(the Bash command, the whole input) a started record's arguments hold; None when they were cut or are of
+    another shape."""
+    arguments = arguments_of(started)
+    command = arguments.get("command") if arguments is not None else None
     return (command, arguments) if isinstance(command, str) and command.strip() else None
 
 
-def ran_as_started(extra: dict, arguments: dict) -> Optional[str]:
+def ran_as_started(extra: dict, arguments: dict, tool: Tuple[str, str] = BASH) -> Optional[str]:
     """None when the ran record's input_digest is the started input's, else why the call is skipped. Another hook
     can rewrite a call after its start was recorded (`git status` to `rtk git status`): its end still pairs with
     the start, but the start's program never ran."""
+    what = "command" if tool == BASH else "call"
     digest = extra.get("input_digest")
     if not isinstance(digest, str) or not digest:
-        return "no record of the command that ran (an older plugin)"
-    if digest != HOOK.call_digest(*BASH, arguments):
-        return "the command that ran is not the one started"
+        return f"no record of the {what} that ran (an older plugin)"
+    if digest != HOOK.call_digest(*tool, arguments):
+        return f"the {what} that ran is not the one started"
     return None
 
 
-def learn(events: List[Any], subject: str) -> Tuple[Dict[str, int], Dict[str, int]]:
-    """({program: calls}, {reason skipped: calls}) from the agent's started and ran records."""
+def evidence(extra: dict, started: Dict[str, dict]) -> Optional[str]:
+    """Why the ran record is no evidence of a call nobody decided, run with the option's key; None when it is."""
+    if extra.get("key_source") == "env":
+        return "key from an environment variable"
+    if extra.get("key_source") != "option":
+        return "no key source (an older plugin)"
+    if extra.get("decided_by_person") is True:
+        return "a person decided it"
+    if extra.get("decided_by_person") is not False:
+        return "unknown who decided it"
+    if type(extra.get("exit_status")) is not int or extra["exit_status"] != 0:
+        return "no exit status 0"
+    if extra["call_id"] not in started:
+        return "no started record"
+    return None
+
+
+def learn_mcp(extra: dict, start: dict) -> Optional[str]:
+    """Why an MCP call from a named server is not learned; None when it is."""
+    tool = (extra["tool_namespace"], extra.get("tool_name"))
+    if (start.get("tool_namespace"), start.get("tool_name")) != tool:
+        return "the started record is another tool"
+    arguments = arguments_of(start)
+    if arguments is None:
+        return "arguments cut off or unreadable"
+    if not isinstance(tool[1], str):
+        return f"MCP server {tool[0]}: the tool name is not a read"
+    mismatch = ran_as_started(extra, arguments, tool)  # type: ignore[arg-type]
+    if mismatch:
+        return mismatch
+    if not read_tool(tool[1]):
+        return f"MCP server {tool[0]}: the tool name is not a read"
+    return None
+
+
+Learned = Tuple[Dict[str, int], Dict[str, Dict[str, int]], Dict[str, int]]
+
+
+def learn(events: List[Any], subject: str, servers: Optional[List[str]] = None) -> Learned:
+    """({program: calls}, {server: {tool: calls}}, {reason skipped: calls}) from the agent's started and ran
+    records. SERVERS are the MCP servers whose read tools may be learned."""
     started: Dict[str, dict] = {}
     ran: List[dict] = []
     for record in events:
@@ -179,26 +273,33 @@ def learn(events: List[Any], subject: str) -> Tuple[Dict[str, int], Dict[str, in
         elif record.get("event") == RAN:
             ran.append(extra)
     learned: Dict[str, int] = {}
+    mcp: Dict[str, Dict[str, int]] = {}
     skipped: Dict[str, int] = {}
+    named = set(servers or ())
 
     def skip(reason: str) -> None:
         skipped[reason] = skipped.get(reason, 0) + 1
 
     for extra in ran:
-        if (extra.get("tool_namespace"), extra.get("tool_name")) != BASH:
-            skip("not a Bash call")
-        elif extra.get("key_source") == "env":
-            skip("key from an environment variable")
-        elif extra.get("key_source") != "option":
-            skip("no key source (an older plugin)")
-        elif extra.get("decided_by_person") is True:
-            skip("a person decided it")
-        elif extra.get("decided_by_person") is not False:
-            skip("unknown who decided it")
-        elif type(extra.get("exit_status")) is not int or extra["exit_status"] != 0:
-            skip("no exit status 0")
-        elif extra["call_id"] not in started:
-            skip("no started record")
+        namespace = extra.get("tool_namespace")
+        if (namespace, extra.get("tool_name")) == BASH:
+            pass
+        elif not isinstance(namespace, str) or not namespace or namespace == BASH[0]:
+            skip("a built-in tool other than Bash")
+            continue
+        elif namespace not in named:
+            skip(f"MCP server {namespace} not named with --mcp-server")
+            continue
+        reason = evidence(extra, started)
+        if reason:
+            skip(reason)
+        elif namespace != BASH[0]:
+            reason = learn_mcp(extra, started[extra["call_id"]])
+            if reason:
+                skip(reason)
+            else:
+                tools = mcp.setdefault(namespace, {})
+                tools[extra["tool_name"]] = tools.get(extra["tool_name"], 0) + 1
         elif (started[extra["call_id"]].get("tool_namespace"), started[extra["call_id"]].get("tool_name")) != BASH:
             skip("the started record is not a Bash call")
         else:
@@ -215,12 +316,17 @@ def learn(events: List[Any], subject: str) -> Tuple[Dict[str, int], Dict[str, in
                 skip("not one simple command")
             else:
                 learned[found] = learned.get(found, 0) + 1
-    return learned, skipped
+    return learned, mcp, skipped
 
 
 def rule_for(program: str) -> dict:
     return {"recourse": "allow", "tool": {"op": "eq", "value": "Bash"}, "namespace": {"op": "eq", "value": "claude_code"},
             "args": [{"field": "program", "op": "eq", "value": program}]}
+
+
+def mcp_rule_for(server: str, tools: List[str]) -> dict:
+    """One allow rule for a server's learned tools: no argument checks, as a read tool's arguments vary."""
+    return {"recourse": "allow", "namespace": {"op": "eq", "value": server}, "tool": {"op": "in", "value": sorted(tools)}}
 
 
 def write_new(path: Path, content: bytes) -> None:
@@ -241,9 +347,11 @@ def write_new(path: Path, content: bytes) -> None:
 
 def propose(agent_id: str, listed: Callable[[str, str], list], get: AuditGet, out_dir: Path,
             say: Callable[[str], None], now: Optional[datetime] = None, base: Optional[str] = None,
-            show: str = "./mezmo-governance policy show") -> Path:
+            show: str = "./mezmo-governance policy show", mcp_servers: Optional[List[str]] = None) -> Path:
     """Write the proposal for AGENT_ID and return its path. Refused names what stopped the run. BASE is the
-    policy API the run read, which the printed apply command pins with --url; SHOW names the policy show for it."""
+    policy API the run read, which the printed apply command pins with --url; SHOW names the policy show for it.
+    MCP_SERVERS are the servers whose read tools it may learn; none by default."""
+    servers = check_servers(list(mcp_servers or []))
     now = now or datetime.now(timezone.utc)
     say = (lambda line, out=say: out(policy_rules.safe(line)))  # every line masked, a name never forges one
     records = policy_rules.server_list(policy_rules.server_agent, shaped("agents", listed("/agent", "read agents"), list, True))
@@ -255,30 +363,39 @@ def propose(agent_id: str, listed: Callable[[str, str], list], get: AuditGet, ou
         "extra.access_subject_type": "service", "extra.access_subject_id": subject, "limit": str(PAGE_SIZE),
     }
     events = read_events(get, query, say)
-    learned, skipped = learn(events, subject)
+    learned, mcp, skipped = learn(events, subject, servers)
     if skipped.get("key from an environment variable"):
         raise Refused(f"{skipped['key from an environment variable']} of the agent's calls ran with a key from an "
                       "environment variable, which keeps the hook on whatever the plugin options say; set the key "
                       "only in the plugin options, let it record calls, then propose again; nothing written")
+    # One rule per named server comes first: a person asked for each, and there are few.
+    mcp_rules = [mcp_rule_for(server, list(mcp[server])) for server in sorted(mcp)][: policy_rules.RULES_MAX]
+    mcp_calls = sum(sum(tools.values()) for tools in mcp.values())
     ranked = sorted(learned.items(), key=lambda item: (-item[1], item[0]))
-    kept = ranked[: policy_rules.RULES_MAX]
+    kept = ranked[: policy_rules.RULES_MAX - len(mcp_rules)]
     content = {
         "agent": agent_id,
         "default_action": {"recourse": "approval_required"},
-        "description": f"policy propose: {sum(learned.values())} Ledger calls since {since.date().isoformat()}",
-        "rules": [rule_for(program) for program, _ in kept],
+        "description": (f"policy propose: {sum(learned.values())} Bash and {mcp_calls} MCP calls"
+                        f" since {since.date().isoformat()}"),
+        "rules": mcp_rules + [rule_for(program) for program, _ in kept],
     }
     stem = SAFE_NAME.sub("-", agent_id)[:policy_rules.STEM_MAX]
     path = out_dir / f"propose-{stem}-{now.strftime('%Y%m%dT%H%M%SZ')}.json"
     write_new(path, (json.dumps(content, indent=2) + "\n").encode())
     say(f"ok    read {len(events)} Ledger records of agent {agent.get('name') or agent_id} since {since.date().isoformat()}")
+    for rule in mcp_rules:
+        server, tools = rule["namespace"]["value"], rule["tool"]["value"]
+        calls = sum(mcp[server].values())
+        say(f"  allow  MCP server {server} tools {', '.join(tools)}  ({calls} call{'' if calls == 1 else 's'})")
     for program, calls in kept:
         say(f"  allow  Bash program {program}  ({calls} call{'' if calls == 1 else 's'})")
     if len(ranked) > len(kept):
         say(f"note  {len(ranked) - len(kept)} more programs left out: a policy holds {policy_rules.RULES_MAX} rules")
     for reason, calls in sorted(skipped.items()):
         say(f"  skipped {calls}: {reason}")
-    say(f"ok    wrote {path.name}: default approval_required, {len(kept)} allow rule{'' if len(kept) == 1 else 's'}")
+    rules = len(content["rules"])
+    say(f"ok    wrote {path.name}: default approval_required, {rules} allow rule{'' if rules == 1 else 's'}")
     # --url pins the environment this run read: without it the apply goes to MEZMO_GOVERNANCE_URL or production,
     # and the admin key with it.
     command = (f"{policy_rules.LAUNCHER} policy apply" + (f" --url {shlex.quote(base)}" if base else "")

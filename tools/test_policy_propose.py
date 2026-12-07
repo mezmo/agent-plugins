@@ -55,6 +55,24 @@ def call(command: str, n: int, subject: str = SERVICE, ran_command: Optional[str
 DROP = object()
 
 
+def mcp_call(server: str, tool: str, n: int, arguments: Optional[dict] = None, subject: str = SERVICE,
+             ran_arguments: Optional[dict] = None, **ran: Any) -> List[dict]:
+    """A started and a ran record of one MCP call, as the gateway returns them. The hook records the
+    server as tool_namespace and the tool's own name as tool_name, from mcp__<server>__<tool>."""
+    arguments = {"namespace": "default"} if arguments is None else arguments
+    stamp = {"access_subject_id": subject, "access_subject_type": "service", "agent": "claude_code",
+             "call_id": f"mcp-{n}", "tool_namespace": server, "tool_name": tool}
+    application = {"name": policy_propose.APPLICATION, "version": "0.12.0"}
+    started = {"event": policy_propose.STARTED, "application": application,
+               "extra": {**stamp, "arguments": json.dumps(arguments)}}
+    seen = arguments if ran_arguments is None else ran_arguments
+    end = {"exit_status": 0, "decided_by_person": False, "key_source": "option",
+           "input_digest": policy_propose.HOOK.call_digest(server, tool, seen), **ran}
+    finished = {"event": policy_propose.RAN, "application": application,
+                "extra": {**stamp, **{key: value for key, value in end.items() if value is not DROP}}}
+    return [finished, started]
+
+
 class Ledger:
     """GET /v1/audit/events: each answer in turn, (status, body); the queries it was asked, in order."""
 
@@ -78,17 +96,21 @@ class ProposeCase(unittest.TestCase):
         self.dir = Path(scratch.name)
         self.lines: List[str] = []
         self.agents = [agent()]
+        self.servers: List[str] = []
 
     def run_propose(self, ledger: Ledger) -> Path:
         return policy_propose.propose(AGENT_ID, lambda path, what: self.agents, ledger, self.dir,
-                                      self.lines.append, now=NOW)
+                                      self.lines.append, now=NOW, mcp_servers=self.servers)
 
     def proposal(self, *records: dict) -> dict:
         path = self.run_propose(Ledger(page(*records)))
         return json.loads(path.read_text())
 
     def programs(self, *records: dict) -> List[str]:
-        return [rule["args"][0]["value"] for rule in self.proposal(*records)["rules"]]
+        return [rule["args"][0]["value"] for rule in self.proposal(*records)["rules"] if rule.get("args")]
+
+    def mcp_rules(self, *records: dict) -> List[dict]:
+        return [rule for rule in self.proposal(*records)["rules"] if rule["namespace"]["value"] != "claude_code"]
 
     def refused(self, ledger: Ledger) -> str:
         with self.assertRaises(Refused) as caught:
@@ -256,11 +278,176 @@ class EvidenceTests(ProposeCase):
         self.assertEqual(self.programs(*other), [])
         self.assertIn("  skipped 1: the started record is not a Bash call", self.lines)
 
-    def test_mcp_calls_are_not_learned(self) -> None:
-        mcp = call("ls", 1)
-        for record in mcp:
-            record["extra"].update(tool_namespace="kubernetes", tool_name="pods_delete")
-        self.assertEqual(self.programs(*mcp), [])
+    def test_mcp_calls_are_not_learned_by_default(self) -> None:
+        # No server named: no MCP rule, and one skipped count per server the records show.
+        records = [*mcp_call("kubernetes", "get_pods", 1), *mcp_call("kubernetes", "list_nodes", 2),
+                   *mcp_call("mezmo", "get_logs", 3), *call("ls", 4)]
+        proposal = self.proposal(*records)
+        self.assertEqual([rule["namespace"]["value"] for rule in proposal["rules"]], ["claude_code"])
+        self.assertIn("  skipped 2: MCP server kubernetes not named with --mcp-server", self.lines)
+        self.assertIn("  skipped 1: MCP server mezmo not named with --mcp-server", self.lines)
+
+    def test_a_built_in_tool_other_than_bash_is_not_learned(self) -> None:
+        read = call("ls", 1)
+        for record in read:
+            record["extra"]["tool_name"] = "Read"
+        self.assertEqual(self.programs(*read), [])
+        self.assertIn("  skipped 1: a built-in tool other than Bash", self.lines)
+
+
+class McpTests(ProposeCase):
+    """--mcp-server NAME: an allow rule per named server for the read tools its calls proved."""
+
+    def test_a_named_server_learns_one_rule(self) -> None:
+        self.servers = ["kubernetes"]
+        records = [*mcp_call("kubernetes", "list_nodes", 1), *mcp_call("kubernetes", "get_pods", 2),
+                   *mcp_call("kubernetes", "get_pods", 3, {"namespace": "kube-system"}),
+                   *mcp_call("github", "get_issue", 4)]
+        self.assertEqual(self.mcp_rules(*records), [
+            {"recourse": "allow", "namespace": {"op": "eq", "value": "kubernetes"},
+             "tool": {"op": "in", "value": ["get_pods", "list_nodes"]}}])
+        self.assertIn("  allow  MCP server kubernetes tools get_pods, list_nodes  (3 calls)", self.lines)
+        self.assertIn("  skipped 1: MCP server github not named with --mcp-server", self.lines)
+
+    def test_mezmo_is_learned_only_when_named(self) -> None:
+        records = mcp_call("mezmo", "get_logs", 1)
+        self.assertEqual(self.mcp_rules(*records), [])
+        for path in self.dir.iterdir():
+            path.unlink()  # the next run writes the same second's name
+        self.servers = ["mezmo"]
+        self.assertEqual([rule["tool"]["value"] for rule in self.mcp_rules(*mcp_call("mezmo", "get_logs", 2))],
+                         [["get_logs"]])
+
+    # The class pass on the tool-name filter: the first word must be a read verb and no word a write word.
+    # A word ends at _, -, . or a lower-to-upper case change; case does not matter. A name of any other
+    # shape, or one that looks like a key, is skipped.
+    TOOL_NAMES = {
+        "get_pods": True, "getPods": True, "GetPods": True, "get-pods": True, "get.pods": True,
+        "GET_PODS": True, "list": True, "listNamespaces": True, "search_logs": True, "read_file": True,
+        "describe_pod": True, "show_config": True, "get_settings": True, "list_runs": True,
+        "fetch_url": False, "query_logs": False, "watch_pods": False, "find_files": False,
+        "getaway": False, "listen": False, "showcase": False, "list2": False, "delete_pod": False,
+        "create_issue": False, "get_or_create_pod": False, "getOrCreate": False, "list_and_delete": False,
+        "read-write": False, "Get_SET": False, "search_replace": False, "get__delete": False,
+        "mcp__kubernetes__get_pods": False, "": False, "get pods": False, "get_p\u00f6ds": False,
+        "_get_pods": False, "-get": False, "get/pods": False, "get_pods\n": False,
+        "get_" + CANARY: False,
+    }
+
+    def test_the_tool_name_filter(self) -> None:
+        self.servers = ["kubernetes"]
+        records = [record for n, name in enumerate(self.TOOL_NAMES) for record in mcp_call("kubernetes", name, n)]
+        (rule,) = self.mcp_rules(*records)
+        self.assertEqual(rule["tool"]["value"], sorted(name for name, read in self.TOOL_NAMES.items() if read))
+        skipped = sum(1 for read in self.TOOL_NAMES.values() if not read)
+        self.assertIn(f"  skipped {skipped}: MCP server kubernetes: the tool name is not a read", self.lines)
+        for name, read in self.TOOL_NAMES.items():
+            with self.subTest(name=name):
+                self.assertEqual(policy_propose.read_tool(name), read)
+        for name in (None, 7, ["get_pods"]):
+            with self.subTest(name=name):
+                self.assertFalse(policy_propose.read_tool(name))
+        odd = mcp_call("kubernetes", "get_pods", 99)
+        for record in odd:
+            record["extra"]["tool_name"] = None
+        self.lines.clear()
+        for path in self.dir.iterdir():
+            path.unlink()
+        self.assertEqual(self.mcp_rules(*odd), [])
+        self.assertIn("  skipped 1: MCP server kubernetes: the tool name is not a read", self.lines)
+
+    def test_mcp_evidence_is_the_bash_evidence(self) -> None:
+        self.servers = ["kubernetes"]
+        cut = mcp_call("kubernetes", "get_pods", 7)
+        cut[1]["extra"]["arguments"] = '{"namespace":"def'
+        other_tool = mcp_call("kubernetes", "get_pods", 8)
+        other_tool[1]["extra"]["tool_name"] = "list_pods"
+        records = [
+            *mcp_call("kubernetes", "get_pods", 1, decided_by_person=True),
+            *mcp_call("kubernetes", "get_pods", 2, decided_by_person=None),
+            *mcp_call("kubernetes", "get_pods", 3, key_source=DROP),
+            *mcp_call("kubernetes", "get_pods", 4, exit_status=1),
+            *mcp_call("kubernetes", "get_pods", 5)[:1],
+            *mcp_call("kubernetes", "get_pods", 6, ran_arguments={"namespace": "prod"}),
+            *cut, *other_tool,
+            *mcp_call("kubernetes", "get_pods", 9, input_digest=DROP),
+            *mcp_call("kubernetes", "get_pods", 10, subject=OTHER),
+        ]
+        self.assertEqual(self.mcp_rules(*records), [])
+        for line in ("a person decided it", "unknown who decided it", "no key source (an older plugin)",
+                     "no exit status 0", "no started record", "the call that ran is not the one started",
+                     "arguments cut off or unreadable", "the started record is another tool",
+                     "no record of the call that ran (an older plugin)"):
+            with self.subTest(line=line):
+                self.assertIn(f"  skipped 1: {line}", self.lines)
+
+    def test_an_env_key_on_a_named_server_refuses(self) -> None:
+        self.servers = ["kubernetes"]
+        reason = self.refused(Ledger(page(*mcp_call("kubernetes", "get_pods", 1, key_source="env"))))
+        self.assertIn("1 of the agent's calls ran with a key from an environment variable", reason)
+
+    def test_an_error_result_is_never_learned(self) -> None:
+        # The real hook writes the records. An MCP result with isError true, sent as PostToolUse, and a
+        # PostToolUseFailure both end as agent.tool_call.failed (claude-code/scripts/ledger.py
+        # ledger_result), which propose never asks for; only the call that succeeded is learned.
+        scripts = TOOLS.parent / "claude-code" / "scripts"
+        scratch = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, scratch)
+        env = {"HOME": scratch, "PATH": os.environ.get("PATH", ""), "MEZMO_GOVERNANCE_STATE_DIR": scratch,
+               "MEZMO_GOVERNANCE_AUDIT_LOG": str(Path(scratch) / "audit.jsonl")}
+        with patch.dict(os.environ, env, clear=True), patch.object(sys, "path", [str(scripts), *sys.path]):
+            import ledger
+            import ledger_hook
+            config = ledger.LedgerConfig(key="", url="https://audit.example.test/v1/events")
+            events = []
+            ends = {"get_pods": {"hook_event_name": "PostToolUse", "tool_response": {
+                        "content": [{"type": "text", "text": "[]"}], "isError": False}},
+                    "list_nodes": {"hook_event_name": "PostToolUse", "tool_response": {
+                        "content": [{"type": "text", "text": "forbidden"}], "isError": True}},
+                    "describe_pod": {"hook_event_name": "PostToolUseFailure", "error": "forbidden"}}
+            for n, (tool, end) in enumerate(ends.items()):
+                call_input = {"session_id": "session-1", "tool_use_id": f"use-{n}", "tool_input": {"pod": "a"},
+                              "tool_name": f"mcp__kubernetes__{tool}"}
+                with patch.object(ledger, "person_email", return_value=None):
+                    for hook_input in ({**call_input, "hook_event_name": "PreToolUse"}, {**call_input, **end}):
+                        event = ledger_hook._new_event(config=config, hook_input=hook_input)
+                        event["extra"].update(access_subject_id=SERVICE, access_subject_type="service")
+                        events.append(event)
+        self.assertEqual([event["event"] for event in events[1::2]],
+                         [policy_propose.RAN, "agent.tool_call.failed", "agent.tool_call.failed"])
+        self.servers = ["kubernetes"]
+        # The Ledger answers only the events the query names; the failed ones are given here all the same.
+        (rule,) = self.mcp_rules(*events)
+        self.assertEqual(rule["tool"]["value"], ["get_pods"])
+
+    def test_the_agents_own_namespace_is_no_server(self) -> None:
+        for name in ("claude_code", "Claude_Code", "", " ", " kubernetes", "mcp__kubernetes"):
+            with self.subTest(name=name):
+                self.servers = [name]
+                self.assertIn("--mcp-server", self.refused(Ledger(page())))
+
+    def test_mcp_rules_come_first_in_the_rule_budget(self) -> None:
+        self.servers = ["kubernetes"]
+        names = [f"tool{n}" for n in range(policy_rules.RULES_MAX)]
+        records = [record for n, name in enumerate(names) for record in call(f"{name} x", n)]
+        with patch.object(policy_propose, "LEARNABLE", frozenset(names)):
+            proposal = self.proposal(*records, *mcp_call("kubernetes", "get_pods", 1))
+        self.assertEqual(len(proposal["rules"]), policy_rules.RULES_MAX)
+        self.assertEqual(proposal["rules"][0]["namespace"]["value"], "kubernetes")
+        self.assertIn("note  1 more programs left out: a policy holds 250 rules", self.lines)
+
+    def test_the_file_with_mcp_rules_is_one_apply_reads_unchanged(self) -> None:
+        self.servers = ["kubernetes", "mezmo"]
+        path = self.run_propose(Ledger(page(*mcp_call("kubernetes", "get_pods", 1), *mcp_call("mezmo", "list_pipelines", 2),
+                                            *call("ls", 3))))
+        read = policy_rules.read_file(str(path))
+        written = json.loads(path.read_text())
+        self.assertEqual({key: read[key] for key in written}, written)
+        self.assertEqual([policy_rules.rule_text(rule) for rule in written["rules"]],
+                         ["allow kubernetes tool in get_pods", "allow mezmo tool in list_pipelines",
+                          "allow claude_code tool eq Bash args program eq (2 chars)"])
+        self.assertIn("description", written)
+        self.assertIn("2 MCP calls", written["description"])
 
 
 class ReplyTests(ProposeCase):
@@ -358,6 +545,13 @@ class MaskTests(ProposeCase):
         self.assertFalse(any(f"then: {policy_rules.LAUNCHER} policy apply" in line for line in self.lines))
         self.assertIn("the command is not shown", "\n".join(self.lines))
 
+    def test_an_mcp_name_shaped_like_a_key_is_masked_and_never_written(self) -> None:
+        self.servers = ["kubernetes"]
+        path = self.run_propose(Ledger(page(*mcp_call(CANARY, "get_pods", 1), *mcp_call("kubernetes", f"get_{CANARY}", 2))))
+        self.assertNotIn(CANARY, "\n".join(self.lines))
+        self.assertNotIn(CANARY, path.read_text())
+        self.assertIn("  skipped 1: MCP server **** not named with --mcp-server", self.lines)
+
     def test_a_name_cannot_forge_a_line(self) -> None:
         self.programs(*call("printf\\nok x", 1))
         self.assertTrue(all("\n" not in line for line in self.lines))
@@ -377,7 +571,7 @@ class CliTests(unittest.TestCase):
         governance = mock_governance.governance_state()
         (self.agent,) = governance["agents"]
         subject = self.agent["service_account_id"]
-        self.records = call("ls -la", 1, subject=subject)
+        self.records = call("ls -la", 1, subject=subject) + mcp_call("kubernetes", "get_pods", 2, subject=subject)
         records = self.records
         base = mock_governance.make_handler([], [], governance)
 
@@ -410,6 +604,31 @@ class CliTests(unittest.TestCase):
         self.assertIn(f"target   {self.agent['name']}", plan.stdout)
         self.assertNotIn("rules file", plan.stdout)
 
+    def test_propose_with_mcp_server_writes_a_rule_apply_previews(self) -> None:
+        result = self.case.cli("policy", "propose", "--url", self.base, "--agent", self.agent["agent_id"],
+                               "--mcp-server", "kubernetes", "--mcp-server", "github", stdin="")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("  allow  MCP server kubernetes tools get_pods  (1 call)", result.stdout)
+        (path,) = self.case.tmp.glob("propose-*.json")
+        plan = self.case.cli("policy", "apply", "--url", self.base, "--rules", path.name, stdin="")
+        self.assertIn(f"target   {self.agent['name']}", plan.stdout)
+        self.assertIn("allow kubernetes tool in get_pods", plan.stdout)
+        self.assertNotIn("rules file", plan.stdout)
+
+    def test_mcp_server_names_are_checked(self) -> None:
+        agent_id = self.agent["agent_id"]
+        for args, why in ((["--mcp-server"], "--mcp-server needs a value"),
+                          (["--mcp-server", "claude_code"], "--mcp-server claude_code names the agent's own tools"),
+                          (["--mcp-server", "mcp__kubernetes"], "give --mcp-server the server's name"),
+                          (["--mcp-server", ""], "give --mcp-server the server's name")):
+            with self.subTest(args=args):
+                result = self.case.cli("policy", "propose", "--agent", agent_id, *args, stdin="")
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn(why, result.stderr)
+        applied = self.case.cli("policy", "apply", "--mcp-server", "kubernetes", stdin="")
+        self.assertEqual(applied.returncode, 2)
+        self.assertIn("policy apply: unknown option --mcp-server", applied.stderr)
+
     def test_printed_commands_carry_the_url(self) -> None:
         # A staging run's apply command, pasted, must not send the staging admin key to production.
         result = self.case.cli("policy", "propose", "--url", self.base, "--agent", self.agent["agent_id"], stdin="")
@@ -429,7 +648,7 @@ class CliTests(unittest.TestCase):
                 self.assertIn(f"policy propose: {why}", result.stderr)
 
     def test_help_names_propose(self) -> None:
-        self.assertIn("policy propose --agent ID", self.case.cli("help").stdout)
+        self.assertIn("policy propose --agent ID [--mcp-server NAME]...", self.case.cli("help").stdout)
 
 
 if __name__ == "__main__":
