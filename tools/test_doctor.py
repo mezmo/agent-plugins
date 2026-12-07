@@ -787,6 +787,35 @@ class ClaudeCodeTests(DoctorTestCase):
                 self.assertEqual(self.stub.requests, [])
                 self.assertEqual(self.lines(result, "shell settings"), [])
 
+    def test_a_targeted_credential_check_fails_where_the_plugin_that_keeps_the_key_is_off(self) -> None:
+        # The shell lines skip because the Claude Code plugin keeps its own key, and leave the plugin to the
+        # Claude Code lines. With the plugin disabled, or its switch off, those fail the full report: a
+        # --check of the settings or of Mezmo fails as well, naming them.
+        no_shell = {"MEZMO_GOVERNANCE_URL": None, "MEZMO_GOVERNANCE_TOKEN": None, "MEZMO_LEDGER_URL": None}
+        cases = (("disabled", {}, False), ("switch off", {"enabled": False}, True))
+        checks = (("settings", "settings"), ("settings.mezmo-governance-token", "mezmo-governance-token"),
+                  ("mezmo", "mezmo"), ("mezmo.mezmo", "mezmo"))
+        for label, options, enabled in cases:
+            shutil.rmtree(self.home / ".claude", ignore_errors=True)
+            self.fake_claude(**options)
+            self.install_plugin(enabled=enabled)
+            self.assertEqual(self.doctor(**no_shell).returncode, 1)
+            for check, subject in checks:
+                with self.subTest(label=label, check=check):
+                    result = self.doctor("--check", check, **no_shell)
+
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn("claude-code", self.assertStatus(result, subject, "FAIL"))
+        # With the plugin on and its key saved, the same checks pass or skip, as the full report passes.
+        shutil.rmtree(self.home / ".claude", ignore_errors=True)
+        self.fake_claude()
+        self.install_plugin()
+        self.assertEqual(self.doctor(**no_shell).returncode, 0)
+        for check, _ in checks:
+            with self.subTest(label="on", check=check):
+                result = self.doctor("--check", check, **no_shell)
+                self.assertEqual(result.returncode, 0, result.stdout)
+
     def test_an_unreadable_plugin_registry_does_not_stop_another_agents_check(self) -> None:
         self.write(".claude/plugins/installed_plugins.json", "{not json")
 

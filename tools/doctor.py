@@ -237,11 +237,14 @@ class Report:
         or not: the smoke runs the script by hand, so it passes while the agent never runs the
         hook, as with disableAllHooks, a disabled plugin or a managed switch, and the full report
         fails there; so does the shell settings FAIL for an agent it names, whose hook gets no key
-        while the smoke gave it one. The smoke group fails the same way for any agent it smoked. A warn there gives a warn. A skip the check gave as its own result stays a skip, and
+        while the smoke gave it one. The smoke group fails the same way for any agent it smoked. A shell
+        settings line that skips because the Claude Code plugin keeps the key, and the Mezmo check then
+        skipped, fail when a Claude Code line failed, as the full report does. A warn there gives a warn. A skip the check gave as its own result stays a skip, and
         a check that ran nothing else is a skip, so a typo still shows.
         """
         requests, self.checks = self.checks, ()
         ran, ids = list(self.ran), {check for _, check, *_ in self.ran}
+        claude = {agent.readme for agent in agents if agent.name == "Claude Code"}
         for check in requests:
             group, dot, rest = check.partition(".")
             before = {group} if dot else set()
@@ -289,6 +292,15 @@ class Report:
             if group == "smoke" and mine and "FAIL" not in statuses and any(
                     rest.startswith(name + "-") if dot else f"smoke.{name}-smoke" in ids for name in unkeyed):
                 ungoverned += [found for _, found, was, *_ in ran if found == "settings.shell-settings" and was == "FAIL"]
+            # A shell line that skips because the Claude Code plugin keeps its own key, and the Mezmo check that then
+            # skips, leave that key to the Claude Code lines: their FAIL (a disabled plugin, its switch off,
+            # disableAllHooks) fails the full report, so it fails the targeted check too.
+            plugin_skips = {check_id("settings", name) for name in self.plugin_only}
+            leans = bool(self.plugin_only) and "FAIL" not in statuses and (
+                group == "mezmo" or any(ran[n][1] in plugin_skips for n in mine))
+            plugin_fails = list(dict.fromkeys(
+                found for where, found, was, *_ in ran if where in claude and was == "FAIL"
+            )) if leans else []
             # A warn there, such as a script the doctor could not read or place, leaves the pass unconfirmed.
             doubts = list(dict.fromkeys(
                 found for _, found, was, *_ in ran[:mine[0]] if found in judged and was == "warn"
@@ -308,6 +320,12 @@ class Report:
                 self.verdict(
                     "FAIL", rest or check, f"its pass does not count: {', '.join(ungoverned)} failed, so the agent may "
                     "never run the hook the smoke ran by hand",
+                    "run the doctor without --check to see that failure",
+                )
+            elif plugin_fails:
+                self.verdict(
+                    "FAIL", rest or check, f"its skip does not count: {', '.join(plugin_fails)} failed, so the Claude Code "
+                    "plugin that keeps the key may govern nothing",
                     "run the doctor without --check to see that failure",
                 )
             elif doubts:
