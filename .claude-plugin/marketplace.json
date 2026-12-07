@@ -9,7 +9,7 @@
     {
       "name": "mezmo",
       "source": "./claude-code",
-      "description": "Govern Claude Code's commands and MCP tools with your Mezmo policies, keep a shared activity record across agents, give Claude live production insights from Mezmo, and draw on memory of past investigations when it works an incident."
+      "description": "Keep a shared activity record across agents, give Claude live production insights from Mezmo, draw on memory of past investigations when it works an incident, and optionally govern its commands and MCP tools with your Mezmo policies."
     }
   ]
 }
