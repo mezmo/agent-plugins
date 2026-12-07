@@ -1555,6 +1555,33 @@ class EnvironmentTests(SignupCase):
         code, _, err = self.signup("--email", "operator@example.test")
         self.assertEqual(code, 0, err)
 
+    def test_an_mcp_url_of_off_turns_mcp_off_and_never_stops(self) -> None:
+        # sd:12823: "off", any case, is how the plugin's MCP server is turned off, not a URL of another
+        # environment: in a settings file or the shell it lets signup go on, and the wiring keeps MCP off.
+        for where in ("settings", "shell"):
+            for value in ("off", " OFF "):
+                with self.subTest(where=where, value=value):
+                    self.settings_files.clear()
+                    self.wired.clear()
+                    if where == "settings":
+                        self.settings({"MEZMO_MCP_URL": value, "CLAUDE_PLUGIN_OPTION_MCP_URL": value})
+                    env = {**self.env, "MEZMO_MCP_URL": value} if where == "shell" else self.env
+                    code, _, err = self.signup("--email", f"{where}{len(value)}@example.test", env=env)
+                    self.assertEqual(code, 0, err)
+                    command = self.wired[0][0]
+                    self.assertIn("--no-mcp", command)
+                    self.assertNotIn("--mcp-url", command)
+        # On production, where configure would otherwise save production's MCP URL.
+        self.settings_files.clear()
+        self.wired.clear()
+        real = signup.Session
+        with mock.patch.object(signup, "Session", lambda app: real(self.origin)):
+            code, _, err = self.signup("--email", "prod@example.test", env={"MEZMO_MCP_URL": "off"})
+        self.assertEqual(code, 0, err)
+        command = self.wired[0][0]
+        self.assertEqual(command[command.index("--api-url") + 1], "https://api.mezmo.com")
+        self.assertIn("--no-mcp", command)
+
     def test_a_settings_file_it_cannot_read_stops(self) -> None:
         path = self.settings("{not json", "settings.json")
         code, stop, _ = self.signup("--email", "operator@example.test")

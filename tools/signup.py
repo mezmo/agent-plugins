@@ -65,6 +65,8 @@ MCP_ENV = "MEZMO_MCP_URL"
 # The URL settings the wired agent reads (hooks, ledger, MCP), each checked against the environment.
 AGENT_API_ENVS = ("MEZMO_GOVERNANCE_URL", "MEZMO_LEDGER_URL", "CLAUDE_PLUGIN_OPTION_API_URL")
 AGENT_MCP_ENVS = ("MEZMO_MCP_URL", "CLAUDE_PLUGIN_OPTION_MCP_URL")
+# The MCP URL that turns the plugin's MCP server off, in any case, as setup_notice reads it: no URL.
+MCP_OFF = "off"
 # Where Claude Code reads managed settings, as claude_code_otel.MANAGED_SETTINGS_DIRS names it.
 MANAGED_SETTINGS_DIRS = {
     "darwin": "/Library/Application Support/ClaudeCode",
@@ -386,6 +388,8 @@ def resolve_env(environ: Mapping[str, str], serves_signin: Callable[[str], bool]
                        f"{APP_ENV} set to this environment's web app origin", so.WHO_ADMIN,
                        AGAIN)
     mcp = (environ.get(MCP_ENV) or "").strip() or None
+    if mcp is not None and mcp.lower() == MCP_OFF:
+        return Env(app, api, MCP_OFF)
     if mcp is not None:
         mcp_origin = origin(mcp, MCP_ENV)[0]
         # The whole URL goes into the wiring command, which signup prints: a query or fragment may hold
@@ -445,6 +449,8 @@ def check_agent_settings(env: Env, files: Sequence[Path]) -> None:
                 value = block.get(name)
                 if not isinstance(value, str) or not value.strip():
                     continue
+                if names is AGENT_MCP_ENVS and value.strip().lower() == MCP_OFF:
+                    continue  # MCP off connects nowhere, so no key goes to another environment
                 label = f"{name} in {path}"
                 if origin(value, label)[0] != want:
                     raise Stop(f"{label} names {shown_url(value)}, another Mezmo environment than the API "
@@ -1006,11 +1012,13 @@ def wire_command(key_file: Path, api: str, mcp_url: Optional[str]) -> List[str]:
     fails, and the key cannot be shown again. The file goes only after a save.
 
     The API URL always goes: without it configure takes a governance_url an older install saved.
-    A set MCP URL goes on any API; with none, production's own is configure's default, and
-    another environment's MCP stays off."""
+    A set MCP URL goes on any API, and one of "off" keeps MCP off; with none, production's own is
+    configure's default, and another environment's MCP stays off."""
     command = [sys.executable, str(CONFIG_SCRIPT), "configure", "--key-file", str(key_file), "--governance-off",
                "--api-url", api]
-    if mcp_url:
+    if mcp_url == MCP_OFF:
+        command.append("--no-mcp")
+    elif mcp_url:
         command += ["--mcp-url", mcp_url]
     elif api != PROD_API:
         command.append("--no-mcp")
