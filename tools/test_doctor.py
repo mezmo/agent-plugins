@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import re
 import shlex
 import shutil
 import socket
@@ -882,6 +883,19 @@ class ClaudeCodeTests(DoctorTestCase):
                 line = self.assertStatus(result, subject, status)
                 if status == "FAIL":
                     self.assertIn("settings.shell-settings failed", line)
+
+    def test_copilot_smoke_id_fails_when_the_shell_gives_its_hook_no_key(self) -> None:
+        self.fake_claude()
+        self.install_plugin()
+        self.agent("copilot", "GitHub Copilot CLI 1.0.95.")
+        self.copy_hook("copilot", ".copilot/hooks/mezmo_governance_hook.py")
+        good = json.loads((REPO / "copilot/hooks.example.json").read_text())["hooks"]["preToolUse"][0]
+        self.write(".copilot/hooks/mezmo-governance.json", {"version": 1, "hooks": {"preToolUse": [good]}})
+        no_shell = {"MEZMO_GOVERNANCE_URL": None, "MEZMO_GOVERNANCE_TOKEN": None, "MEZMO_LEDGER_URL": None}
+        self.assertIn("Copilot CLI read them", self.assertStatus(self.doctor(**no_shell), "shell settings", "FAIL"))
+        result = self.doctor("--check", "smoke.copilot-smoke", **no_shell)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("settings.shell-settings failed", self.assertStatus(result, "copilot-smoke", "FAIL"))
 
     def test_a_plugin_key_beside_opencode_2_with_its_own_options_passes(self) -> None:
         # OpenCode 2.x reads its key from the plugin options, never the shell; OpenCode 1.x files read the shell.
@@ -1810,6 +1824,27 @@ class OtherHookAgentTests(DoctorTestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual([line.split(":")[0] for line in result.stdout.splitlines()], ["ok    Droid smoke"])
 
+    def test_copilot_smoke_id_finds_its_agent(self) -> None:
+        # Copilot's lines say "Copilot", its agent is "Copilot CLI": its smoke id must still reach that agent's
+        # lines, or --check smoke.copilot-smoke passes where the full report fails (sd:12829).
+        self.agent("copilot", "GitHub Copilot CLI 1.0.95.")
+        self.copy_hook("copilot", ".copilot/hooks/mezmo_governance_hook.py")
+        good = json.loads((REPO / "copilot/hooks.example.json").read_text())["hooks"]["preToolUse"][0]
+        self.write(".copilot/hooks/mezmo-governance.json",
+                   {"version": 1, "disableAllHooks": True, "hooks": {"preToolUse": [good]}})
+        self.assertEqual(self.doctor().returncode, 1)
+        for check in ("smoke.copilot-smoke", "smoke"):
+            with self.subTest(check=check):
+                result = self.doctor("--check", check)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("copilot.copilot-hooks", result.stdout)
+        # A hook script made for another agent fails Copilot's smoke as it fails Droid's.
+        self.write(".copilot/hooks/mezmo-governance.json", {"version": 1, "hooks": {"preToolUse": [good]}})
+        moved = self.copy_hook("codex", "elsewhere/codex/mezmo_governance_hook.py")
+        result = self.doctor("--check", "smoke.copilot-smoke", MEZMO_GOVERNANCE_HOOK=str(moved))
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("smoke.copilot-hook-script failed", self.assertStatus(result, "copilot-smoke", "FAIL"))
+
     def test_a_shared_script_smoke_id_fails_for_the_agent_it_is_not_for(self) -> None:
         # The smoke runs the shared script once, as Droid's; Windsurf's smoke id has no line of its own.
         self.agent("droid", "0.244.0")
@@ -2471,6 +2506,22 @@ class SourceTests(unittest.TestCase):
             self.assertTrue((REPO / agent.readme / "README.md").is_file())
         claude = (REPO / "claude-code" / "README.md").read_text(encoding="utf-8")
         self.assertIn(f"Claude Code v{doctor.AGENTS[0].minimum} or later", claude)
+
+
+class SmokeNameTests(unittest.TestCase):
+    def test_every_smoke_names_an_agent(self) -> None:
+        # Report.finish and script_agent find a smoke's agent by its name: one that names none goes unchecked.
+        sys.path.insert(0, str(DOCTOR.parent))
+        self.addCleanup(sys.path.remove, str(DOCTOR.parent))
+        import doctor
+
+        names = {doctor.smoke_name(agent) for agent in doctor.AGENTS if agent.smoked}
+        calls = re.findall(r"(?<!class )\bSmoke\((.{0,40})", Path(doctor.__file__).read_text())
+        self.assertTrue(calls)
+        for call in calls:
+            with self.subTest(call=call):
+                given = re.match(r'"([^"]+)"', call)
+                self.assertIn(given and given.group(1), names)
 
 
 class AntigravityProblemTests(unittest.TestCase):

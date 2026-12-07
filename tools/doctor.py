@@ -257,7 +257,7 @@ class Report:
                 # smoke.<agent name>-...; its agent's group feeds it. A group request depends on every agent.
                 # An agent with no smoke test feeds none.
                 before.update(agent.readme for agent in agents
-                              if agent.smoked and (not dot or rest.startswith(slug(agent.name) + "-")))
+                              if agent.smoked and (not dot or rest.startswith(slug(smoke_name(agent)) + "-")))
             mine = [n for n, (where, found, *_) in enumerate(ran) if check in (where, found)]
             statuses = {ran[n][2] for n in mine}
             halted = [n for n in mine if ran[n][3]]
@@ -276,7 +276,7 @@ class Report:
                 # Some smokes ran; an agent whose install failed or warned and that has no smoke line was still stopped.
                 # An agent with no smoke test, such as OpenCode or Pi, had none to stop.
                 unsmoked = {agent.readme for agent in agents
-                            if agent.smoked and f"smoke.{slug(agent.name)}-smoke" not in ids}
+                            if agent.smoked and f"smoke.{slug(smoke_name(agent))}-smoke" not in ids}
                 causes = list(dict.fromkeys(causes + earlier("FAIL", unsmoked, len(ran))))
                 warned = list(dict.fromkeys(warned + earlier("warn", unsmoked, len(ran))))
             # An agent's smoke ran the script and the python3 these lines judge, so their FAIL voids its pass.
@@ -291,7 +291,8 @@ class Report:
             )) if group == "smoke" and mine and "FAIL" not in statuses else []
             # The smoke gives the hook a key of its own; an agent whose hook reads shell settings this shell
             # lacks runs with none, and the shell settings FAIL, recorded after the smokes, names it.
-            unkeyed = [slug(name) for name in self.unkeyed]
+            # self.unkeyed names agents; their smoke ids use smoke_name.
+            unkeyed = [slug(smoke_name(agent)) for agent in agents if agent.name in self.unkeyed]
             if group == "smoke" and mine and "FAIL" not in statuses and any(
                     rest.startswith(name + "-") if dot else f"smoke.{name}-smoke" in ids for name in unkeyed):
                 ungoverned += [found for _, found, was, *_ in ran if found == "settings.shell-settings" and was == "FAIL"]
@@ -2038,6 +2039,13 @@ class Agent(NamedTuple):
     read: Optional[str]
     # False where the doctor has no smoke test for the agent: its install feeds no smoke check
     smoked: bool = True
+    # The name its check's lines and Smoke use, when not `name`: Copilot CLI's say "Copilot"
+    smoke_as: Optional[str] = None
+
+
+def smoke_name(agent: Agent) -> str:
+    """The name the agent's Smoke and its lines carry, which its smoke ids are made from."""
+    return agent.smoke_as or agent.name
 
 
 # Tested versions come from the live-run table in docs/live-testing.md; tool names from each adapter README.
@@ -2046,7 +2054,8 @@ AGENTS = (
     Agent("Codex", "codex", ("0.162.1",), None, "codex", check_codex, "codex", "Bash", None),
     Agent("Cursor", "cursor-agent", ("2026.10.14",), None, "cursor", check_cursor, "cursor", "Shell", "Read"),
     Agent("Gemini CLI", "gemini", ("0.64.0",), None, "gemini-cli", check_gemini, "gemini_cli", "run_shell_command", "read_file"),
-    Agent("Copilot CLI", "copilot", ("1.0.95", "1.0.98"), None, "copilot", check_copilot, "copilot", "bash", "view"),
+    Agent("Copilot CLI", "copilot", ("1.0.95", "1.0.98"), None, "copilot", check_copilot, "copilot", "bash", "view",
+          smoke_as="Copilot"),
     Agent("Goose", "goose", ("1.54.0",), None, "goose", check_goose, "goose", "shell", "tree"),
     Agent("OpenCode", "opencode", ("1.19.0", "2.0.25"), None, "opencode", check_opencode, "opencode", "shell", "read", smoked=False),
     Agent("Pi", "pi", ("1.3.0",), None, "pi", check_pi, "pi", "bash", "read", smoked=False),
@@ -2145,7 +2154,7 @@ def script_agent(report: Report, smoke: Smoke) -> None:
 
     MEZMO_GOVERNANCE_HOOK can point any agent at any script. The AGENT constant is read from the text; the script never runs here.
     """
-    agent = next((item for item in AGENTS if item.name == smoke.agent), None)
+    agent = next((item for item in AGENTS if smoke_name(item) == smoke.agent), None)
     subject = f"{smoke.agent} hook script"
     try:
         match = re.search(r"^AGENT\s*=\s*[\"']([^\"']*)[\"']", smoke.path.read_text(encoding="utf-8"), re.M)
