@@ -1692,8 +1692,10 @@ def write_rules(base: str, key: str, policy: dict, names: list, show: str = "./m
         except policy_rules.Refused as error:
             raise Failure(str(error)) from error
         status, body, _ = policy_rules.sent(http, "accept the draft", "PATCH", path, {"draft_id": draft_id})
-        # A 200 that shows no policy at the draft's revision is read back like no answer at all.
-        unknown = not policy_rules.settled(status, (200,)) or (status == 200 and not policy_rules.published(body, draft_id))
+        # A 200 that shows no policy at the draft's revision holding the written content is read back like no
+        # answer at all: the revision id alone does not show the rules Mezmo kept.
+        unknown = not policy_rules.settled(status, (200,)) or (
+            status == 200 and not policy_rules.published(body, draft_id, content))
         if not unknown:
             answer((status, as_dict(body)), 200, "accept the draft")
     except Exception as error:

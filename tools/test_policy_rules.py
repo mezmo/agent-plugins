@@ -327,6 +327,20 @@ class PlanTests(RulesCase):
         self.assertEqual(body["hitl_approval_channels"], [])
         self.assertEqual(self.mock_policy["hitl_approval_channels"], [])
 
+    def test_an_accept_that_keeps_the_old_channel_is_not_reported_accepted(self) -> None:
+        # The accept's 200 shows the draft's revision id, but Mezmo kept the Slack channel the plan clears:
+        # its revision id alone is no proof, so the reply's content, then a read-back, decides.
+        old = [{"type": "slack", "hook_id": "hook-example-1"}]
+
+        def kept(state: dict) -> None:
+            state["policies"][0]["hitl_approval_channels"] = old
+        self.governance["on"][("PATCH", f"/v3/governance/policy/{self.mock_policy['policy_id']}")] = kept
+        result = self.apply_yes(self.file(self.with_probe(rule("deny"))), "--no-channel")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertNotIn("ok    policy apply", result.stdout)
+        self.assertIn("its hitl_approval_channels differ from this plan", result.stdout)
+        self.assertIn("policy show", result.stdout)
+
     def test_no_channel_with_a_channel_is_refused(self) -> None:
         path = self.file(self.with_probe(), hitl_approval_channels=[{"type": "slack", "hook_id": "hook-example-1"}])
         for args in (("--no-channel",), ("--no-channel", "--channel", "hook-example-1")):
@@ -743,6 +757,19 @@ class FreshAgentTests(RulesCase):
         result = self.apply_yes(self.path, "--channel", "hook-example-1")
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn(f"reads back policy {other}", result.stdout)
+
+    def test_a_created_policy_with_other_content_is_never_assigned(self) -> None:
+        # A 201 with a policy id is no proof of what Mezmo made: a policy with channels the plan did not
+        # review would send held calls' arguments there, so it stays unassigned and the stop says why.
+        def other(state: dict) -> None:
+            state["policies"][-1]["hitl_approval_channels"] = [{"type": "slack", "hook_id": "hook-unreviewed"}]
+        self.governance["on"][("POST", "/v3/governance/policy")] = other
+        result = self.apply_yes(self.path, "--channel", "hook-example-1")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertNotIn("PUT", [method for method, _ in self.writes()])
+        self.assertIsNone(self.agent["policy_id"])
+        self.assertIn("hitl_approval_channels", result.stdout)
+        self.assertIn("unassigned", result.stdout)
 
     def test_a_rejected_assign_leaves_the_policy_for_the_rerun(self) -> None:
         self.governance["fail"]["PUT"] = 403

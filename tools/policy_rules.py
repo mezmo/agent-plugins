@@ -779,8 +779,37 @@ def create_and_assign(http: Http, plan_: Plan, show: str = "policy show") -> str
         if data.get("policy_id") is None:
             raise Refused("Mezmo created the policy but sent no policy_id; preview again: the plan finds it by its content")
         policy_id = shaped("data.policy_id", data.get("policy_id"), str, True)
+        if differences(data, reviewed(body)):
+            confirm_created(http, policy_id, reviewed(body), show)
     assign(http, plan_, policy_id, show)
     return policy_id
+
+
+def reviewed(content: dict) -> dict:
+    """What a policy, draft or revision must hold after a write of CONTENT: its rules, default, name, description
+    and, when the write sends them, approval channels."""
+    want = {"rules": bare(content["rules"]), "default_action": content["default_action"],
+            "description": content.get("description"), "name": content.get("name")}
+    if "hitl_approval_channels" in content:
+        want["hitl_approval_channels"] = content["hitl_approval_channels"]
+    return want
+
+
+def confirm_created(http: Http, policy_id: str, want: dict, show: str = "policy show") -> None:
+    """After a create's 201 whose reply does not show WANT: Refused unless a read-back of the policy holds it.
+    A 201 with a policy id proves only that a policy exists; assigned with channels the plan never reviewed, it
+    would send held calls' arguments there. Refused leaves it unassigned."""
+    path = f"/policy/{quote(policy_id, safe='')}"
+    left = f"policy {safe(policy_id)} stays unassigned. Run {show}, delete that policy in Mezmo, then preview again"
+    try:
+        policy = server_policy("data", checked(http.call("read the new policy back", "GET", path), (200,),
+                                               "read the new policy back").get("data"))
+    except Refused as error:
+        raise Refused(f"Mezmo created the policy, but its reply does not show the reviewed content and {error};"
+                      f" {left}") from error
+    found = differences(policy, want)
+    if found:
+        raise Refused(f"Mezmo created the policy, but its {', '.join(found)} differ from this plan; {left}")
 
 
 def settle_accept(http: Http, parent: str, root: str, draft_id: str, content: dict, show: str = "policy show") -> str:
@@ -809,9 +838,8 @@ def settle_accept(http: Http, parent: str, root: str, draft_id: str, content: di
     if str(revision.get("parent_revision_id") or "none") != parent:
         raise Refused(f"revision {safe(draft_id)} is published on another parent than the plan's {safe(parent)};"
                       f" someone else published it. Run {show}")
-    want = {"rules": bare(content["rules"]), "default_action": content["default_action"],
-            "description": content.get("description"), "name": content["name"]}
-    channels = {"hitl_approval_channels": content["hitl_approval_channels"]} if "hitl_approval_channels" in content else {}
+    channels = reviewed(content)
+    want = {key: value for key, value in channels.items() if key != "hitl_approval_channels"}
     unread = f"revision {safe(draft_id)} is published, but its approval channels could not be checked"
     try:
         status, body = http.call("read the policy", "GET", root)
@@ -822,10 +850,10 @@ def settle_accept(http: Http, parent: str, root: str, draft_id: str, content: di
     policy = server_policy("data", checked((status, body), (200,), "read the policy").get("data"))
     if policy.get("revision_id") != draft_id:
         raise Refused(f"{unread}: the policy is at revision {safe(policy.get('revision_id'))} by now. Run {show}")
-    found = differences(revision, want) or differences(policy, {**want, **channels})
+    found = differences(revision, want) or differences(policy, channels)
     if found:
-        raise Refused(f"revision {safe(draft_id)} is published but its {', '.join(found)} differ from this plan;"
-                      f" someone else changed the draft. Run {show}")
+        raise Refused(f"revision {safe(draft_id)} is published but its {', '.join(found)} differ from this plan, so"
+                      f" the policy does not hold what was reviewed. Run {show}, then preview and apply again")
     return f"accepted (checked revision {safe(draft_id)})"
 
 
@@ -834,10 +862,7 @@ def confirm_draft(http: Http, root: str, draft_id: str, content: dict, body: Any
     and, when it sends them, approval channels. A 200 alone proves nothing: a gateway can answer it without
     forwarding the write, and the draft then still holds the content it opened with. The reply's draft shows it,
     or a read-back of the draft does; a read-back that fails is no proof either."""
-    want = {"rules": bare(content["rules"]), "default_action": content["default_action"],
-            "description": content.get("description"), "name": content.get("name")}
-    if "hitl_approval_channels" in content:
-        want["hitl_approval_channels"] = content["hitl_approval_channels"]
+    want = reviewed(content)
     shown = as_dict(as_dict(body).get("data"))
     if shown.get("draft_id") == draft_id and not differences(shown, want):
         return
@@ -853,10 +878,12 @@ def confirm_draft(http: Http, root: str, draft_id: str, content: dict, body: Any
                       " so it is left unpublished")
 
 
-def published(body: Any, draft_id: str) -> bool:
-    """Whether an accept's 200 shows the policy at the draft's revision: Mezmo gives the accepted revision the
-    draft's id. Any other body, such as a gateway's, proves nothing, and settle_accept reads the revision."""
-    return as_dict(as_dict(body).get("data")).get("revision_id") == draft_id
+def published(body: Any, draft_id: str, content: dict) -> bool:
+    """Whether an accept's 200 shows the policy at the draft's revision, holding CONTENT: Mezmo gives the accepted
+    revision the draft's id, but the id alone does not show the channels or rules it kept. Any other body, such as
+    a gateway's or one with other content, proves nothing, and settle_accept reads the revision and the policy."""
+    data = as_dict(as_dict(body).get("data"))
+    return data.get("revision_id") == draft_id and not differences(data, reviewed(content))
 
 
 def standing(http: Http, parent: str, root: str, draft_id: str, show: str = "policy show") -> str:
@@ -919,7 +946,7 @@ def through_draft(http: Http, plan_: Plan, show: str = "policy show") -> str:
     except Exception as error:
         raise undo(error if isinstance(error, Refused) else unexpected("write the draft", error)) from error
     status, body, _ = sent(http, "accept the draft", "PATCH", root, {"draft_id": draft_id})
-    if not settled(status, (200,)) or (status == 200 and not published(body, draft_id)):
+    if not settled(status, (200,)) or (status == 200 and not published(body, draft_id, content)):
         try:
             return settle_accept(http, plan_.revision, root, draft_id, content, show)
         except Refused:

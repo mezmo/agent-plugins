@@ -2135,6 +2135,21 @@ class PolicyTests(CliTestCase):
         self.assertIn("left open", result.stdout)
         self.assertEqual(self.mock_policy["rules"], [self.seeded])
 
+    def test_an_accept_that_keeps_the_old_rules_is_not_reported_done(self) -> None:
+        # The accept's 200 shows the draft's revision id, but the policy holds its old rules: the id alone is
+        # no proof, so the reply's content, then a read-back, decides.
+        self.cli("install", "claude-code")
+        root = f"/v3/governance/policy/{self.mock_policy['policy_id']}"
+        seeded = self.seeded
+
+        def kept(state: dict) -> None:
+            state["policies"][0]["rules"] = [seeded]
+        self.governance["on"][("PATCH", root)] = kept
+        result = self.policy("apply", "--yes")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertNotIn("rule added", result.stdout)
+        self.assertIn("rules differ from this plan", result.stdout)
+
     def test_a_json_stop_masks_the_admin_key_a_reply_echoes(self) -> None:
         # A server that echoes the Authorization header in its error, the key at the 300-character cut.
         class Echo(BaseHTTPRequestHandler):

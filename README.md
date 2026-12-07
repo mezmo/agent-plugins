@@ -286,8 +286,9 @@ each tool a rule already covers and prints every rule it keeps, with its
 `rule_id`. Without `--yes` it stops there. With `--yes` it opens a draft,
 writes your rules back unchanged plus the new ones, and accepts the draft. If
 the write fails or Mezmo refuses the accept, it deletes the draft and reads
-the policy back to report it. If the accept gets no answer or a 5xx, it reads
-the accepted revision, as `--rules` does below. If the policy already has
+the policy back to report it. If the accept gets no answer, a 5xx, or a reply
+without the written rules, it reads the accepted revision, as `--rules` does
+below. If the policy already has
 an open draft, it changes nothing: finish or delete that draft in Mezmo first.
 
 #### Apply a rules file
@@ -358,7 +359,11 @@ nothing. If a write gets no answer or a 5xx, such as a gateway's 502, apply
 reads back what it wrote: the accepted revision tells whether the accept
 landed; when that revision cannot be read, apply says the result is
 unknown and leaves the draft for you to check; the agent tells whether
-the assign landed.
+the assign landed. A reply is no proof of content: an accept whose reply
+does not show the reviewed rules, default, name, description and
+channels at the draft's revision is read back the same way, and a new
+policy whose reply does not show them is read back before the assign. A
+policy that holds other content stops apply; a new one stays unassigned.
 Mezmo has no call that tells a key's own rights, so a key that may create
 policies but not update agents leaves the new policy unassigned: rerun with a
 key that may, and it reuses that policy.
