@@ -4,7 +4,8 @@
 hooks/hooks.json registers it for every tool, in a group of its own beside governance_hook.py's
 Bash and MCP group, and Claude Code runs the two in parallel:
 
-- PreToolUse sends `started`. PostToolUse and PostToolUseFailure send `ran` or `failed`.
+- PreToolUse sends `started`. PostToolUse and PostToolUseFailure send `ran` or `failed`, with
+  whether a person decided the call (ledger.decided_by_person) and where the key came from.
   PermissionDenied, auto mode's block, sends `not_run`. A call governance refuses gets its
   `not_run` from governance_hook.py (ledger.record_governance_refusal), because no hook runs
   after a deny.
@@ -300,6 +301,23 @@ def _record_references(*, deadline: float, hook_input: Mapping[str, Any]) -> Non
         pass
 
 
+def _keep_call_ids(*, deadline: float, event: Mapping[str, Any], hook_input: Mapping[str, Any]) -> None:
+    """Keep a `started` event's ids in the session state, so the call's end pairs with it even when
+    its input was rewritten in between. Without the lock by the deadline nothing is kept, and the
+    end falls back to the ids of the input it sees. Never raises."""
+    try:
+        tool_use_id = hook_input.get("tool_use_id")
+        if not isinstance(tool_use_id, str) or not tool_use_id:
+            return
+        update_session_state(
+            hook_input,
+            partial(ledger.keep_call_ids, event=event, tool_use_id=tool_use_id),
+            lock_timeout=_lock_timeout(deadline=deadline),
+        )
+    except Exception:
+        pass
+
+
 def _send(
     *,
     config: ledger.LedgerConfig,
@@ -408,6 +426,9 @@ def handle(event: Mapping[str, Any], *, ledger_http: Optional[ledger.LedgerHttp]
             )
         except Exception as error:
             ledger.ledger_warn(message=f"Mezmo ledger could not start: {str(error) or type(error).__name__}")
+        # While the requests run: the call's end reads them only after this hook has returned.
+        if new_event is not None and new_event.get("event") == "agent.tool_call.started":
+            _keep_call_ids(deadline=deadline, event=new_event, hook_input=event)
         # While the requests run, and after this call's own event was built, so its `ran` never
         # claims what it read and the next call's `started` does.
         if event.get("hook_event_name") == "PostToolUse" and new_event is not None \

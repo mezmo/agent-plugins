@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
 """Check a Mezmo Governance setup on this machine.
 
-    python3 tools/doctor.py           # settings, Mezmo, and each coding agent
-    python3 tools/doctor.py --probe   # also send Mezmo one test call
+    python3 tools/doctor.py              # settings, Mezmo, and each coding agent
+    python3 tools/doctor.py --probe      # also send Mezmo one test call
+    python3 tools/doctor.py --list-checks
+    python3 tools/doctor.py --check codex --check mezmo --json
 
 It reads the user-level agent configs and never changes them. It prints one
 line per check, `ok`, `warn`, `FAIL` or `skip`, and exits 1 when a check
-fails. `info` lines give sample values for the Mezmo add-agent form. It never
-prints the token.
+fails; `warn`, `skip` and `info` pass. `info` lines give sample values for the
+Mezmo add-agent form. It never prints the token.
+
+Each line has a stable id, `<group>.<subject>`, such as `codex.codex-hooks`;
+`--check` takes a group or an id and shows only those lines, and `--json`
+prints the lines as one JSON object with those ids.
 """
 
 from __future__ import annotations
@@ -17,7 +23,9 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -27,10 +35,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NamedTuple, Optional
 from urllib.error import HTTPError
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 from urllib.request import Request, build_opener
 
 REPO = Path(__file__).resolve().parent.parent
+# The launcher as every printed step names it: absolute and quoted, so the step runs from any folder.
+LAUNCHER = shlex.quote(str(REPO / "mezmo-governance"))
 HOOK_FILE = "mezmo_governance_hook.py"
 # The Claude Code plugin runs scripts/governance_hook.py; this also matches an older
 # mezmo-governance plugin, which ran mezmo_governance_hook.py.
@@ -66,7 +76,7 @@ import mezmo_setup  # noqa: E402
 import mezmo_ledger_hook  # noqa: E402
 
 CODEX_LEDGER_FILE = "mezmo_ledger_hook.py"
-CODEX_SETUP = "./mezmo-governance setup codex"
+CODEX_SETUP = f"{LAUNCHER} setup codex"
 
 
 def configured(name: str) -> str:
@@ -109,51 +119,200 @@ class Smoke(NamedTuple):
     args: tuple = ()
 
 
+# Every variable that can hold a Mezmo key; Report redacts their values from every line.
+SECRET_NAMES = ("MEZMO_GOVERNANCE_TOKEN", "MEZMO_GOVERNANCE_ACCESS_KEY", "MEZMO_LEDGER_KEY", "MEZMO_MCP_KEY", "MEZMO_SERVICE_KEY")
+
+
+def slug(text: str) -> str:
+    """The id part of a subject: "Claude Code plugin" -> "claude-code-plugin"."""
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
+def check_id(group: str, subject: str) -> str:
+    """The --check id of a line: its group and its subject's slug, never redacted."""
+    return f"{group}.{slug(subject)}"
+
+
 class Report:
-    def __init__(self) -> None:
+    # The version of the JSON that --json prints; it goes up only when a field is removed or changes meaning.
+    SCHEMA = 1
+
+    def __init__(self, checks: tuple = (), as_json: bool = False) -> None:
         self.failed = False
-        self.secrets: list = []
+        # The check group the next lines belong to; run() sets it before each step.
+        self.group = ""
+        self.checks = tuple(checks)
+        # (group, id, status, stopped, stops) of every line, in order, shown or hidden by --check:
+        # finish() reads which checks ran and which failed or warned before a check that did not.
+        self.ran: list = []
+        # Every line shown, as --json prints it; collected without --json too, for a caller's own object.
+        self.as_json = as_json
+        self.results: list = []
         # The adapter folder name (Agent.readme) of the agent the next lines are about, or None.
         self.agent: Optional[str] = None
-        self.records: list = []
+        self.secrets: list = []
+        # Shell settings left unset because the Claude Code plugin keeps its own key; another agent's hook still needs them.
+        self.plugin_only: list = []
+        # Agents whose install never reads those shell settings, such as OpenCode 2.x with plugin options.
+        self.own_settings: set = set()
         try:
-            key = configured("MEZMO_GOVERNANCE_TOKEN")
+            self.secret(configured("MEZMO_GOVERNANCE_TOKEN"))
         except hook.HookContractError:
-            return
-        # Redact the key with and without its Token or Bearer prefix.
+            pass
+        for name in SECRET_NAMES:
+            self.secret(os.environ.get(name))
+
+    def secret(self, key: object) -> None:
+        """Redact this key from every line: whole, without its Token or Bearer prefix, and each piece of it.
+
+        A key with a stray newline makes the request fail with its header quoted, escaped, so the
+        pieces between whitespace and control characters are redacted too; a piece shorter than
+        8 characters, such as "Code", is a word, not a secret, and would redact check names.
+        """
+        key = str(key or "").strip()
         bare = re.sub(r"^(token|bearer) +", "", key, flags=re.I)
-        self.secrets = [secret for secret in (key, bare) if len(secret) >= 4]
+        pieces = [piece for piece in re.split(r"[\s\x00-\x1f\x7f]+", bare) if len(piece) >= 8]
+        found = {secret for secret in (key, bare, *pieces) if len(secret) >= 4}
+        self.secrets = sorted(set(self.secrets) | found, key=len, reverse=True)
 
     def redact(self, text: str) -> str:
         for secret in self.secrets:
             text = text.replace(secret, "<redacted>")
         return text
 
-    def line(self, status: str, subject: str, detail: str, fix: str = "") -> None:
-        subject, detail, fix = self.redact(subject), self.redact(detail), self.redact(fix)
-        self.records.append({"status": status, "subject": subject, "agent": self.agent, "detail": detail, "fix": fix or None})
-        self.emit(status, subject, detail, fix)
+    def detail(self, value: object) -> str:
+        """hook.error_detail of redacted text: its cut at 200 characters would leave a key's prefix."""
+        return hook.error_detail(self.redact(value) if isinstance(value, str) else value)
+
+    def failure(self, status: int, body: dict, when: str = "") -> str:
+        """hook.http_failure of a body with its text redacted first, for the same reason."""
+        return hook.http_failure(status, {name: self.redact(value) if isinstance(value, str) else value
+                                          for name, value in as_dict(body).items()}, when)
+
+    def wants(self, group: str) -> bool:
+        """Whether --check asked for any line of this group (no --check asks for all)."""
+        return not self.checks or any(check.split(".", 1)[0] == group for check in self.checks)
+
+    def line(self, status: str, subject: str, detail: str, fix: str = "", stopped: bool = False, stops: bool = True) -> None:
+        """Print one line. stopped marks a skip that a FAIL before it caused; any other skip is a result.
+
+        stops=False marks a FAIL or warn after which the doctor still runs every later check, so
+        finish() never names it as the cause of a check that did not run. The id comes from the
+        subject as the code names it: a key typed as "Mezmo" redacts the text, never the id, so
+        --check still finds the check. A subject is a fixed name and never holds a key.
+        """
+        check = check_id(self.group, subject)
+        self.ran.append((self.group, check, status, stopped, stops))
+        if self.checks and not any(wanted in (self.group, check) for wanted in self.checks):
+            return
+        self.results.append(
+            {"id": check, "group": self.group, "status": status, "subject": self.redact(subject), "agent": self.agent,
+             "detail": self.redact(detail), "fix": self.redact(fix)}
+        )
+        if not self.as_json:
+            text = f"{status:<4}  {subject}: {detail}"
+            if fix:
+                text += f" Fix: {fix}"
+            print(self.redact(text), flush=True)
         if status == "FAIL":
             self.failed = True
 
-    def emit(self, status: str, subject: str, detail: str, fix: str) -> None:
-        text = f"{status:<4}  {subject}: {detail}"
-        if fix:
-            text += f" Fix: {fix}"
-        print(text, flush=True)
+    def json_checks(self) -> list:
+        """The lines shown, as --json prints them: the status in lower case, and fix null when there is none."""
+        return [{**result, "status": result["status"].lower(), "fix": result["fix"] or None} for result in self.results]
 
+    def document(self) -> dict:
+        """What --json prints: the schema, whether every check passed, and the checks."""
+        return {"schema": self.SCHEMA, "ok": not self.failed, "checks": self.json_checks()}
 
-class JsonReport(Report):
-    """Prints nothing per line: dump() prints every check as one JSON document, for other programs to read."""
+    def verdict(self, status: str, subject: str, detail: str, fix: str = "") -> None:
+        """finish()'s answer for a check. It replaces the lines shown under the same id, so --json gives that check one status.
 
-    SCHEMA = 1
+        It never replaces a FAIL: finish() answers only a check whose lines are skips, or a pass it voids or doubts.
+        """
+        check = check_id(self.group, subject)
+        self.results = [result for result in self.results if result["id"] != check]
+        self.line(status, subject, detail, fix)
 
-    def emit(self, status: str, subject: str, detail: str, fix: str) -> None:
-        pass
+    def finish(self, agents: tuple) -> None:
+        """A line for each --check that an earlier check stopped, or that ran nothing.
 
-    def dump(self) -> None:
-        checks = [{**record, "status": record["status"].lower()} for record in self.records]
-        print(json.dumps({"schema": self.SCHEMA, "ok": not self.failed, "checks": checks}, ensure_ascii=False), flush=True)
+        A check depends on the lines before it in its own group (for an id), on the settings
+        (for mezmo) and on the agent's install (for smoke). When one of those is a FAIL that
+        stops later checks (line's stops), shown or hidden, and the check ran nothing, it fails
+        and names the cause; so does a check
+        whose lines are all skip and one says a FAIL stopped it, counting only FAILs recorded
+        before that line, and so does the smoke group when a failed agent has no smoke line.
+        An agent's smoke that passed fails when its hook script or python3 line failed before
+        it, as those judge what the smoke ran. A warn there gives a warn. A skip the check gave as its own result stays a skip, and
+        a check that ran nothing else is a skip, so a typo still shows.
+        """
+        requests, self.checks = self.checks, ()
+        ran, ids = list(self.ran), {check for _, check, *_ in self.ran}
+        for check in requests:
+            group, dot, rest = check.partition(".")
+            before = {group} if dot else set()
+            if group == "mezmo":
+                before.add("settings")
+            if group == "smoke":
+                # smoke.<agent name>-...; its agent's group feeds it. A group request depends on every agent.
+                before.update(agent.readme for agent in agents if not dot or rest.startswith(slug(agent.name) + "-"))
+            mine = [n for n, (where, found, *_) in enumerate(ran) if check in (where, found)]
+            statuses = {ran[n][2] for n in mine}
+            halted = [n for n in mine if ran[n][3]]
+            # A FAIL stops only what comes after it. A check that ran nothing has no place, so any FAIL counts.
+            until = len(ran) if not mine else halted[0] if halted and statuses <= {"skip"} else 0
+
+            def earlier(status: str, groups: set = before, until: int = until) -> list:
+                return list(dict.fromkeys(
+                    found for where, found, was, _, stops in ran[:until]
+                    if where in groups and was == status and stops and found != check
+                ))
+
+            causes = earlier("FAIL")
+            warned = earlier("warn") if not statuses else []
+            if group == "smoke" and not dot:
+                # Some smokes ran; an agent whose install failed or warned and that has no smoke line was still stopped.
+                # ponytail: OpenCode and Pi have no smoke, so their FAIL fails this group too; give Agent a flag if that grates.
+                unsmoked = {agent.readme for agent in agents if f"smoke.{slug(agent.name)}-smoke" not in ids}
+                causes = list(dict.fromkeys(causes + earlier("FAIL", unsmoked, len(ran))))
+                warned = list(dict.fromkeys(warned + earlier("warn", unsmoked, len(ran))))
+            # An agent's smoke ran the script and the python3 these lines judge, so their FAIL voids its pass.
+            judged = {"smoke.python3", f"{check[:-len('-smoke')]}-hook-script"} if dot and group == "smoke" and rest.endswith("-smoke") else set()
+            voids = list(dict.fromkeys(
+                found for _, found, was, *_ in ran[:mine[0]] if found in judged and was == "FAIL"
+            )) if mine and "FAIL" not in statuses else []
+            # A warn there, such as a script the doctor could not read or place, leaves the pass unconfirmed.
+            doubts = list(dict.fromkeys(
+                found for _, found, was, *_ in ran[:mine[0]] if found in judged and was == "warn"
+            )) if mine and statuses == {"ok"} else []
+            self.group = group
+            # The agent a verdict is about, as line() tags it: its own group, or the agent its smoke id names.
+            self.agent = next((agent.readme for agent in agents if group == agent.readme
+                               or (group == "smoke" and dot and rest.startswith(slug(agent.name) + "-"))), None)
+            if causes:
+                self.verdict(
+                    "FAIL", rest or check, f"not checked: {', '.join(causes)} failed first",
+                    "run the doctor without --check to see that failure",
+                )
+            elif voids:
+                self.verdict(
+                    "FAIL", rest, f"its pass does not count: {', '.join(voids)} failed for the script or python3 it ran",
+                    "run the doctor with --check smoke to see that failure",
+                )
+            elif doubts:
+                self.verdict(
+                    "warn", rest, f"its pass is not confirmed: {', '.join(doubts)} warned about the script it ran",
+                    "run the doctor with --check smoke to see that warning",
+                )
+            elif warned:
+                self.verdict(
+                    "warn", rest or check, f"not checked: {', '.join(warned)} warned first",
+                    "run the doctor without --check to see that warning",
+                )
+            elif not statuses:
+                self.verdict("skip", rest or check, "no such check ran on this machine")
+        self.agent = None
 
 
 def home() -> Path:
@@ -356,7 +515,33 @@ def local_url(url: str) -> bool:
     return parsed.scheme == "http" and parsed.hostname in LOCAL_HOSTS
 
 
+# A user, password, query or fragment in a URL may hold a key, and a printed retry or a log line would
+# copy it: every URL a command takes is refused with one, before any request.
+URL_SECRET = "has a user, password, query or fragment in it; give it with none"
+
+
+def url_secret(url: str) -> bool:
+    """Whether URL carries a user, password, query or fragment; one that cannot be read counts."""
+    try:
+        parsed = urlsplit(url.strip())
+    except ValueError:
+        return True
+    return "@" in parsed.netloc or "?" in url or "#" in url
+
+
+def url_origin(url: str) -> str:
+    """Only the scheme and host of URL, for a message that refuses it."""
+    try:
+        parsed = urlsplit(url.strip())
+        host = parsed.hostname or ""
+    except ValueError:
+        return "(a URL that cannot be read)"
+    return f"{parsed.scheme}://{host}" if parsed.scheme and host else "(a URL with no scheme or host)"
+
+
 def url_problem(url: str) -> Optional[str]:
+    if url_secret(url):
+        return URL_SECRET
     parsed = urlparse(url)
     if parsed.scheme == "https" and parsed.hostname:
         return None
@@ -379,8 +564,32 @@ def shown_url(url: str) -> str:
 # --- settings and Mezmo -------------------------------------------------------
 
 
+def claude_plugin_has_key() -> bool:
+    """Whether an installed Mezmo plugin for Claude Code has a key saved in its own options.
+
+    An unreadable registry counts as no plugin key: the Claude Code check names the file as unknown,
+    and a check of another agent still runs.
+    """
+    try:
+        registry = as_dict(read_json(claude_dir() / "plugins" / "installed_plugins.json"))
+    except Unknown:
+        return False
+    for plugin in as_dict(registry.get("plugins")):
+        if plugin.startswith(CLAUDE_PLUGINS):
+            options = claude_options(plugin)
+            if options is not None and options["key"]:
+                return True
+    return False
+
+
 def check_settings(report: Report) -> bool:
+    """The shell's URL and token, which the hooks of most agents and the Mezmo check read.
+
+    A key kept only in the Claude Code plugin's options is a working setup, not a missing one: the
+    shell lines then skip, and the Claude Code lines check the plugin.
+    """
     ready = True
+    plugin_key: Optional[bool] = None
     for name, fix in (
         ("MEZMO_GOVERNANCE_URL", f"export MEZMO_GOVERNANCE_URL={DEFAULT_URL}"),
         (
@@ -391,6 +600,18 @@ def check_settings(report: Report) -> bool:
         try:
             value, where = setting(name)
         except hook.HookContractError:
+            ready = False
+            if plugin_key is None:
+                plugin_key = claude_plugin_has_key()
+            if plugin_key:
+                report.line(
+                    "skip",
+                    name,
+                    "not set in this shell; the Claude Code plugin keeps its own key, which the Claude Code lines"
+                    " below check. The other agents and the Mezmo check read the variable.",
+                )
+                report.plugin_only.append(name)
+                continue
             report.line(
                 "FAIL",
                 name,
@@ -398,7 +619,6 @@ def check_settings(report: Report) -> bool:
                 f"{fix}. The Claude Code plugin and OpenCode 2.x keep their own copy, and Codex can use"
                 f" {CODEX_SETUP}; the other agents and this check read the variable.",
             )
-            ready = False
             continue
         if name == "MEZMO_GOVERNANCE_URL":
             problem = url_problem(value)
@@ -417,7 +637,7 @@ def check_settings(report: Report) -> bool:
         try:
             seconds = read()
         except hook.HookContractError as error:
-            report.line("FAIL", name, str(error), "unset it, or set a number of seconds above zero")
+            report.line("FAIL", name, str(error), "unset it, or set a number of seconds above zero", stops=False)
             continue
         raw = os.environ.get(name)
         if raw is None:
@@ -454,14 +674,16 @@ def probe_payload() -> dict:
 
 def check_mezmo(report: Report, ready: bool, probe: bool) -> None:
     if not ready:
-        report.line("skip", "Mezmo", "not checked: fix the settings above first")
+        # Without a FAIL before it, as when the Claude Code plugin keeps the key, finish() keeps this a skip.
+        report.line("skip", "Mezmo", "not checked: it needs MEZMO_GOVERNANCE_URL and MEZMO_GOVERNANCE_TOKEN in this shell",
+                    stopped=True)
         return
     url = hook.status_url(str(uuid.uuid4()))
     network = "check MEZMO_GOVERNANCE_URL and your network"
     try:
         status = get_without_key(url)
     except Exception as error:  # noqa: BLE001 - any failure means "not reached"
-        report.line("FAIL", "Mezmo URL", f"not reached: {hook.error_detail(str(error))}", network)
+        report.line("FAIL", "Mezmo URL", f"not reached: {report.detail(str(error))}", network)
         return
     if status != 401:
         report.line(
@@ -476,13 +698,13 @@ def check_mezmo(report: Report, ready: bool, probe: bool) -> None:
     try:
         status, body = hook.http_json("GET", url, None, REQUEST_SECONDS)
     except Exception as error:  # noqa: BLE001
-        report.line("FAIL", "Mezmo token", f"no answer: {hook.error_detail(str(error))}", network)
+        report.line("FAIL", "Mezmo token", f"no answer: {report.detail(str(error))}", network)
         return
     if status == 404:
         report.line("ok", "Mezmo token", "accepted (a made-up decision id gets HTTP 404)")
     else:
         report.line(
-            "FAIL", "Mezmo token", hook.http_failure(status, body),
+            "FAIL", "Mezmo token", report.failure(status, body),
             "check that the agent's service account has Governance permissions, then copy a fresh token from the service account in Mezmo",
         )
         return
@@ -506,13 +728,13 @@ def check_mezmo(report: Report, ready: bool, probe: bool) -> None:
         )
         return
     except Exception as error:  # noqa: BLE001
-        report.line("FAIL", "Mezmo agent", f"no answer: {hook.error_detail(str(error))}", network)
+        report.line("FAIL", "Mezmo agent", f"no answer: {report.detail(str(error))}", network)
         return
     if status == 207 and body.get("approved") is not False:
         report.line(
             "FAIL",
             "Mezmo agent",
-            hook.http_failure(status, body, " without approved: false, which is not how Mezmo answers"),
+            report.failure(status, body, " without approved: false, which is not how Mezmo answers"),
             "check that MEZMO_GOVERNANCE_URL reaches Mezmo Governance, not a proxy or another server",
         )
         return
@@ -535,7 +757,7 @@ def check_mezmo(report: Report, ready: bool, probe: bool) -> None:
         "EINVAL": "Mezmo refused the request format; update these plugins",
     }
     fix = fixes.get(hook.error_detail(body.get("code")), "check the agent and its policy in Mezmo")
-    report.line("FAIL", "Mezmo agent", hook.http_failure(status, body), fix)
+    report.line("FAIL", "Mezmo agent", report.failure(status, body), fix)
 
 
 # --- coding agents ------------------------------------------------------------
@@ -557,7 +779,7 @@ def fail_closed(report: Report, subject: str, ok: bool, setting: str, example: s
             "FAIL",
             subject,
             f"no {setting} on the PreToolUse hook, so a hook crash lets the tool run",
-            f"add it as in {example}",
+            f"add it as in {example}", stops=False,
         )
 
 
@@ -651,6 +873,7 @@ def claude_ledger(report: Report, plugin: str, settings: dict) -> bool:
         return False
     url = url or ((options or {}).get("api_url") or DEFAULT_API_URL).rstrip("/") + LEDGER_PATH
     key = value("MEZMO_LEDGER_KEY") or value(*CLAUDE_KEYS)
+    report.secret(key)
     if not key:
         if options is not None and options["key"]:
             report.line(
@@ -673,7 +896,7 @@ def claude_ledger(report: Report, plugin: str, settings: dict) -> bool:
     except HTTPError as error:
         status, body = error.code, error.read()
     except Exception as error:  # noqa: BLE001 - any failure means "not reached"
-        report.line("FAIL", "Claude Code ledger", f"{shown_url(url)} not reached: {hook.error_detail(str(error))}",
+        report.line("FAIL", "Claude Code ledger", f"{shown_url(url)} not reached: {report.detail(str(error))}",
                     "check the API URL and your network")
         return True
     try:
@@ -732,7 +955,7 @@ def ledger_last_send(report: Report, subject: str, folder: Path, agent: str, fix
     elif status in (401, 403):
         report.line("FAIL", subject, f"{stamp}{host}, HTTP {status}, {events}: the ledger rejected the key, a wrong key or one for another account", fix)
     elif status is None:
-        report.line("FAIL", subject, f"{stamp}{host} failed, {events}: {hook.error_detail(str(last.get('error') or 'no answer'))}",
+        report.line("FAIL", subject, f"{stamp}{host} failed, {events}: {report.detail(str(last.get('error') or 'no answer'))}",
                     "check the API URL and your network")
     else:
         report.line("FAIL", subject, f"{stamp}{host}, HTTP {status}, {events}, not 202", f"check the API URL; production is {DEFAULT_API_URL}")
@@ -854,7 +1077,7 @@ def check_claude_code(report: Report, version: Optional[tuple]) -> Optional[list
             report.line(
                 "FAIL", "Claude Code plugin",
                 f"{shown(only_managed)} sets allowManagedHooksOnly and does not force {key} on, {UNGOVERNED}",
-                f'ask your administrator to set "{key}": true under enabledPlugins in managed settings',
+                f'ask your administrator to set "{key}": true under enabledPlugins in managed settings', stops=False,
             )
         hooks = as_dict(as_dict(read_json(folder / "hooks" / "hooks.json")).get("hooks"))
         # The older plugin ran mezmo_governance_hook.py, the current one governance_hook.py.
@@ -889,7 +1112,7 @@ def check_claude_code(report: Report, version: Optional[tuple]) -> Optional[list
             switch = "allowManagedHooksOnly" if only_managed else "strictPluginOnlyCustomization"
             report.line(
                 "FAIL", "Claude Code settings", f"{shown(only_managed or strict)} sets {switch}, which drops this hook, {UNGOVERNED}",
-                "install the mezmo plugin instead (claude-code/README.md)",
+                "install the mezmo plugin instead (claude-code/README.md)", stops=False,
             )
     if not plugins and not found:
         return None
@@ -908,7 +1131,8 @@ def check_claude_code(report: Report, version: Optional[tuple]) -> Optional[list
         # Outside managed settings, disableAllHooks spares plugins that managed enabledPlugins forces on.
         if not source.managed and not found and plugins and set(plugins) <= forced:
             continue
-        report.line("FAIL", "Claude Code hooks", f"{shown(source.path)} sets disableAllHooks, {UNGOVERNED}", "remove disableAllHooks")
+        report.line("FAIL", "Claude Code hooks", f"{shown(source.path)} sets disableAllHooks, {UNGOVERNED}", "remove disableAllHooks",
+                    stops=False)
     return smokes
 
 
@@ -1027,7 +1251,7 @@ def check_codex(report: Report, version: Optional[tuple]) -> Optional[list]:
         fail_closed(report, "Codex hook", guarded(command), GUARD, "codex/hooks.example.json")
         old_guard(
             report, "Codex guard", command,
-            "run ./mezmo-governance uninstall codex, then install codex, then trust the new hook in /hooks",
+            f"run {LAUNCHER} uninstall codex, then install codex, then trust the new hook in /hooks",
         )
         key = f":pre_tool_use:{g}:{h}"
         state = toml_table(config, f'hooks.state."{path}{key}"')
@@ -1102,7 +1326,7 @@ def check_codex_ledger(report: Report, hooks: Optional[list]) -> None:
         and mezmo_handlers([{"command": item.get("command")}], script=CODEX_LEDGER_FILE)
     ]
     if not listed:
-        report.line("warn", "Codex ledger trust", "Codex lists no ledger hook, so nothing is recorded", "run ./mezmo-governance install codex")
+        report.line("warn", "Codex ledger trust", "Codex lists no ledger hook, so nothing is recorded", f"run {LAUNCHER} install codex")
         return
     skipped = [
         f"{item.get('eventName')} ({'off' if item.get('enabled') is False else item.get('trustStatus') or 'untrusted'})"
@@ -1308,7 +1532,7 @@ def check_gemini(report: Report, version: Optional[tuple]) -> Optional[list]:
         report.line("ok", "Gemini CLI hook", f"BeforeTool hook in {shown(where)}")
         fail_closed(report, "Gemini CLI hook", guarded(command), GUARD, "gemini-cli/hooks/hooks.json")
         if where == extension:
-            fix = "run ./mezmo-governance uninstall gemini-cli, then install gemini-cli"
+            fix = f"run {LAUNCHER} uninstall gemini-cli, then install gemini-cli"
         else:
             fix = f"copy the BeforeTool command from gemini-cli/settings.example.json into {shown(path)}"
         old_guard(report, "Gemini CLI guard", command, fix)
@@ -1524,6 +1748,9 @@ def check_opencode(report: Report, version: Optional[tuple]) -> Optional[list]:
             report.line("ok", "OpenCode plugin", f"installed in {shown(plugins)}")
     if (plugins / "client.ts").is_file():
         report.line("warn", "OpenCode plugin", f"{shown(plugins / 'client.ts')} is left from an old install and fails to load", "delete it")
+    # Only the 1.x files in plugins/ read the shell; 2.x takes plugin options and its background service ignores the shell.
+    if not file_install or major2:
+        report.own_settings.add("OpenCode")
     return []
 
 
@@ -1794,45 +2021,51 @@ def check_binary(report: Report, agent: Agent) -> Optional[tuple]:
     if minimum and version < minimum:
         report.line(
             "FAIL" if agent.binary == "claude" else "warn", agent.name, f"{dotted(version)} is older than {agent.minimum}, which the fail-closed setting needs",
-            f"upgrade {agent.binary}",
+            f"upgrade {agent.binary}", stops=False,
         )
     elif version < reference:
-        report.line("warn", agent.name, f"{dotted(version)} is older than the tested {dotted(reference)}", f"upgrade {agent.binary}")
+        report.line("warn", agent.name, f"{dotted(version)} is older than the tested {dotted(reference)}", f"upgrade {agent.binary}",
+                    stops=False)
     else:
         report.line("ok", agent.name, dotted(version))
     return version
 
 
-def check_agents(report: Report, agents: tuple = AGENTS) -> list:
+def check_agents(report: Report, agents: tuple = AGENTS, installed_names: Optional[list] = None) -> list:
     smokes = []
     for agent in agents:
-        report.agent = agent.readme
+        report.group = report.agent = agent.readme
         try:
-            smokes.extend(check_agent(report, agent))
+            installed = check_agent(report, agent)
         finally:
             report.agent = None
+        if installed is not None:
+            smokes.extend(installed)
+            if installed_names is not None:
+                installed_names.append(agent.name)
     return smokes
 
 
-def check_agent(report: Report, agent: Agent) -> list:
-    """The binary and install checks for one agent; returns its smoke tests."""
+def check_agent(report: Report, agent: Agent) -> Optional[list]:
+    """The binary and install checks for one agent: its smoke tests, or None when it is not installed."""
     found = shutil.which(agent.binary) is not None
     version = check_binary(report, agent)
     try:
         installed = agent.check(report, version)
     except Unknown as error:
         report.line("warn", agent.name, f"unknown: {error}", "fix the file, then run the doctor again")
-        return []
+        return None
     if installed is not None:
         return installed
     if found:
+        # Nothing is installed, so no later check was stopped: a check of this agent that ran nothing stays a skip.
         report.line(
             "warn", agent.name, "the Mezmo plugin is not installed at user level, so its tool calls are not governed",
-            f"install it as in {agent.readme}/README.md, or ignore this if you do not govern {agent.name}",
+            f"install it as in {agent.readme}/README.md, or ignore this if you do not govern {agent.name}", stops=False,
         )
     else:
         report.line("skip", agent.name, f"{agent.binary} is not on PATH")
-    return []
+    return None
 
 
 # --- fail-closed smoke test ---------------------------------------------------
@@ -1970,7 +2203,7 @@ def smoke_one(report: Report, smoke: Smoke, python: str, env: dict) -> None:
         if stale:
             report.line(
                 "warn", f"{smoke.agent} hook copy", f"{shown(smoke.path)} differs from this repo's {adapter}/{HOOK_FILE}",
-                f"run ./mezmo-governance install {adapter}",
+                f"run {LAUNCHER} install {adapter}",
             )
     try:
         result = subprocess.run(
@@ -1983,7 +2216,7 @@ def smoke_one(report: Report, smoke: Smoke, python: str, env: dict) -> None:
     if denied(result):
         report.line("ok", subject, f"{shown(smoke.path)} denies a call when Mezmo cannot be reached")
     else:
-        said = hook.error_detail((result.stderr.strip().splitlines() or [""])[-1])
+        said = report.detail((result.stderr.strip().splitlines() or [""])[-1])
         report.line(
             "FAIL", subject, f"{shown(smoke.path)} did not deny with Mezmo unreachable (exit {result.returncode}) {said}".rstrip(),
             "reinstall the hook from this repository",
@@ -2007,24 +2240,127 @@ def agent_forms(report: Report, agents: tuple) -> None:
         report.agent = None
 
 
-def run(agents: tuple = AGENTS, probe: bool = False, as_json: bool = False) -> int:
-    report = JsonReport() if as_json else Report()
-    check_mezmo(report, check_settings(report), probe)
-    check_smokes(report, check_agents(report, agents))
+def check_groups(agents: tuple = AGENTS) -> list:
+    """(group, what it checks) in run order; each line's id is its group, a dot and its subject."""
+    return [
+        ("settings", "the MEZMO_GOVERNANCE_* settings the hooks read"),
+        ("mezmo", "Mezmo answers and takes the key; --probe sends one test call"),
+        *((agent.readme, f"{agent.name}: version, user-level install, fail-closed setting") for agent in agents),
+        ("mws", "the World Simulator's fabric doctor, run only with --mws"),
+        ("smoke", "python3, and each installed hook denies with Mezmo unreachable"),
+        ("forms", "sample values for the Mezmo add-agent form"),
+        ("libraries", f"{LIBRARIES}, which the doctor does not check"),
+    ]
+
+
+def check_problem(checks: tuple, agents: tuple = AGENTS) -> Optional[str]:
+    """Why a --check value is wrong, or None. Groups match exactly, never by prefix."""
+    every = [group for group, _ in check_groups()]
+    chosen = [group for group, _ in check_groups(agents)]
+    for check in checks:
+        group, dot, rest = check.partition(".")
+        if group not in every or (dot and not slug(rest)) or (dot and slug(rest) != rest):
+            return f"unknown check {check!r}; --list-checks names the groups"
+        if group not in chosen:
+            return f"--check {check}: {group} is not among the agents named"
+    return None
+
+
+MWS_SECONDS = 120
+
+
+def check_mws(report: Report, chosen: bool) -> None:
+    """The World Simulator, an extra: "not chosen" is not a failure, and nothing runs unless it was chosen."""
+    if not chosen:
+        report.line("skip", "mws", "not chosen")
+        return
+    fabric = shutil.which("fabric")
+    if not fabric:
+        report.line("FAIL", "mws", "fabric is not on PATH", "put the mws release's fabric on PATH, or run the doctor without --mws")
+        return
+    try:
+        # Its own process group, so a timeout ends whatever fabric started too.
+        proc = subprocess.Popen([fabric, "doctor"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    except OSError as error:
+        report.line("FAIL", "mws", f"fabric doctor did not start: {error}", "check the fabric binary")
+        return
+    try:
+        output, _ = proc.communicate(timeout=MWS_SECONDS)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        proc.communicate()
+        report.line("FAIL", "mws", f"fabric doctor did not finish in {MWS_SECONDS} s", "run fabric doctor to see why")
+        return
+    said = report.redact(((output or "").strip().splitlines() or [""])[-1])[:200]
+    if proc.returncode != 0:
+        report.line("FAIL", "mws", f"fabric doctor failed (exit {proc.returncode}): {said}".rstrip(), "run fabric doctor and follow it")
+        return
+    report.line("ok", "mws", f"fabric doctor passed ({shown(Path(fabric))})")
+
+
+def run(agents: tuple = AGENTS, probe: bool = False, checks: tuple = (), as_json: bool = False, mws: bool = False,
+        shown_checks: Optional[list] = None) -> int:
+    """The doctor's exit code. SHOWN_CHECKS, when given, gets each line shown, as --json prints its checks."""
+    report = Report(checks, as_json)
+    report.group = "settings"
+    ready = check_settings(report)
+    # Each step runs only when --check wants a line of it; settings and agents feed later steps, so they always run.
+    if report.wants("mezmo"):
+        report.group = "mezmo"
+        check_mezmo(report, ready, probe)
+    installed: list = []
+    smokes = check_agents(report, agents, installed)
+    if report.wants("mws"):
+        report.group = "mws"
+        check_mws(report, mws)
+    if report.wants("smoke"):
+        report.group = "smoke"
+        check_smokes(report, smokes)
+    others = [name for name in installed if name != "Claude Code" and name not in report.own_settings]
+    if report.plugin_only and others:
+        report.group = "settings"
+        report.line(
+            "FAIL", "shell settings", f"{' and '.join(report.plugin_only)} not set in this shell, and the hooks of"
+            f" {', '.join(others)} read them", "export them as the lines above say, or use each agent's own setup",
+            stops=False,
+        )
+    report.group = "forms"
     agent_forms(report, agents)
+    report.group = "libraries"
     report.line("skip", "libraries", f"{LIBRARIES} are set up in app code, so the doctor does not check them; run examples/check.sh")
-    if isinstance(report, JsonReport):
-        report.dump()
+    report.finish(agents)
+    if shown_checks is not None:
+        shown_checks.extend(report.json_checks())
+    if report.as_json:
+        print(json.dumps(report.document(), ensure_ascii=False), flush=True)
     return 1 if report.failed else 0
+
+
+def list_checks(agents: tuple = AGENTS) -> int:
+    for group, text in check_groups(agents):
+        print(f"{group:<12} {text}", flush=True)
+    return 0
 
 
 def main(argv: Optional[list] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     text = "send Mezmo one test call (tool doctor:probe) to check that the key belongs to an agent"
     parser.add_argument("--probe", action="store_true", help=text)
+    parser.add_argument("--check", action="append", default=[], metavar="ID", help="show only this group or check id; repeat for more")
     parser.add_argument("--json", action="store_true", help="print every check as one JSON document instead of lines")
-    parsed = parser.parse_args(argv)
-    return run(probe=parsed.probe, as_json=parsed.json)
+    parser.add_argument("--list-checks", action="store_true", help="print the check groups and exit")
+    parser.add_argument("--mws", action="store_true", help="the World Simulator was chosen: run fabric doctor")
+    args = parser.parse_args(argv)
+    if args.list_checks:
+        return list_checks()
+    problem = check_problem(tuple(args.check))
+    if problem:
+        parser.error(problem)
+    return run(probe=args.probe, checks=tuple(dict.fromkeys(args.check)), as_json=args.json, mws=args.mws)
 
 
 if __name__ == "__main__":

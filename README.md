@@ -95,6 +95,11 @@ deny. `--port` sets the port (default 8787).
    lets the agent change its own rules. Use a separate key for
    [`policy apply`](#set-up-rules). An account
    without Governance permissions gets `401 EAUTH` on every call.
+   Give it `workflow:read` too, so the agent can read its own decisions
+   through Mezmo MCP; without it, `list_governance_decision` returns
+   `Insufficient Permissions: workflow:read`. The permission is read-only,
+   but every session with the token can then read the decision history,
+   including how each rule judged each call.
 
    `MEZMO_GOVERNANCE_TOKEN` is the service account's token, a standard Mezmo
    service key, not a key of the agent. Create it under Settings >
@@ -135,7 +140,11 @@ deny. `--port` sets the port (default 8787).
    Name one or more agents, or pass `--all` for every agent on your `PATH`.
    The names are `claude-code`, `codex`, `cursor`, `gemini-cli`, `copilot`,
    `goose`, `opencode`, `pi`, `droid`, `windsurf` and `antigravity`.
-   `./mezmo-governance agents` lists them; [the table below](#the-mezmo-governance-command)
+   `./mezmo-governance agents` lists them and marks the one this shell runs
+   in, from the variable that agent sets (`CLAUDECODE`, `GEMINI_CLI`,
+   `CURSOR_AGENT`, `AGENT=goose` or `GOOSE_TERMINAL`, `COPILOT_AGENT_PROMPT`);
+   with no signal, or two, it prints `running in: unknown`, so ask.
+   [The table below](#the-mezmo-governance-command)
    says what `install` does for each.
 6. Check your setup. `doctor` reads the two environment variables, even
    where the agent keeps its own copy, so export them in this shell first:
@@ -155,6 +164,39 @@ deny. `--port` sets the port (default 8787).
 
 To remove a plugin, run `./mezmo-governance uninstall <agent> --dry-run`, then
 run it again without `--dry-run`.
+
+### Register an agent
+
+A service account token that Mezmo accepts still needs an agent that uses
+its service account, and that agent needs a policy. Without them, every
+authorize call gets `403 ENOAGENT` or `403 EPOLICYUNASSIGNED`, and the
+plugin blocks every governed tool call. `/mezmo:setup governance` sends
+Mezmo the test call `doctor:probe` before it saves a key, and warns when
+the agent or its policy is missing.
+
+In the console, open Governance in [Mezmo](https://app.mezmo.com) and add
+the agent there, as in step 1 above. Through the API, an administrator
+makes the policy first, then the agent, with an admin key, not the agent's
+token (see [Set up rules](#set-up-rules)):
+
+```bash
+API=https://api.mezmo.com/v3/governance
+AUTH="Authorization: Token $MEZMO_GOVERNANCE_ADMIN_KEY"
+# 1. A policy. The answer's data.policy_id names it. The rule allows the
+#    test call doctor:probe; without it the fallthrough holds that call.
+curl -sS -X POST "$API/policy" -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"name": "Claude Code", "default_action": {"recourse": "approval_required"},
+       "rules": [{"recourse": "allow", "namespace": {"op": "eq", "value": "doctor"},
+                  "tool": {"op": "eq", "value": "probe"}}]}'
+# 2. The agent, on the service account whose token the plugin uses.
+curl -sS -X POST "$API/agent" -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"name": "Claude Code on my-laptop", "instance_id": "claude-code-my-laptop",
+       "service_account_id": "<service account id>", "policy_id": "<policy id>"}'
+```
+
+Both answer HTTP 201. Then run `./mezmo-governance doctor --probe`: its
+`Mezmo agent` line is `ok`. A policy that holds `doctor:probe` for approval
+gives `warn` instead, with the call pending in Mezmo until someone decides.
 
 ### Create a policy
 
@@ -243,32 +285,145 @@ gets the deny rule only, and `smoke --live` sends it the shell call only. It lea
 each tool a rule already covers and prints every rule it keeps, with its
 `rule_id`. Without `--yes` it stops there. With `--yes` it opens a draft,
 writes your rules back unchanged plus the new ones, and accepts the draft. If
-the write or the accept fails, it deletes the draft. If the policy already has
+the write fails or Mezmo refuses the accept, it deletes the draft and reads
+the policy back to report it. If the accept gets no answer or a 5xx, it reads
+the accepted revision, as `--rules` does below. If the policy already has
 an open draft, it changes nothing: finish or delete that draft in Mezmo first.
+
+#### Apply a rules file
+
+The shell deny above blocks a coding agent's own work. To publish rules you
+wrote or edited instead, put them in a file and apply it with your admin key:
+
+```json
+{
+  "agent": "Claude Code on example.test",
+  "default_action": {"recourse": "approval_required"},
+  "rules": [
+    {"recourse": "allow", "tool": {"op": "eq", "value": "Bash"},
+     "namespace": {"op": "eq", "value": "claude_code"},
+     "args": [{"field": "program", "op": "eq", "value": "ls"}]}
+  ]
+}
+```
+
+```bash
+./mezmo-governance policy apply --rules starter.json
+```
+
+`agent` is one Mezmo agent, by name or `agent_id`; each rule takes the policy
+API's rule fields, and `hitl_approval_channels` may list approval channels.
+`default_action` needs `recourse`; its `code` and `error_message` keep the
+policy's when the file leaves them out, and `null` or `""` clears one. A
+`description` the file leaves out is kept, and `""` clears it. Without `--yes` the command prints the plan and writes nothing: the target
+agent and its policy's revision, other agents that share that policy, each
+rule it keeps, adds or keeps by `rule_id`, the default, the rule count
+(Mezmo allows 250) and the approval channels. A value you typed in a rule
+shows as its length only. The plan refuses when:
+
+- a rule the policy has and the file does not gives some call another
+  outcome than the file would: add it to the file, or pass `--drop <rule_id>`;
+- a rule has no definition (an old rule): `--drop <rule_id>`;
+- `--drop <rule_id>` names a rule whose definition the file also holds:
+  take it out of the file or out of `--drop`;
+- any text in the file but `agent` looks like a Mezmo key: Mezmo stores and
+  audits every policy, so never put a secret in one;
+- calls can be held for approval and no existing approval channel is selected:
+  `--channel <hook_id or channel_id>` picks one from the account's channels, and
+  `--no-channel` clears every selected channel and holds calls with no notice.
+  Approval notices show each held call's arguments in the channel.
+- the apply command's URL, file path, revision or a flag value holds text
+  shaped like a Mezmo key, or a control character: no line shows it, so
+  the command cannot be printed; rename the file or change that value.
+
+The plan ends with the command to apply it, with `--url` set to the API it
+read and `--yes --expect-revision <revision>@<plan digest>`; for an agent
+with no policy the revision is `none:<agent_id>`. The digest covers the
+whole plan: the revision, the file, the target agent, the rules, default
+action, description, approval channels and drops. Apply refuses before any
+write, and before it reports a policy already in place, when the policy
+has moved to another revision, or the plan differs from the one
+previewed, as with another `--channel`, `--no-channel` or `--drop`.
+To check a policy holds the file, preview it again. An agent with no
+policy, as on a fresh trial, gets a new policy named
+`<file name> apply <id>` with the file's rules, then is assigned it.
+If that stops halfway, run the same command again: it finds the
+unassigned policy by its name, `<file name> apply <8 hex digits>`, its
+content and no approver role, and assigns it. An agent with a policy gets
+the file through a draft opened on the planned revision; a rule the policy
+already has keeps its `rule_id`, so applying the same file twice changes
+nothing. If a write gets no answer or a 5xx, such as a gateway's 502, apply
+reads back what it wrote: the accepted revision tells whether the accept
+landed; when that revision cannot be read, apply says the result is
+unknown and leaves the draft for you to check; the agent tells whether
+the assign landed.
+Mezmo has no call that tells a key's own rights, so a key that may create
+policies but not update agents leaves the new policy unassigned: rerun with a
+key that may, and it reuses that policy.
+
+#### Propose a rules file from the Ledger
+
+```bash
+./mezmo-governance policy propose --agent <agent_id>
+```
+
+`propose` writes a rules file for `policy apply --rules` from what a Claude
+Code agent did in the last 30 days: one allow rule per Bash program it ran,
+and `approval_required` for everything else. It reads the agent's records in
+the Ledger, matched to the agent by the service account the Mezmo gateway
+stamps on each one, so two Claude Code agents in one account stay apart. A
+call counts only when it ran with exit status 0, no person answered a
+Governance hold for it, its whole command was recorded, and that command is
+the one that ran, not one another hook rewrote it to. The command must be
+one simple command: with `;`, `&&`, `||`, `|`, `&`, a newline, a subshell or
+a substitution its exit status need not be the first program's.
+It learns only programs on a fixed list that read or print and run nothing
+they are given, such as `ls`, `cat`, `grep` and `jq`. No list of programs to
+refuse can be complete: `make` runs a Makefile, `pytest` a `conftest.py`,
+and `git` its hooks and aliases, so a rule on any of them would allow code
+the records never showed. The name must match exactly, so `RM`, `Make`, a
+path such as `./ls` and a wrapper such as `sudo` are not learned. It
+stops, writing nothing, when the agent's calls ran with a key from an
+environment variable rather than the plugin option. The file is new each
+run, `propose-<agent_id>-<time>.json` in this folder, and never replaces a
+file. Read and edit it, then apply it.
 
 `policy` reads the key from `MEZMO_GOVERNANCE_ADMIN_KEY`, or asks for it in a
 terminal, and never prints it. It never uses `MEZMO_GOVERNANCE_TOKEN`: every
 governed agent can read that token, and an agent holding policy rights could
 remove its own rules. Keep the admin key out of the shell that starts your
 agents. The API is `https://api.mezmo.com/v3/governance`, or the host of
-`MEZMO_GOVERNANCE_URL`, or `--url <base>`.
+`MEZMO_GOVERNANCE_URL`, or `--url <base>`. A URL with a user, password,
+query or fragment is refused before any request: a printed retry would
+copy it.
 
 ## Install options
 
 ### The mezmo-governance command
 
 `./mezmo-governance help` lists the commands: `agents`, `install`,
-`uninstall`, `doctor`, `mock`, `smoke` and `policy`. It needs Python 3.9 or later, and
+`uninstall`, `doctor`, `signup`, `mock`, `smoke` and `policy`. It needs Python 3.9 or later, and
 Node 22.18+ for the OpenCode and Pi smoke tests.
 
-For other programs, such as `mzm plugin list`, `agents --json` and
-`doctor --json` print one JSON document on stdout instead of lines. Read
-these rather than parsing the text, which can change. Both carry
-`"schema": 1`, a number that goes up only when a field is removed or changes
-meaning. The exit codes are the same as without `--json`.
+Every stop prints what failed, what is needed, who can give it and the
+next step (`FAIL`, `need`, `who`, `next`). `install` and `setup` first
+print a short notice of what leaves the machine and why
+([below](#what-leaves-your-machine)).
 
-- `agents --json` (or `status --json`) prints `{"schema": 1, "agents": [...]}`
-  with one entry per agent, in the same order as the lines. Each entry has:
+#### JSON output
+
+For other programs, such as an agent running setup or `mzm plugin list`,
+`--json` on any command makes stdout one JSON object and sends the rest to
+stderr. Read it rather than parsing the text, which can change. The exit
+codes are the same as without `--json`. Every string in it is masked like
+the text: a key never shows.
+
+- Every object has `ok` and `command`. A stop has `ok` false plus `failed`,
+  `needs`, `who`, `nextStep` and `userMessage`, so an agent can tell its
+  person what to do.
+- `agents --json` (or `status --json`) adds `"schema": 1`, `running_in`
+  (the agent this shell runs in, or `null` when unknown) and `agents`, one
+  entry per agent in the same order as the lines. Each entry has:
   - `agent`, the adapter name such as `codex`;
   - `name`, the display name;
   - `binary`, and `path` and `version`, which are `null` when the binary is not
@@ -279,16 +434,20 @@ meaning. The exit codes are the same as without `--json`.
   - `fails_closed`: `true`, `false`, or `null` when it does not apply or the
     plugin is not installed;
   - `problems`, the number of `FAIL` checks; `doctor <agent>` shows them.
-- `doctor --json` prints `{"schema": 1, "ok": ..., "checks": [...]}` with one
-  check for each line the text would show, in order. Each check has:
+- `doctor --json` adds `"schema": 1` and `checks`, one check for each line
+  the text shows, in order. `tools/doctor.py --json` prints
+  `{"schema": 1, "ok": ..., "checks": [...]}` alone. Each check has:
+  - `id`, its stable `<group>.<subject>` id, and `group` (see `--check`
+    [below](#doctor));
   - `status`: `ok`, `warn`, `fail`, `skip` or `info`;
   - `subject`;
-  - `agent`, the adapter name, or `null` for the settings, Mezmo, `python3`
-    and libraries checks;
+  - `agent`, the adapter name, or `null` for the settings, Mezmo, `mws`,
+    `python3` and libraries checks;
   - `detail`;
   - `fix`, or `null`.
 
-  The key is redacted as in the text.
+`schema` goes up only when a field is removed or changes meaning; a new
+field does not change it.
 
 `install` writes into each agent's user config folder and honors the agent's
 own override: `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`,
@@ -354,6 +513,38 @@ and changes nothing. `info` lines give the add-agent form values from
 step 1 of [Connect to Mezmo](#connect-to-mezmo). A key can pass the key check
 and still belong to no agent. Add `--probe` to send Mezmo one test call for
 the tool `doctor:probe`, which shows up in Mezmo like any other call.
+The World Simulator (mws) is an extra the setup agent may offer: without
+`--mws` the doctor prints `skip  mws: not chosen`, which is not a failure;
+with it, the doctor runs `fabric doctor`.
+
+Each line belongs to a check group: `settings`, `mezmo`, one per agent
+(`codex`, `claude-code`, ...), `mws`, `smoke`, `forms` and `libraries`;
+`--list-checks` prints them. A line's id is its group, a dot and its
+subject in lower case with dashes, such as `codex.codex-hooks`. `--check`
+takes a group or an id, repeats, and shows only those lines; it keeps the
+agents you name. A `--check` that matched no line prints a `skip` line,
+or a `FAIL` naming the check that stopped it: an earlier one in its group,
+the settings for `mezmo`, or the agent's install for `smoke`, whether or
+not `--check` shows that check. A failure after which the doctor still
+runs every later check, such as a bad timeout, `disableAllHooks` or a hook
+without its fail-closed setting, is never named as that cause.
+`--check smoke` also fails when an agent
+with a failed install has no smoke line, and warns when a warning, such
+as a config it could not read, kept an agent's smoke from running. A
+warning that stopped a check gives a `warn` naming it. A `skip` a check gives as its own answer, such
+as `claude-code.claude-code-ledger` with no key, stays a `skip`; a later
+failure never counts as its cause. An agent's smoke, such as
+`smoke.droid-smoke`, fails even when it denied, if its hook script is for
+another agent or `python3` failed: those lines judge what the smoke ran.
+When the doctor could not read the script or tell its agent, the smoke
+gives a `warn`.
+`--json` prints the lines shown as checks, as [JSON output](#json-output)
+lists them; a check that `--check` found stopped keeps only the line
+naming the cause. The
+doctor exits 1 when a line shown is `FAIL`; `warn`, `skip` and `info` pass.
+An unknown group, or an id whose subject is not lower case with dashes,
+exits 2 from both `doctor` and `tools/doctor.py`; a well-formed id that
+matched no line is the `skip` above, which passes.
 
 #### smoke
 
@@ -371,6 +562,56 @@ approval waits 15 s unless you set `MEZMO_GOVERNANCE_TIMEOUT_SECONDS`. It
 exits 1 only when a call reached no decision, such as a `401`, an unknown
 agent or no connection. The calls show up in Mezmo like any other, but not
 in your local audit log.
+
+#### signup
+
+`signup` makes a Mezmo trial and the agent's own key, so a new user needs
+no key from the console. It asks for your address, a password and the
+6-digit code Mezmo mails you, then makes the account, a readonly service
+account with `workflow:read`, and a Governance agent with no policy, both
+named `mezmo-setup-<run>`. An address that already has an account signs
+in instead and adds only this run's service account and agent. A user
+an earlier run left with no account (a wrong code, a failed step) signs
+in, and after a yes, signup verifies and makes the trial. The key
+goes to a private `0600` file that `governance_config.py configure` reads
+as it saves the key in the Claude Code plugin's options, with the
+Governance check off until the agent has a policy (with none, Mezmo
+answers `EPOLICYUNASSIGNED` and the hook would block every call). The key
+is never printed. Signup removes the file only after the key is saved.
+If saving fails, the stop names the one line that finishes it; that line
+keeps the file until it succeeds, so you never need a second trial.
+
+It targets production unless configuration says otherwise; it has no
+environment flag. Every URL it uses or saves is of one environment:
+`app.<domain>`, `api.<domain>` and `mcp.<domain>`. `MEZMO_APP_URL` names
+the web app origin (https only), and its `api.` host is the API.
+Without it, `MEZMO_GOVERNANCE_URL` or `MEZMO_LEDGER_URL` naming another
+API host makes it try that host with `api.` changed to `app.`, used only
+if it serves the Mezmo sign-in page; otherwise it stops and asks for
+`MEZMO_APP_URL`. `MEZMO_MCP_URL` must be that environment's `mcp.` host.
+A URL of another environment stops it, in this terminal or in a
+settings file whose `env` the agent reads (managed, user, or this
+folder's project settings). Each check runs before a password is sent. If it stops after it made the run's service account,
+the key waits in a private file and the stop names the cleanup.
+`--test-run RUN` (address `you+RUN@domain`) and `--teardown ACCOUNT
+--test-run RUN [--keep-account]` are for test runs only. Teardown
+deletes only what the run's agent note records: that agent, and the
+service account whose id the note names, only while the agent holds
+that one; on any other it deletes neither. An object that only carries the
+run's name stays, and the stop names it for the web app; so does the
+service account of a note an older build wrote. A full teardown
+closes an account only when the run's agent records that the run made
+it; an account the run only added its agent to takes `--keep-account`.
+It also refuses an account that holds a pipeline, Governance policy (such
+as one `policy apply` assigned to the run's agent), view or alert, a member
+other than the run's user, or an ingestion key past the one a trial
+comes with; a list it cannot read refuses too.
+A test run never replaces a key Claude Code already holds: its key
+waits in a private file, and the result names the command that saves
+it; `--replace-key` saves it anyway. No script can read a saved plugin
+key back, so teardown stops before any delete while a key is saved or
+that cannot be checked: the plugin is never left on a deleted key.
+`--key-restored` says the plugin holds your own key, not the run's.
 
 ### Claude Code
 
@@ -452,6 +693,22 @@ API URL option plus `/governance/workflow/authorize`, so
 `https://api.mezmo.com/governance/workflow/authorize`, and it reads the key
 from `MEZMO_GOVERNANCE_ACCESS_KEY` first, then `MEZMO_GOVERNANCE_TOKEN`
 (see [claude-code/](claude-code/#governance)).
+
+### URLs for each Mezmo environment
+
+Each Mezmo environment has one API URL, and every other URL follows from it.
+Production's API URL is `https://api.mezmo.com`.
+
+| What | URL | Production |
+| --- | --- | --- |
+| Governance (hooks) | `<API URL>/governance/workflow/authorize` | `https://api.mezmo.com/governance/workflow/authorize` |
+| Policy API (`policy`) | `<API URL>/v3/governance` | `https://api.mezmo.com/v3/governance` |
+| Ledger | `<API URL>/v1/audit/events` | `https://api.mezmo.com/v1/audit/events` |
+| Mezmo MCP | `https://mcp.<domain>/mcp`, where the API URL is `https://api.<domain>` | `https://mcp.mezmo.com/mcp` |
+
+An environment's API can answer on more than one domain. Take the API URL
+on the domain whose `mcp.` host answers, so one domain serves all four.
+Ask your Mezmo contact for another environment's API URL.
 
 The hook examples set a 600 second hook timeout, so the plugin's own deadline
 ends first and returns a clear deny. Windsurf has no hook timeout. Antigravity CLI

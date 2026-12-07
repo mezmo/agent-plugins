@@ -59,6 +59,7 @@ from governance_hook import (
     api_url,
     authorization_header,
     bounded_request_id,
+    call_digest,
     call_identity,
     governed,
     load_config as load_governance_config,
@@ -160,6 +161,12 @@ TRANSCRIPT_OFFSET_FIELD = "transcript_offset"
 # Investigations the session has closed, {incident_key, joined_at, closed_at}, so a step Claude
 # wrote before a close but read after it is still filed under that investigation.
 CLOSED_INVESTIGATIONS_FIELD = "closed_investigations"
+# Each call's start ids, {tool_use_id: {decision_id, request_id}}, so its end keeps them when a
+# hook beside this one rewrote the call's input (rtk turns `git` into `rtk git`): the end sees the
+# rewritten input, whose hash would give it other ids and leave the start without an end.
+CALL_IDS_FIELD = "call_ids"
+# The most start ids kept, newest last. A call that never ends drops out once this many follow it.
+MAX_KEPT_CALL_IDS = 64
 MAX_CLOSED_INVESTIGATIONS = 10
 # The most of the transcript one read takes. A longer line is skipped, as Codex's rollout reader does.
 MAX_TRANSCRIPT_READ_BYTES = 8 * 1024 * 1024
@@ -571,6 +578,41 @@ def _limited_identity(hook_input: Mapping[str, Any]) -> Any:
     return identity._replace(
         decision_id=str(uuid.uuid5(uuid.NAMESPACE_URL, request_id)), request_id=bounded_request_id(request_id)
     )
+
+
+def _request_head(request_id: str) -> str:
+    """The part of a request id before its input hash: the session, turn and tool-use ids."""
+    return request_id.rsplit("#", 1)[0]
+
+
+def _started_identity(*, hook_input: Mapping[str, Any], identity: Any) -> Any:
+    """`identity` with the ids this call's start kept, when they are for the same session, turn and
+    tool use. Otherwise `identity` as it is. Never raises."""
+    try:
+        tool_use_id = hook_input.get("tool_use_id")
+        kept = _session_state(hook_input=hook_input).get(CALL_IDS_FIELD)
+        entry = kept.get(tool_use_id) if isinstance(kept, dict) and isinstance(tool_use_id, str) else None
+        if not isinstance(entry, dict):
+            return identity
+        decision_id, request_id = entry.get("decision_id"), entry.get("request_id")
+        if not isinstance(decision_id, str) or not isinstance(request_id, str) or not decision_id:
+            return identity
+        if _request_head(request_id) != _request_head(identity.request_id):
+            return identity
+        return identity._replace(decision_id=decision_id, request_id=request_id)
+    except Exception:
+        return identity
+
+
+def keep_call_ids(state: Dict[str, Any], *, event: Mapping[str, Any], tool_use_id: str) -> None:
+    """Keep a `started` event's ids in `state` under `tool_use_id`, newest last, at most
+    MAX_KEPT_CALL_IDS of them. A state change for update_session_state."""
+    kept = state.get(CALL_IDS_FIELD)
+    kept = dict(kept) if isinstance(kept, dict) else {}
+    kept.pop(tool_use_id, None)
+    extra = event["extra"]
+    kept[tool_use_id] = {"decision_id": extra["call_id"], "request_id": extra["request_id"]}
+    state[CALL_IDS_FIELD] = dict(list(kept.items())[-MAX_KEPT_CALL_IDS:])
 
 
 def resolve_target(namespace: str, name: str, arguments: Mapping[str, Any]) -> Tuple[str, str]:
@@ -1286,6 +1328,31 @@ def _duration_ms(*, value: Any) -> Optional[Union[int, float]]:
     return value if finite and value >= 0 else None
 
 
+def decided_by_person(*, hook_input: Mapping[str, Any], decision_id: str) -> Optional[bool]:
+    """Whether a person decided this call: a Governance hold (207) answered by a person. None when unknown.
+
+    Only a call governance decides has an answer. With governance off nobody decided it, so False. With it
+    on, the answer governance_hook.record_result kept for this decision_id; none kept (a lost write, an
+    unreadable state) is unknown, never False. Never raises.
+    """
+    try:
+        if not governed(hook_input):
+            return None
+        if load_governance_config() is None:
+            return False
+        decided = _session_state(hook_input=hook_input).get("decided")
+        answer = decided.get(decision_id) if isinstance(decided, dict) else None
+        return answer if isinstance(answer, bool) else None
+    except Exception:
+        return None
+
+
+def key_source() -> str:
+    """"option" when the hooks' keys come only from the plugin options, else "env": an environment key, the
+    ledger's or governance's, keeps the hooks on whatever the plugin options say."""
+    return "env" if _setting(LEDGER_KEY_ENV, *KEY_ENVS) is not None else "option"
+
+
 def ledger_event(
     *,
     config: LedgerConfig,
@@ -1303,6 +1370,8 @@ def ledger_event(
         identity = _limited_identity(hook_input) if limited else call_identity(hook_input)
     except Exception:
         return None
+    if kind != "started":
+        identity = _started_identity(hook_input=hook_input, identity=identity)
     target, access = resolve_target(tool.namespace, tool.name, tool.arguments)
     if tool.namespace == AGENT and tool.name in BUILT_IN_WRITE_TOOLS:
         access = "write"
@@ -1327,6 +1396,16 @@ def ledger_event(
             shared["url"] = _shareable_url(shared["url"])
         extra["arguments"] = ledger_json(shared if limited else tool.arguments)
     extra["call_id"] = identity.decision_id
+    if kind in ("failed", "ran"):
+        # policy propose learns only from calls no person decided, run with the plugin option's key.
+        decided = decided_by_person(hook_input=hook_input, decision_id=identity.decision_id)
+        if decided is not None:
+            extra["decided_by_person"] = decided
+        extra["key_source"] = key_source()
+        if not limited:
+            # The input this end saw: another hook may have rewritten the call after its start was
+            # recorded, and policy propose learns only when this matches the start's arguments.
+            extra["input_digest"] = call_digest(tool.namespace, tool.name, tool.arguments)
     # Only a call governance decides has a decision to point at.
     if load_governance_config() is not None and governed(hook_input):
         extra["decision_id"] = identity.decision_id

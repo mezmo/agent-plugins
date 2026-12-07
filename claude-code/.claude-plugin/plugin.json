@@ -25,7 +25,8 @@
       "type": "string",
       "title": "Mezmo service key",
       "description": "A standard Mezmo service key: the token of the service account registered for Claude Code in Mezmo Governance. It turns on all three: every Bash and MCP tool call is checked by Mezmo Governance, every tool call is recorded in the Mezmo ledger (Bash and MCP calls with their arguments and result; other built-in tools with only their tool, path, URL host or description and whether they worked), and Claude connects to Mezmo MCP to read the ledger. Leave it empty and none of them work.",
-      "sensitive": true
+      "sensitive": true,
+      "required": true
     },
     "api_url": {
       "type": "string",

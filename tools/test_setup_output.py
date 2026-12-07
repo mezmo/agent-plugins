@@ -1,0 +1,209 @@
+"""setup_output: stops an agent can act on, the trust notice, and run tags."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import shlex
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import setup_output as so  # noqa: E402
+
+README = Path(__file__).resolve().parent.parent / "README.md"
+
+
+class StopTests(unittest.TestCase):
+    def test_text_names_what_failed_what_is_needed_who_and_next(self) -> None:
+        out = io.StringIO()
+        so.emit_stop(so.Stop("sign up: HTTP 500", "Mezmo to answer again", so.WHO_MEZMO, "run it again later"), "signup", False, out)
+        self.assertEqual(out.getvalue().splitlines(), [
+            "FAIL  signup: sign up: HTTP 500", "need  Mezmo to answer again", "who   Mezmo support", "next  run it again later"])
+
+    def test_json_is_one_object_with_next_step_and_user_message(self) -> None:
+        out = io.StringIO()
+        so.emit_stop(so.Stop("no code", "The 6-digit code from the mail", so.WHO_YOU), "signup", True, out)
+        stop = json.loads(out.getvalue())
+        self.assertEqual(stop["nextStep"], None)
+        self.assertEqual(stop["userMessage"], "no code. To go on, the 6-digit code from the mail (you).")
+        self.assertEqual(len(out.getvalue().splitlines()), 1)
+
+    def test_server_text_with_newlines_and_markup_stays_on_one_line(self) -> None:
+        out = io.StringIO()
+        so.emit_stop(so.Stop("bad\nline\x1b[31m<b>é</b>" + "x" * 900, "y", so.WHO_YOU), "signup", False, out)
+        first = out.getvalue().splitlines()[0]
+        self.assertNotIn("\x1b", first)
+        self.assertIn("<b>é</b>", first)
+        self.assertLessEqual(len(first), len("FAIL  signup: ") + 300)
+
+
+class NextStepTests(unittest.TestCase):
+    """A next step is a command to paste: printed whole, never cut or changed, or not printed at all."""
+
+    def outputs(self, step: str) -> tuple:
+        stop = so.Stop("failed", "need", so.WHO_YOU, step)
+        out = io.StringIO()
+        so.emit_stop(stop, "c", False, out)
+        nexts = [line[len("next  "):] for line in out.getvalue().split("\n") if line.startswith("next  ")]
+        return so.stop_json(stop, "c")["nextStep"], nexts
+
+    def test_a_long_command_is_never_cut(self) -> None:
+        step = "./mezmo-governance signup && rm /tmp/" + "d" * 2100 + "/key"
+        self.assertEqual(self.outputs(step), (step, [step]))
+
+    def test_a_command_holding_a_kept_secret_is_not_printed_rather_than_changed(self) -> None:
+        so.keep_secret("pathsecret-77")
+        self.assertEqual(self.outputs("rm /tmp/pathsecret-77/key"), (None, []))
+
+    def test_a_command_with_a_character_a_line_cannot_hold_stays_whole_in_json_only(self) -> None:
+        for step in ("rm '/tmp/a\nb/key'", "rm '/tmp/a\tb/key'", "rm '/tmp/a\x1bb/key'"):
+            with self.subTest(step=step):
+                self.assertEqual(self.outputs(step), (step, []))
+
+
+class NoticeTests(unittest.TestCase):
+    def test_the_notice_is_short_and_points_at_the_readme_section(self) -> None:
+        self.assertLessEqual(len(so.NOTICE.splitlines()), 14)
+        self.assertIn('"What leaves your machine"', so.NOTICE)
+        self.assertIn("## What leaves your machine", README.read_text(encoding="utf-8"))
+
+
+class TagTests(unittest.TestCase):
+    def test_a_tag_names_its_run_and_only_an_exact_name_matches(self) -> None:
+        self.assertEqual(so.run_tag("run1"), "mezmo-setup-run1")
+        self.assertEqual(so.tag_run("mezmo-setup-run1"), "run1")
+        for name in ("my-mezmo-setup-run1", "mezmo-setup-", "mezmo-setup-Run1", "mezmo-setup-run1 ", "mezmo-setup-a/b",
+                     "mezmo-setup-" + "a" * 33, None, 7, "agent-setup-run1"):
+            with self.subTest(name=name):
+                self.assertIsNone(so.tag_run(name))
+        for run in ("", "-x", "A", "a" * 33, "a\\nb"):
+            with self.subTest(run=run), self.assertRaises(ValueError):
+                so.run_tag(run)
+
+
+RUN_JSON = """
+import subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import setup_output as so
+def handler():
+    print("plan  one step")
+    subprocess.call([sys.executable, "-c", "print('a child writes to fd 1')"])
+    if sys.argv[2] == "stop":
+        so.emit_stop(so.Stop("no key", "a key", so.WHO_ADMIN, "export it"), "x", False)
+        return 1
+    if sys.argv[2] == "fail":
+        print("FAIL  codex: one"); print("FAIL  pi: two")
+        return 1
+    if sys.argv[2] == "raise":
+        raise RuntimeError("boom")
+    return 0
+sys.exit(so.run_json("x", handler, so.Stop("x failed", "each FAIL fixed", so.WHO_YOU, "again")))
+"""
+
+
+def command_problem(text: str, anywhere: bool = False):
+    """Why TEXT is not a command line a person can paste, or None: it must parse in bash, and each line
+    or &&-joined part must be one command, with no prose words or ; inside. With ANYWHERE it must also
+    run from any folder: the launcher and python by absolute path, the launcher one that exists."""
+    parsed = subprocess.run(["bash", "-n"], input=text, capture_output=True, text=True, check=False)
+    if parsed.returncode != 0:
+        return parsed.stderr.strip()
+    for line in text.splitlines():
+        for part in line.split(" && "):
+            words = shlex.split(part)
+            if not words:
+                return "an empty command"
+            first = Path(words[0]).name
+            if first not in ("mezmo-governance", "rm", "rmdir", "read", "export") and not first.startswith("python"):
+                return f"{words[0]!r} is not a command"
+            if anywhere and (first == "mezmo-governance" or first.startswith("python")):
+                if not os.path.isabs(words[0]):
+                    return f"{words[0]!r} is not found from another folder"
+                if first == "mezmo-governance" and not os.access(words[0], os.X_OK):
+                    return f"{words[0]!r} is no launcher"
+            prose = [w for w in words if w.endswith((",", ":", ";"))]
+            if prose:
+                return f"prose or ; inside: {prose[0]!r}"
+    return None
+
+
+class CommandLineTests(unittest.TestCase):
+    def test_the_checker_takes_commands_and_refuses_prose(self) -> None:
+        for good in ("./mezmo-governance signup", "./mezmo-governance install claude-code && /usr/bin/python3 x.py",
+                     "read -rs K && export K && ./mezmo-governance policy show"):
+            self.assertIsNone(command_problem(good), good)
+        for bad in ("./mezmo-governance install claude-code; then ./mezmo-governance signup",
+                    "fix X, then run signup again", "./mezmo-governance signup --email <address>",
+                    "the same command again", "./mezmo-governance policy show, once it is fixed"):
+            self.assertIsNotNone(command_problem(bad), bad)
+
+    def test_anywhere_takes_only_a_launcher_and_python_by_absolute_path(self) -> None:
+        launcher = shlex.quote(str(README.parent / "mezmo-governance"))
+        self.assertIsNone(command_problem(f"{launcher} signup && {shlex.quote(sys.executable)} x.py", anywhere=True))
+        for bad in ("./mezmo-governance signup", "mezmo-governance signup", "/nowhere/mezmo-governance signup",
+                    f"{launcher} signup && python3 x.py"):
+            self.assertIsNotNone(command_problem(bad, anywhere=True), bad)
+
+
+class SecretTests(unittest.TestCase):
+    def test_a_kept_secret_is_masked_before_any_cut(self) -> None:
+        secret = "so-canary-91be4c7d"
+        so.keep_secret(secret)
+        for pad in (0, 290, 295, 299):
+            with self.subTest(pad=pad):
+                self.assertNotIn(secret[:4], so.one_line("x" * pad + secret))
+        stop = so.stop_json(so.Stop("x" * 295 + secret, "need " + secret, so.WHO_YOU, "next " + secret), "c")
+        self.assertNotIn(secret[:4], json.dumps(stop))
+        out = io.StringIO()
+        so.emit_stop(so.Stop("failed " + secret, "need", so.WHO_YOU), "c", False, out)
+        self.assertNotIn(secret, out.getvalue())
+
+    def test_short_or_empty_values_are_not_kept(self) -> None:
+        for value in (None, "", "abc"):
+            so.keep_secret(value)
+        self.assertEqual(so.one_line("abc and more"), "abc and more")
+
+
+class RunJsonTests(unittest.TestCase):
+    def run_json(self, mode: str) -> tuple:
+        result = subprocess.run([sys.executable, "-c", RUN_JSON, str(Path(so.__file__).parent), mode],
+                                capture_output=True, text=True, timeout=60, check=False)
+        lines = result.stdout.splitlines()
+        self.assertEqual(len(lines), 1, result.stdout)
+        self.assertIn("plan  one step", result.stderr)
+        self.assertIn("a child writes to fd 1", result.stderr)
+        return result.returncode, json.loads(lines[0])
+
+    def test_stdout_is_one_object_whatever_the_handler_prints(self) -> None:
+        self.assertEqual(self.run_json("ok"), (0, {"ok": True, "command": "x"}))
+        code, stop = self.run_json("stop")
+        self.assertEqual((code, stop["failed"], stop["who"], stop["nextStep"]), (1, "no key", so.WHO_ADMIN, "export it"))
+        code, stop = self.run_json("fail")
+        self.assertEqual((code, stop["failed"], stop["nextStep"]), (1, "codex: one; pi: two", "again"))
+        code, stop = self.run_json("raise")
+        self.assertEqual(code, 1)
+        self.assertIn("RuntimeError: boom", stop["failed"])
+
+    def test_extra_fields_keep_their_names_and_mask_only_values(self) -> None:
+        # A key typed as "checks" masks the doctor's lines, never the field that holds them.
+        script = (
+            "import sys; sys.path.insert(0, sys.argv[1]); import setup_output as so\n"
+            "so.keep_secret('checks')\n"
+            "extra = {'checks': [{'id': 'mezmo.key', 'detail': 'saw checks', 'n': 1, 'ok': True}]}\n"
+            "sys.exit(so.run_json('x', lambda: 0, so.Stop('x failed', 'fixed'), extra))\n"
+        )
+        result = subprocess.run([sys.executable, "-c", script, str(Path(so.__file__).parent)],
+                                capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {
+            "ok": True, "command": "x",
+            "checks": [{"id": "mezmo.key", "detail": "saw ***", "n": 1, "ok": True}],
+        })
+
+
+if __name__ == "__main__":
+    unittest.main()

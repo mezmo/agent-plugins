@@ -78,6 +78,9 @@ CLAUDE_APP_SERVERS = frozenset({
 })
 # Mezmo takes up to 100 items a request. A command with more parts goes whole, as before.
 MAX_BASH_PARTS = 50
+# The most calls whose answer (a person decided it or not) the session state keeps, newest last, for the
+# ledger's ran record: ledger.decided_by_person reads it by decision_id.
+MAX_DECIDED = 200
 # Each argument is a row in Mezmo, and rules rarely look past the first few.
 MAX_BASH_ARGS = 10
 # The service's rule for argument names (ai-governance-service schema/constants.js).
@@ -177,8 +180,13 @@ def option_key() -> Optional[str]:
     return None if key is None or key.lower() == REMOVED_KEY else key
 
 
+def required_value(value: Optional[str]) -> bool:
+    """Whether a MEZMO_GOVERNANCE_REQUIRED value turns the requirement on; setup reads it the same way."""
+    return (value or "").strip().lower() in ("1", "true", "yes")
+
+
 def governance_required() -> bool:
-    return (_setting(REQUIRED_ENV) or "").lower() in ("1", "true", "yes")
+    return required_value(_setting(REQUIRED_ENV))
 
 
 def required_config() -> Config:
@@ -278,8 +286,13 @@ def state_dir() -> Path:
     return Path(configured).expanduser() if configured else DEFAULT_STATE_DIR
 
 
+def session_state_name(session_id: str) -> str:
+    """The file name a session's state is kept under, in state_dir()."""
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", session_id)[:128] + ".json"
+
+
 def session_state_path(session_id: str) -> Path:
-    return state_dir() / (re.sub(r"[^A-Za-z0-9_.-]", "_", session_id)[:128] + ".json")
+    return state_dir() / session_state_name(session_id)
 
 
 # Claude Code names a plugin's MCP server plugin_<plugin>_<server> in its tool names. This plugin's
@@ -1136,6 +1149,12 @@ def record_result(
             "detail": (detail or "")[:MAX_DETAIL_CHARACTERS] or None,
             "by_person": by_person,
         }
+        if decision_id:
+            decided = state.get("decided")
+            decided = {key: value for key, value in decided.items()} if isinstance(decided, dict) else {}
+            decided.pop(decision_id, None)
+            decided[decision_id] = by_person
+            state["decided"] = dict(list(decided.items())[-MAX_DECIDED:])
 
     update_session_state(event, change)
 

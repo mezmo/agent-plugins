@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import shlex
 import shutil
 import socket
 import subprocess
@@ -15,6 +16,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Union
+from unittest import mock
 
 DOCTOR = Path(__file__).resolve().with_name("doctor.py")
 REPO = DOCTOR.parent.parent
@@ -27,6 +29,8 @@ ENOAGENT = {
     "message": "no agent is registered for these credentials",
 }
 Answer = Union[tuple, Callable[[dict], tuple]]
+# The shell settings a run never inherits: each one the doctor reads or redacts.
+SHELL_SETTINGS = ("MEZMO_GOVERNANCE_", "MEZMO_LEDGER_", "MEZMO_MCP_KEY", "MEZMO_SERVICE_KEY", "CLAUDE_PLUGIN_OPTION_")
 CONFIG_OVERRIDES = {
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
@@ -163,7 +167,7 @@ class DoctorTestCase(unittest.TestCase):
         base = {
             key: value
             for key, value in os.environ.items()
-            if not key.startswith(("MEZMO_GOVERNANCE_", "MEZMO_LEDGER_", "CLAUDE_PLUGIN_OPTION_"))
+            if not key.startswith(SHELL_SETTINGS)
             and key not in CONFIG_OVERRIDES
             and key.lower() not in {"http_proxy", "https_proxy", "all_proxy"}
         }
@@ -250,6 +254,269 @@ class SettingsTests(DoctorTestCase):
                 result = self.doctor(**env)
                 self.assertStatus(result, subject, status)
                 self.assertEqual(result.returncode, 1 if status == "FAIL" else 0, result.stdout)
+
+
+class SelectionTests(DoctorTestCase):
+    """--check, --list-checks, --json and the exit rule."""
+
+    def test_list_checks_names_every_group_in_run_order(self) -> None:
+        result = self.doctor("--list-checks")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        groups = [line.split()[0] for line in result.stdout.splitlines()]
+        self.assertEqual(groups[:3], ["settings", "mezmo", "claude-code"])
+        self.assertEqual(groups[-3:], ["smoke", "forms", "libraries"])
+        self.assertEqual(self.stub.requests, [])
+
+    def test_check_shows_only_that_group(self) -> None:
+        result = self.doctor("--check", "settings")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertStatus(result, "MEZMO_GOVERNANCE_URL", "ok")
+        self.assertEqual(self.lines(result, "libraries"), [])
+        self.assertEqual(self.lines(result, "Codex"), [])
+        # Mezmo is not asked when no mezmo line is wanted.
+        self.assertEqual(self.stub.requests, [])
+
+    def test_check_takes_a_line_id(self) -> None:
+        result = self.doctor("--check", "settings.mezmo-governance-token")
+        self.assertEqual([line.split(":")[0] for line in result.stdout.splitlines()], ["ok    MEZMO_GOVERNANCE_TOKEN"])
+
+    def test_a_check_that_ran_nothing_shows_as_skip(self) -> None:
+        result = self.doctor("--check", "codex.no-such-line", "--check", "forms")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertStatus(result, "no-such-line", "skip")
+        self.assertStatus(result, "forms", "skip")
+
+    def test_unknown_or_loose_check_names_are_refused(self) -> None:
+        for value in ("nope", "cod", "Codex", "codex.", "codex.Codex Hooks", "codex.codex hooks", ""):
+            with self.subTest(value=value):
+                result = self.doctor("--check", value)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertIn("--list-checks", result.stderr)
+                self.assertEqual(result.stdout, "")
+
+    def test_exit_counts_only_the_checks_shown(self) -> None:
+        bad = {"MEZMO_GOVERNANCE_TIMEOUT_SECONDS": "nan"}
+        self.assertEqual(self.doctor(**bad).returncode, 1)
+        self.assertEqual(self.doctor("--check", "settings", **bad).returncode, 1)
+        # warn and skip pass.
+        result = self.doctor("--check", "libraries", "--check", "codex", **bad)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertStatus(result, "Codex", "skip")
+
+    def test_json_gives_each_line_its_id(self) -> None:
+        result = self.doctor("--json", MEZMO_GOVERNANCE_TIMEOUT_SECONDS="nan")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        data = json.loads(result.stdout)
+        self.assertFalse(data["ok"])
+        ids = {check["id"]: check for check in data["checks"]}
+        self.assertEqual(ids["settings.mezmo-governance-timeout-seconds"]["status"], "fail")
+        self.assertEqual(ids["codex.codex"]["status"], "skip")
+        self.assertEqual(ids["libraries.libraries"]["group"], "libraries")
+        self.assertEqual(set(data["checks"][0]), {"id", "group", "status", "subject", "agent", "detail", "fix"})
+
+    def test_json_with_check_passes(self) -> None:
+        data = json.loads(self.doctor("--json", "--check", "mezmo").stdout)
+        self.assertTrue(data["ok"])
+        self.assertTrue(data["checks"])
+        self.assertEqual({check["group"] for check in data["checks"]}, {"mezmo"})
+
+    def test_a_bare_run_prints_no_ids(self) -> None:
+        result = self.doctor()
+        self.assertNotIn("settings.", result.stdout)
+        self.assertTrue(all(line[:4].strip() in {"ok", "warn", "FAIL", "skip", "info"} for line in result.stdout.splitlines()))
+
+
+class HiddenPrerequisiteTests(DoctorTestCase):
+    """A --check whose target an earlier, hidden FAIL stopped fails; it never passes as skip."""
+
+    def assertBlocked(self, result: subprocess.CompletedProcess[str], subject: str, cause: str) -> None:
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(cause, self.assertStatus(result, subject, "FAIL"))
+
+    def test_mezmo_group_after_failed_settings(self) -> None:
+        result = self.doctor("--check", "mezmo", MEZMO_GOVERNANCE_URL=None)
+        self.assertBlocked(result, "mezmo", "settings.mezmo-governance-url")
+
+    def test_mezmo_id_after_failed_settings(self) -> None:
+        result = self.doctor("--check", "mezmo.mezmo-url", MEZMO_GOVERNANCE_URL=None)
+        self.assertBlocked(result, "mezmo-url", "settings.mezmo-governance-url")
+
+    def test_mezmo_token_after_an_unreached_url(self) -> None:
+        url = f"http://127.0.0.1:{closed_port()}/governance/workflow/authorize"
+        for check in ("mezmo.mezmo-token", "mezmo.mezmo-agent"):
+            with self.subTest(check=check):
+                result = self.doctor("--check", check, "--probe", MEZMO_GOVERNANCE_URL=url)
+                self.assertBlocked(result, check.split(".")[1], "mezmo.mezmo-url")
+
+    def test_mezmo_agent_after_a_rejected_token(self) -> None:
+        self.stub.answers[("GET", True)] = (401, {"code": "EAUTH", "message": "Unauthorized"})
+        result = self.doctor("--check", "mezmo.mezmo-agent", "--probe")
+        self.assertBlocked(result, "mezmo-agent", "mezmo.mezmo-token")
+
+    def test_agent_and_smoke_ids_after_a_failed_install(self) -> None:
+        self.agent("goose", " 1.54.0")
+        (self.home / ".agents/plugins/mezmo-governance").mkdir(parents=True)
+        for check, subject in (("goose.goose-hook-copy", "goose-hook-copy"), ("smoke.goose-smoke", "goose-smoke")):
+            with self.subTest(check=check):
+                result = self.doctor("--check", check)
+                self.assertBlocked(result, subject, "goose.goose-plugin")
+
+    def test_json_names_the_cause(self) -> None:
+        # One status per id: the FAIL that names the cause replaces the skip the stopped check printed.
+        data = json.loads(self.doctor("--check", "mezmo", "--json", MEZMO_GOVERNANCE_URL=None).stdout)
+        self.assertFalse(data["ok"])
+        self.assertEqual([(check["id"], check["status"]) for check in data["checks"]], [("mezmo.mezmo", "fail")])
+        self.assertIn("settings.mezmo-governance-url", data["checks"][0]["detail"])
+
+    def test_a_shown_prerequisite_fail_still_fails_the_target(self) -> None:
+        # The cause is itself asked for, so --check does not hide it; the target must not read as skip.
+        url = f"http://127.0.0.1:{closed_port()}/governance/workflow/authorize"
+        result = self.doctor("--check", "mezmo.mezmo-url", "--check", "mezmo.mezmo-agent", "--probe", "--json", MEZMO_GOVERNANCE_URL=url)
+        status = {check["id"]: check["status"] for check in json.loads(result.stdout)["checks"]}
+        self.assertEqual(status, {"mezmo.mezmo-url": "fail", "mezmo.mezmo-agent": "fail"})
+        result = self.doctor("--check", "settings", "--check", "mezmo", "--json", MEZMO_GOVERNANCE_URL=None)
+        groups = {check["group"] for check in json.loads(result.stdout)["checks"] if check["status"] == "fail"}
+        self.assertEqual(groups, {"settings", "mezmo"})
+
+    def test_smoke_group_fails_when_one_agents_smoke_was_stopped(self) -> None:
+        # Cursor's smoke runs and passes; Goose's never runs, because its install failed.
+        self.agent("cursor-agent", "2026.10.14-941492e")
+        self.copy_hook("cursor", ".cursor/hooks/mezmo_governance_hook.py")
+        command = 'python3 "${MEZMO_GOVERNANCE_HOOK:-$HOME/.cursor/hooks/mezmo_governance_hook.py}"'
+        self.write(".cursor/hooks.json", {"version": 1, "hooks": {"preToolUse": [{"command": command, "failClosed": True}]}})
+        self.assertEqual(self.doctor("--check", "smoke").returncode, 0)
+        self.agent("goose", " 1.54.0")
+        (self.home / ".agents/plugins/mezmo-governance").mkdir(parents=True)
+        result = self.doctor("--check", "smoke")
+        self.assertStatus(result, "Cursor smoke", "ok")
+        self.assertBlocked(result, "smoke", "goose.goose-plugin")
+
+    def test_smoke_group_warns_when_a_warning_kept_one_agents_smoke_from_running(self) -> None:
+        # Droid's smoke runs and passes; Cursor's never runs, because its config could not be read.
+        self.agent("droid", "0.244.0")
+        command = 'python3 "${MEZMO_GOVERNANCE_HOOK:-$HOME/.factory/hooks/mezmo_governance_hook.py}" || exit 2'
+        self.write(".factory/hooks.json", {"PreToolUse": [{"hooks": [{"type": "command", "command": command}]}]})
+        self.copy_hook("droid", ".factory/hooks/mezmo_governance_hook.py")
+        self.agent("cursor-agent", "2026.10.14-941492e")
+        self.write(".cursor/hooks.json", "{not json")
+
+        result = self.doctor("--check", "smoke")
+
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertStatus(result, "Droid smoke", "ok")
+        self.assertIn("cursor.cursor warned first", self.assertStatus(result, "smoke", "warn"))
+        # An agent without the plugin has nothing to smoke: its warning stopped nothing.
+        (self.home / ".cursor/hooks.json").unlink()
+        result = self.doctor("--check", "smoke")
+        self.assertEqual(self.lines(result, "smoke"), [])
+
+    def test_a_hidden_warning_that_stopped_the_target_is_named(self) -> None:
+        # An unreadable config is a warn in a full run, so it passes here too, but it shows.
+        self.agent("cursor-agent", "2026.10.14-941492e")
+        self.write(".cursor/hooks.json", "{not json")
+        self.assertTrue(self.lines(self.doctor(), "Cursor")[1].startswith("warn"))
+        result = self.doctor("--check", "cursor.cursor-hook")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("cursor.cursor warned first", self.assertStatus(result, "cursor-hook", "warn"))
+
+    def test_a_blocked_check_names_only_the_failures_that_stopped_it(self) -> None:
+        # A bad timeout fails the settings but does not stop the Mezmo check; the missing URL does.
+        result = self.doctor("--check", "mezmo", MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TIMEOUT_SECONDS="nan")
+        line = self.assertStatus(result, "mezmo", "FAIL")
+        self.assertIn("settings.mezmo-governance-url failed first", line)
+        self.assertNotIn("timeout", line)
+
+    def test_an_unrelated_hidden_fail_does_not_block(self) -> None:
+        self.agent("goose", " 1.54.0")
+        (self.home / ".agents/plugins/mezmo-governance").mkdir(parents=True)
+        for check in ("mezmo", "settings", "codex.no-such-line"):
+            with self.subTest(check=check):
+                self.assertEqual(self.doctor("--check", check).returncode, 0)
+
+
+def isolated_report(checks: tuple = (), as_json: bool = True) -> Any:
+    """A doctor.Report built in this process, but with an empty HOME and no Mezmo key from the shell.
+
+    Report() reads the token as the hooks do, and with setup codex run that reaches the
+    developer's keychain or secret tool; a test has no business there.
+    """
+    sys.path.insert(0, str(DOCTOR.parent))
+    import doctor
+
+    home = tempfile.mkdtemp()
+    try:
+        shell = {key: value for key, value in os.environ.items() if not key.startswith(SHELL_SETTINGS)}
+        with mock.patch.dict(os.environ, {**shell, "HOME": home}, clear=True):
+            return doctor.Report(checks, as_json=as_json)
+    finally:
+        shutil.rmtree(home)
+
+
+class StoppedOrderTests(unittest.TestCase):
+    """finish() blames only a FAIL recorded before the skip that says it was stopped."""
+
+    def finish(self, fail_first: bool) -> list:
+        report = isolated_report(("mezmo",))
+        steps = [("settings", "FAIL", {}), ("mezmo", "skip", {"stopped": True})]
+        for group, status, extra in steps if fail_first else steps[::-1]:
+            report.group = group
+            report.line(status, "Mezmo" if group == "mezmo" else "MEZMO_GOVERNANCE_URL", "detail", **extra)
+        report.finish(())
+        return [(check["id"], check["status"]) for check in report.results]
+
+    def test_a_fail_before_the_stopped_skip_is_its_cause(self) -> None:
+        self.assertEqual(self.finish(True), [("mezmo.mezmo", "FAIL")])
+
+    def test_a_fail_after_the_stopped_skip_is_not(self) -> None:
+        self.assertEqual(self.finish(False), [("mezmo.mezmo", "skip")])
+
+
+class ReportJsonTests(unittest.TestCase):
+    def test_json_fields_are_redacted(self) -> None:
+        report = isolated_report()
+        report.secrets = [CANARY]
+        report.group = "mezmo"
+        report.line("FAIL", "Mezmo key", f"saw {CANARY}", f"drop {CANARY}\nnow")
+        self.assertNotIn(CANARY, json.dumps(report.results))
+        self.assertEqual(report.results[0]["id"], "mezmo.mezmo-key")
+        self.assertEqual(report.results[0]["fix"], "drop <redacted>\nnow")
+
+    def test_a_key_that_is_a_check_name_keeps_the_check_id(self) -> None:
+        # A key typed as "Mezmo" redacts the text, but --check mezmo.mezmo-token still shows its FAIL.
+        report = isolated_report(("mezmo.mezmo-token",))
+        report.secret("Mezmo")
+        report.group = "mezmo"
+        report.line("FAIL", "Mezmo token", "Mezmo refused the key", "set another key")
+        report.verdict("FAIL", "Mezmo token", "Mezmo refused the key")
+        self.assertEqual([(check["id"], check["subject"]) for check in report.results],
+                         [("mezmo.mezmo-token", "<redacted> token")])
+        self.assertTrue(report.failed)
+
+
+class ReporterIsolationTests(unittest.TestCase):
+    """The in-process Report tests read no settings of the developer who runs them."""
+
+    def test_reporter_tests_never_read_the_developers_key_store(self) -> None:
+        sys.path.insert(0, str(DOCTOR.parent))
+        import doctor
+
+        home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home)
+        # The developer ran setup codex, which keeps the key in the login keychain.
+        (home / ".mezmo").mkdir()
+        (home / ".mezmo" / "codex.json").write_text(json.dumps({"key_store": "keychain"}))
+        reads: list = []
+        shell = {key: value for key, value in os.environ.items() if not key.startswith(SHELL_SETTINGS)}
+        suite = unittest.TestSuite([
+            StoppedOrderTests("test_a_fail_before_the_stopped_skip_is_its_cause"),
+            ReportJsonTests("test_json_fields_are_redacted"),
+        ])
+        result = unittest.TestResult()
+        with mock.patch.dict(os.environ, {**shell, "HOME": str(home)}, clear=True), \
+                mock.patch.object(doctor.codex_settings, "_read_store", lambda *args: reads.append(args) or "dev-key"):
+            suite.run(result)
+        self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
+        self.assertEqual(reads, [])
 
 
 class MezmoTests(DoctorTestCase):
@@ -411,7 +678,7 @@ class MezmoTests(DoctorTestCase):
         self.assertEqual(report["ok"], text.returncode == 0)
         self.assertEqual(len(report["checks"]), len(text.stdout.splitlines()))
         for check, line in zip(report["checks"], text.stdout.splitlines()):
-            self.assertEqual(set(check), {"status", "subject", "agent", "detail", "fix"})
+            self.assertLessEqual({"status", "subject", "agent", "detail", "fix"}, set(check))
             self.assertIn(check["status"], {"ok", "warn", "fail", "skip", "info"})
             self.assertTrue(line.lower().startswith(check["status"] + " "), line)
             self.assertIn(f"  {check['subject']}: {check['detail']}", line)
@@ -425,6 +692,29 @@ class MezmoTests(DoctorTestCase):
         result = self.doctor(MEZMO_GOVERNANCE_TOKEN=f"Bearer {CANARY}")
 
         self.assertIn("<redacted>", self.assertStatus(result, "Mezmo token", "FAIL"))
+
+    def test_a_key_echoed_across_the_cut_leaves_no_prefix(self) -> None:
+        # Mezmo's message is cut at 200 characters; the key it echoes starts just before the cut.
+        self.stub.answers[("GET", True)] = (401, {"code": "EAUTH", "message": "a " * 97 + CANARY})
+
+        result = self.doctor()
+
+        line = self.assertStatus(result, "Mezmo token", "FAIL")
+        self.assertNotIn(CANARY[:4], line)
+        self.assertIn("<redac", line)
+
+    def test_a_short_piece_of_a_pasted_key_redacts_no_words(self) -> None:
+        # A paste with a stray newline: "Code" alone is no secret, and a check named Claude Code keeps its name.
+        result = self.doctor("--json", MEZMO_GOVERNANCE_TOKEN=f"{CANARY}\nCode")
+
+        ids = {check["id"]: check["subject"] for check in json.loads(result.stdout)["checks"]}
+        self.assertEqual(ids.get("claude-code.claude-code"), "Claude Code", ids)
+
+    def test_no_key_in_the_developers_shell_reaches_a_run(self) -> None:
+        with mock.patch.dict(os.environ, {"MEZMO_MCP_KEY": "skip", "MEZMO_SERVICE_KEY": "Mezmo"}):
+            result = self.doctor()
+
+        self.assertNotIn("<redacted>", result.stdout)
 
 
 CLAUDE_SETTINGS_HOOK = {
@@ -474,6 +764,90 @@ class ClaudeCodeTests(DoctorTestCase):
         )
         fake.chmod(0o755)
 
+    def test_a_key_kept_only_in_the_plugin_options_does_not_fail_the_shell_settings(self) -> None:
+        # Signup on a clean machine saves the key only in the plugin's options: no shell variable, no
+        # Codex settings. The guided setup's final doctor must pass once the check is on.
+        no_shell = {"MEZMO_GOVERNANCE_URL": None, "MEZMO_GOVERNANCE_TOKEN": None, "MEZMO_LEDGER_URL": None}
+        cases = [
+            ({}, 0, "skip", "ok"),
+            # Signup's state before a policy: the key is saved, the check is off, and the doctor says so.
+            ({"enabled": False}, 1, "skip", "FAIL"),
+            ({"key_set": False}, 1, "FAIL", "FAIL"),
+        ]
+        for options, code, shell_status, key_status in cases:
+            with self.subTest(options=options):
+                shutil.rmtree(self.home / ".claude", ignore_errors=True)
+                self.fake_claude(**options)
+                self.install_plugin()
+
+                result = self.doctor(**no_shell)
+
+                self.assertEqual(result.returncode, code, result.stdout)
+                for name in ("MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN"):
+                    line = self.assertStatus(result, name, shell_status)
+                    if shell_status == "skip":
+                        self.assertIn("the Claude Code plugin keeps its own", line)
+                self.assertStatus(result, "Mezmo", "skip")
+                self.assertStatus(result, "Claude Code key", key_status)
+                self.assertEqual([line for line in result.stdout.splitlines() if line.startswith("FAIL")
+                                  and "Claude Code key" not in line and "MEZMO_GOVERNANCE_" not in line], [])
+                self.assertEqual(self.stub.requests, [])
+                self.assertEqual(self.lines(result, "shell settings"), [])
+
+    def test_an_unreadable_plugin_registry_does_not_stop_another_agents_check(self) -> None:
+        self.write(".claude/plugins/installed_plugins.json", "{not json")
+
+        result = self.doctor("--check", "codex", MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertStatus(result, "Codex", "skip")
+        # A full run names the unreadable file once, as the Claude Code check's unknown.
+        result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
+        self.assertStatus(result, "MEZMO_GOVERNANCE_TOKEN", "FAIL")
+        self.assertIn("could not parse", self.assertStatus(result, "Claude Code", "warn"))
+
+    def test_a_plugin_key_does_not_cover_another_agent_that_reads_the_shell(self) -> None:
+        # Another agent's hook reads the shell's variables: with them unset it runs ungoverned.
+        self.fake_claude()
+        self.install_plugin()
+        self.agent("gemini", "0.64.0")
+        self.copy_hook("gemini-cli", ".gemini/hooks/mezmo_governance_hook.py")
+        command = 'python3 "${MEZMO_GOVERNANCE_HOOK:-$HOME/.gemini/hooks/mezmo_governance_hook.py}"'
+        guard = " || { echo 'failed' >&2; exit 2; }"
+        self.write(".gemini/settings.json", {"hooks": {"BeforeTool": [{"matcher": "*", "hooks": [
+            {"type": "command", "command": command + guard}]}]}})
+
+        result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None, MEZMO_LEDGER_URL=None)
+
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertStatus(result, "MEZMO_GOVERNANCE_TOKEN", "skip")
+        self.assertIn("Gemini CLI read them", self.assertStatus(result, "shell settings", "FAIL"))
+
+    def test_a_plugin_key_beside_opencode_2_with_its_own_options_passes(self) -> None:
+        # OpenCode 2.x reads its key from the plugin options, never the shell; OpenCode 1.x files read the shell.
+        self.fake_claude()
+        self.install_plugin()
+        shutil.copytree(REPO / "opencode", self.home / ".config/opencode/mezmo-governance")
+        options = {"MEZMO_GOVERNANCE_URL": "https://api.example.test/governance/workflow/authorize",
+                   "MEZMO_GOVERNANCE_TOKEN": "{file:~/.config/mezmo/governance-key}"}
+        self.write(".config/mezmo/governance-key", "opencode-key\n")
+        self.write(".config/opencode/opencode.json", {"plugins": [{"package": "./mezmo-governance", "options": options}]})
+        no_shell = {"MEZMO_GOVERNANCE_URL": None, "MEZMO_GOVERNANCE_TOKEN": None, "MEZMO_LEDGER_URL": None}
+        self.agent("opencode", "opencode v2.0.25")
+
+        result = self.doctor(**no_shell)
+
+        self.assertEqual(self.lines(result, "shell settings"), [])
+        self.assertEqual(result.returncode, 0, result.stdout)
+        # The same machine on OpenCode 1.x loads the plugins/ files, which read the shell.
+        shutil.rmtree(self.home / ".config/opencode")
+        self.write(".config/opencode/plugins/mezmo-governance.ts", "")
+        self.write(".config/opencode/plugins/mezmo-governance/client.ts", "")
+        self.agent("opencode", "opencode 1.19.0")
+        result = self.doctor(**no_shell)
+        self.assertIn("OpenCode read them", self.assertStatus(result, "shell settings", "FAIL"))
+
     def test_a_plugin_that_no_key_reaches_does_not_fail_closed(self) -> None:
         # governance_hook.py allows every call when no key reaches it, unless MEZMO_GOVERNANCE_REQUIRED=1.
         no_shell = {"MEZMO_GOVERNANCE_TOKEN": None}
@@ -507,6 +881,28 @@ class ClaudeCodeTests(DoctorTestCase):
                 if status != "ok":
                     self.assertIn('"MEZMO_GOVERNANCE_REQUIRED": "1"', line)
                     self.assertIn("Dock", line)
+
+    def test_a_completed_ledger_skip_survives_other_fails(self) -> None:
+        # The ledger check ran and gave its own skip. disableAllHooks fails after it, and with no
+        # key at all the key check fails before it; neither stopped it, so --check keeps the skip.
+        cases = [({}, "sensitive plugin option", []), ({"key_set": False}, "no key reaches it", ["Claude Code key"])]
+        for options, words, before in cases:
+            with self.subTest(options=options):
+                shutil.rmtree(self.home / ".claude", ignore_errors=True)
+                self.fake_claude(**options)
+                self.install_plugin()
+                self.write(".claude/settings.json", {"enabledPlugins": {"mezmo@mezmo": True}, "disableAllHooks": True})
+                full = self.doctor(MEZMO_GOVERNANCE_TOKEN=None).stdout.splitlines()
+                failed = [line.split(":")[0][6:] for line in full if line.startswith("FAIL  Claude Code")]
+                ledger = next(n for n, line in enumerate(full) if "  Claude Code ledger:" in line)
+                self.assertEqual(failed, [*before, "Claude Code hooks"], full)
+                self.assertTrue(full[ledger].startswith("skip") and words in full[ledger], full)
+                self.assertGreater(next(n for n, line in enumerate(full) if "  Claude Code hooks:" in line), ledger)
+
+                result = self.doctor("--check", "claude-code.claude-code-ledger", MEZMO_GOVERNANCE_TOKEN=None)
+
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertEqual([line.split(":")[0] for line in result.stdout.splitlines()], ["skip  Claude Code ledger"])
 
     def test_the_plugins_ledger_hook_reports_its_last_send(self) -> None:
         sessions = self.home / ".mezmo" / "governance" / "sessions"
@@ -574,6 +970,17 @@ class ClaudeCodeTests(DoctorTestCase):
         self.write(".claude/settings.json", settings)
         result = self.doctor(MEZMO_LEDGER_INCIDENT_KEY="pagerduty:TEST-1", MEZMO_LEDGER_LAUNCHED=LAUNCH_MARKER)
         self.assertIn("set by ledger_investigation.py launch", self.assertStatus(result, "Claude Code incident key", "info"))
+
+    def test_a_malformed_ledger_key_never_appears_in_the_output(self) -> None:
+        # A pasted key with a stray newline makes the request itself fail; the error names the header.
+        ledger_canary = "ledger-canary-4d8a1c66"
+        self.fake_claude()
+        self.install_plugin()
+
+        result = self.doctor(MEZMO_LEDGER_KEY=f"{ledger_canary}\nX")
+
+        self.assertStatus(result, "Claude Code ledger", "FAIL")
+        self.assertNotIn(ledger_canary, result.stdout + result.stderr)
 
     def test_the_plugins_ledger_gets_an_empty_batch(self) -> None:
         # (plugin options, environment, ledger answer, status, words)
@@ -704,6 +1111,17 @@ class ClaudeCodeTests(DoctorTestCase):
                 self.assertEqual(result.returncode, 1, result.stdout)
                 line = self.assertStatus(result, "Claude Code hooks", "FAIL")
                 self.assertIn("sets disableAllHooks, so every tool call runs ungoverned", line)
+
+    def test_a_check_that_never_runs_is_not_blamed_on_a_fail_that_stops_nothing(self) -> None:
+        # A settings install has no plugin ledger to check; disableAllHooks fails, but it stopped nothing.
+        self.agent("claude", "2.1.300 (Claude Code)")
+        self.install_settings()
+        self.write(".claude/settings.json", {**json.loads((self.home / ".claude/settings.json").read_text()), "disableAllHooks": True})
+
+        result = self.doctor("--check", "claude-code.claude-code-ledger")
+
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("no such check ran", self.assertStatus(result, "claude-code-ledger", "skip"))
 
     def test_managed_and_project_settings_that_drop_the_hook_fail(self) -> None:
         self.agent("claude", "2.1.300 (Claude Code)")
@@ -924,6 +1342,17 @@ class CodexTests(DoctorTestCase):
         self.assertIn("off: ledger_enabled is false", self.assertStatus(result, "Codex ledger", "info"))
         self.assertEqual([request for request in self.stub.requests if request["path"] == "/v1/audit/events"], [])
 
+    def test_a_malformed_codex_ledger_key_warns_and_never_appears_in_the_output(self) -> None:
+        # The Codex ledger check sends MEZMO_LEDGER_KEY; a stray newline once escaped as a traceback.
+        ledger_canary = "codex-ledger-canary-7b2e9f41"
+        self.install()
+
+        result = self.doctor(MEZMO_LEDGER_URL=self.stub.ledger_url, MEZMO_LEDGER_KEY=f"{ledger_canary}\nX")
+
+        self.assertIn("line break or control character", self.assertStatus(result, "Codex ledger", "warn"))
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertNotIn(ledger_canary, result.stdout + result.stderr)
+
     def test_the_file_hook_trust_is_what_codex_lists(self) -> None:
         # config.toml keeps a trusted_hash after the hook changes; only Codex can say it no longer matches.
         cases = [
@@ -969,7 +1398,7 @@ class CodexTests(DoctorTestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         line = self.assertStatus(result, "Codex guard", "warn")
         self.assertIn('also prints "hook failed"', line)
-        self.assertIn("./mezmo-governance uninstall codex", line)
+        self.assertIn(f"{shlex.quote(str(REPO / 'mezmo-governance'))} uninstall codex", line)
         self.assertIn("/hooks", line)
         self.assertIn("fails closed", self.lines(result, "Codex hook")[1])
         self.install()
@@ -1004,6 +1433,19 @@ class CodexTests(DoctorTestCase):
                 result = self.doctor()
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertTrue(any(line.startswith("FAIL") and words in line for line in self.lines(result, subject)), result.stdout)
+
+    def test_a_ledger_skip_for_no_url_is_not_blamed_on_a_codex_fail(self) -> None:
+        # Only the key is set, so the ledger check gives its own skip; hooks = false fails before it but did not stop it.
+        self.install(extra="\n[features]\nhooks = false\n")
+        no_url = {"MEZMO_GOVERNANCE_URL": None, "MEZMO_LEDGER_URL": None}
+        full = self.doctor(**no_url)
+        self.assertIn("no URL is set", self.assertStatus(full, "Codex ledger", "skip"))
+        self.assertStatus(full, "Codex hooks", "FAIL")
+
+        result = self.doctor("--check", "codex.codex-ledger", **no_url)
+
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual([line.split(":")[0] for line in result.stdout.splitlines()], ["skip  Codex ledger"])
 
     def mcp(self, table: str, answer: tuple = (200, {"jsonrpc": "2.0", "id": 1, "result": {}})) -> None:
         """A Codex install with a mezmo MCP server on the stub, at /mcp."""
@@ -1199,6 +1641,18 @@ class OtherHookAgentTests(DoctorTestCase):
                 self.assertTrue(self.lines(result, "Cursor hook")[1].startswith(status), result.stdout)
                 self.assertStatus(result, "Cursor smoke", "ok")
 
+    def test_a_typo_in_a_group_with_a_fail_closed_fail_stays_a_skip(self) -> None:
+        # A hook without failClosed fails, but the doctor still checks everything after it.
+        self.agent("cursor-agent", "2026.10.14-941492e")
+        self.copy_hook("cursor", ".cursor/hooks/mezmo_governance_hook.py")
+        command = 'python3 "${MEZMO_GOVERNANCE_HOOK:-$HOME/.cursor/hooks/mezmo_governance_hook.py}"'
+        self.write(".cursor/hooks.json", {"version": 1, "hooks": {"preToolUse": [{"command": command}]}})
+
+        result = self.doctor("--check", "cursor.cursor-hok")
+
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertStatus(result, "cursor-hok", "skip")
+
     def test_mezmo_governance_hook_must_name_the_agent_it_checks(self) -> None:
         # Another agent's script sends its own tool_namespace, so the Droid rules in Mezmo never match.
         self.agent("droid", "0.244.0")
@@ -1238,6 +1692,39 @@ class OtherHookAgentTests(DoctorTestCase):
         script = self.lines(result, "Windsurf hook script")
         self.assertEqual(len(script), 1, result.stdout)
         self.assertTrue(script[0].startswith("FAIL") and 'AGENT = "droid"' in script[0], script)
+
+    def test_a_smoke_id_fails_when_its_script_is_for_another_agent(self) -> None:
+        # --check hides the hook script FAIL; the smoke ran that script, so its ok must not pass alone.
+        self.agent("droid", "0.244.0")
+        command = 'python3 "${MEZMO_GOVERNANCE_HOOK:-$HOME/.factory/hooks/mezmo_governance_hook.py}" || exit 2'
+        self.write(".factory/hooks.json", {"PreToolUse": [{"hooks": [{"type": "command", "command": command}]}]})
+        moved = self.copy_hook("codex", "elsewhere/codex/mezmo_governance_hook.py")
+
+        result = self.doctor("--check", "smoke.droid-smoke", MEZMO_GOVERNANCE_HOOK=str(moved))
+
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertStatus(result, "Droid smoke", "ok")
+        self.assertIn("smoke.droid-hook-script failed", self.assertStatus(result, "droid-smoke", "FAIL"))
+        # The right script for Droid still passes alone.
+        moved = self.copy_hook("droid", "elsewhere/droid/mezmo_governance_hook.py")
+        result = self.doctor("--check", "smoke.droid-smoke", MEZMO_GOVERNANCE_HOOK=str(moved))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual([line.split(":")[0] for line in result.stdout.splitlines()], ["ok    Droid smoke"])
+
+    def test_a_shared_script_smoke_id_fails_for_the_agent_it_is_not_for(self) -> None:
+        # The smoke runs the shared script once, as Droid's; Windsurf's smoke id has no line of its own.
+        self.agent("droid", "0.244.0")
+        self.agent("devin-desktop", "1.126.0")
+        command = 'python3 "${MEZMO_GOVERNANCE_HOOK:-$HOME/.factory/hooks/mezmo_governance_hook.py}" || exit 2'
+        self.write(".factory/hooks.json", {"PreToolUse": [{"hooks": [{"type": "command", "command": command}]}]})
+        self.write(".codeium/windsurf/hooks.json", self.windsurf_config(" || exit 2"))
+        moved = self.copy_hook("droid", "elsewhere/mezmo_governance_hook.py")
+
+        result = self.doctor("--check", "smoke.windsurf-smoke", MEZMO_GOVERNANCE_HOOK=str(moved))
+
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("smoke.windsurf-hook-script", self.assertStatus(result, "windsurf-smoke", "FAIL"))
+        self.assertEqual(self.doctor("--check", "smoke.droid-smoke", MEZMO_GOVERNANCE_HOOK=str(moved)).returncode, 0)
 
     def test_droid_needs_the_guard(self) -> None:
         self.agent("droid", "0.244.0")
@@ -1514,7 +2001,7 @@ class OtherHookAgentTests(DoctorTestCase):
         self.assertStatus(result, "Goose smoke", "ok")
         line = self.assertStatus(result, "Goose hook copy", "warn")
         self.assertIn("differs from this repo", line)
-        self.assertIn("./mezmo-governance install goose", line)
+        self.assertIn(f"{shlex.quote(str(REPO / 'mezmo-governance'))} install goose", line)
 
     def test_goose_without_on_failure_or_with_a_star_matcher_fails(self) -> None:
         self.agent("goose", " 1.54.0")
@@ -1721,6 +2208,18 @@ class SmokeTests(DoctorTestCase):
             self.write(".claude/hooks/mezmo_governance_hook.py", script)
         return path
 
+    def test_a_smoke_id_of_a_script_the_doctor_cannot_place_is_not_a_plain_pass(self) -> None:
+        # The script denies, but it sets no AGENT: the smoke passed for a hook of unknown agent.
+        self.install("import sys; sys.stdin.read(); sys.exit(2)\n")
+        self.assertIn("sets no AGENT", self.assertStatus(self.doctor(), "Claude Code hook script", "warn"))
+
+        result = self.doctor("--check", "smoke.claude-code-smoke")
+
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("smoke.claude-code-hook-script warned", self.assertStatus(result, "claude-code-smoke", "warn"))
+        data = json.loads(self.doctor("--check", "smoke.claude-code-smoke", "--json").stdout)
+        self.assertEqual([(check["id"], check["status"]) for check in data["checks"]], [("smoke.claude-code-smoke", "warn")])
+
     def test_a_hook_that_lets_the_call_through_fails(self) -> None:
         self.install("import sys; sys.stdin.read()\n")
 
@@ -1755,6 +2254,24 @@ class SmokeTests(DoctorTestCase):
         )
         self.assertEqual([request["method"] for request in self.stub.requests], ["GET", "GET"])
 
+    def test_a_smoke_id_fails_when_python3_is_too_old(self) -> None:
+        # python3 says 3.8 but runs the hook, which denies; --check hides the python3 FAIL.
+        self.install((REPO / "claude-code" / "scripts" / "governance_hook.py").read_text())
+        (self.bin / "python3").unlink()
+        (self.bin / "python3").write_text(f'#!/bin/sh\ncase "$2" in *version_info*) echo 3.8.10; exit 0;; esac\nexec "{sys.executable}" "$@"\n')
+        (self.bin / "python3").chmod(0o755)
+        self.assertIn("older than 3.9", self.assertStatus(self.doctor(), "python3", "FAIL"))
+
+        result = self.doctor("--check", "smoke.claude-code-smoke")
+
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertStatus(result, "Claude Code smoke", "ok")
+        self.assertIn("smoke.python3 failed", self.assertStatus(result, "claude-code-smoke", "FAIL"))
+        data = json.loads(self.doctor("--check", "smoke.claude-code-smoke", "--json").stdout)
+        self.assertEqual([(check["id"], check["status"]) for check in data["checks"]], [("smoke.claude-code-smoke", "fail")])
+        # The verdict that replaced the smoke's line is still about Claude Code.
+        self.assertEqual(data["checks"][0]["agent"], "claude-code")
+
     def test_an_old_python_fails(self) -> None:
         self.install()
         (self.bin / "python3").unlink()
@@ -1779,6 +2296,38 @@ def strings(value: Any) -> list:
         return [value]
     items = value.values() if isinstance(value, dict) else value if isinstance(value, list) else []
     return [text for item in items for text in strings(item)]
+
+
+class MwsTests(DoctorTestCase):
+    """mws is an extra: never a requirement, checked only when the person chose it."""
+
+    def fabric(self, code: int) -> None:
+        path = self.bin / "fabric"
+        path.write_text(f"#!/bin/sh\necho \"fabric $*\"\necho 'world: ok'\nexit {code}\n")
+        path.chmod(0o755)
+
+    def test_not_chosen_is_not_a_failure_and_runs_nothing(self) -> None:
+        self.fabric(1)
+        result = self.doctor()
+        self.assertEqual(self.assertStatus(result, "mws", "skip"), "skip  mws: not chosen")
+
+    def test_chosen_runs_fabric_doctor(self) -> None:
+        self.fabric(0)
+        self.assertIn("fabric doctor passed", self.assertStatus(self.doctor("--mws"), "mws", "ok"))
+        self.fabric(3)
+        line = self.assertStatus(self.doctor("--mws"), "mws", "FAIL")
+        self.assertIn("exit 3", line)
+        (self.bin / "fabric").unlink()
+        self.assertIn("fabric is not on PATH", self.assertStatus(self.doctor("--mws"), "mws", "FAIL"))
+
+    def test_mws_is_a_check_group(self) -> None:
+        # PR #55's --check and --json reach PR #56's mws line by its own group and id.
+        self.fabric(3)
+        result = self.doctor("--mws", "--check", "mws")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual([line.split(":")[0] for line in result.stdout.splitlines()], ["FAIL  mws"])
+        answer = json.loads(self.doctor("--mws", "--check", "mws.mws", "--json").stdout)
+        self.assertEqual([(check["id"], check["status"]) for check in answer["checks"]], [("mws.mws", "fail")])
 
 
 class GuardTests(unittest.TestCase):

@@ -843,6 +843,79 @@ class FieldTests(LedgerTestCase):
         digest = hook.call_digest("claude_code", "Grep", {"pattern": "sts_guess_one", "path": "/srv"})
         self.assertNotIn(digest, json.dumps(first_start))
 
+    def test_a_rewritten_calls_end_pairs_with_its_start(self) -> None:
+        # A PreToolUse hook beside this one rewrote the command, so the end sees other input.
+        fake = self.fake()
+        before = {"command": "git status", "description": "Show status"}
+        after = {"command": "rtk git status", "description": "Show status"}
+        self.run_hook(hook_input(tool_input=before), fake)
+        self.run_hook(hook_input("PostToolUse", tool_input=after), fake)
+        started, ran = fake.events()
+        self.assertEqual(ran["event"], "agent.tool_call.ran")
+        self.assertEqual(ran["extra"]["call_id"], started["extra"]["call_id"])
+        self.assertEqual(ran["extra"]["request_id"], started["extra"]["request_id"])
+        self.assertEqual(ran["extra"]["entry_key"], started["extra"]["call_id"] + ":end")
+        self.assertEqual(started["extra"]["call_id"], hook.call_identity(hook_input(tool_input=before)).decision_id)
+
+    def test_an_end_names_the_input_it_saw(self) -> None:
+        # policy propose compares this with the start's arguments: a rewritten call ran another command.
+        fake = self.fake()
+        before = {"command": "git status", "description": "Show status"}
+        after = {"command": "rtk git status", "description": "Show status"}
+        self.run_hook(hook_input(tool_input=before), fake)
+        self.run_hook(hook_input("PostToolUse", tool_input=after), fake)
+        self.run_hook(hook_input(tool_use_id="tool-use-2", tool_input=before), fake)
+        self.run_hook(hook_input("PostToolUse", tool_use_id="tool-use-2", tool_input=before), fake)
+        started, rewritten, _, same = fake.events()
+        self.assertNotIn("input_digest", started["extra"])
+        self.assertEqual(rewritten["extra"]["input_digest"], hook.call_digest("claude_code", "Bash", after))
+        self.assertEqual(same["extra"]["input_digest"],
+                         hook.call_digest("claude_code", "Bash", json.loads(started["extra"]["arguments"])))
+
+    def test_a_limited_calls_end_names_no_input(self) -> None:
+        # A Grep's digest could confirm a guessed pattern, as its ids may not.
+        fake = self.fake()
+        self.run_hook(hook_input("PostToolUse", tool_name="Grep", tool_input={"pattern": "sts_guess", "path": "/srv"}), fake)
+        (ran,) = fake.events()
+        self.assertEqual(ran["event"], "agent.tool_call.ran")
+        self.assertNotIn("input_digest", ran["extra"])
+
+    def test_an_end_repeated_keeps_its_starts_id(self) -> None:
+        fake = self.fake()
+        after = {"command": "rtk ls", "description": "List files"}
+        self.run_hook(hook_input(), fake)
+        self.run_hook(hook_input("PostToolUse", tool_input=after), fake)
+        self.run_hook(hook_input("PostToolUse", tool_input=after), fake)
+        started, first, second = fake.events()
+        self.assertEqual({first["extra"]["call_id"], second["extra"]["call_id"]}, {started["extra"]["call_id"]})
+
+    def test_an_end_without_a_kept_start_uses_its_own_input(self) -> None:
+        # No start was kept, or the state was lost: the end falls back to its own input's id.
+        self.write_state({"call_ids": {"tool-use-1": "not an entry"}})
+        fake = self.fake()
+        after = {"command": "rtk ls", "description": "List files"}
+        self.run_hook(hook_input("PostToolUse", tool_input=after), fake)
+        (ran,) = fake.events()
+        self.assertEqual(ran["extra"]["call_id"], hook.call_identity(hook_input(tool_input=after)).decision_id)
+
+    def test_a_kept_start_from_another_turn_is_not_used(self) -> None:
+        fake = self.fake()
+        after = {"command": "rtk ls", "description": "List files"}
+        self.run_hook(hook_input(turn_id="turn-1"), fake)
+        self.run_hook(hook_input("PostToolUse", turn_id="turn-2", tool_input=after), fake)
+        _, ran = fake.events()
+        expected = hook.call_identity(hook_input(turn_id="turn-2", tool_input=after))
+        self.assertEqual(ran["extra"]["call_id"], expected.decision_id)
+
+    def test_kept_start_ids_stay_bounded(self) -> None:
+        fake = self.fake()
+        for n in range(ledger.MAX_KEPT_CALL_IDS + 5):
+            self.run_hook(hook_input(tool_use_id=f"tool-use-{n}"), fake)
+        kept = json.loads(hook.session_state_path("session-1").read_text(encoding="utf-8"))["call_ids"]
+        self.assertEqual(len(kept), ledger.MAX_KEPT_CALL_IDS)
+        self.assertNotIn("tool-use-0", kept)
+        self.assertIn(f"tool-use-{ledger.MAX_KEPT_CALL_IDS + 4}", kept)
+
     def test_bash_keeps_its_whole_record(self) -> None:
         fake = self.fake()
         self.run_hook(hook_input(tool_input={"command": "grep token= .env", "description": "Look"}), fake)
@@ -1773,6 +1846,20 @@ class LastSendTests(LedgerTestCase):
         self.assertEqual(sorted(last), ["error", "events", "host", "status", "ts"])
         self.assertEqual((last["status"], last["error"], last["events"], last["host"]), (202, None, 1, "audit.ledger.invalid"))
         datetime.fromisoformat(last["ts"])
+
+    def test_a_clean_install_with_governance_off_shows_the_marker_send(self) -> None:
+        # The guided setup's proof: Governance off, as sign-up leaves it, and no session file yet. The
+        # ledger hook's send of the marker call is what governance_config status reads back.
+        import governance_config as gc
+
+        self.assertIsNone(hook.load_config())
+        self.assertFalse(self.state_dir.exists() and any(self.state_dir.iterdir()))
+        noted = datetime.now(timezone.utc).isoformat()
+        marker = hook_input("PostToolUse", tool_input={"command": "printf 'mezmo-setup-check-1\\n'"})
+        self.run_hook(marker, self.fake((202, b"{}")))
+        last = gc.latest_ledger_send(self.state_dir)
+        self.assertEqual(last["status"], 202)
+        self.assertGreaterEqual(last["ts"], noted)
 
     def test_a_401_is_kept(self) -> None:
         self.run_hook(hook_input("PreToolUse"), self.fake((401, b"{}")))
@@ -2891,6 +2978,112 @@ class StepTests(LedgerTestCase):
         closed = state[ledger.CLOSED_INVESTIGATIONS_FIELD]
         self.assertEqual([entry["incident_key"] for entry in closed],
                          [f"jira:OPS-{index}" for index in range(3, ledger.MAX_CLOSED_INVESTIGATIONS + 3)])
+
+
+class PersonDecisionTests(LedgerTestCase):
+    """What a ran or failed record says about who decided the call and where the hook's key came from.
+
+    policy propose (tools/policy_propose.py) learns only from records that say no person decided the call
+    and the key is the plugin option's, so a missing answer must stay missing, never read as no.
+    """
+
+    def ended(self, fake: Any, *events: Mapping[str, Any]) -> Dict[str, Any]:
+        for event in events:
+            self.run_hook(event, fake)
+        return fake.events()[-1]
+
+    def option_key(self) -> None:
+        for name in ("MEZMO_LEDGER_KEY", "MEZMO_LEDGER_URL"):
+            os.environ.pop(name, None)
+        os.environ.update({"CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY": "sts_option",
+                           "CLAUDE_PLUGIN_OPTION_API_URL": "http://127.0.0.1:9"})
+
+    def test_an_approved_hold_says_a_person_decided(self) -> None:
+        os.environ.update(GOVERNANCE)
+        clock = FakeClock()
+        held = GovernanceHttp((207, {"approved": False, "reason": None}), (200, {"approved": True, "reason": "ok"}))
+        self.run_governance(hook_input(), http=held, clock=clock, sleep=clock.sleep)
+        ran = self.ended(self.fake(), hook_input(), hook_input("PostToolUse"))
+        self.assertEqual(ran["event"], "agent.tool_call.ran")
+        self.assertIs(ran["extra"]["decided_by_person"], True)
+
+    def test_a_policy_allow_says_no_person_decided(self) -> None:
+        os.environ.update(GOVERNANCE)
+        self.run_governance(hook_input(), http=GovernanceHttp((200, {"approved": True, "reason": None})))
+        ran = self.ended(self.fake(), hook_input(), hook_input("PostToolUse"))
+        self.assertIs(ran["extra"]["decided_by_person"], False)
+
+    def test_each_call_keeps_its_own_answer(self) -> None:
+        os.environ.update(GOVERNANCE)
+        clock = FakeClock()
+        held = GovernanceHttp((207, {"approved": False, "reason": None}), (200, {"approved": True, "reason": "ok"}))
+        first, second = hook_input(tool_use_id="held"), hook_input(tool_use_id="plain")
+        self.run_governance(first, http=held, clock=clock, sleep=clock.sleep)
+        # A later call's check overwrites `last`; the held call's own answer stays.
+        self.run_governance(second, http=GovernanceHttp((200, {"approved": True, "reason": None})))
+        fake = self.fake()
+        for event in (first, second, hook_input("PostToolUse", tool_use_id="held"),
+                      hook_input("PostToolUse", tool_use_id="plain")):
+            self.run_hook(event, fake)
+        held_ran, plain_ran = fake.events()[2:]
+        self.assertIs(held_ran["extra"]["decided_by_person"], True)
+        self.assertIs(plain_ran["extra"]["decided_by_person"], False)
+
+    def test_no_recorded_decision_leaves_the_answer_out(self) -> None:
+        # Governance is on, but its state holds no answer for this call: a lost write, not a no.
+        os.environ.update(GOVERNANCE)
+        for state in (None, {"decided": "not a map"}, {"decided": {"other": False}}):
+            with self.subTest(state=state):
+                if state is not None:
+                    self.write_state(state)
+                ran = self.ended(self.fake(), hook_input(), hook_input("PostToolUse"))
+                self.assertNotIn("decided_by_person", ran["extra"])
+
+    def test_governance_off_means_no_person_decided(self) -> None:
+        ran = self.ended(self.fake(), hook_input(), hook_input("PostToolUse"))
+        self.assertIs(ran["extra"]["decided_by_person"], False)
+
+    def test_failed_calls_say_it_too(self) -> None:
+        failed = self.ended(self.fake(), hook_input(), hook_input("PostToolUseFailure"))
+        self.assertIs(failed["extra"]["decided_by_person"], False)
+
+    def test_an_ungoverned_tool_says_nothing_of_a_decision(self) -> None:
+        read = {"tool_name": "Read", "tool_input": {"file_path": "/tmp/a"}}
+        ran = self.ended(self.fake(), hook_input(**read), hook_input("PostToolUse", **read))
+        self.assertNotIn("decided_by_person", ran["extra"])
+
+    def test_key_source_names_env_or_option(self) -> None:
+        cases = [
+            ({}, "env"),
+            ({"MEZMO_GOVERNANCE_ACCESS_KEY": "sts_env"}, "env"),
+            ({"MEZMO_GOVERNANCE_TOKEN": "sts_env"}, "env"),
+        ]
+        for values, source in cases:
+            with self.subTest(values=values):
+                os.environ.update(values)
+                ran = self.ended(self.fake(), hook_input(), hook_input("PostToolUse"))
+                self.assertEqual(ran["extra"]["key_source"], source)
+        for name in ("MEZMO_GOVERNANCE_ACCESS_KEY", "MEZMO_GOVERNANCE_TOKEN"):
+            os.environ.pop(name, None)
+        self.option_key()
+        config = ledger.load_ledger_config()
+        assert config is not None
+        event = ledger.ledger_event(config=config, hook_input=hook_input("PostToolUse"), kind="ran", exit_status=0)
+        assert event is not None
+        self.assertEqual(event["extra"]["key_source"], "option")
+        started = ledger.ledger_event(config=config, hook_input=hook_input(), kind="started")
+        assert started is not None
+        self.assertNotIn("key_source", started["extra"])
+
+    def test_the_answers_kept_stay_bounded(self) -> None:
+        os.environ.update(GOVERNANCE)
+        for index in range(hook.MAX_DECIDED + 5):
+            self.run_governance(hook_input(tool_use_id=f"call-{index}"),
+                                http=GovernanceHttp((200, {"approved": True, "reason": None})))
+        state = json.loads(hook.session_state_path("session-1").read_text(encoding="utf-8"))
+        self.assertEqual(len(state["decided"]), hook.MAX_DECIDED)
+        newest = hook.call_identity(hook_input(tool_use_id=f"call-{hook.MAX_DECIDED + 4}")).decision_id
+        self.assertIn(newest, state["decided"])
 
 
 if __name__ == "__main__":

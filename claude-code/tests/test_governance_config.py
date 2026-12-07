@@ -1,11 +1,14 @@
 import contextlib
+import http.client
 import io
 import json
 import os
 import pathlib
 import sys
 import tempfile
+import threading
 import unittest
+from http.server import ThreadingHTTPServer
 from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
@@ -21,12 +24,13 @@ PROD_LEDGER_URL = "https://api.mezmo.com/v1/audit/events"
 
 
 class FakeHttp:
-    """Governance answers a GET with `status`; the ledger answers a POST with `ledger`."""
+    """Governance answers a GET with `status` and a POST with `authorize`; the ledger answers a POST with `ledger`."""
 
     def __init__(self, status=404, body='{"status":404,"code":"ENOENT","message":"workflow not found"}', error=None,
-                 ledger=(202, '{"accepted":0}'), mcp=(200, "{}")):
+                 ledger=(202, '{"accepted":0}'), mcp=(200, "{}"), authorize=(200, '{"approved":true}')):
         self.calls = []
         self.status, self.body, self.error, self.ledger, self.mcp = status, body, error, ledger, mcp
+        self.authorize = authorize
 
     def __call__(self, method, url, headers, body=None, timeout=15.0):
         self.calls.append({"method": method, "url": url, "headers": dict(headers), "body": body})
@@ -34,6 +38,10 @@ class FakeHttp:
             raise self.error
         if url.endswith("/mcp"):
             return self.mcp
+        if method == "POST" and url.split("?")[0].endswith("/authorize"):
+            if isinstance(self.authorize, Exception):
+                raise self.authorize
+            return self.authorize
         return self.ledger if method == "POST" else (self.status, self.body)
 
 
@@ -128,6 +136,17 @@ class CheckTest(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("nodename", result.detail)
 
+    def test_a_cut_off_reply_is_a_failed_check_not_a_crash(self):
+        # A reply cut off mid-body or mid-status line raises http.client.HTTPException, not OSError.
+        for error in (http.client.IncompleteRead(b"{"), http.client.BadStatusLine("")):
+            with self.subTest(error=type(error).__name__):
+                result = gc.check_access(KEY, OTHER_URL, send=FakeHttp(error=error))
+                self.assertFalse(result.ok)
+                self.assertIn("Couldn't reach Mezmo Governance", result.detail)
+                result = gc.check_ledger(KEY, OTHER_LEDGER_URL, send=FakeHttp(error=error))
+                self.assertFalse(result.ok)
+                self.assertIn("Couldn't reach the Mezmo ledger", result.detail)
+
     def test_bearer_key_is_sent_unchanged(self):
         http = FakeHttp()
         gc.check_access("Bearer " + KEY, OTHER_URL, send=http)
@@ -158,6 +177,42 @@ class CheckTest(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("Couldn't reach the Mezmo ledger", result.detail)
 
+    def test_no_probe_or_check_message_shows_the_key_even_at_the_cut(self):
+        # A reply or a transport error may echo the Authorization value; a cut before the mask leaves its head.
+        canary = KEY[:8]
+        for padding in (0, 186, 190, 194):
+            echoed = "x" * padding + f"Token {KEY}"
+            body = json.dumps({"code": "EFORBIDDEN", "message": echoed})
+            for name, check in (
+                ("agent 403", lambda: gc.check_agent(KEY, OTHER_URL, send=FakeHttp(authorize=(403, body)))),
+                ("agent 400", lambda: gc.check_agent(KEY, OTHER_URL, send=FakeHttp(authorize=(400, body)))),
+                ("agent error", lambda: gc.check_agent(KEY, OTHER_URL, send=FakeHttp(authorize=OSError(echoed)))),
+                ("access", lambda: gc.check_access(KEY, OTHER_URL, send=FakeHttp(status=500, body=echoed))),
+                ("access error", lambda: gc.check_access(KEY, OTHER_URL, send=FakeHttp(error=OSError(echoed)))),
+                ("ledger", lambda: gc.check_ledger(KEY, OTHER_LEDGER_URL, send=FakeHttp(ledger=(500, echoed)))),
+                ("ledger error", lambda: gc.check_ledger(KEY, OTHER_LEDGER_URL, send=FakeHttp(error=OSError(echoed)))),
+            ):
+                with self.subTest(check=name, padding=padding):
+                    self.assertNotIn(canary, check().detail)
+        for padding in (0, 286, 292):
+            output = "x" * padding + KEY
+            for refused in (None, output):
+                answer = json.dumps({"refused": {"message": refused}}) if refused else output
+                with self.subTest(configure=padding, refused=bool(refused)):
+                    with self.assertRaises(RuntimeError) as caught:
+                        gc.save_plugin_options(lambda args, stdin: (1, answer), "mezmo@mezmo", {gc.KEY_OPTION: KEY})
+                    self.assertNotIn(canary, str(caught.exception))
+
+    def test_the_agent_check_posts_to_the_poll_url_so_a_held_call_does_not_wait(self):
+        # Without response_type=poll, Mezmo holds the POST open while a person decides: setup waited 20 s.
+        http = FakeHttp(authorize=(207, '{"approved":false,"reason":"held"}'))
+        result = gc.check_agent(KEY, OTHER_URL, send=http)
+        (call,) = http.calls
+        self.assertEqual(call["method"], "POST")
+        self.assertEqual(call["url"], OTHER_URL + "?response_type=poll")
+        self.assertTrue(result.ok, result.detail)
+        self.assertIn("waits for a person", result.detail)
+
     def test_the_api_url_is_the_scheme_and_host_of_any_url_on_it(self):
         for url in (OTHER_API, OTHER_API + "/", OTHER_URL, f" {OTHER_LEDGER_URL}?x=1 "):
             with self.subTest(url=url):
@@ -178,7 +233,7 @@ class CliCase(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def run_cli(self, *args, environ=None, http=None, claude=None):
+    def run_cli(self, *args, environ=None, http=None, claude=None, managed_files=(), project_dir=None):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = gc.main(
@@ -186,7 +241,9 @@ class CliCase(unittest.TestCase):
                 environ=environ or {},
                 send=http or FakeHttp(),
                 claude=claude or FakeClaude(),
-                managed_files=[],
+                managed_files=list(managed_files),
+                # No test reads the project settings of the folder the tests run in.
+                project_dir=project_dir or self.dir,
             )
         return code, out.getvalue(), err.getvalue()
 
@@ -296,7 +353,7 @@ class CliTest(CliCase):
                                       claude=claude, http=http)
         self.assertEqual(code, 0, err)
         self.assertEqual([(call["method"], call["url"].split("?")[0]) for call in http.calls],
-                         [("GET", OTHER_URL), ("POST", OTHER_LEDGER_URL)])
+                         [("GET", OTHER_URL), ("POST", OTHER_LEDGER_URL), ("POST", OTHER_URL)])
         save = [call for call in claude.calls if "--values-stdin" in call["args"]][-1]
         self.assertEqual(save["args"][:4], ["plugin", "configure", "mezmo@mezmo", "--values-stdin"])
         self.assertEqual(json.loads(save["stdin"]), {
@@ -308,6 +365,61 @@ class CliTest(CliCase):
         self.assertIn(f"recorded at {OTHER_LEDGER_URL}", out)
         self.assertIn("ledger_enabled", out)
         self.assertNotIn("Warning", out)
+
+    def test_configure_warns_before_saving_a_key_mezmo_has_no_agent_for(self):
+        # The real mock server: the key works, but no agent uses it, or the agent has no policy.
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "tools"))
+        import mock_governance
+
+        cases = {
+            "ENOAGENT": [],
+            "EPOLICYUNASSIGNED": [{"agent_id": "a1", "name": "Claude Code on example.test", "policy_id": None}],
+        }
+        for code, agents in cases.items():
+            with self.subTest(code=code):
+                state = mock_governance.governance_state()
+                state["agents"] = agents
+                server = ThreadingHTTPServer(("127.0.0.1", 0), mock_governance.make_handler([], [], state))
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+                self.addCleanup(server.server_close)
+                self.addCleanup(server.shutdown)
+                claude = FakeClaude()
+                code_, out, err = self.run_cli("configure", "--key", KEY, "--api-url",
+                                               f"http://127.0.0.1:{server.server_port}", "--no-mcp",
+                                               claude=claude, http=gc.mc.http_request)
+                self.assertEqual(code_, 0, err)
+                self.assertIn(f"Warning: Mezmo Governance returned HTTP 403 {code}", out)
+                self.assertIn("blocks every Bash and MCP tool call", out)
+                self.assertIn("Register an agent", out)
+                self.assertLess(out.index("Warning: Mezmo Governance"), out.index("Saved Mezmo service account token"))
+                self.assertTrue(claude.key_set)
+
+    def test_configure_names_an_agent_check_it_could_not_finish(self):
+        for authorize, said in (
+            ((200, '{"approved":true}'), "found the service account's agent and its policy"),
+            ((207, '{"approved":false}'), "waits for a person"),
+            ((500, "<html>\nboom</html>"), "Couldn't check the service account's Governance agent: Mezmo Governance returned HTTP 500."),
+            ((403, '{"code":"EAUTH","message":"x"}'), "Couldn't check the service account's Governance agent"),
+            ((200, "[]"), "Couldn't check"),
+            # A reply cut off mid-body, or no status line: http.client raises these, not OSError.
+            (http.client.IncompleteRead(b'{"appr', 40), "Couldn't check the service account's Governance agent"),
+            (http.client.BadStatusLine(""), "Couldn't check the service account's Governance agent"),
+            (ConnectionResetError("reset"), "Couldn't check the service account's Governance agent: reset"),
+        ):
+            with self.subTest(authorize=authorize):
+                claude = FakeClaude()
+                code, out, err = self.run_cli("configure", "--key", KEY, "--no-mcp", claude=claude,
+                                              http=FakeHttp(authorize=authorize))
+                self.assertEqual(code, 0, err)
+                self.assertIn(said, out)
+                self.assertNotIn("Warning: Mezmo Governance", out)
+                self.assertTrue(claude.key_set)
+
+    def test_configure_skip_check_sends_no_test_call(self):
+        http = FakeHttp()
+        code, _, err = self.run_cli("configure", "--key", KEY, "--no-mcp", "--skip-check", http=http)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(http.calls, [])
 
     def test_configure_saves_when_only_the_ledger_check_fails(self):
         claude = FakeClaude()
@@ -351,6 +463,24 @@ class CliTest(CliCase):
         self.run_cli("configure", "--key", KEY, claude=claude)
         self.assertEqual(json.loads(saved(claude))["api_url"], "")
 
+    def test_configure_names_environment_variables_that_override_the_saved_options(self):
+        shell = {"MEZMO_GOVERNANCE_TOKEN": "sts_shell-admin-key", "MEZMO_GOVERNANCE_URL": OTHER_URL}
+        code, out, err = self.run_cli("configure", "--key", KEY, environ=shell)
+        self.assertEqual(code, 0, err)
+        self.assertIn("Warning: MEZMO_GOVERNANCE_TOKEN and MEZMO_GOVERNANCE_URL in your environment override "
+                      "the plugin's saved Mezmo key or URL.", out)
+        self.assertNotIn("sts_shell-admin-key", out + err)
+        self.assertNotIn("example.test", out + err)
+        # Variables that say what was saved override nothing.
+        same = {"MEZMO_GOVERNANCE_URL": PROD_URL + " ", "MEZMO_MCP_URL": "https://mcp.mezmo.com/mcp"}
+        code, out, err = self.run_cli("configure", "--key", KEY, environ=same)
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("override", out)
+        # The MCP server connects to MEZMO_MCP_URL as written, so a trailing slash is another URL.
+        code, out, err = self.run_cli("configure", "--key", KEY, environ={**same, "MEZMO_MCP_URL": "https://mcp.mezmo.com/mcp/"})
+        self.assertEqual(code, 0, err)
+        self.assertIn("Warning: MEZMO_MCP_URL in your environment override", out)
+
     def test_configure_when_the_plugin_isnt_installed(self):
         code, _, err = self.run_cli("configure", "--key", KEY, claude=FakeClaude(installed=False))
         self.assertEqual(code, 4)
@@ -364,6 +494,128 @@ class CliTest(CliCase):
             "MEZMO_GOVERNANCE_URL": OTHER_URL, "MEZMO_LEDGER_URL": OTHER_LEDGER_URL, "MEZMO_GOVERNANCE_ACCESS_KEY": KEY,
         })
         self.assertNotIn(KEY, out + err)
+
+    def test_configure_names_settings_env_that_overrides_the_saved_key_or_url(self):
+        managed = self.dir / "managed-settings.json"
+        managed.write_text(json.dumps({"env": {"MEZMO_LEDGER_URL": "https://ledger.example.test/x"}}))
+        self.settings.write_text(json.dumps({"env": {
+            "MEZMO_GOVERNANCE_ACCESS_KEY": "sts_other0000000000000000000000000",
+            "MEZMO_MCP_URL": "https://mcp.example.test/mcp",
+            "MEZMO_GOVERNANCE_URL": PROD_URL,
+            "MEZMO_LEDGER_KEY": " " + KEY + "\n",
+            "MEZMO_GOVERNANCE_TOKEN": "  ",
+            "MEZMO_MCP_KEY": "",
+        }}))
+        code, out, err = self.run_cli("configure", "--key", KEY, managed_files=[managed])
+        self.assertEqual(code, 0, err)
+        warnings = [line for line in out.splitlines() if line.startswith("Warning:")]
+        self.assertEqual(len(warnings), 2, out)
+        self.assertIn(f"managed settings ({managed})", warnings[0])
+        self.assertIn("MEZMO_LEDGER_URL ", warnings[0])
+        self.assertIn(f"user settings ({self.settings})", warnings[1])
+        self.assertIn("MEZMO_GOVERNANCE_ACCESS_KEY and MEZMO_MCP_URL ", warnings[1])
+        # The same key or URL (the hooks strip whitespace) and an empty value are no override; values never show.
+        for quiet in ("MEZMO_GOVERNANCE_URL", "MEZMO_LEDGER_KEY", "MEZMO_GOVERNANCE_TOKEN", "MEZMO_MCP_KEY",
+                      "sts_other", "example.test"):
+            self.assertNotIn(quiet, "\n".join(warnings))
+
+    def test_configure_names_a_value_its_reader_uses_differently(self):
+        # Each value differs from the saved one only in a way the hooks or the MCP server act on.
+        cases = {
+            # The hook posts to the URL as given, so a trailing slash is another endpoint.
+            "MEZMO_GOVERNANCE_URL": PROD_URL + "/",
+            "MEZMO_LEDGER_URL": PROD_LEDGER_URL + "/",
+            # A key naming its scheme is sent as given: Bearer, not the saved key's Token.
+            "MEZMO_GOVERNANCE_ACCESS_KEY": "Bearer " + KEY,
+            "MEZMO_GOVERNANCE_TOKEN": "Bearer " + KEY,
+            "MEZMO_LEDGER_KEY": "bearer " + KEY,
+            # The MCP server reads its variables raw and adds "Bearer " itself.
+            "MEZMO_MCP_KEY": "Bearer " + KEY,
+            "MEZMO_MCP_URL": "https://mcp.mezmo.com/mcp/",
+        }
+        raw = {
+            # Not stripped: whitespace is part of the header or URL.
+            "MEZMO_MCP_KEY": " " + KEY,
+            "MEZMO_MCP_URL": " ",
+        }
+        for name, value in list(cases.items()) + list(raw.items()) + [("MEZMO_MCP_KEY", 7), ("MEZMO_GOVERNANCE_URL", 7)]:
+            with self.subTest(name=name, value=value):
+                self.settings.write_text(json.dumps({"env": {name: value}}))
+                code, out, err = self.run_cli("configure", "--key", KEY)
+                self.assertEqual(code, 0, err)
+                warnings = [line for line in out.splitlines() if line.startswith("Warning:")]
+                self.assertEqual(len(warnings), 1, out)
+                self.assertIn(f"Warning: {name} in the env of user settings", warnings[0])
+                self.assertNotIn(KEY, warnings[0])
+
+    def test_configure_takes_a_key_sent_as_the_same_header_as_no_override(self):
+        # The hooks send a key as "Token <key>" unless it names its scheme, so "Token <key>" is the
+        # header the saved key gives: setup_notice.read_as says so, and configure must agree.
+        for name in ("MEZMO_GOVERNANCE_ACCESS_KEY", "MEZMO_GOVERNANCE_TOKEN", "MEZMO_LEDGER_KEY"):
+            for value in ("Token " + KEY, " Token " + KEY + "\n"):
+                with self.subTest(name=name, value=value):
+                    self.settings.write_text(json.dumps({"env": {name: value}}))
+                    code, out, err = self.run_cli("configure", "--key", KEY)
+                    self.assertEqual(code, 0, err)
+                    self.assertNotIn("Warning:", out)
+
+    def test_configure_names_project_settings_and_unreadable_files_that_may_override(self):
+        # Claude Code started in this folder lays the project's settings env over the user settings,
+        # so a key or URL there wins over the one just saved, as a managed or user one does.
+        managed = self.dir / "managed-settings.json"
+        managed.write_text(json.dumps({"env": {"MEZMO_LEDGER_URL": "https://ledger.example.test/x"}}))
+        folder = self.dir / "project"
+        project = folder / ".claude"
+        project.mkdir(parents=True)
+        local, shared = project / "settings.local.json", project / "settings.json"
+        local.write_text(json.dumps({"env": {"MEZMO_MCP_URL": "https://mcp.example.test/mcp"}}))
+        shared.write_text(json.dumps({"env": {"MEZMO_GOVERNANCE_ACCESS_KEY": "sts_other0000000000000000000000000",
+                                              "MEZMO_GOVERNANCE_URL": PROD_URL}}))
+        self.settings.write_text(json.dumps({"env": {"MEZMO_LEDGER_KEY": "sts_other0000000000000000000000000"}}))
+        code, out, err = self.run_cli("configure", "--key", KEY, managed_files=[managed], project_dir=folder)
+        self.assertEqual(code, 0, err)
+        warnings = [line for line in out.splitlines() if line.startswith("Warning:")]
+        # Highest precedence first, as Claude Code applies them.
+        self.assertEqual([w.split(" override ")[0] for w in warnings], [
+            f"Warning: MEZMO_LEDGER_URL in the env of managed settings ({managed})",
+            f"Warning: MEZMO_MCP_URL in the env of local project settings ({local})",
+            f"Warning: MEZMO_GOVERNANCE_ACCESS_KEY in the env of project settings ({shared})",
+            f"Warning: MEZMO_LEDGER_KEY in the env of user settings ({self.settings})",
+        ], out)
+        self.assertNotIn("sts_other", out + err)
+        # A file that exists but can't be read may hold an override: it is named, never skipped.
+        # A managed file that isn't there is no warning.
+        managed.write_text("{not json")
+        local.write_text("{not json")
+        shared.write_text("{}")
+        self.settings.write_text("{}")
+        code, out, err = self.run_cli("configure", "--key", KEY, managed_files=[managed, self.dir / "absent.json"],
+                                      project_dir=folder)
+        self.assertEqual(code, 0, err)
+        warnings = [line for line in out.splitlines() if line.startswith("Warning:")]
+        self.assertEqual(len(warnings), 2, out)
+        self.assertIn(f"managed settings ({managed}), which can't be read", warnings[0])
+        self.assertIn(f"{local}, which can't be read", warnings[1])
+        for warning in warnings:
+            self.assertIn("may override the key or URL just saved", warning)
+        self.assertNotIn("absent.json", out)
+
+    def test_configure_into_the_settings_file_names_a_managed_override_only(self):
+        managed = self.dir / "managed-settings.json"
+        managed.write_text(json.dumps({"env": {"MEZMO_GOVERNANCE_TOKEN": "sts_other0000000000000000000000000"}}))
+        self.settings.write_text(json.dumps({"env": {"MEZMO_MCP_URL": "https://mcp.example.test/mcp"}}))
+        code, out, err = self.run_cli("configure", "--key", KEY, "--store", "settings", "--no-mcp",
+                                      managed_files=[managed])
+        self.assertEqual(code, 0, err)
+        warnings = [line for line in out.splitlines() if line.startswith("Warning:")]
+        self.assertEqual(len(warnings), 1, out)
+        self.assertIn("MEZMO_GOVERNANCE_TOKEN", warnings[0])
+
+    def test_configure_says_nothing_of_matching_settings_env(self):
+        self.settings.write_text(json.dumps({"env": {"MEZMO_GOVERNANCE_ACCESS_KEY": KEY, "MEZMO_LEDGER_URL": PROD_LEDGER_URL}}))
+        code, out, err = self.run_cli("configure", "--key", KEY)
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("Warning:", out)
 
     def test_key_from_environment(self):
         claude = FakeClaude()
@@ -478,6 +730,26 @@ class CliTest(CliCase):
         self.assertIn("1 waiting for a person", text)
         self.assertIn("decided by a person", text)
 
+    def test_status_names_the_calling_session_for_the_ledger_read(self):
+        sid = "3f1c2b9e-5a7d-4e10-9c3b-0d2e8f6a1b44"
+        code, out, _ = self.run_cli("status", "--json", environ={"CLAUDE_CODE_SESSION_ID": f" {sid}\n"})
+        self.assertEqual((code, json.loads(out)["this_session"]), (0, sid))
+        code, text, _ = self.run_cli("status", environ={"CLAUDE_CODE_SESSION_ID": sid})
+        self.assertIn(f"This session: {sid}", text)
+        self.assertIn(f"list_ledger_entries with session_id {sid}", text)
+
+    def test_status_says_when_the_calling_session_is_unknown(self):
+        # Absent, empty, or not an id shape (markup, a newline inside, too long): never echoed.
+        for value in (None, "", "   ", "<b>x</b>", "a\nb", "x" * 300, "ünï"):
+            with self.subTest(value=value):
+                environ = {} if value is None else {"CLAUDE_CODE_SESSION_ID": value}
+                code, out, _ = self.run_cli("status", "--json", environ=environ)
+                self.assertIsNone(json.loads(out)["this_session"])
+                code, text, _ = self.run_cli("status", environ=environ)
+                self.assertIn("This session: unknown", text)
+                if value and value.strip():
+                    self.assertNotIn(value.strip(), text)
+
     def test_status_without_session_files(self):
         code, out, _ = self.run_cli("status", "--json", "--state-dir", str(self.sessions), claude=FakeClaude())
         self.assertIsNone(json.loads(out)["latest_session"])
@@ -568,10 +840,33 @@ class CliTest(CliCase):
         self.assertIn("skip  the Mezmo ledger is off", out)
         self.assertEqual([call["method"] for call in http.calls], ["GET"])
 
-    def test_check_without_a_readable_key(self):
-        code, _, err = self.run_cli("check", claude=FakeClaude(key_set=True))
-        self.assertEqual(code, 2)
-        self.assertIn("sensitive plugin option", err)
+    def test_configure_warns_when_the_ledger_or_mcp_reply_is_cut_off(self):
+        # Governance answers; the ledger and MCP replies break off. Both only warn, so setup still saves.
+        def send(method, url, headers, body=None, timeout=15.0):
+            if method == "GET":
+                return 404, "{}"
+            raise http.client.IncompleteRead(b"")
+
+        claude = FakeClaude()
+        code, out, err = self.run_cli("configure", "--key", KEY, claude=claude, http=send)
+        self.assertEqual(code, 0, err)
+        self.assertIn("Warning: the ledger check failed", out)
+        self.assertIn(f"Warning: Mezmo MCP at {PROD_MCP_URL} didn't accept the key", out)
+        self.assertTrue(saved(claude))
+
+    def test_check_skips_a_key_kept_as_a_sensitive_option(self):
+        # /mezmo:test runs check; an unreadable key is not a failure, so it exits 0 and sends nothing.
+        http = FakeHttp()
+        code, out, err = self.run_cli("check", claude=FakeClaude(key_set=True), http=http)
+        self.assertEqual(code, 0, err)
+        self.assertIn("skip  the service account token is a sensitive plugin option", out)
+        self.assertIn("--key-file", out)
+        self.assertEqual((err, http.calls), ("", []))
+
+    def test_check_without_any_key_still_fails(self):
+        code, _, err = self.run_cli("check")
+        self.assertEqual(code, gc.EXIT_USAGE)
+        self.assertIn("isn't configured", err)
 
     def test_managed_merges_into_an_existing_document(self):
         doc = self.dir / "managed.json"
@@ -651,6 +946,23 @@ class SetupConnectsMcpTest(CliCase):
         self.assertEqual(code, gc.EXIT_ERROR)
         self.assertIn("https://", err)
 
+    def test_no_reply_that_echoes_the_key_prints_it_even_cut_at_the_limit(self):
+        # A reply may echo the Authorization value; the detail is cut at 200 characters, so a key
+        # masked after the cut would leave its first characters on screen.
+        for pad in (0, 190, 196):
+            echo = "x" * pad + f"Authorization: Bearer {KEY}"
+            cases = [
+                ("ledger, governance off", ("--governance-off", "--no-mcp"), {"status": 403, "ledger": (400, echo)}),
+                ("ledger warning", ("--no-mcp",), {"ledger": (400, echo)}),
+                ("governance", ("--no-mcp",), {"status": 500, "body": echo}),
+                ("mcp warning", (), {"mcp": (500, echo)}),
+            ]
+            for name, args, http_args in cases:
+                with self.subTest(case=name, pad=pad):
+                    code, out, err = self.run_cli("configure", "--key", KEY, *args, http=FakeHttp(**http_args))
+                    self.assertNotIn(KEY[:10], out + err)
+                    self.assertNotIn(KEY[-10:], out + err)
+
     def test_a_rejected_mcp_key_still_saves_and_warns(self):
         claude = FakeClaude()
         code, out, err = self.run_cli("configure", "--key", KEY, claude=claude, http=FakeHttp(mcp=(401, "{}")))
@@ -670,6 +982,24 @@ class SetupConnectsMcpTest(CliCase):
         code, out, err = self.run_cli("configure", "--key", KEY, claude=claude)
         self.assertEqual((code, self.mcp_calls(claude, "remove")), (0, []), err)
         self.assertIn("Remove it there to avoid duplicate tools", out)
+
+    def test_a_failed_mcp_check_keeps_the_earlier_user_scope_server(self):
+        # The plugin's server is not proven to work, so the one that may still work stays.
+        def cut_off(method, url, headers, body=None, timeout=15.0):
+            if url == PROD_MCP_URL:
+                raise http.client.IncompleteRead(b"")
+            return (404, "{}") if method == "GET" else (202, '{"accepted":0}')
+
+        for name, send in (("cut off", cut_off), ("rejected", FakeHttp(mcp=(401, "{}")))):
+            with self.subTest(name):
+                claude = FakeClaude()
+                claude.mcp = {"scope": "user", "url": PROD_MCP_URL}
+                code, out, err = self.run_cli("configure", "--key", KEY, claude=claude, http=send)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.mcp_calls(claude, "remove"), [])
+                self.assertEqual(claude.mcp, {"scope": "user", "url": PROD_MCP_URL})
+                self.assertIn("Kept the user-scope mezmo MCP server", out)
+                self.assertIn("claude mcp remove mezmo -s user", out)
 
     def test_no_mcp_turns_the_plugins_server_off_so_the_key_goes_nowhere(self):
         # The plugin's server always sends the saved key; an empty URL would mean production's.
@@ -695,6 +1025,193 @@ class SetupConnectsMcpTest(CliCase):
             with self.subTest(args=args):
                 self.assertEqual(self.run_cli("configure", "--key", KEY, "--mcp-only", *args)[0], gc.EXIT_USAGE)
 
+
+    def test_governance_off_saves_a_key_whose_agent_has_no_policy_yet(self):
+        # A new sign-up's agent has no policy: governance answers 403 EPOLICYUNASSIGNED, and a hook with the
+        # check on would block every Bash and MCP call, the agent's own setup included.
+        claude = FakeClaude()
+        http = FakeHttp(status=403, body='{"code":"EPOLICYUNASSIGNED"}')
+        code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp", claude=claude, http=http)
+        self.assertEqual(code, 0, err)
+        values = json.loads(saved(claude))
+        self.assertEqual((values["governance_enabled"], values["ledger_enabled"]), ("false", "true"))
+        self.assertEqual([call["method"] for call in http.calls], ["POST"])
+        self.assertIn("The Mezmo Governance check is off until this agent has a policy", out)
+        for args in (("--mcp-only",), ("--store", "settings")):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp", *args)[0],
+                                 gc.EXIT_USAGE)
+
+    def test_governance_off_stops_while_an_env_key_keeps_the_check_on(self):
+        # The hook takes a key from its environment, which a settings env block feeds, before it reads
+        # the plugin's switch: with one in effect, the switch turns nothing off, so nothing is saved.
+        other = "sts_" + "envkeydummy0000000000"
+        managed = self.dir / "managed-settings.json"
+        cases = [
+            ("shell env", {"MEZMO_GOVERNANCE_ACCESS_KEY": other}, None, None, "the environment"),
+            ("shell env token", {"MEZMO_GOVERNANCE_TOKEN": " " + KEY + " "}, None, None, "the environment"),
+            ("settings env", {}, {"MEZMO_GOVERNANCE_ACCESS_KEY": other}, None, f"user settings ({self.settings})"),
+            ("same key in settings", {}, {"MEZMO_GOVERNANCE_TOKEN": KEY}, None, f"user settings ({self.settings})"),
+            ("managed env", {}, None, {"MEZMO_GOVERNANCE_ACCESS_KEY": other}, f"managed settings ({managed})"),
+        ]
+        for name, environ, user_env, managed_env, source in cases:
+            with self.subTest(case=name):
+                self.settings.write_text(json.dumps({"env": user_env} if user_env else {}))
+                managed.write_text(json.dumps({"env": managed_env} if managed_env else {}))
+                claude, http = FakeClaude(), FakeHttp(status=403)
+                code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp",
+                                              environ=environ, claude=claude, http=http, managed_files=[managed])
+                self.assertEqual(code, gc.EXIT_KEY_IN_EFFECT, out + err)
+                self.assertNotIn("check is off", out + err)
+                self.assertIn("Not saved.", err)
+                self.assertIn(source, err)
+                self.assertIn(next(iter((environ or user_env or managed_env))), err)
+                self.assertIn("keep the Mezmo Governance check on", err)
+                self.assertFalse(any("--values-stdin" in call["args"] for call in claude.calls))
+                self.assertEqual(http.calls, [])
+                for shown in (KEY, other):
+                    self.assertNotIn(shown, out + err)
+        # An empty value is no key: the hook strips it and reads the plugin's switch.
+        self.settings.write_text(json.dumps({"env": {"MEZMO_GOVERNANCE_ACCESS_KEY": "  "}}))
+        managed.write_text("{}")
+        code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp",
+                                      environ={"MEZMO_GOVERNANCE_TOKEN": ""}, http=FakeHttp(status=403),
+                                      managed_files=[managed])
+        self.assertEqual(code, 0, err)
+        self.assertIn("The Mezmo Governance check is off until this agent has a policy", out)
+
+    def test_governance_off_stops_while_governance_is_required(self):
+        # With MEZMO_GOVERNANCE_REQUIRED on and no key, the hook denies every governed call
+        # (governance_hook.handle_event), so the switch turned off would block, not open, them.
+        managed = self.dir / "managed-settings.json"
+        folder = self.dir / "project"
+        project = folder / ".claude"
+        project.mkdir(parents=True)
+        local = project / "settings.local.json"
+        cases = [
+            ("shell", {"MEZMO_GOVERNANCE_REQUIRED": "1"}, None, None, None, "the environment"),
+            ("shell padded", {"MEZMO_GOVERNANCE_REQUIRED": " TRUE "}, None, None, None, "the environment"),
+            ("user", {}, {"MEZMO_GOVERNANCE_REQUIRED": "yes"}, None, None, f"user settings ({self.settings})"),
+            ("user bool", {}, {"MEZMO_GOVERNANCE_REQUIRED": True}, None, None, f"user settings ({self.settings})"),
+            ("managed", {}, None, {"MEZMO_GOVERNANCE_REQUIRED": "1"}, None, f"managed settings ({managed})"),
+            ("project", {}, None, None, {"MEZMO_GOVERNANCE_REQUIRED": "true"}, f"local project settings ({local})"),
+        ]
+        for name, environ, user_env, managed_env, project_env, source in cases:
+            with self.subTest(case=name):
+                self.settings.write_text(json.dumps({"env": user_env} if user_env else {}))
+                managed.write_text(json.dumps({"env": managed_env} if managed_env else {}))
+                local.write_text(json.dumps({"env": project_env} if project_env else {}))
+                claude, http = FakeClaude(), FakeHttp(status=403)
+                code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp",
+                                              environ=environ, claude=claude, http=http, managed_files=[managed],
+                                              project_dir=folder)
+                self.assertEqual(code, gc.EXIT_KEY_IN_EFFECT, out + err)
+                self.assertIn("Not saved.", err)
+                self.assertIn(f"MEZMO_GOVERNANCE_REQUIRED in {source}", err)
+                self.assertIn("unset it", err)
+                self.assertIn("turn Governance on", err)
+                self.assertNotIn("check is off", out + err)
+                self.assertFalse(any("--values-stdin" in call["args"] for call in claude.calls))
+                self.assertEqual(http.calls, [])
+                self.assertNotIn(KEY, out + err)
+        # A value the hook reads as off is no requirement.
+        managed.write_text("{}")
+        local.write_text("{}")
+        for value in ("0", "false", "", " ", "no", "on"):
+            with self.subTest(value=value):
+                self.settings.write_text(json.dumps({"env": {"MEZMO_GOVERNANCE_REQUIRED": value}}))
+                code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp",
+                                              environ={"MEZMO_GOVERNANCE_REQUIRED": value},
+                                              http=FakeHttp(status=403), managed_files=[managed],
+                                              project_dir=folder)
+                self.assertEqual(code, 0, err)
+
+    def test_required_reads_as_the_hook_reads_it(self):
+        for value in ("1", "true", "TRUE", " yes ", "Yes", "0", "false", "", " ", "no", "on", "2", "y"):
+            with self.subTest(value=value):
+                with patch.dict(os.environ, {"MEZMO_GOVERNANCE_REQUIRED": value}):
+                    expected = gc.gh.governance_required()
+                self.assertEqual(gc.required_on(value), expected)
+                self.assertEqual(bool(gc.is_required([("here", {"MEZMO_GOVERNANCE_REQUIRED": value})])), expected)
+
+    def test_governance_off_stops_on_a_key_in_the_project_settings(self):
+        # Claude Code started in this folder puts the project's settings env in the hook's
+        # environment: a key there keeps the check on, though the shell and user settings hold none.
+        folder = self.dir / "project"
+        project = folder / ".claude"
+        project.mkdir(parents=True)
+        expired = "sts_" + "expiredkeydummy000000"
+        for name, label in (("settings.local.json", "local project settings"), ("settings.json", "project settings")):
+            with self.subTest(file=name):
+                for old in project.iterdir():
+                    old.unlink()
+                (project / name).write_text(json.dumps({"env": {"MEZMO_GOVERNANCE_TOKEN": expired}}))
+                claude, http = FakeClaude(), FakeHttp(status=403)
+                code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp",
+                                              claude=claude, http=http, project_dir=folder)
+                self.assertEqual(code, gc.EXIT_KEY_IN_EFFECT, out + err)
+                self.assertIn(f"MEZMO_GOVERNANCE_TOKEN in {label} ({project / name})", err)
+                self.assertFalse(any("--values-stdin" in call["args"] for call in claude.calls))
+                self.assertEqual(http.calls, [])
+                self.assertNotIn(expired, out + err)
+        # A project file that can't be read may hold a key: an unknown is no "none".
+        for old in project.iterdir():
+            old.unlink()
+        (project / "settings.local.json").write_text("{not json")
+        code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp",
+                                      http=FakeHttp(status=403), project_dir=folder)
+        self.assertEqual(code, gc.EXIT_KEY_IN_EFFECT, out + err)
+        self.assertIn(f"{project / 'settings.local.json'}, which can't be read", err)
+        # An empty value there is no key: the hook strips it and reads the plugin's switch.
+        (project / "settings.local.json").write_text(json.dumps({"env": {"MEZMO_GOVERNANCE_TOKEN": " "}}))
+        code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp",
+                                      http=FakeHttp(status=403), project_dir=folder)
+        self.assertEqual(code, 0, err)
+
+    def test_governance_off_stops_on_an_unreadable_managed_settings_file(self):
+        # A managed file that exists but can't be read may hold a key: an unknown is no "none".
+        managed = self.dir / "managed-settings.json"
+        managed.write_text("{not json")
+        claude, http = FakeClaude(), FakeHttp(status=403)
+        code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp",
+                                      claude=claude, http=http, managed_files=[managed])
+        self.assertEqual(code, gc.EXIT_KEY_IN_EFFECT, out + err)
+        self.assertIn(f"managed settings ({managed}), which can't be read", err)
+        self.assertFalse(any("--values-stdin" in call["args"] for call in claude.calls))
+        self.assertEqual(http.calls, [])
+        # A readable one with no key lets it through.
+        managed.write_text("{}")
+        code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp",
+                                      http=FakeHttp(status=403), managed_files=[managed])
+        self.assertEqual(code, 0, err)
+
+    def test_governance_off_saves_nothing_when_its_one_check_fails(self):
+        # With --governance-off the ledger is the only check: a key it rejects, or a ledger it can't
+        # reach, must not be saved as if it worked. --skip-check stays the deliberate offline save.
+        cases = [
+            ("401", {"ledger": (401, '{"code":"EAUTH"}')}, "rejected"),
+            ("403", {"ledger": (403, '{"code":"EFORBIDDEN"}')}, "rejected"),
+            ("500", {"ledger": (500, "oops")}, "Unexpected answer"),
+            ("echo", {"ledger": (400, f'{{"bad token":"{KEY}"}}')}, "Unexpected answer"),
+            ("unreachable", {"error": OSError("connection refused")}, "Couldn't reach"),
+        ]
+        for name, http_args, words in cases:
+            with self.subTest(case=name):
+                claude = FakeClaude()
+                code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp",
+                                              claude=claude, http=FakeHttp(status=403, **http_args))
+                self.assertEqual(code, gc.EXIT_REJECTED, out + err)
+                self.assertFalse(any("--values-stdin" in call["args"] for call in claude.calls))
+                self.assertIn("Not saved.", err)
+                self.assertIn(words, err)
+                self.assertNotIn(KEY, out + err)
+                self.assertNotIn("Saved", out)
+        claude = FakeClaude()
+        code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp", "--skip-check",
+                                      claude=claude, http=FakeHttp(error=OSError("offline")))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(saved(claude))["governance_enabled"], "false")
+        self.assertNotIn(KEY, out + err)
 
 class SavedKeyTest(CliCase):
     """The key the Codex setup saved in the macOS Keychain, used only when asked and never printed."""
@@ -798,6 +1315,47 @@ class LedgerLastSendTest(CliCase):
         self.assertIn("failed, 2 events: timed out", self.status())
         self.session("s-1", self.last(404))
         self.assertIn("HTTP 404, 2 events, not 202", self.status())
+
+    def hook_writes(self, session_id, change):
+        """Write a session's state the way the hooks do, through governance_hook's own path."""
+        with patch.dict(os.environ, {"MEZMO_GOVERNANCE_STATE_DIR": str(self.sessions)}):
+            gc.gh.update_session_state({"session_id": session_id}, change)
+
+    def this_session_report(self, sid):
+        code, out, err = self.run_cli("status", "--json", "--state-dir", str(self.sessions),
+                                      claude=FakeClaude(key_set=True),
+                                      environ={"MEZMO_LEDGER_SPOOL": str(self.dir / "spool.jsonl"),
+                                               **({"CLAUDE_CODE_SESSION_ID": sid} if sid else {})})
+        self.assertEqual(code, 0, err)
+        return json.loads(out)
+
+    def test_this_sessions_fields_read_only_this_sessions_state_file(self):
+        # Several sessions run at once: another, newer session's 202 and allowed result must not
+        # stand in for this session, whose hooks wrote nothing yet.
+        allowed = {"ts": "2026-11-18T16:14:41+00:00", "tool": "claude_code/Bash", "outcome": "allowed"}
+        self.hook_writes("other:1", lambda s: s.update(ledger_last_send=self.last(202), last=allowed))
+        report = self.this_session_report("this:1")
+        self.assertEqual((report["ledger"]["last_send"]["status"], report["last_result"]["outcome"]),
+                         (202, "allowed"))
+        self.assertIsNone(report["ledger"]["this_session_last_send"])
+        self.assertIsNone(report["this_session_last_result"])
+        # Unknown session: nothing is this session's.
+        report = self.this_session_report(None)
+        self.assertIsNone(report["ledger"]["this_session_last_send"])
+        self.assertIsNone(report["this_session_last_result"])
+        # This session's own send and result, in the file its hooks name, are reported.
+        own = {**self.last(401, events=1), "ts": "2026-11-18T16:00:00+00:00"}
+        denied = {**allowed, "outcome": "denied"}
+        self.hook_writes("this:1", lambda s: s.update(ledger_last_send=own, last=denied))
+        report = self.this_session_report("this:1")
+        self.assertEqual(report["ledger"]["this_session_last_send"], own)
+        self.assertEqual(report["this_session_last_result"], denied)
+        self.assertEqual(report["ledger"]["last_send"]["status"], 202)
+        # A file that cannot be read gives nothing, never another session's answer.
+        (self.sessions / "this_1.json").write_text("{not json")
+        report = self.this_session_report("this:1")
+        self.assertIsNone(report["ledger"]["this_session_last_send"])
+        self.assertIsNone(report["this_session_last_result"])
 
     def test_no_send_yet_suggests_a_harmless_command(self):
         out = self.status()

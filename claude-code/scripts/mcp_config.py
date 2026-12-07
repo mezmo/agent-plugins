@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import http.client
 import json
 import os
 import re
@@ -97,13 +98,16 @@ def check_key(key: str, send: Transport = mc.http_request, url: str = MCP_URL) -
     }
     try:
         status, text = send("POST", url, headers, json.dumps(body).encode(), 20.0)
-    except OSError as err:
-        return CheckResult(False, None, f"Couldn't reach Mezmo MCP at {url}: {err}")
+    # A reply cut off mid-status or mid-body raises http.client.HTTPException, not OSError.
+    except (OSError, http.client.HTTPException) as err:
+        return CheckResult(False, None, mc.redact(f"Couldn't reach Mezmo MCP at {url}: {err}", key))
     if status == 200:
         return CheckResult(True, status, "Mezmo MCP accepted the service key.")
     if status in (401, 403):
         return CheckResult(False, status, f"Mezmo MCP rejected the service key (HTTP {status}).")
-    return CheckResult(False, status, f"Unexpected answer from Mezmo MCP (HTTP {status}): {text.strip()[:200]}")
+    # Masked before the cut: a reply may echo the Authorization header.
+    return CheckResult(False, status, f"Unexpected answer from Mezmo MCP (HTTP {status}): "
+                                      f"{mc.redact(text.strip(), key)[:200]}")
 
 
 def parse_get(output: str) -> Dict[str, Any]:
