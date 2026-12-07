@@ -202,6 +202,12 @@ def why(raw: bytes, hide: Optional[str] = None) -> str:
     return ""
 
 
+def says_exists(raw: bytes) -> bool:
+    """Whether a sign-up refusal is Mezmo's "You already have an account": its message starts with those words.
+    A text that only holds them, such as "could not check if you already have an account", proves nothing."""
+    return why(raw).lower().startswith(": you " + EXISTS)
+
+
 def field(d: dict, path: str, label: str, pattern: "re.Pattern[str]" = ID_RE) -> str:
     """d[a][b]..., a plain string matching PATTERN, or a stop naming LABEL."""
     v: object = d
@@ -905,7 +911,7 @@ def new_account(s: Session, email: str, password: str, run: str, prompt: Prompt,
     status, _, raw = s.call("POST", "/ext/account-signup/log-analysis", body={"email": email, "password": password})
     # Only a refusal says the address has an account: a 5xx is an outage, and a 408 or 429 a timeout or a
     # rate limit, whatever its text says.
-    if 400 <= status < 500 and status not in (408, 429) and EXISTS in why(raw):
+    if 400 <= status < 500 and status not in (408, 429) and says_exists(raw):
         return None
     if status != 200:
         raise Stop(f"sign up {email}: HTTP {status}{why(raw)}", "the Mezmo web app to take the sign-up",

@@ -413,6 +413,21 @@ class NewTrialTests(SignupCase):
         code, result, err = self.signup("--email", "operator@example.test")
         self.assertEqual((code, result.get("account")), (0, OLD_ACCT), err)
 
+    def test_a_refusal_that_only_mentions_an_existing_account_is_a_stop(self) -> None:
+        # Only Mezmo's own "You already have an account" says the address has one, not any text holding it.
+        self.app.users["operator@example.test"] = (PASSWORD, OLD_ACCT)
+        for text in ("could not check if you already have an account", "Do you already have an account? Try later"):
+            with self.subTest(text=text):
+                self.app.calls.clear()
+                self.app.signup_reply = (400, {"error": text})
+                code, stop, _ = self.signup("--email", "operator@example.test")
+                self.assertEqual(code, 1)
+                self.assertIn("sign up operator@example.test: HTTP 400", stop["failed"])
+                self.assertNotIn("/auth/localsignin/account", [path for _, path, _, _ in self.app.calls])
+        self.app.signup_reply = (400, {"message": "You already have an account."})
+        code, result, err = self.signup("--email", "operator@example.test")
+        self.assertEqual((code, result.get("account")), (0, OLD_ACCT), err)
+
     def test_a_legacy_settings_hook_install_names_its_removal_not_a_looping_install(self) -> None:
         # With Mezmo hooks in settings.json and no plugin, install claude-code reports it installed and does
         # nothing, so "install claude-code && <wiring>" would exit 4 again on every run.
