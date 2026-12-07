@@ -1271,10 +1271,15 @@ class CommandTests(CliTestCase):
         self.cli("install", "codex")
         url = "http://127.0.0.1:9/governance/workflow/authorize"
         result = self.cli("doctor", "codex", "--check", "smoke", "--json", MEZMO_GOVERNANCE_URL=url)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # The install leaves the hook untrusted, so Codex skips it: the smoke group fails as the full report
+        # does, naming that line, though the smoke ran the script by hand and it denied.
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         data = json.loads(result.stdout)
         self.assertEqual({check["group"] for check in data["checks"]}, {"smoke"})
         self.assertIn("smoke.codex-smoke", [check["id"] for check in data["checks"]])
+        (group,) = [check for check in data["checks"] if check["id"] == "smoke.smoke"]
+        self.assertEqual(group["status"], "FAIL")
+        self.assertIn("codex.codex-trust failed", group["detail"])
         # --check=ID works too, and a group outside the named agents is refused.
         only = self.cli("doctor", "codex", "--check=codex", MEZMO_GOVERNANCE_URL=url)
         self.assertIn("  Codex hook", only.stdout)
