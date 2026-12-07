@@ -225,8 +225,8 @@ class Report:
         """A line for each --check that an earlier check stopped, or that ran nothing.
 
         A check depends on the lines before it in its own group (for an id), on the settings
-        (for mezmo) and on the agent's install (for smoke). When one of those is a FAIL that
-        stops later checks (line's stops), shown or hidden, and the check ran nothing, it fails
+        (for mezmo) and on the agent's install (for smoke, only an agent the doctor has a smoke
+        test for). When one of those is a FAIL that stops later checks (line's stops), shown or hidden, and the check ran nothing, it fails
         and names the cause; so does a check
         whose lines are all skip and one says a FAIL stopped it, counting only FAILs recorded
         before that line, and so does the smoke group when a failed agent has no smoke line.
@@ -243,7 +243,9 @@ class Report:
                 before.add("settings")
             if group == "smoke":
                 # smoke.<agent name>-...; its agent's group feeds it. A group request depends on every agent.
-                before.update(agent.readme for agent in agents if not dot or rest.startswith(slug(agent.name) + "-"))
+                # An agent with no smoke test feeds none.
+                before.update(agent.readme for agent in agents
+                              if agent.smoked and (not dot or rest.startswith(slug(agent.name) + "-")))
             mine = [n for n, (where, found, *_) in enumerate(ran) if check in (where, found)]
             statuses = {ran[n][2] for n in mine}
             halted = [n for n in mine if ran[n][3]]
@@ -260,8 +262,9 @@ class Report:
             warned = earlier("warn") if not statuses else []
             if group == "smoke" and not dot:
                 # Some smokes ran; an agent whose install failed or warned and that has no smoke line was still stopped.
-                # ponytail: OpenCode and Pi have no smoke, so their FAIL fails this group too; give Agent a flag if that grates.
-                unsmoked = {agent.readme for agent in agents if f"smoke.{slug(agent.name)}-smoke" not in ids}
+                # An agent with no smoke test, such as OpenCode or Pi, had none to stop.
+                unsmoked = {agent.readme for agent in agents
+                            if agent.smoked and f"smoke.{slug(agent.name)}-smoke" not in ids}
                 causes = list(dict.fromkeys(causes + earlier("FAIL", unsmoked, len(ran))))
                 warned = list(dict.fromkeys(warned + earlier("warn", unsmoked, len(ran))))
             # An agent's smoke ran the script and the python3 these lines judge, so their FAIL voids its pass.
@@ -1971,6 +1974,8 @@ class Agent(NamedTuple):
     shell: str
     # None where the agent sends no read-only tool: Codex's apply_patch writes files, and Claude Code only sends Bash and MCP tools
     read: Optional[str]
+    # False where the doctor has no smoke test for the agent: its install feeds no smoke check
+    smoked: bool = True
 
 
 # Tested versions come from the live-run table in docs/live-testing.md; tool names from each adapter README.
@@ -1981,8 +1986,8 @@ AGENTS = (
     Agent("Gemini CLI", "gemini", ("0.64.0",), None, "gemini-cli", check_gemini, "gemini_cli", "run_shell_command", "read_file"),
     Agent("Copilot CLI", "copilot", ("1.0.95", "1.0.98"), None, "copilot", check_copilot, "copilot", "bash", "view"),
     Agent("Goose", "goose", ("1.54.0",), None, "goose", check_goose, "goose", "shell", "tree"),
-    Agent("OpenCode", "opencode", ("1.19.0", "2.0.25"), None, "opencode", check_opencode, "opencode", "shell", "read"),
-    Agent("Pi", "pi", ("1.3.0",), None, "pi", check_pi, "pi", "bash", "read"),
+    Agent("OpenCode", "opencode", ("1.19.0", "2.0.25"), None, "opencode", check_opencode, "opencode", "shell", "read", smoked=False),
+    Agent("Pi", "pi", ("1.3.0",), None, "pi", check_pi, "pi", "bash", "read", smoked=False),
     Agent("Droid", "droid", ("0.244.0",), None, "droid", check_droid, "droid", "Execute", "Read"),
     Agent("Windsurf", "devin-desktop", ("1.126.0",), None, "windsurf", check_windsurf, "windsurf", "run_command", "read_code"),
     Agent("Antigravity CLI", "agy", ("1.4.0", "1.4.1"), None, "antigravity", check_antigravity, "antigravity", "run_command", "view_file"),
