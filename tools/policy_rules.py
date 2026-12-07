@@ -23,6 +23,7 @@ import re
 import secrets
 import shlex
 import stat
+from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, NamedTuple, Optional
 from urllib.parse import quote
@@ -675,6 +676,11 @@ def plan(path: str, http: Http, picked: list, drops: list, no_channel: bool) -> 
         wanted.setdefault(canonical(rule), []).append(rule)
     final: list = []
     kept: list = []
+    # Stored rules --drop leaves for each definition: a dropped twin is a plain drop while the others still
+    # carry every copy the file holds.
+    copies = Counter(map(canonical, data["rules"]))
+    carriers = Counter(canonical(rule["definition"]) for rule in map(as_dict, (policy or {}).get("rules") or [])
+                       if isinstance(rule.get("definition"), dict) and rule.get("rule_id") not in drops)
     for existing in map(as_dict, (policy or {}).get("rules") or []):
         rule_id = existing.get("rule_id")
         if "definition" not in existing or not isinstance(existing.get("definition"), dict):
@@ -682,18 +688,18 @@ def plan(path: str, http: Http, picked: list, drops: list, no_channel: bool) -> 
                 refusals.append(f"rule_id {safe(rule_id)} has no definition, so it can be neither shown nor kept: --drop {safe(rule_id)}")
             continue
         definition = existing["definition"]
-        if rule_id in drops and canonical(definition) in wanted:
+        if rule_id in drops and carriers[canonical(definition)] < copies[canonical(definition)]:
             # Kept as the file's and dropped at once: either reading writes what the person did not ask for.
             refusals.append(f"rule_id {safe(rule_id)} is both in the file and in --drop: take it out of one")
+            continue
+        if rule_id in drops:
+            lines.append(f"  drop     {rule_text(definition)} (rule_id {safe(rule_id)})")
             continue
         twins = wanted.get(canonical(definition))
         if twins:
             twins.pop()
             lines.append(f"  same     {rule_text(definition)} (rule_id {safe(rule_id)})")
             final.append((rule_id, definition))
-            continue
-        if rule_id in drops:
-            lines.append(f"  drop     {rule_text(definition)} (rule_id {safe(rule_id)})")
             continue
         if changes_a_decision(definition, data["rules"], default["recourse"]):
             found = outcomes(definition, data["rules"], default["recourse"])

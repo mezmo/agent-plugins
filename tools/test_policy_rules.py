@@ -503,6 +503,22 @@ class PlanTests(RulesCase):
         self.assertEqual(self.writes(), [])
         self.assertIn(kept, self.mock_policy["rules"])
 
+    def test_one_twin_drops_while_the_other_keeps_its_id(self) -> None:
+        # Two stored rules with one definition and one copy in the file: --drop names the twin to remove,
+        # in either order, and the other carries the file's copy under its own rule_id.
+        first, second = (mock_governance.compiled(rule("deny")) for _ in range(2))
+        for dropped, carried in ((second, first), (first, second)):
+            with self.subTest(dropped=dropped["rule_id"]):
+                self.setUp()
+                self.mock_policy["rules"] = [self.seeded, first, second]
+                path = self.file(self.with_probe(rule("deny")), default="deny")
+                result = self.apply_yes(path, "--drop", dropped["rule_id"])
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertIn(f"  drop     deny claude_code tool eq Bash (rule_id {dropped['rule_id']})", result.stdout)
+                (body,) = self.bodies("PUT")
+                ids = sorted(str(item.get("rule_id")) for item in body["rules"])
+                self.assertEqual(ids, sorted([self.seeded["rule_id"], carried["rule_id"]]))
+
     def test_a_default_field_the_file_omits_keeps_the_stored_one(self) -> None:
         stored = {"recourse": "deny", "code": "OWNER_ONLY", "error_message": "Ask the owner"}
         self.mock_policy["default_action"] = dict(stored)
