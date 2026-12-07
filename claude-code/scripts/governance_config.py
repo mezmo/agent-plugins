@@ -217,11 +217,18 @@ def check_agent(key: str, url: str, send: Transport = mc.http_request) -> CheckR
     except (OSError, http.client.HTTPException) as err:
         # http.client raises IncompleteRead or BadStatusLine for a cut-off reply: a note, never a stopped save.
         return CheckResult(False, None, mc.redact(f"Couldn't check the service account's Governance agent: {err}", key))
+    # The hook's own parser, on the bytes the hook would read. The transport replaced any byte that is not
+    # UTF-8 with U+FFFD, where the hook fails on the raw byte: such a reply is unread here too.
     try:
-        body = json.loads(text)
-    except ValueError:
-        body = None
-    body = body if isinstance(body, dict) else {}
+        if "\ufffd" in text:
+            raise gh.HookContractError("Mezmo Governance returned a reply that is not UTF-8")
+        body = gh.parse_object(text.encode("utf-8"))
+    except (gh.HookContractError, ValueError):
+        if status in (200, 207):
+            return CheckResult(False, status, f"Couldn't check the service account's Governance agent: Mezmo "
+                                              f"Governance answered HTTP {status} with a body the hook cannot read, "
+                                              "so the plugin would block every Bash and MCP tool call.")
+        body = {}
     # Masked before http_failure cuts code and message short: a reply may echo the Authorization value.
     shown = {field: mc.redact(value, key) if isinstance(value, str) else value for field, value in body.items()}
     if status in (200, 207) and isinstance(body.get("approved"), bool):

@@ -228,6 +228,19 @@ class CheckTest(unittest.TestCase):
         self.assertTrue(result.ok, result.detail)
         self.assertIn("waits for a person", result.detail)
 
+    def test_the_agent_check_takes_only_a_reply_the_live_hook_reads(self):
+        # The transport replaces bytes that are not UTF-8; the hook reads the raw bytes and fails on them,
+        # so every Bash and MCP call would be blocked. A UTF-8 BOM the hook reads must pass here too.
+        for status, text, ok in ((200, '{"approved":true,"reason":"\ufffd"}', False),
+                                 (207, '{"approved":false,"reason":"\ufffd"}', False),
+                                 (200, '\ufeff{"approved":true}', True),
+                                 (200, '{"approved":true}', True)):
+            with self.subTest(status=status, text=text):
+                result = gc.check_agent(KEY, OTHER_URL, send=FakeHttp(authorize=(status, text)))
+                self.assertEqual(result.ok, ok, result.detail)
+                if not ok:
+                    self.assertIn("the hook cannot read", result.detail)
+
     def test_the_api_url_is_the_scheme_and_host_of_any_url_on_it(self):
         for url in (OTHER_API, OTHER_API + "/", OTHER_URL, f" {OTHER_LEDGER_URL}?x=1 "):
             with self.subTest(url=url):
