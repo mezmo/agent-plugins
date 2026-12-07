@@ -71,6 +71,12 @@ class NoticeTests(unittest.TestCase):
         self.assertIn('"What leaves your machine"', so.NOTICE)
         self.assertIn("## What leaves your machine", README.read_text(encoding="utf-8"))
 
+    def test_the_notice_says_output_goes_only_for_listed_tools(self) -> None:
+        # The ledger keeps a tool's output only when keep_output_for lists it, the Mezmo MCP by default.
+        text = " ".join(so.NOTICE.split())
+        self.assertIn("output only for the tools setup lists", text)
+        self.assertNotIn("arguments and output cut", text)
+
 
 RUN_JSON = """
 import subprocess, sys

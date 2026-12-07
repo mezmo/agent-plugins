@@ -36,9 +36,10 @@ Before this changes anything, what leaves this machine and why
   Bash and MCP), the tool name and its full arguments go to Mezmo, which
   decides whether the call may run.
 - Ledger (Claude Code, Codex), once setup saves a personal access token:
-  each tool call, with Bash and MCP arguments and output cut at 4,096
-  characters, goes to the Mezmo ledger, so you can review and investigate
-  what the agent did. Setup can turn it off.
+  each tool call goes to the Mezmo ledger, with Bash and MCP arguments, and
+  output only for the tools setup lists (the Mezmo MCP by default), each
+  cut at 4,096 characters, so you can review what the agent did. Setup can
+  turn it off.
 - Telemetry goes only if you turn it on (/mezmo:setup telemetry).
 Keep secrets out of tool arguments: Mezmo sees every argument."""
 
