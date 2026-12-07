@@ -816,6 +816,18 @@ class ClaudeCodeTests(DoctorTestCase):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertStatus(result, "MEZMO_GOVERNANCE_TOKEN", "skip")
         self.assertIn("Gemini CLI read them", self.assertStatus(result, "shell settings", "FAIL"))
+        # The smoke gives the hook a key of its own, so it passes; a targeted smoke of that agent fails
+        # as the full report does, and Claude Code's, whose key the plugin keeps, still passes.
+        no_shell = {"MEZMO_GOVERNANCE_URL": None, "MEZMO_GOVERNANCE_TOKEN": None, "MEZMO_LEDGER_URL": None}
+        for check, subject, status in (("smoke", "smoke", "FAIL"),
+                                       ("smoke.gemini-cli-smoke", "gemini-cli-smoke", "FAIL"),
+                                       ("smoke.claude-code-smoke", "Claude Code smoke", "ok")):
+            with self.subTest(check=check):
+                result = self.doctor("--check", check, **no_shell)
+                self.assertEqual(result.returncode, int(status == "FAIL"), result.stdout)
+                line = self.assertStatus(result, subject, status)
+                if status == "FAIL":
+                    self.assertIn("settings.shell-settings failed", line)
 
     def test_a_plugin_key_beside_opencode_2_with_its_own_options_passes(self) -> None:
         # OpenCode 2.x reads its key from the plugin options, never the shell; OpenCode 1.x files read the shell.
@@ -1144,6 +1156,44 @@ class ClaudeCodeTests(DoctorTestCase):
                 self.assertEqual(result.returncode, 1, result.stdout)
                 failed = [line for line in self.lines(result, subject) if line.startswith("FAIL")]
                 self.assertTrue(failed and path.name in failed[-1], result.stdout)
+
+    def test_a_targeted_smoke_fails_where_the_full_report_finds_the_hook_off(self) -> None:
+        # The smoke runs the hook script by hand, so it passes while Claude Code never runs that hook:
+        # a --check of the smoke group, or of the agent's smoke, fails as the full report does.
+        self.agent("claude", "2.1.300 (Claude Code)")
+        project = self.project / ".claude"
+        cases = [
+            (self.install_plugin, self.home / ".claude/settings.json", {"disableAllHooks": True}),
+            (self.install_settings, self.home / ".claude/settings.json", {"disableAllHooks": True}),
+            (self.install_plugin, project / "settings.local.json", {"enabledPlugins": {"mezmo@mezmo": False}}),
+            (self.install_plugin, self.managed / "managed-settings.json", {"allowManagedHooksOnly": True}),
+            (self.install_settings, self.managed / "managed-settings.json", {"allowManagedHooksOnly": True}),
+        ]
+        for install, path, content in cases:
+            for folder in (self.home / ".claude", self.managed, project):
+                shutil.rmtree(folder, ignore_errors=True)
+            self.managed.mkdir()
+            install()
+            old = json.loads(path.read_text()) if path.exists() else {}
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({**old, **content}))
+            self.assertEqual(self.doctor().returncode, 1)
+            for check, subject in (("smoke", "smoke"), ("smoke.claude-code-smoke", "claude-code-smoke")):
+                with self.subTest(install=install.__name__, path=path.name, content=content, check=check):
+                    result = self.doctor("--check", check)
+
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn("does not count", self.assertStatus(result, subject, "FAIL"))
+
+    def test_a_targeted_smoke_still_passes_when_its_agent_has_no_fail(self) -> None:
+        self.agent("claude", "2.1.300 (Claude Code)")
+        self.install_plugin()
+        for check in ("smoke", "smoke.claude-code-smoke"):
+            with self.subTest(check=check):
+                result = self.doctor("--check", check)
+
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertStatus(result, "Claude Code smoke", "ok")
 
     def test_a_plugin_managed_settings_force_on_survives_their_switches(self) -> None:
         self.agent("claude", "2.1.300 (Claude Code)")

@@ -150,6 +150,8 @@ class Report:
         self.plugin_only: list = []
         # Agents whose install never reads those shell settings, such as OpenCode 2.x with plugin options.
         self.own_settings: set = set()
+        # Agents whose hooks read shell settings this shell lacks: the shell settings FAIL names them.
+        self.unkeyed: list = []
         try:
             self.secret(configured("MEZMO_GOVERNANCE_TOKEN"))
         except hook.HookContractError:
@@ -231,7 +233,11 @@ class Report:
         whose lines are all skip and one says a FAIL stopped it, counting only FAILs recorded
         before that line, and so does the smoke group when a failed agent has no smoke line.
         An agent's smoke that passed fails when its hook script or python3 line failed before
-        it, as those judge what the smoke ran. A warn there gives a warn. A skip the check gave as its own result stays a skip, and
+        it, as those judge what the smoke ran, and when any line of its agent failed, stopping
+        or not: the smoke runs the script by hand, so it passes while the agent never runs the
+        hook, as with disableAllHooks, a disabled plugin or a managed switch, and the full report
+        fails there; so does the shell settings FAIL for an agent it names, whose hook gets no key
+        while the smoke gave it one. The smoke group fails the same way for any agent it smoked. A warn there gives a warn. A skip the check gave as its own result stays a skip, and
         a check that ran nothing else is a skip, so a typo still shows.
         """
         requests, self.checks = self.checks, ()
@@ -272,6 +278,17 @@ class Report:
             voids = list(dict.fromkeys(
                 found for _, found, was, *_ in ran[:mine[0]] if found in judged and was == "FAIL"
             )) if mine and "FAIL" not in statuses else []
+            # The smoke ran the script by hand: a FAIL of its agent, stopping or not, says the agent may never run
+            # that hook (disableAllHooks, a disabled plugin, a managed switch), and the full report fails on it.
+            ungoverned = list(dict.fromkeys(
+                found for where, found, was, *_ in ran[:mine[0]] if where in before - {"smoke"} and was == "FAIL"
+            )) if group == "smoke" and mine and "FAIL" not in statuses else []
+            # The smoke gives the hook a key of its own; an agent whose hook reads shell settings this shell
+            # lacks runs with none, and the shell settings FAIL, recorded after the smokes, names it.
+            unkeyed = [slug(name) for name in self.unkeyed]
+            if group == "smoke" and mine and "FAIL" not in statuses and any(
+                    rest.startswith(name + "-") if dot else f"smoke.{name}-smoke" in ids for name in unkeyed):
+                ungoverned += [found for _, found, was, *_ in ran if found == "settings.shell-settings" and was == "FAIL"]
             # A warn there, such as a script the doctor could not read or place, leaves the pass unconfirmed.
             doubts = list(dict.fromkeys(
                 found for _, found, was, *_ in ran[:mine[0]] if found in judged and was == "warn"
@@ -286,6 +303,12 @@ class Report:
                 self.verdict(
                     "FAIL", rest, f"its pass does not count: {', '.join(voids)} failed for the script or python3 it ran",
                     "run the doctor with --check smoke to see that failure",
+                )
+            elif ungoverned:
+                self.verdict(
+                    "FAIL", rest or check, f"its pass does not count: {', '.join(ungoverned)} failed, so the agent may "
+                    "never run the hook the smoke ran by hand",
+                    "run the doctor without --check to see that failure",
                 )
             elif doubts:
                 self.verdict(
@@ -2281,6 +2304,7 @@ def run(agents: tuple = AGENTS, probe: bool = False, checks: tuple = (), as_json
     others = [name for name in installed if name != "Claude Code" and name not in report.own_settings]
     if report.plugin_only and others:
         report.group = "settings"
+        report.unkeyed = others
         report.line(
             "FAIL", "shell settings", f"{' and '.join(report.plugin_only)} not set in this shell, and the hooks of"
             f" {', '.join(others)} read them", "export them as the lines above say, or use each agent's own setup",
