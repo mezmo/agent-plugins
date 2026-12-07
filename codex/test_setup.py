@@ -260,6 +260,15 @@ class LedgerCheckTests(unittest.TestCase):
                     mezmo_setup.check_ledger(self.serve(answer) + "/v1/audit/events", KEY)
                 self.assertNotIn(KEY, str(raised.exception))
 
+    def test_a_key_a_header_cannot_carry_fails_as_setup_error_without_the_key(self) -> None:
+        # A pasted key with a stray newline makes urllib raise ValueError quoting the header.
+        url = self.serve((202, {"accepted": 0})) + "/v1/audit/events"
+        with patch.dict(os.environ, {"NO_PROXY": "*"}), self.assertRaises(mezmo_setup.SetupError) as raised:
+            mezmo_setup.check_ledger(url, f"{KEY}\nX")
+        self.assertNotIn(KEY, str(raised.exception))
+        self.assertIsNone(raised.exception.__context__)
+        self.assertEqual(self.server.requests, [])
+
 
 class SetupTests(SettingsCase):
     def answers(self, governance: int = 404, ledger: tuple = (202, {"accepted": 0})) -> Any:

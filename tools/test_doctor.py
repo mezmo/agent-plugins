@@ -164,6 +164,7 @@ class DoctorTestCase(unittest.TestCase):
             key: value
             for key, value in os.environ.items()
             if not key.startswith(("MEZMO_GOVERNANCE_", "MEZMO_LEDGER_", "CLAUDE_PLUGIN_OPTION_"))
+            and key not in {"MEZMO_MCP_KEY", "MEZMO_SERVICE_KEY"}
             and key not in CONFIG_OVERRIDES
             and key.lower() not in {"http_proxy", "https_proxy", "all_proxy"}
         }
@@ -546,6 +547,28 @@ class ClaudeCodeTests(DoctorTestCase):
         result = self.doctor(MEZMO_LEDGER_INCIDENT_KEY="pagerduty:TEST-1", MEZMO_LEDGER_LAUNCHED=LAUNCH_MARKER)
         self.assertIn("set by ledger_investigation.py launch", self.assertStatus(result, "Claude Code incident key", "info"))
 
+    def test_a_malformed_ledger_key_never_appears_in_the_output(self) -> None:
+        # A pasted key with a stray newline makes the request itself fail; the error names the header.
+        ledger_canary = "ledger-canary-4d8a1c66"
+        self.fake_claude()
+        self.install_plugin()
+
+        result = self.doctor(MEZMO_LEDGER_KEY=f"{ledger_canary}\nX")
+
+        self.assertStatus(result, "Claude Code ledger", "FAIL")
+        self.assertNotIn(ledger_canary, result.stdout + result.stderr)
+
+    def test_a_short_piece_of_a_key_never_redacts_a_check_name(self) -> None:
+        # "Claude" is a word, not a secret: redacting it hid the Claude Code ledger line.
+        ledger_canary = "ledger-canary-0e5c3a92"
+        self.fake_claude()
+        self.install_plugin()
+
+        result = self.doctor(MEZMO_LEDGER_KEY=f"Claude\n{ledger_canary}")
+
+        self.assertStatus(result, "Claude Code ledger", "FAIL")
+        self.assertNotIn(ledger_canary, result.stdout + result.stderr)
+
     def test_the_plugins_ledger_gets_an_empty_batch(self) -> None:
         # (plugin options, environment, ledger answer, status, words)
         cases = [
@@ -894,6 +917,17 @@ class CodexTests(DoctorTestCase):
         result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None, MEZMO_LEDGER_URL=self.stub.ledger_url)
         self.assertIn("off: ledger_enabled is false", self.assertStatus(result, "Codex ledger", "info"))
         self.assertEqual([request for request in self.stub.requests if request["path"] == "/v1/audit/events"], [])
+
+    def test_a_malformed_codex_ledger_key_warns_and_never_appears_in_the_output(self) -> None:
+        # The Codex ledger check sends MEZMO_LEDGER_KEY; a stray newline once escaped as a traceback.
+        ledger_canary = "codex-ledger-canary-7b2e9f41"
+        self.install()
+
+        result = self.doctor(MEZMO_LEDGER_URL=self.stub.ledger_url, MEZMO_LEDGER_KEY=f"{ledger_canary}\nX")
+
+        self.assertIn("line break or control character", self.assertStatus(result, "Codex ledger", "warn"))
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertNotIn(ledger_canary, result.stdout + result.stderr)
 
     def test_the_file_hook_trust_is_what_codex_lists(self) -> None:
         # config.toml keeps a trusted_hash after the hook changes; only Codex can say it no longer matches.
