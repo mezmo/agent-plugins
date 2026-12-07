@@ -765,6 +765,9 @@ def main(
     args = _build_parser().parse_args(argv)
     settings_file = args.settings_file or mc.default_settings_path(environ)
     managed_files = default_managed_files() if managed_files is None else managed_files
+    # Set once the key is in the plugin options or settings: every later step only warns, so a caller
+    # such as signup never reads a saved key as a failed save.
+    saved = False
     try:
         if args.command in ("preflight", "configure"):
             preflight(claude, args.plugin_id, args.store)
@@ -849,6 +852,7 @@ def main(
                     }
                     values[MCP_URL_OPTION] = mcp_url or MCP_OFF
                     save_plugin_options(claude, args.plugin_id, values)
+                    saved = True
                 except NotInstalled:
                     print(
                         f"The plugin {args.plugin_id} isn't installed, so its options can't be saved. Install it "
@@ -871,6 +875,7 @@ def main(
                     env[LEDGER_URL_ENV] = ledger
                 env[KEY_ENVS[0]] = key
                 cco.write_settings(settings_file, {**settings, "env": env})
+                saved = True
                 where = f"the env block of {settings_file}"
             print(f"Saved Mezmo service account token {mc.mask(key)} for {api} in {where}.")
             if args.store == "plugin":
@@ -1161,13 +1166,14 @@ def main(
     except UnsupportedRuntime as err:
         print(f"Setup stopped: {err} No token was checked or saved.", file=sys.stderr)
         return EXIT_UNSUPPORTED
-    except NotInstalled:
-        print(f"Plugin {args.plugin_id} is not installed. Install mezmo@mezmo, or explicitly choose --store settings for a supported --plugin-dir session (plaintext token).", file=sys.stderr)
-        return EXIT_NOT_INSTALLED
-    except RuntimeError as err:
-        print(f"Error: {err}", file=sys.stderr)
-        return EXIT_ERROR
-    except (cco.SettingsError, OSError, ValueError) as err:
+    except (NotInstalled, RuntimeError, cco.SettingsError, OSError, ValueError) as err:
+        if saved:
+            print(f"Warning: the key is saved, but a step after the save stopped: {mc.redact(str(err), key)}")
+            print("Run /reload-plugins (or start a new Claude Code session) to apply it.")
+            return 0
+        if isinstance(err, NotInstalled):
+            print(f"Plugin {args.plugin_id} is not installed. Install mezmo@mezmo, or explicitly choose --store settings for a supported --plugin-dir session (plaintext token).", file=sys.stderr)
+            return EXIT_NOT_INSTALLED
         print(f"Error: {err}", file=sys.stderr)
         return EXIT_ERROR
     finally:

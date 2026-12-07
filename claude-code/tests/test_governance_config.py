@@ -1066,6 +1066,18 @@ class SetupConnectsMcpTest(CliCase):
                 self.assertEqual(self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp", *args)[0],
                                  gc.EXIT_USAGE)
 
+    def test_a_step_after_the_save_that_fails_still_reports_the_key_saved(self):
+        # signup reads a non-zero exit as no key saved and keeps the key file: a warning-class step after
+        # the save must not turn a saved key into a reported failure.
+        unassigned = '{"code":"EPOLICYUNASSIGNED"}'
+        for args, http in ((("--governance-off", "--no-mcp"), FakeHttp(status=403, body=unassigned)),
+                           (("--store", "settings", "--no-mcp"), FakeHttp())):
+            with self.subTest(args=args), patch.object(gc, "settings_overrides", side_effect=OSError("disk gone")):
+                code, out, err = self.run_cli("configure", "--key", KEY, *args, claude=FakeClaude(), http=http)
+                self.assertEqual(code, 0, err)
+                self.assertIn("Saved Mezmo service account token", out)
+                self.assertIn("Warning: the key is saved, but a step after the save stopped: disk gone", out + err)
+
     def test_governance_off_saves_nothing_when_the_ledger_answers_accepted_false(self):
         # The ledger is the sole check with governance off: a boolean is no proof it took the key.
         claude = FakeClaude()
