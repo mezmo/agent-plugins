@@ -1,0 +1,108 @@
+{
+  "about": [
+    "What every client does with each HTTP status. tools/test_http_status_policy.py",
+    "drives each governance client and both ledger senders through every row.",
+    "authorize: the POST. poll: the status GET after a 207, a 409 or a timeout.",
+    "decide: use the body's decision. wait: poll again. fail: deny the call.",
+    "ledger: retry keeps the events in the retry file; drop logs and drops them.",
+    "The rows are the statuses the test checks; any other is up to the code."
+  ],
+  "statuses": [
+    {
+      "status": 200,
+      "authorize": "decide",
+      "poll": "decide",
+      "ledger": null
+    },
+    {
+      "status": 207,
+      "authorize": "wait",
+      "poll": "wait",
+      "ledger": null
+    },
+    {
+      "status": 302,
+      "authorize": "fail",
+      "poll": "fail",
+      "ledger": "drop"
+    },
+    {
+      "status": 400,
+      "authorize": "fail",
+      "poll": "fail",
+      "ledger": "drop"
+    },
+    {
+      "status": 401,
+      "authorize": "fail",
+      "poll": "fail",
+      "ledger": "retry"
+    },
+    {
+      "status": 403,
+      "authorize": "fail",
+      "poll": "fail",
+      "ledger": "drop"
+    },
+    {
+      "status": 404,
+      "authorize": "fail",
+      "poll": "wait",
+      "ledger": "drop"
+    },
+    {
+      "status": 408,
+      "authorize": "fail",
+      "poll": "fail",
+      "ledger": "retry"
+    },
+    {
+      "status": 409,
+      "authorize": "wait",
+      "poll": "fail",
+      "ledger": "drop"
+    },
+    {
+      "status": 413,
+      "authorize": "fail",
+      "poll": "fail",
+      "ledger": "drop"
+    },
+    {
+      "status": 422,
+      "authorize": "fail",
+      "poll": "fail",
+      "ledger": "drop"
+    },
+    {
+      "status": 429,
+      "authorize": "fail",
+      "poll": "fail",
+      "ledger": "retry"
+    },
+    {
+      "status": 500,
+      "authorize": "fail",
+      "poll": "fail",
+      "ledger": "retry"
+    },
+    {
+      "status": 502,
+      "authorize": "fail",
+      "poll": "fail",
+      "ledger": "retry"
+    },
+    {
+      "status": 503,
+      "authorize": "fail",
+      "poll": "fail",
+      "ledger": "retry"
+    },
+    {
+      "status": 504,
+      "authorize": "fail",
+      "poll": "fail",
+      "ledger": "retry"
+    }
+  ]
+}
