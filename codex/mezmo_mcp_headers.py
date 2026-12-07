@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
-"""Print the Mezmo MCP server's Authorization header for Codex's http_headers_helper.
+"""Print the Mezmo MCP server's Authorization header, for Claude Code's headersHelper and Codex's
+http_headers_helper:
 
-Codex runs the command in `[mcp_servers.mezmo] http_headers_helper` when it connects to the
-server, and sends the JSON object it prints as HTTP headers:
+    python3 mezmo_mcp_headers.py claude-code     # or codex (the default)
 
-    {"Authorization": "Token <key>"}
+Both run the command when they connect to the server and send the JSON object it prints as HTTP
+headers: {"Authorization": "Token <personal access token>"}. The token is the one setup saved for
+the API host of the server being connected to (CLAUDE_CODE_MCP_SERVER_URL in Claude Code, else the
+plugin's MCP URL), so a token saved for one environment is never sent to another. Neither settings
+nor the environment hold it.
 
-The key comes from where setup saved it (mezmo_settings.py), so neither config.toml nor
-Codex's environment holds it. Setup copies this file and mezmo_settings.py to
-~/.mezmo/codex-mcp/, so a plugin update does not move the path Codex runs.
+This file is the same, byte for byte, in both plugins. Codex's setup copies it and mezmo_settings.py
+to ~/.mezmo/codex-mcp/, so a plugin update does not move the path Codex runs.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -22,19 +26,24 @@ if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mezmo_settings  # noqa: E402
 
-
-def header(key: str) -> str:
-    return key if key.lower().startswith(("token ", "bearer ")) else f"Token {key}"
+SERVER_URL_ENV = "CLAUDE_CODE_MCP_SERVER_URL"
 
 
-def main() -> int:
-    key = mezmo_settings.governance_key().value
-    if not key:
-        print("Mezmo: no Mezmo key is saved; ask Codex to set up Mezmo again", file=sys.stderr)
+def main(argv: list) -> int:
+    client = argv[0] if argv else mezmo_settings.CODEX
+    try:
+        url = os.environ.get(SERVER_URL_ENV, "").strip() or mezmo_settings.mcp_url(client).value or ""
+        host = mezmo_settings.api_host(url)
+    except mezmo_settings.SettingsError as error:
+        print(f"Mezmo: {error}", file=sys.stderr)
         return 1
-    print(json.dumps({"Authorization": header(key)}))
+    key = mezmo_settings.saved_key(mezmo_settings.PAT, host).value
+    if not key:
+        print(f"Mezmo: {mezmo_settings.missing_key_reason(mezmo_settings.PAT, host)}. Run Mezmo setup.", file=sys.stderr)
+        return 1
+    print(json.dumps({"Authorization": mezmo_settings.authorization(key)}))
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))

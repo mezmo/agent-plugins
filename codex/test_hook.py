@@ -20,14 +20,20 @@ from io import StringIO
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
+from urllib.parse import urlparse
 
 import mezmo_governance_hook as hook
 import mezmo_settings
+import support_settings
 
-# Nor do the developer's own ~/.mezmo/codex.json and stored key. A test that runs a hook without a
-# key of its own sets HOME for it.
+# Nor do the developer's own ~/.mezmo and ~/.codex. A test that runs a hook as its own process sets
+# HOME and CODEX_HOME for it.
 _SETTINGS_HOME = tempfile.TemporaryDirectory()
 mezmo_settings.settings_dir = lambda: Path(_SETTINGS_HOME.name) / ".mezmo"
+CODEX_HOME = Path(_SETTINGS_HOME.name) / ".codex"
+# Governance on, with the service token sts_test saved for api.example.test; the ledger off.
+support_settings.set_up(mezmo_settings.settings_dir(), CODEX_HOME)
+os.environ["CODEX_HOME"] = str(CODEX_HOME)
 
 # With the ledger settings set, a denying hook reports a `not_run` to the Mezmo ledger. The
 # developer's own settings stay out of this process and of every hook the tests start.
@@ -37,11 +43,32 @@ for _name in [name for name in os.environ if name.startswith("MEZMO_LEDGER_")]:
 
 AUTHORIZE_URL = "https://api.example.test/governance/workflow/authorize"
 ENV = {
-    "MEZMO_GOVERNANCE_URL": AUTHORIZE_URL,
-    "MEZMO_GOVERNANCE_TOKEN": "sts_test",
+    "CODEX_HOME": str(CODEX_HOME),
     "MEZMO_GOVERNANCE_TIMEOUT_SECONDS": "30",
     "MEZMO_GOVERNANCE_POLL_INTERVAL_SECONDS": "1",
 }
+
+
+def governance_key(key: str | None) -> None:
+    """The service token saved for api.example.test in this process's settings."""
+    support_settings.save_key(mezmo_settings.settings_dir(), mezmo_settings.GOVERNANCE, key, "api.example.test")
+
+
+def stub_settings(home: Path, url: str | None, **options: Any) -> dict[str, str]:
+    """Set up home for a hook run as its own process, against the server at url (its MCP URL is the
+    server's root): returns HOME and CODEX_HOME."""
+    if url is None:
+        return support_settings.set_up_home(home, **options)
+    parts = urlparse(url)
+    mcp = f"{parts.scheme}://{parts.netloc}/mcp" if parts.hostname else url
+    try:
+        return support_settings.set_up_home(home, mcp_url=mcp, **options)
+    except mezmo_settings.SettingsError:
+        # A URL with no API to derive: write it, with no keys, for the hook to refuse.
+        support_settings.write_codex_mcp(home / ".codex", url)
+        (home / ".mezmo").mkdir(mode=0o700, parents=True, exist_ok=True)
+        (home / ".mezmo" / "config.json").write_text('{"governance": true, "key_store": "file"}')
+        return support_settings.environment(home)
 
 
 def hook_event(name: str) -> dict[str, Any]:
@@ -169,9 +196,7 @@ class CodexGovernanceHookTests(unittest.TestCase):
             (f"{AUTHORIZE_URL}?response%5Ftype=sync&a=1", f"{AUTHORIZE_URL}?a=1&response_type=poll"),
             (f"{AUTHORIZE_URL}?response_type=sync", f"{AUTHORIZE_URL}?response_type=poll"),
         ):
-            with self.subTest(configured=configured), patch.dict(
-                os.environ, {**ENV, "MEZMO_GOVERNANCE_URL": configured}
-            ):
+            with self.subTest(configured=configured), patch.object(hook, "authorize_url", return_value=configured):
                 http = FakeHttp([(200, {"approved": True})])
                 hook.authorize({"decision_id": "decision-1"}, http=http)
                 self.assertEqual((http.calls[0][0], http.calls[0][1]), ("POST", sent))
@@ -405,11 +430,12 @@ class CodexGovernanceHookTests(unittest.TestCase):
     def test_authorization_header_prefixes_token(self) -> None:
         with patch.dict(os.environ, ENV):
             self.assertEqual(hook.authorization_header(), "Token sts_test")
-        with patch.dict(
-            os.environ,
-            {**ENV, "MEZMO_GOVERNANCE_TOKEN": "Token sts_test"},
-        ):
-            self.assertEqual(hook.authorization_header(), "Token sts_test")
+        governance_key("Token sts_test")
+        try:
+            with patch.dict(os.environ, ENV):
+                self.assertEqual(hook.authorization_header(), "Token sts_test")
+        finally:
+            governance_key("sts_test")
 
 
 class PollingTests(unittest.TestCase):
@@ -679,8 +705,13 @@ class HookConfigTests(unittest.TestCase):
             if not key.startswith(("MEZMO_GOVERNANCE_", "MEZMO_LEDGER_"))
         }
         env["MEZMO_GOVERNANCE_HOOK"] = str(hook_path)
-        if home is not None:
-            env["HOME"] = home
+        if home is None:
+            # Never the developer's own ~/.mezmo or ~/.codex.
+            scratch = tempfile.TemporaryDirectory()
+            self.addCleanup(scratch.cleanup)
+            home = scratch.name
+        env["HOME"] = home
+        env["CODEX_HOME"] = str(Path(home) / ".codex")
         return subprocess.run(
             ["/bin/sh", "-c", command],
             input=json.dumps(hook_event("PreToolUse")) if stdin is None else stdin,
@@ -735,15 +766,14 @@ class HookConfigTests(unittest.TestCase):
     def test_the_crash_guard_keeps_the_hook_deny_output(self) -> None:
         pre, _ = self.pre_and_post_commands()
         with tempfile.TemporaryDirectory() as home:
-            # Set up, but the key file is gone: a configured key that can't be read denies.
-            (Path(home) / ".mezmo").mkdir(mode=0o700)
-            (Path(home) / ".mezmo" / "codex.json").write_text('{"key_store": "file"}', encoding="utf-8")
+            # Governance on, but no service token is saved: it denies.
+            support_settings.set_up_home(Path(home), governance_key=None)
             result = self.run_command(pre, HOOK_PATH, home=home)
 
         self.assertEqual(result.returncode, 0, result.stderr)
         output = json.loads(result.stdout)
         self.assertEqual(set(output), set(deny_schema("x")))
-        self.assertIn("no Mezmo key", result.stdout)
+        self.assertIn("no governance service token is saved", result.stdout)
 
 
 HOOK_PATH = Path(__file__).resolve().with_name("mezmo_governance_hook.py")
@@ -847,13 +877,10 @@ class PythonFloorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             spool = Path(tmp) / "ledger-spool.jsonl"
             env = {
-                "HOME": tmp,
+                **support_settings.set_up_home(Path(tmp), mcp_url=f"{closed}/mcp", governance=True, ledger=True),
                 "MEZMO_GOVERNANCE_AUDIT_LOG": str(Path(tmp) / "audit.jsonl"),
                 "MEZMO_GOVERNANCE_STATE_DIR": str(Path(tmp) / "codex-sessions"),
-                "MEZMO_GOVERNANCE_TOKEN": "sts_test",
-                "MEZMO_GOVERNANCE_URL": f"{closed}/governance/workflow/authorize",
                 "MEZMO_LEDGER_SPOOL": str(spool),
-                "MEZMO_LEDGER_URL": f"{closed}/v1/events",
                 "NO_PROXY": "*",
                 "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             }
@@ -1232,13 +1259,15 @@ class EndToEndTests(unittest.TestCase):
             and key.lower() not in {"http_proxy", "https_proxy", "all_proxy"}
         }
         scratch = Path(self.tmp.name)
+        extra = dict(extra or {})
+        # Its own home: the ledger beside the stub can't take events, so it saves them for retry,
+        # which must never land in the developer's ~/.mezmo. A test may set up a home of its own.
+        home = Path(extra.pop("HOME", scratch / "home"))
+        options = extra.pop("SETTINGS", None)
+        env.update(stub_settings(home, url, **(options or {})) if options is not False else support_settings.environment(home))
         env.update(
             {
-                # Its own home: the ledger the hook derives from the stub's URL can't take events,
-                # so it saves them for retry, which must never land in the developer's ~/.mezmo.
-                "HOME": str(scratch / "home"),
                 "NO_PROXY": "*",
-                "MEZMO_GOVERNANCE_TOKEN": "sts_test",
                 "MEZMO_GOVERNANCE_TIMEOUT_SECONDS": "20",
                 "MEZMO_GOVERNANCE_POLL_INTERVAL_SECONDS": "1",
                 "MEZMO_GOVERNANCE_AUDIT_LOG": str(scratch / "audit.jsonl"),
@@ -1246,9 +1275,7 @@ class EndToEndTests(unittest.TestCase):
                 "MEZMO_LEDGER_SPOOL": str(scratch / "ledger-spool.jsonl"),
             }
         )
-        if url is not None:
-            env["MEZMO_GOVERNANCE_URL"] = url
-        env.update(extra or {})
+        env.update(extra)
         return subprocess.run(
             [sys.executable, str(HOOK_PATH)],
             input=event if isinstance(event, str) else json.dumps(event),
@@ -1314,9 +1341,8 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(stub.requests[1]["method"], "GET")
         self.assertIn(f"decision_id={decision_id}", stub.requests[1]["path"])
 
-    def test_no_key_anywhere_allows_and_says_so_once_per_session(self) -> None:
-        # No URL either: the production default applies, and nothing is sent there.
-        unset = {"MEZMO_GOVERNANCE_TOKEN": "", "HOME": self.tmp.name}
+    def test_not_set_up_allows_and_says_so_once_per_session(self) -> None:
+        unset = {"HOME": self.tmp.name, "SETTINGS": False}
         home = Path(self.tmp.name)
         with StubGovernance([]) as stub:
             first = self.run_hook(hook_event(PRE_EVENT), stub.url, unset)
@@ -1331,41 +1357,59 @@ class EndToEndTests(unittest.TestCase):
         for result in (first, again, post, other):
             self.assertEqual(result.returncode, 0, result.stderr)
         # Codex shows a systemMessage as a warning and runs the tool; no permissionDecision is sent.
-        self.assertEqual(stdout_json(first), {"systemMessage": hook.GOVERNANCE_OFF})
-        self.assertIn("~/.mezmo/bin/mezmo-setup", hook.GOVERNANCE_OFF)
+        self.assertEqual(stdout_json(first), {"systemMessage": hook.NOT_SET_UP})
+        self.assertIn("~/.mezmo/bin/mezmo-setup", hook.NOT_SET_UP)
         self.assertEqual((again.stdout, post.stdout), ("", ""))
-        self.assertEqual(stdout_json(other), {"systemMessage": hook.GOVERNANCE_OFF})
+        self.assertEqual(stdout_json(other), {"systemMessage": hook.NOT_SET_UP})
         # Nothing recorded, and the launcher the notice names now exists.
         self.assertFalse((home / "audit.jsonl").exists())
         launcher = home / ".mezmo" / "bin" / "mezmo-setup"
         self.assertEqual(stat.S_IMODE(launcher.stat().st_mode), 0o700)
         self.assertIn(str(HOOK_PATH.with_name("mezmo_setup.py")), launcher.read_text(encoding="utf-8"))
 
-    def test_required_with_no_key_denies_before_any_request(self) -> None:
-        extra = {"MEZMO_GOVERNANCE_TOKEN": "", "HOME": self.tmp.name, "MEZMO_GOVERNANCE_REQUIRED": "1"}
+    def test_governance_off_allows_silently_without_a_request(self) -> None:
+        off = {"HOME": self.tmp.name, "SETTINGS": {"governance": False, "ledger": True}}
+        with StubGovernance([]) as stub:
+            for name in (PRE_EVENT, POST_EVENT):
+                result = self.run_hook(hook_event(name), stub.url, off)
+                self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
+            self.assertEqual(stub.requests, [])
+        self.assertFalse((Path(self.tmp.name) / "audit.jsonl").exists())
+
+    def test_on_without_a_service_token_denies_before_any_request(self) -> None:
+        extra = {"HOME": self.tmp.name, "SETTINGS": {"governance_key": None}}
         with StubGovernance([]) as stub:
             result = self.run_hook(hook_event(PRE_EVENT), stub.url, extra)
             self.assertEqual(stub.requests, [])
-
         self.assertEqual(result.returncode, 0, result.stderr)
-        output = stdout_json(result)
-        self.assertEqual(set(output), set(deny_schema("x")))
-        self.assertIn("MEZMO_GOVERNANCE_REQUIRED=1", json.dumps(output))
-        self.assertIn("mezmo-setup", json.dumps(output))
+        output = json.dumps(stdout_json(result))
+        self.assertEqual(set(stdout_json(result)), set(deny_schema("x")))
+        self.assertIn("no governance service token is saved", output)
+        self.assertIn("Organization > API Keys", output)
+        self.assertIn("mezmo-setup", output)
 
-    def test_a_configured_key_that_cannot_be_read_denies_before_any_request(self) -> None:
-        settings = Path(self.tmp.name) / ".mezmo"
-        settings.mkdir(mode=0o700)
-        (settings / "codex.json").write_text('{"key_store": "file"}', encoding="utf-8")
+    def test_an_unreadable_config_denies_before_any_request(self) -> None:
         with StubGovernance([]) as stub:
-            result = self.run_hook(hook_event(PRE_EVENT), stub.url, {"MEZMO_GOVERNANCE_TOKEN": "", "HOME": self.tmp.name})
+            stub_settings(Path(self.tmp.name), stub.url)
+            (Path(self.tmp.name) / ".mezmo" / "config.json").write_text("{not json", encoding="utf-8")
+            result = self.run_hook(hook_event(PRE_EVENT), stub.url, {"HOME": self.tmp.name, "SETTINGS": False})
             self.assertEqual(stub.requests, [])
-
         self.assertEqual(result.returncode, 0, result.stderr)
-        output = stdout_json(result)
-        self.assertEqual(set(output), set(deny_schema("x")))
-        self.assertIn("no Mezmo key could be read", json.dumps(output))
-        self.assertIn("setup codex", json.dumps(output))
+        self.assertEqual(set(stdout_json(result)), set(deny_schema("x")))
+
+    def test_a_token_saved_for_another_environment_is_never_sent(self) -> None:
+        with StubGovernance([]) as stub:
+            env = stub_settings(Path(self.tmp.name), stub.url)
+            support_settings.write_codex_mcp(Path(env["CODEX_HOME"]), "https://mcp.use.dev.mezmo.it/mcp")
+            result = self.run_hook(hook_event(PRE_EVENT), stub.url, {"HOME": self.tmp.name, "SETTINGS": False})
+            self.assertEqual(stub.requests, [])
+        self.assertIn("no governance service token is saved for api.use.dev.mezmo.it", result.stdout)
+
+    def test_a_401_says_where_a_current_service_token_comes_from(self) -> None:
+        with StubGovernance([(401, {"code": "EAUTH", "message": "Unauthorized"})]) as stub:
+            result = self.run_hook(hook_event(PRE_EVENT), stub.url)
+        self.assertIn("HTTP 401", result.stdout)
+        self.assertIn("Organization > API Keys", result.stdout)
 
     def test_a_reply_it_cannot_read_denies(self) -> None:
         cases = [
@@ -1429,7 +1473,7 @@ class EndToEndTests(unittest.TestCase):
             "file:///etc/hosts",
             "https://user:pw_secret@api.example.test/governance/workflow/authorize",
         ]
-        with patch.dict(os.environ, {"MEZMO_GOVERNANCE_TOKEN": "sts_test"}), patch.object(
+        with patch.dict(os.environ, ENV), patch.object(
             hook, "build_opener"
         ) as opener:
             for url in urls:
@@ -1441,7 +1485,7 @@ class EndToEndTests(unittest.TestCase):
 
     def test_http_to_this_machine_still_works(self) -> None:
         hosts = ["127.0.0.1", "127.0.0.2", "localhost", "[::1]"]
-        with patch.dict(os.environ, {"MEZMO_GOVERNANCE_TOKEN": "sts_test"}), patch.object(
+        with patch.dict(os.environ, ENV), patch.object(
             hook, "build_opener"
         ) as opener:
             response = opener.return_value.open.return_value.__enter__.return_value
@@ -1457,7 +1501,7 @@ class EndToEndTests(unittest.TestCase):
     def test_no_deny_reason_shows_the_token(self) -> None:
         with StubGovernance([]) as stub:
             cases = [
-                (stub.url, {"MEZMO_GOVERNANCE_TOKEN": "sts_secret\nX-Injected: 1"}),
+                (stub.url, {"SETTINGS": {"governance_key": "sts_secret\nX-Injected: 1"}}),
                 (stub.url.replace("http://", "http://user:sts_secret@"), {}),
             ]
             for url, extra in cases:
@@ -1473,7 +1517,7 @@ class EndToEndTests(unittest.TestCase):
         # retry: in this test's folder, never the developer's ~/.mezmo.
         with StubGovernance([]) as stub:
             url = stub.url
-        result = self.run_hook(hook_event(PRE_EVENT), url)
+        result = self.run_hook(hook_event(PRE_EVENT), url, {"SETTINGS": {"ledger": True}})
         self.assertEqual(result.returncode, 0, result.stderr)
         spool = Path(self.tmp.name) / "ledger-spool.jsonl"
         (saved,) = [json.loads(line)["event"] for line in spool.read_text(encoding="utf-8").splitlines()]
@@ -1719,9 +1763,12 @@ class RefusalHandOffTests(unittest.TestCase):
 class RefusalMainTests(unittest.TestCase):
     """main() tells the ledger of a refusal once the deny is printed. The ledger is a stand-in."""
 
-    # Required with no key: the hook denies before any request.
-    NO_KEY = hook.GOVERNANCE_REQUIRED
-    REASON = f"Mezmo Governance blocked this tool call: {NO_KEY}"
+    # On with no service token: the hook denies before any request.
+    NO_KEY = (
+        "Mezmo Governance is on, but no governance service token is saved for api.example.test"
+        f" ({mezmo_settings.GOVERNANCE_WHERE}). Run ~/.mezmo/bin/mezmo-setup, or turn governance off there"
+    )
+    REASON = f"Mezmo Governance could not authorize this exact tool call, so Codex blocked it: {NO_KEY}"
 
     def run_main(self, *, env: Mapping[str, str] | None = None, stdin: str | None = None) -> tuple[int, str]:
         """main() on a PreToolUse call: its exit code and stdout. Each call to the ledger is kept in self.calls."""
@@ -1733,10 +1780,16 @@ class RefusalMainTests(unittest.TestCase):
         out = StringIO()
         empty = tempfile.TemporaryDirectory()
         self.addCleanup(empty.cleanup)
+        env = dict(env or {})
+        url = env.pop("URL", None)
+        settings = Path(empty.name) / ".mezmo"
+        options = env.pop("SETTINGS", {})
+        mcp = f"{url.split('/governance/')[0]}/mcp" if url else support_settings.MCP_URL
+        support_settings.set_up(settings, Path(empty.name) / ".codex", mcp_url=mcp, **options)
         with (
-            patch.dict(os.environ, {"MEZMO_GOVERNANCE_TOKEN": "sts_test", **(env or {})}, clear=True),
+            patch.dict(os.environ, {"CODEX_HOME": str(Path(empty.name) / ".codex"), **env}, clear=True),
             # Never the developer's own saved settings.
-            patch.object(hook.mezmo_settings, "settings_dir", lambda: Path(empty.name) / ".mezmo"),
+            patch.object(hook.mezmo_settings, "settings_dir", lambda: settings),
             patch.object(hook, "_tell_ledger", side_effect=tell),
             patch.object(sys, "stdin", StringIO(json.dumps(hook_event(PRE_EVENT)) if stdin is None else stdin)),
             patch.object(sys, "stdout", out),
@@ -1746,7 +1799,7 @@ class RefusalMainTests(unittest.TestCase):
         return code, out.getvalue()
 
     def test_the_ledger_is_told_once_the_deny_is_printed(self) -> None:
-        code, stdout = self.run_main(env={"MEZMO_GOVERNANCE_TOKEN": "", "MEZMO_GOVERNANCE_REQUIRED": "1"})
+        code, stdout = self.run_main(env={"SETTINGS": {"governance_key": None}})
 
         self.assertEqual((code, stdout), (0, deny_line(self.REASON)))
         (call,) = self.calls
@@ -1757,7 +1810,7 @@ class RefusalMainTests(unittest.TestCase):
 
     def test_a_policy_deny_is_told_to_the_ledger_as_denied(self) -> None:
         with StubGovernance([(200, {"approved": False, "reason": "No."})]) as stub:
-            code, stdout = self.run_main(env={"MEZMO_GOVERNANCE_URL": stub.url, "NO_PROXY": "*"})
+            code, stdout = self.run_main(env={"URL": stub.url, "NO_PROXY": "*"})
 
         self.assertEqual((code, stdout), (0, deny_line("Mezmo Governance denied this exact tool call: No.")))
         (call,) = self.calls
@@ -1765,7 +1818,7 @@ class RefusalMainTests(unittest.TestCase):
 
     def test_no_refusal_is_told_when_nothing_was_refused(self) -> None:
         with StubGovernance([(200, {"approved": True})]) as stub:
-            code, stdout = self.run_main(env={"MEZMO_GOVERNANCE_URL": stub.url, "NO_PROXY": "*"})
+            code, stdout = self.run_main(env={"URL": stub.url, "NO_PROXY": "*"})
         self.assertEqual((code, stdout), (0, ""))
         # Only the approval, for its start time.
         self.assertEqual([call["name"] for call in self.calls], ["save_start_time"])
@@ -1884,11 +1937,9 @@ class LedgerBesideTheHookTests(unittest.TestCase):
                 check=False,
                 # Built from nothing, so no setting of the developer's own reaches the hook.
                 env={
-                    "HOME": str(self.dir),
+                    **stub_settings(self.dir, url or stub.url),
                     "MARKER": str(self.marker),
                     "MEZMO_GOVERNANCE_AUDIT_LOG": str(self.dir / "audit.jsonl"),
-                    "MEZMO_GOVERNANCE_TOKEN": "sts_test",
-                    "MEZMO_GOVERNANCE_URL": url or stub.url,
                     "NO_PROXY": "*",
                     "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                 },

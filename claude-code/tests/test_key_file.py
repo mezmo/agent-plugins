@@ -12,14 +12,25 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
 import claude_code_otel as otel
-import governance_config as gc
 import governance_hook as hook
-import mcp_config as mcp
 import mezmo_check as check
 import mezmo_common as mc
-from test_governance_config import FakeClaude, FakeHttp
-from test_mcp_config import FakeClaude as FakeMcp, FakeHttp as FakeMcpHttp
+import mezmo_settings as ms
+import mezmo_setup as setup
 from test_mezmo_check import FakeTransport
+
+
+class FakeSend:
+    """Mezmo's answer to setup's check, recording each request; error raises instead."""
+
+    def __init__(self, status=202, body='{"accepted": 0}', error=None):
+        self.status, self.body, self.error, self.calls = status, body, error, []
+
+    def __call__(self, method, url, headers, body=None, timeout=None):
+        self.calls.append({"method": method, "url": url, "headers": dict(headers)})
+        if self.error:
+            raise self.error
+        return self.status, self.body
 
 KEY = "synthetic-only-token-0123456789"
 
@@ -123,27 +134,39 @@ class KeyFileTests(unittest.TestCase):
                 mc.read_key_file(self.path)
             self.assertNotIn(KEY, str(caught.exception))
 
-    def test_governance_file_success_and_rejected_key_cleanup(self):
-        for status, expected in [(404, 0), (401, 3)]:
-            self.write_key()
-            http, claude = FakeHttp(status), FakeClaude()
-            code, _, err = self.capture(lambda: gc.main(
-                ["--settings-file", str(self.settings), "configure", *self.args()],
-                environ={}, send=http, claude=claude, managed_files=[]))
-            self.assertEqual(code, expected, err)
-            self.assertFalse(self.path.exists())
-            self.assertTrue(http.calls)
-            # The plugin brings the MCP server from its options, so no command carries the key in its arguments.
-            self.assertEqual([c["args"][:2] for c in claude.calls if KEY in " ".join(c["args"])], [])
+    def save(self, kind, send, mcp_url="https://mcp.example.test/mcp"):
+        home = self.root / "home"
+        home.mkdir(exist_ok=True)
+        with patch.dict(os.environ, {"HOME": str(home)}), patch.object(ms, "best_store", return_value=ms.KEY_FILE):
+            result = self.capture(lambda: setup.main(["save-key", "--kind", kind, *self.args(), "--mcp-url", mcp_url], send=send))
+            saved = ms.saved_key(kind, ms.api_host(mcp_url)).value
+        return result, saved
+
+    def test_save_key_checks_saves_and_cleans_up(self):
+        for kind, ok, rejected, where in (
+            (ms.PAT, (202, '{"accepted": 0}'), (401, "{}"), "User Preferences > Access Tokens"),
+            (ms.GOVERNANCE, (404, "{}"), (401, "{}"), "Organization > API Keys"),
+        ):
+            with self.subTest(kind=kind):
+                self.write_key()
+                send = FakeSend(*ok)
+                (code, out, err), saved = self.save(kind, send)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(saved, KEY)
+                self.assertFalse(self.path.exists())
+                self.assertTrue(send.calls[0]["url"].startswith("https://api.example.test/"))
+                self.write_key()
+                (code, out, err), _ = self.save(kind, FakeSend(*rejected), mcp_url="https://mcp.use.dev.mezmo.it/mcp")
+                self.assertEqual(code, 1)
+                self.assertIn(where, out)
+                self.assertFalse(self.path.exists())
 
     def test_old_runtime_cleans_file_without_reading_or_sending_token(self):
-        http = FakeHttp()
-        with patch.object(mc, "read_key_file", side_effect=AssertionError("read token")):
-            code, _, _ = self.capture(lambda: gc.main(
-                ["configure", *self.args()], environ={}, send=http,
-                claude=lambda args, stdin: (0, "2.1.212"), managed_files=[]))
-        self.assertEqual(code, 5)
-        self.assertEqual(http.calls, [])
+        send = FakeSend()
+        with patch.object(mc, "read_key_file", side_effect=ValueError("read token")):
+            (code, _, _), _ = self.save(ms.PAT, send)
+        self.assertEqual(code, 1)
+        self.assertEqual(send.calls, [])
         self.assertFalse(self.path.exists())
 
     def test_telemetry_and_endpoint_check_file_cleanup(self):
@@ -160,16 +183,8 @@ class KeyFileTests(unittest.TestCase):
         self.assertEqual(len(transport.calls), 1)
         self.assertEqual(json.loads(transport.calls[0]["body"]), {})
 
-    def test_mcp_file_add_and_check(self):
-        for command in ["add", "check"]:
-            self.write_key()
-            code, _, err = self.capture(lambda: mcp.main(
-                [command, *self.args()], environ={}, send=FakeMcpHttp(), claude=FakeMcp()))
-            self.assertEqual(code, 0, err)
-            self.assertFalse(self.path.exists())
-
     def test_managed_file_requires_output_and_cleans_on_failure(self):
-        for module in [gc, otel]:
+        for module in [otel]:
             self.write_key()
             code, out, err = self.capture(lambda: module.main(["managed", *self.args()], environ={}))
             self.assertNotEqual(code, 0)
@@ -177,7 +192,7 @@ class KeyFileTests(unittest.TestCase):
             self.assertFalse(self.path.exists())
 
     def test_managed_output_file_and_cleanup(self):
-        for module in [gc, otel]:
+        for module in [otel]:
             self.write_key()
             target = self.root / (module.__name__ + ".json")
             code, _, err = self.capture(lambda: module.main(
@@ -187,7 +202,7 @@ class KeyFileTests(unittest.TestCase):
             self.assertEqual(target.stat().st_mode & 0o777, 0o600)
 
     def test_keyfile_governed_payload_contains_no_token(self):
-        command = shlex.join(["python3", "governance_config.py", "configure", *self.args()])
+        command = shlex.join(["python3", "mezmo_setup.py", "save-key", "--kind", "pat", *self.args()])
         payload = hook.bash_items({"command": command})
         self.assertNotIn(KEY, json.dumps(payload))
         self.assertIn(str(self.path), json.dumps(payload))
@@ -200,21 +215,19 @@ class KeyFileTests(unittest.TestCase):
         self.assertTrue(self.path.exists())
         self.assertIn("cleanup failed", err)
 
-    def test_cli_error_and_network_failure_clean_private_files(self):
-        for module, command, transport, claude in [
-            (gc, "configure", FakeHttp(), FakeClaude(refuse="keychain unavailable")),
-            (mcp, "check", FakeMcpHttp(error=OSError("offline")), FakeMcp()),
-        ]:
-            self.write_key()
-            kwargs = {"environ": {}, "send": transport, "claude": claude}
-            if module is gc:
-                kwargs["managed_files"] = []
-            code, _, _ = self.capture(lambda: module.main([command, *self.args()], **kwargs))
-            self.assertNotEqual(code, 0)
-            self.assertFalse(self.path.exists())
+    def test_network_failure_cleans_the_private_file(self):
+        (code, out, err), saved = self.save(ms.PAT, FakeSend(error=OSError("offline")))
+        self.assertEqual(code, 1)
+        self.assertIsNone(saved)
+        self.assertFalse(self.path.exists())
 
-    def test_key_and_file_are_mutually_exclusive(self):
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            gc.main(["configure", "--key", KEY, "--key-file", str(self.path)], environ={})
+    def test_setup_takes_no_key_on_the_command_line(self):
+        send = FakeSend()
+        with patch.dict(os.environ, {"HOME": str(self.root)}), contextlib.redirect_stderr(io.StringIO()), \
+                self.assertRaises(SystemExit):
+            setup.main(["save-key", "--kind", "pat", "--key", KEY, "--key-file", str(self.path)], send=send)
+        self.assertEqual(send.calls, [])
         # Parsing did not run an action: the caller still owns cleanup.
         self.assertTrue(self.path.exists())
+
+

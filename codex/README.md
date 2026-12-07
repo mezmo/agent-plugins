@@ -1,13 +1,15 @@
 # Codex + Mezmo Governance
 
-A Codex CLI command hook that asks Mezmo Governance before each tool runs. If
-Mezmo denies the call, or the hook cannot get an answer, the hook denies and
-Codex skips the tool. After an approved tool finishes, the same script appends
-a local JSONL record. A second hook script sends a record of each tool
-call to the Mezmo ledger service, with the same API URL and key
-(see [Ledger](#ledger)).
-The audit log keeps up to 2000 characters of each tool result, which can hold
-secrets; the hook creates it readable by you alone (file 0600, folder 0700).
+Codex command hooks that record each tool call in the Mezmo ledger and, when
+turned on, ask Mezmo Governance before each tool runs. With governance on, if
+Mezmo denies the call or the hook cannot get an answer, the hook denies and
+Codex skips the tool. The ledger and the Mezmo MCP need only a Mezmo personal
+access token; governance is optional and uses a service token (see
+[Setup](#setup) and [Ledger](#ledger)).
+With governance on, the governance hook also appends a local JSONL record
+after each approved tool finishes. It keeps up to 2000 characters of each tool
+result, which can hold secrets, so the hook creates it readable by you alone
+(file 0600, folder 0700).
 
 Official docs: https://developers.openai.com/codex/hooks
 
@@ -18,9 +20,8 @@ The script needs Python 3.9 or later and uses only the standard library.
 1. `codex plugin marketplace add mezmo/agent-plugins`
 2. `codex plugin add mezmo-governance@mezmo`
 3. Start `codex` as usual, in the default sandbox. Until Mezmo is set up,
-   governance is off: the hooks let every call run and record nothing, and
-   Codex warns once a session "Mezmo Governance is off until you set up
-   Mezmo" (once the hooks are trusted, step 5).
+   the hooks let every call run and record nothing, and Codex warns once a
+   session "Mezmo isn't set up" (once the hooks are trusted, step 5).
 4. Ask Codex to "set up Mezmo". Its `mezmo-setup` skill checks what is saved,
    says what setup turns on, and asks you to run one command in your own
    terminal, outside Codex:
@@ -29,12 +30,12 @@ The script needs Python 3.9 or later and uses only the standard library.
    ~/.mezmo/bin/mezmo-setup
    ```
 
-   It asks for the Mezmo API URL (Enter keeps production), the MCP URL for
-   another API URL, and the key, at a prompt that shows nothing. It checks the
-   key, saves it in the Keychain, and connects the Mezmo MCP. Codex can't do
-   this itself: its sandbox can't write `~/.mezmo`, Codex's `config.toml` or
-   the Keychain. Then tell Codex it's done, and it checks what was saved. See
-   [Setup](#setup).
+   It asks for a personal access token (create one in Mezmo under User
+   Preferences > Access Tokens), at a prompt that shows nothing, and whether
+   to turn on Mezmo Governance. It checks the token, saves it in the
+   Keychain, and connects the Mezmo MCP. Codex can't do this itself: its
+   sandbox can't write `~/.mezmo`, Codex's `config.toml` or the Keychain. Then
+   tell Codex it's done, and it checks what was saved. See [Setup](#setup).
 5. Setup ends with "Start a new Codex session to use the Mezmo MCP". Start
    one, run `/hooks`, and trust all five Mezmo hooks.
 6. Ask Codex to investigate an incident, such as "investigate PagerDuty
@@ -50,10 +51,10 @@ yourself, type `$` and pick it, or run `/skills`: Codex lists them as
 ## Setup
 
 Setup runs in your own terminal, not through Codex: the `mezmo-setup` skill
-hands you the command. It asks for the Mezmo API URL (default
-`https://api.mezmo.com`), the MCP URL for another API URL, and the key, a
-Mezmo service key read with `getpass`, so it never shows on screen, in shell
-history, in a command line or in an agent transcript:
+hands you the command. It asks for a personal access token, read with
+`getpass` so it never shows on screen, in shell history, in a command line or
+in an agent transcript, and whether to turn on Mezmo Governance, then for its
+service token:
 
 ```bash
 ~/.mezmo/bin/mezmo-setup
@@ -62,56 +63,67 @@ history, in a command line or in an agent transcript:
 That launcher stays at the same path across plugin updates: it runs
 `mezmo_setup.py` from the newest version of the plugin in Codex's plugin
 cache, with any flags you give it. Setup writes it, and so does the
-governance hook the first time it runs in a session with no key.
+governance hook the first time it runs in a session before setup.
+
+| Token | Turns on | Where to create it |
+| --- | --- | --- |
+| Personal access token | The [ledger](#ledger) and the [Mezmo MCP](#the-mezmo-mcp). The ledger names you from it | Mezmo, **User Preferences > Access Tokens** |
+| Service token (optional) | [Governance](#fail-behavior). Its service account must be bound to Codex's agent in Mezmo Governance, with a policy | Mezmo, **Organization > API Keys** |
 
 At a terminal it asks for whatever its flags leave out. Without one, as when a
-script runs it, it asks nothing and needs a key from `--key-file` or
+script runs it, it asks nothing and needs a token from `--key-file` or
 `--keep-key`:
 
 | Flag | What it does |
 | --- | --- |
-| `--api-url URL` | The Mezmo API URL. Default: the saved one, else production |
-| `--mcp-url URL` | The Mezmo MCP URL. Default: `https://mcp.mezmo.com/mcp` for the production API, none for another |
-| `--key-file PATH` | Read the key from a private file: mode `0600`, in a `0700` folder, not a symlink. `python3 mezmo_key_file.py create-key-file` makes an empty one and prints its path |
-| `--delete-key-file` | Delete the key file afterwards, on failure too |
-| `--keep-key` | Use the key setup saved before, in the store `codex.json` names or, on macOS, the Keychain item below |
-| `--no-ledger` | Save the ledger as off and skip its check |
+| `--mcp-url URL` | Another Mezmo environment's MCP URL. Default: the one Codex uses now, else `https://mcp.mezmo.com/mcp` |
+| `--key-file PATH` | Read the personal access token from a private file: mode `0600`, in a `0700` folder, not a symlink. `python3 mezmo_key_file.py create-key-file` makes an empty one and prints its path |
+| `--keep-key` | Use the personal access token saved for this environment |
+| `--governance on\|off` | Turn Mezmo Governance on or off. Default: as saved, else off. Once Codex setup has run, turning it or the ledger off with no other option only saves that switch: no token prompt, nothing sent to Mezmo, nothing else changed |
+| `--governance-key-file PATH` | Read the governance service token from a private file |
+| `--delete-key-file` | Delete the key files afterwards, on failure too |
+| `--ledger on\|off` | Turn the ledger on or off. Default: as saved, else on |
+| `--no-ledger` | The same as `--ledger off` |
 | `--replace-mcp` | Replace a `[mcp_servers.mezmo]` setup did not write |
-| `--status` | Show what is saved, never the key |
-| `--remove` | Delete the key, `codex.json` and the MCP entry setup wrote |
+| `--status` | Show what is saved, never a token |
+| `--remove` | Delete this environment's tokens, `~/.mezmo/config.json` and the MCP entry setup wrote |
 
-The key never goes through the chat or a command line: governance records
-each shell command's arguments, so a key there would end up in the trail.
+A token never goes through the chat or a command line: the ledger records
+each shell command's arguments, so a token there would end up in it.
 
-It checks both before saving anything: governance with a status lookup that
-records no decision, and the [ledger](#ledger) with an empty batch, which must
-answer `202 {"accepted": 0}`. If either check fails, nothing is saved.
-`--no-ledger` skips the ledger check and saves the ledger as off.
+It checks each token before saving anything: the personal access token with
+an empty batch to the [ledger](#ledger), which must answer
+`202 {"accepted": 0}`, and the service token with a governance status lookup
+that records no decision. If a check fails, nothing is saved.
 
-The key goes to the first store this machine has, and setup says which:
+**One MCP URL decides every destination.** It is the `url` of
+`[mcp_servers.mezmo]` in Codex's `config.toml`, which setup writes. The
+hooks derive the Mezmo API from it by replacing the leading `mcp.` with
+`api.`, and send governance to `<API>/governance/workflow/authorize` and the
+ledger to `<API>/v1/audit/events`. An MCP URL whose host doesn't start with
+`mcp.` is an error, never a quiet production default.
+
+Tokens are saved for their environment's API host, in the first store this
+machine has, and setup says which:
 
 | Where | Store |
 | --- | --- |
-| macOS | the Keychain, service `mezmo-ai-governance`, account `codex`, written through `security -i` so the key is never in a command line |
-| Linux with `secret-tool` and an unlocked keyring | the desktop keyring (libsecret) |
-| Otherwise, and on Windows for now | `~/.mezmo/codex-key`, mode `0600`, in a `0700` folder |
+| macOS | the Keychain, service `mezmo`, account `<api host> pat` or `<api host> governance`, written through `security -i` so a token is never in a command line |
+| Linux with `secret-tool` and an unlocked keyring | the desktop keyring (libsecret), with the same attributes |
+| Otherwise, and on Windows for now | `~/.mezmo/keys/<api host>.<pat\|governance>`, mode `0600`, in a `0700` folder |
 
-The hooks refuse a key file that is a symlink or that anyone but you can
-read or write. `~/.mezmo/codex.json` (mode `0600`) holds the API URL,
-`ledger_enabled` and which store has the key, never the key. The hooks read
-the key from the store on each call (about 20 to 25 ms for the Keychain) and
-keep it in memory for that hook process only. A store they cannot read gives
-a warning and counts as no key, so governance denies the call.
+A token is only ever sent to the host it was saved for. The hooks refuse a
+key file that is a symlink or that anyone but you can read or write.
+`~/.mezmo/config.json` (mode `0600`) holds whether the ledger and governance
+are on and which store has the tokens, never a token, and is shared with the
+Claude Code plugin. The hooks read a token from the store on each call (about
+20 to 25 ms for the Keychain) and keep it in memory for that hook process
+only. A store they cannot read gives a warning and counts as no token, so with
+governance on the call is denied.
 
-`setup codex --remove` deletes the key from its store and removes
-`codex.json`. If the store refuses the delete, it says so, exits 1 and keeps
-`codex.json`, so running it again still knows where the key is. When setup
-moves the key to another store, it deletes the old copy only after the new
-settings are saved, and a keyring that does not answer counts as no keyring.
-
-From the API URL the hooks derive the governance URL,
-`<api_url>/governance/workflow/authorize`, and the ledger URL,
-`<api_url>/v1/audit/events`.
+`--remove` deletes this environment's tokens and `config.json`. If the store
+refuses a delete, it says so, exits 1 and keeps `config.json`, so running it
+again still knows where the tokens are.
 
 ### The Mezmo MCP
 
@@ -132,8 +144,9 @@ default_tools_approval_mode = "auto"
   server's other tools, including the ones that change pipelines, stay off.
 - `http_headers_helper` is a command Codex runs with `sh -c` when it
   connects, and reads a JSON object of headers from its output. This one
-  prints `{"Authorization": "Token <key>"}` from the key store setup used,
-  so neither `config.toml` nor Codex's environment holds the key. A key in an
+  prints `{"Authorization": "Token <token>"}` with the personal access token
+  saved for the entry's environment, so neither `config.toml` nor Codex's
+  environment holds it. A key in an
   environment variable (`bearer_token_env_var`) would have to be in the
   environment of Codex's background `app-server`, which keeps the one it
   started with.
@@ -143,29 +156,15 @@ default_tools_approval_mode = "auto"
   `config.toml.mezmo-backup`. If `config.toml` already has a `mezmo` server
   setup did not write, setup saves nothing and exits 4; `--replace-mcp`
   replaces it.
-- For an API URL other than production, give `--mcp-url`, or setup skips the
-  MCP and says so.
-
-### Overrides
-
-Environment variables win over what setup saved, value by value, for CI,
-`codex exec` and development. They are plain text in your shell and in every
-process it starts, the agent's tool calls included, so prefer setup.
-
-| Variable | Overrides |
-| --- | --- |
-| `MEZMO_GOVERNANCE_URL` | The governance URL. The ledger URL then follows its host, unless `MEZMO_LEDGER_URL` is set |
-| `MEZMO_GOVERNANCE_TOKEN` | The key |
-| `MEZMO_LEDGER_URL` | The ledger URL. `ledger_enabled` false still turns the ledger off |
-| `MEZMO_LEDGER_KEY` | The ledger's key, which is otherwise the governance key |
-
-```bash
-export MEZMO_GOVERNANCE_URL="https://api.mezmo.com/governance/workflow/authorize"
-export MEZMO_GOVERNANCE_TOKEN="<service account token>"
-```
-
-With neither variable nor setup, the URL is `https://api.mezmo.com` and there
-is no key, so governance is off: see [Fail behavior](#fail-behavior).
+- For another Mezmo environment, give `--mcp-url`: the hooks follow it.
+- Only setup may set this server's URL. Codex also reads `[mcp_servers.mezmo]`
+  from profiles, `-c` overrides and a project's `.codex/config.toml`, but the
+  hooks and the header helper read only `config.toml`, and Codex doesn't tell
+  the helper which URL it is connecting to. A layer that points `mezmo`
+  elsewhere gets the token saved for `config.toml`'s environment.
+- `~/.mezmo/config.json` and the saved tokens are shared with the Claude Code
+  plugin, so turning the ledger or governance on or off, or `--remove`, applies
+  to Claude Code on the same machine too.
 
 Tested version: Codex CLI 0.162.1, run live against `tools/mock_governance.py`:
 `Bash` was denied, and with the guard a hook crash blocked the call. The
@@ -173,17 +172,14 @@ native plugin's trust behavior was seen on 0.163.0.
 
 ## Fail behavior
 
-Governance is off until a key is configured, as in the Claude Code plugin.
-With no `MEZMO_GOVERNANCE_TOKEN` and no key store in `~/.mezmo/codex.json`,
-the hook lets every call run, sends nothing to Mezmo and writes no audit
-record. Once a session it returns a `systemMessage`, which Codex shows as a
-warning: "Mezmo Governance is off until you set up Mezmo". Set
-`MEZMO_GOVERNANCE_REQUIRED=1` to deny every call instead until a key is
-configured.
+Governance is off unless setup turned it on, as in the Claude Code plugin.
+Then the hook lets every call run, sends nothing to Mezmo and writes no audit
+record. Before setup has run at all, it returns a `systemMessage` once a
+session, which Codex shows as a warning: "Mezmo isn't set up".
 
-Once a key is configured, the hook fails closed: it denies the call when the
-key can't be read from its store, when Mezmo refuses it, or when Mezmo can't
-be reached.
+Once governance is on, the hook fails closed: it denies the call when no
+service token is saved for the environment in use, when it can't be read from
+its store, when Mezmo refuses it, or when Mezmo can't be reached.
 
 Codex has no fail-closed setting. Codex 0.162.1 runs the tool when a hook
 exits 1, for example on a crash (verified live). The example command ends
@@ -250,10 +246,7 @@ cp codex/mezmo_governance_hook.py codex/mezmo_ledger_hook.py codex/ledger_invest
    override. If you set `MEZMO_GOVERNANCE_HOOK`, move both files to that
    folder and edit the path in the two ledger commands by hand.
 
-3. Run `python3 ~/.codex/hooks/mezmo_setup.py` ([Setup](#setup)). The key
-   is a standard Mezmo service key, not a key of the agent; see
-   [Connect to Mezmo](../README.md#connect-to-mezmo). Or export the
-   [overrides](#overrides).
+3. Run `python3 ~/.codex/hooks/mezmo_setup.py` ([Setup](#setup)).
 
 4. Start Codex, run `/hooks`, and trust all five Mezmo hook entries: the
    governance hook and the ledger hook, each for `PreToolUse` and for
@@ -261,15 +254,12 @@ cp codex/mezmo_governance_hook.py codex/mezmo_ledger_hook.py codex/ledger_invest
    ungoverned. Do not wait for a warning: Codex 0.163.0 gave none for the
    native plugin. Trust them again after each edit to the entries. Then run
    `./mezmo-governance doctor codex`: it fails while the governance
-   PreToolUse hook is untrusted. It also shows where each setting comes from
-   (environment, `codex.json`, key store or default), sends the ledger an
-   empty batch, and warns when Codex skips a ledger entry.
+   PreToolUse hook is untrusted. It also shows the MCP URL in use, which
+   tokens are saved for it, sends the ledger an empty batch, and warns when
+   Codex skips a ledger entry.
 
 Hooks are on by default. `hooks = false` under `[features]` in
 `~/.codex/config.toml` turns them all off.
-
-Codex inherits the environment of the shell that launches it, so
-[overrides](#overrides) must be exported there.
 
 Headless `codex exec` skips hooks that are not trusted yet, so the tool runs
 ungoverned. Trust the hooks once in an interactive session first. For CI,
@@ -324,7 +314,7 @@ source.
 
 ## Verify
 
-From the repository root, after setup (or with the two variables exported):
+From the repository root, after setup:
 
 ```bash
 ./mezmo-governance doctor codex
@@ -336,22 +326,23 @@ installed hook against its own mock: one shell call must be denied and one
 read approved. Neither starts the agent.
 
 To check that the agent calls the hook, run
-`./mezmo-governance mock --deny Bash` in a second terminal. In the agent's
-terminal, export the two lines it prints, start the agent, and ask it to run
-`ls`. The
+`./mezmo-governance mock --deny Bash` in a second terminal. Point setup at it
+(`--mcp-url http://127.0.0.1:8787/mcp --governance on`, with `local-test` as
+the governance service token), start the agent, and ask it to run `ls`. The
 mock prints a `denied` line for `codex:Bash`. No line means the hook did not
 run. Codex has no read-only tool, so `smoke --live` sends it the
 shell call only.
 
 ## Smoke test
 
-Run these from the `codex/` folder. First check that the hook
-denies when Mezmo cannot be reached. Nothing listens on port 9:
+Run these from the `codex/` folder. First check that, with governance on, the
+hook denies when Mezmo cannot be reached. This sets up a throwaway home whose
+MCP URL points at port 9 on this machine, where nothing listens:
 
 ```bash
-echo '{"hook_event_name":"PreToolUse","session_id":"smoke","tool_use_id":"smoke-1","tool_name":"Bash","tool_input":{"command":"echo hi"}}' \
-  | MEZMO_GOVERNANCE_URL="http://127.0.0.1:9/governance/workflow/authorize" \
-    MEZMO_GOVERNANCE_TOKEN="test" python3 mezmo_governance_hook.py
+home=$(mktemp -d) && HOME="$home" python3 -c 'import support_settings, pathlib; support_settings.set_up_home(pathlib.Path.home(), mcp_url="http://127.0.0.1:9/mcp")' \
+  && echo '{"hook_event_name":"PreToolUse","session_id":"smoke","tool_use_id":"smoke-1","tool_name":"Bash","tool_input":{"command":"echo hi"}}' \
+  | HOME="$home" CODEX_HOME="$home/.codex" python3 mezmo_governance_hook.py
 ```
 
 It exits 0 and prints a deny. The text after `unavailable:` varies by platform:
@@ -361,10 +352,10 @@ It exits 0 and prints a deny. The text after `unavailable:` varies by platform:
 ```
 
 With the [ledger](#ledger) on, a deny in this section also sends a `not_run`
-record for the made-up call. Run setup with `--no-ledger` first to avoid that.
+record for the made-up call. Run setup with `--ledger off` first to avoid that.
 
-Then check your key with the variables from step 3 set. This asks Mezmo about
-one `echo hi` call:
+Then, with governance on in your real setup, check your service token. This asks
+Mezmo about one `echo hi` call:
 
 ```bash
 echo '{"hook_event_name":"PreToolUse","session_id":"smoke","tool_use_id":"smoke-2","tool_name":"Bash","tool_input":{"command":"echo hi"}}' \
@@ -426,9 +417,6 @@ path. For `PreToolUse`, add the guard in PowerShell form:
 The Codex docs do not say which shell runs `commandWindows`. The guard
 assumes PowerShell; this is not verified.
 
-In PowerShell, set the variables with `$env:MEZMO_GOVERNANCE_URL = "..."` and
-`$env:MEZMO_GOVERNANCE_TOKEN = "..."` before you start Codex.
-
 ## What the hook sends
 
 `tool_name` `mcp__kubernetes__pods_delete` becomes namespace `kubernetes` and
@@ -461,9 +449,9 @@ Codex treats exit 2 as a block.
 
 ## Ledger
 
-The ledger keeps a record of the tool calls Codex makes. It is on whenever
-the hooks have a key and a ledger URL, which [Setup](#setup) gives them, and
-off when setup saved `ledger_enabled` false (`--no-ledger`). When it is on, Mezmo gets one record when each tool call is requested and one
+The ledger keeps a record of the tool calls Codex makes. It is on once
+[Setup](#setup) saves a personal access token, and off when setup was run
+with `--ledger off`. When it is on, Mezmo gets one record when each tool call is requested and one
 when it ends. It records every tool Codex runs a hook for (matcher `.*`):
 `apply_patch`, `Bash`, MCP tools, `update_plan` and the other local tools.
 
@@ -486,34 +474,25 @@ tool's arguments. `ran` and `failed` carry the result, and the exit status
 when the result states one. `not_run` carries why the call did not run.
 Arguments and results are cut at 4,096 characters and are not redacted.
 
-Each record also carries your git email (`git config user.email`) when one is
-set, so the ledger can show who ran the session.
-
 Each record also names the service and environment the call touched, such as
 `checkout/prod`, or `unknown`, and whether the call reads or writes. Both are
 worked out from the kubectl commands in a Bash call or from an MCP tool's name
 and arguments, with `prod` when no namespace or environment is given.
 
-The ledger URL is `<api_url>/v1/audit/events` and the key is the governance
-key. The ledger service takes the account from the key, so there is no
-account to set. These variables override that, as in [Overrides](#overrides):
+The ledger is on once setup saves a personal access token, and sends to
+`<API>/v1/audit/events` with it, where `<API>` comes from the MCP URL (see
+[Setup](#setup)). The ledger service takes the account and the person from
+the token, so there is nothing else to set. `--ledger off` turns it off. The
+token is sent as `Authorization: Token <token>`, or as given when it starts
+with `Token ` or `Bearer `.
 
 | Variable | Purpose |
 | --- | --- |
 | `MEZMO_LEDGER_INCIDENT_KEY` | Incident the session is working on, such as `pagerduty:<incident id>`. Joined only by the first session [`launch`](#investigations) starts |
-| `MEZMO_LEDGER_KEY` | Mezmo service key. Optional, defaults to the governance key |
 | `MEZMO_LEDGER_SPOOL` | Retry file. Optional, defaults to `~/.mezmo/ledger-spool.jsonl` |
-| `MEZMO_LEDGER_URL` | Ledger events URL. Optional, defaults as above |
 
-Without a key the ledger is off. Without `MEZMO_LEDGER_KEY`, the governance
-key is sent to the ledger URL, whatever host that is. The key is sent as
-`Authorization: Token <key>`, or as given when it starts with `Token ` or
-`Bearer `. The URL must use `https`, or `http` to this machine only, and hold
-no user name or password. For Mezmo, use
-`https://<Mezmo API host>/v1/audit/events`.
-
-Records the service refuses with a 400 or 403 are dropped. Records it refuses with a 401 are kept for retry,
-because a fixed key will let them through.
+A record the service refuses with a 401 is kept for retry, and waits for its
+own token to work again: a new token never resends it.
 
 The ledger hook never blocks a tool call or changes a governance decision: it
 prints no hook output and always exits 0. If the ledger is slow or
@@ -527,11 +506,10 @@ records it refuses with a 408, 429 or 5xx. Records it refuses with any other
 oldest past that. It holds the full records, including arguments and output,
 and is readable only by you. Delete it to discard what is waiting.
 
-Claude Code and Codex share the default retry file, and each run discards
-records saved for a different ledger URL. A record is resent only with the
-key it was saved with; it names that key by a short fingerprint, never the key
-itself. If the two send to different URLs, give one its own
-`MEZMO_LEDGER_SPOOL`.
+Claude Code and Codex share the default retry file. A record is resent only
+to the ledger URL and with the token it was saved for; it names that token by
+a short fingerprint, never the token itself. Records for another Mezmo
+environment stay in the file, unsent, for a run pointed at that environment.
 
 ### Governance refusals
 
@@ -636,8 +614,8 @@ the path of `ledger_investigation.py`.
 It sends `opened` with `opened_by: "alert"`, then runs the command in its
 place with `MEZMO_LEDGER_INCIDENT_KEY` set, and `MEZMO_LEDGER_LAUNCHED` set to
 a one-time claim, so `launch` exits with the command's exit code. It uses the same settings as the hooks: what setup
-saved, or the [overrides](#overrides) exported in the shell it runs from.
-With the ledger off (no key, or `ledger_enabled` false) it runs nothing.
+saved. With the ledger off, or no personal access token for the environment,
+it runs nothing.
 An `opened` that can't be sent is saved for retry and the command still runs.
 
 The first session to see the claim joins the investigation, as `join` would,
@@ -751,14 +729,13 @@ error and its fix. The top cause for Codex: a hook not trusted in `/hooks`.
 `doctor` also checks the Mezmo MCP: the server's URL, how it authenticates,
 and an MCP `initialize` call with the key.
 
-- **Every call is denied with "no Mezmo key could be read"**: setup saved
-  a key, but its store can't be read now. Run `~/.mezmo/bin/mezmo-setup`
-  in a terminal.
-- **Every call is denied with "MEZMO_GOVERNANCE_REQUIRED=1"**: governance
-  is required and no key is configured, so the setup skill can't run either.
-  Run `~/.mezmo/bin/mezmo-setup` in a terminal.
-- **"Mezmo Governance is off until you set up Mezmo"**: no key is configured.
-  Ask Codex to set up Mezmo. `doctor codex` warns about this too.
+- **Every call is denied with "no governance service token is saved"**:
+  governance is on without a token for the environment in use, or its store
+  can't be read now. Create one in Mezmo under Organization > API Keys and run
+  `~/.mezmo/bin/mezmo-setup` in a terminal, or turn governance off there.
+- **"Mezmo isn't set up"**: ask Codex to set up Mezmo. You need a personal
+  access token from Mezmo, under User Preferences > Access Tokens.
+  `doctor codex` warns about this too.
 - **The Mezmo MCP's tools are missing**: Codex connects to MCP servers when a
   session starts. Start a new session after setup adds or changes the MCP.
 - **Setting up without Codex**: `~/.mezmo/bin/mezmo-setup` runs the plugin's

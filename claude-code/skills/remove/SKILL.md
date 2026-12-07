@@ -1,27 +1,40 @@
 ---
 name: remove
-description: Undo the Mezmo setup for Claude Code - turn off the Mezmo Governance tool-call check, stop sending telemetry to Mezmo, remove the Mezmo MCP server, or all of them.
-argument-hint: "[governance|telemetry|mcp|all]"
+description: Undo the Mezmo setup for Claude Code - turn off the Mezmo ledger, Mezmo MCP and Mezmo Governance and delete their saved tokens, point one directory back at the default Mezmo environment, or stop sending telemetry to Mezmo.
+argument-hint: "[mezmo|here|telemetry|all]"
 disable-model-invocation: true
 allowed-tools:
-  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_config.py" *)
+  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" *)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/claude_code_otel.py" *)
-  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mcp_config.py" *)
 ---
 
 # Remove the Mezmo setup
 
 Arguments: $ARGUMENTS
 
-Unless the arguments already say, ask what to remove: governance, telemetry, MCP, or all of them.
+Unless the arguments already say, ask what to remove: the ledger, MCP and governance; only this
+directory's Mezmo environment; telemetry; or all of them.
 
-## Governance
+## The ledger, MCP and governance
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_config.py" remove
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" remove
 ```
 
-This clears the plugin's governance options, overwriting the saved key (a sensitive plugin option, in the macOS Keychain or `~/.claude/.credentials.json`) and turning governance and the ledger off, and removes any `MEZMO_GOVERNANCE_*`, `MEZMO_LEDGER_URL` and `MEZMO_LEDGER_KEY` variables from the user settings file. If the script reports that managed settings or the environment still set governance, only whoever set those can remove them.
+This deletes `~/.mezmo/config.json`, so the ledger, Mezmo MCP and governance are all off, here and in
+the Codex plugin, which shares that file. It deletes the tokens saved for the current environment, and
+removes `MEZMO_MCP_URL` from the user's settings.
+Tokens saved for other environments stay: running `/mezmo:remove` in a directory pointed at one
+deletes that environment's tokens too.
+
+## Only this directory's environment
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" remove --here
+```
+
+This removes `MEZMO_MCP_URL` from this directory's `.claude/settings.local.json`, so it uses the
+user's environment again. Nothing else changes.
 
 ## Telemetry
 
@@ -37,22 +50,10 @@ This clears the plugin's governance options, overwriting the saved key (a sensit
    - **4**: the settings don't point at Mezmo, so nothing was removed. Show the user what `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/claude_code_otel.py" status` reports. Run again with `--force` only if they ask for every OTLP setting to be removed.
    - **1**: show the error.
 
-## MCP
-
-```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_config.py" remove --mcp-only
-```
-
-This turns off the plugin's `mezmo` MCP server by saving its MCP URL as `off`, so it connects
-nowhere, and removes a user-scope `mezmo` server an earlier setup added. Governance and the ledger
-keep their key. Removing governance (above) turns the MCP server off too, since it shares the key.
-A `mezmo` server from a project's `.mcp.json` or local config isn't the plugin's: the user removes
-it there.
-
 ## Tell the user
 
-- Run `/reload-plugins` to apply plugin option changes now, or start a new Claude Code session; telemetry changes apply in a new session.
-- Uninstalling the plugin removes its own MCP server, but not the telemetry settings or a `mezmo` server an earlier setup added. That's why this command exists.
-- Settings deployed through managed settings have to be removed by the administrator.
-
-If governance removal reports incomplete cleanup, explain which settings were removed and that the plugin token may remain. Do not claim governance is fully removed. Retry once Claude Code can read and write its plugin options again.
+- Start a new Claude Code session, or run `/reload-plugins`, for the change to apply; telemetry
+  changes apply in a new session.
+- Uninstalling the plugin doesn't remove `~/.mezmo`, the saved tokens or the telemetry settings.
+  That's why this command exists.
+- A `MEZMO_MCP_URL` in managed settings, or set in the shell, has to be removed where it was set.

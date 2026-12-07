@@ -1,0 +1,514 @@
+#!/usr/bin/env python3
+"""Set up the Mezmo plugin for Claude Code. /mezmo:setup runs it; nothing else writes these settings.
+
+Everything follows one MCP URL (mezmo_settings.py): Mezmo MCP connects to it, and the ledger and
+governance go to the Mezmo API derived from it. Production unless MEZMO_MCP_URL says otherwise.
+
+  preflight  check Python and Claude Code, before any key is read
+  url        set or clear MEZMO_MCP_URL, for this user or (--here) only this directory
+  save-key   check a key against Mezmo, then save it for the API host: the personal access token
+             (--kind pat), for the ledger and MCP, or the governance service token (--kind governance)
+  set        turn the ledger or governance on or off
+  status     the MCP URL in effect and where it came from, what is on, which keys are saved, and the
+             last governance result and ledger send
+  check      ask Mezmo whether it accepts the saved keys; records nothing
+  remove     delete the settings and this host's keys, and MEZMO_MCP_URL from the user's settings
+             (--here: from this directory's)
+
+Keys are only ever read from a private file (--key-file, which mezmo_common.py create-key-file
+makes), so they never appear in a command line, and they are never printed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import datetime
+import json
+import os
+import pathlib
+import re
+import sys
+import subprocess
+import uuid
+from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple
+
+import mezmo_common as mc
+import mezmo_settings as ms
+
+SERVER = "plugin:mezmo:mezmo"
+LAST_SEND_FIELD = "ledger_last_send"
+TEST_COMMAND = "printf 'mezmo-onboarding-test\\n'"
+MIN_CLAUDE = (2, 1, 295)
+
+Transport = Callable[..., Tuple[int, str]]
+ClaudeRunner = Callable[[Sequence[str], Optional[str]], Tuple[int, str]]
+
+
+@dataclasses.dataclass
+class CheckResult:
+    ok: bool
+    status: Optional[int]
+    detail: str
+
+
+class SetupError(Exception):
+    pass
+
+
+# --- checks --------------------------------------------------------------------------------------
+
+
+def preflight(claude: ClaudeRunner = mc.run_claude) -> None:
+    if sys.version_info < (3, 9):
+        raise SetupError("Python 3.9 or later is required. Select a supported python3 first.")
+    binary = mc.claude_executable()
+    try:
+        code, output = claude(["--version"], None)
+    except OSError:
+        code, output = 127, ""
+    if code == 127:
+        raise SetupError(f"Claude Code executable {binary} was not found. Install Claude Code 2.1.295 or later.")
+    match = re.search(r"\b(\d+)\.(\d+)\.(\d+)\b", output)
+    if code or not match:
+        raise SetupError(f"Could not determine the version of {binary}; 2.1.295 or later is required.")
+    print(f"Checked Claude Code executable {binary}: version {match.group(0)}.")
+    if tuple(map(int, match.groups())) < MIN_CLAUDE:
+        raise SetupError("Claude Code 2.1.295 or later is required. Upgrade before setup.")
+
+
+def check_pat(key: str, base: str, send: Transport = mc.http_request) -> CheckResult:
+    """POST an empty batch to the ledger. 202 with {"accepted": 0} means Mezmo takes the token; nothing is recorded."""
+    url = base + ms.LEDGER_PATH
+    headers = {"Accept": "application/json", "Content-Type": "application/json", "Authorization": ms.authorization(key)}
+    try:
+        status, body = send("POST", url, headers, b"[]", 20.0)
+    except OSError as error:
+        return CheckResult(False, None, f"Couldn't reach Mezmo at {base}: {error}")
+    try:
+        accepted = json.loads(body).get("accepted")
+    except (ValueError, AttributeError):
+        accepted = None
+    if status == 202 and accepted == 0:
+        return CheckResult(True, status, f"Mezmo ({base}) accepted the personal access token. Nothing was recorded.")
+    if status in (401, 403):
+        return CheckResult(False, status, (
+            f"Mezmo ({base}) rejected the personal access token (HTTP {status}). Use a current token for this "
+            f"environment: {ms.PAT_WHERE}."
+        ))
+    return CheckResult(False, status, f"Unexpected answer from the Mezmo ledger at {base} (HTTP {status}): {body.strip()[:200]}")
+
+
+def check_governance(key: str, base: str, send: Transport = mc.http_request) -> CheckResult:
+    """GET the status of a random decision. 404 means governance accepted the token; nothing is recorded."""
+    url = f"{base}{ms.GOVERNANCE_PATH}?decision_id={uuid.uuid4()}"
+    headers = {"Authorization": ms.authorization(key), "Accept": "application/json"}
+    try:
+        status, body = send("GET", url, headers, None, 20.0)
+    except OSError as error:
+        return CheckResult(False, None, f"Couldn't reach Mezmo Governance at {base}: {error}")
+    if status == 404:
+        return CheckResult(True, status, f"Mezmo Governance ({base}) accepted the service token. Nothing was recorded.")
+    if status in (401, 403):
+        return CheckResult(False, status, (
+            f"Mezmo Governance ({base}) rejected the service token (HTTP {status}). Use a current one: "
+            f"{ms.GOVERNANCE_WHERE}."
+        ))
+    if status == 402:
+        return CheckResult(False, status, "The Mezmo plan doesn't include governance (HTTP 402).")
+    return CheckResult(False, status, f"Unexpected answer from Mezmo Governance at {base} (HTTP {status}): {body.strip()[:200]}")
+
+
+CHECKS = {ms.PAT: check_pat, ms.GOVERNANCE: check_governance}
+
+
+# --- settings files ------------------------------------------------------------------------------
+
+
+def user_settings_path(environ: Mapping[str, str] = os.environ) -> pathlib.Path:
+    folder = (environ.get("CLAUDE_CONFIG_DIR") or "").strip()
+    return (pathlib.Path(folder).expanduser() if folder else pathlib.Path.home() / ".claude") / "settings.json"
+
+
+def local_settings_path(cwd: pathlib.Path) -> pathlib.Path:
+    return cwd / ".claude" / "settings.local.json"
+
+
+def _read_settings(path: pathlib.Path) -> Dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as error:
+        raise SetupError(f"Can't read {path} ({error}); fix it, then run setup again.") from error
+    if not isinstance(data, dict):
+        raise SetupError(f"{path} isn't a JSON object; fix it, then run setup again.")
+    return data
+
+
+def _write_settings(path: pathlib.Path, data: Mapping[str, Any]) -> None:
+    # A settings file linked from elsewhere, such as a dotfiles repo, stays a link: write its target.
+    path = pathlib.Path(os.path.realpath(path))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    mode = path.stat().st_mode & 0o777 if path.exists() else 0o600
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def set_mcp_url(path: pathlib.Path, url: Optional[str]) -> bool:
+    """Set env.MEZMO_MCP_URL in a settings file, or with url None remove it. True when the file changed."""
+    data = _read_settings(path)
+    env = data.get("env")
+    if env is not None and not isinstance(env, dict):
+        raise SetupError(f"{path} has an env that isn't an object; fix it, then run setup again.")
+    env = dict(env or {})
+    if url is None:
+        if ms.MCP_URL_ENV not in env:
+            return False
+        del env[ms.MCP_URL_ENV]
+    else:
+        if env.get(ms.MCP_URL_ENV) == url:
+            return False
+        env[ms.MCP_URL_ENV] = url
+    if env:
+        data["env"] = env
+    else:
+        data.pop("env", None)
+    _write_settings(path, data)
+    return True
+
+
+# --- what is saved -------------------------------------------------------------------------------
+
+
+def config() -> Dict[str, Any]:
+    """config.json, or the defaults for a first setup: the ledger on, governance off. Raises SetupError for one
+    that can't be read, rather than replace it and lose what it said."""
+    current = ms.read_config()
+    if current is None:
+        return {"ledger": True, "governance": False}
+    if current.get("unreadable"):
+        raise SetupError(f"{ms.config_path()} can't be read. Fix or delete it, then run setup again.")
+    return dict(current)
+
+
+def settings_mcp_url(cwd: pathlib.Path) -> Tuple[Optional[str], str]:
+    """(MEZMO_MCP_URL, the file that sets it) from managed settings, then this directory's, then the user's, as
+    Claude Code applies them: what the next session uses. (None, "") when none does."""
+    import setup_notice
+
+    for path in setup_notice.settings_files(str(cwd), os.environ):
+        try:
+            env = _read_settings(path).get("env")
+        except SetupError:
+            continue
+        value = str(env.get(ms.MCP_URL_ENV) or "").strip() if isinstance(env, dict) else ""
+        if value:
+            return value, str(path)
+    return None, ""
+
+
+def current_url(override: Optional[str], cwd: Optional[pathlib.Path] = None) -> Tuple[str, str]:
+    """(the MCP URL setup works with, where it came from): --mcp-url, else the settings files, else this
+    session's MEZMO_MCP_URL, else production's. The settings files win over the session, which keeps the
+    value it started with after `url` changes them."""
+    if override:
+        return override.strip(), "--mcp-url"
+    value, source = settings_mcp_url(cwd or pathlib.Path.cwd())
+    if value:
+        return value, source
+    url = ms.mcp_url(ms.CLAUDE_CODE)
+    return url.value or "", "the environment" if url.source != "default" else "default"
+
+
+def save_key(kind: str, key: str, url: str, send: Transport = mc.http_request, platform: Optional[str] = None) -> str:
+    """Check the key against the API for url, then save it for that host. Returns the host."""
+    base = ms.api_base(url)
+    host = ms.api_host(url)
+    result = CHECKS[kind](key, base, send)
+    print(("ok    " if result.ok else "FAIL  ") + result.detail)
+    if not result.ok:
+        raise SetupError("Nothing was saved.")
+    # Read after the check, which can take seconds, so a change the Codex plugin made meanwhile is kept.
+    data = config()
+    recorded = data.get("key_store") if data.get("key_store") in ms.KEY_STORES else None
+    store = recorded or ms.best_store(platform)
+    try:
+        ms.write_key(store, kind, host, key)
+    except (ms.SettingsError, OSError, subprocess.SubprocessError) as error:
+        # Keys already saved stay where config.json says, so a failed write never moves the store.
+        if recorded or store == ms.KEY_FILE:
+            raise SetupError(f"{store} did not take the key ({error}). Nothing was saved.") from error
+        print(f"{error}; saving it in a private file instead")
+        store = ms.KEY_FILE
+        ms.write_key(store, kind, host, key)
+    data["key_store"] = store
+    ms.write_config(data)
+    print(f"ok    saved the {'personal access token' if kind == ms.PAT else 'governance service token'} "
+          f"{mc.mask(key)} for {host} ({store})")
+    return host
+
+
+# --- status --------------------------------------------------------------------------------------
+
+
+def latest_session(folder: pathlib.Path) -> Optional[Dict[str, Any]]:
+    """The most recently updated session status file the governance hook wrote, or None."""
+    try:
+        files = sorted(folder.glob("*.json"), key=lambda f: f.stat().st_mtime, reverse=True)
+    except OSError:
+        return None
+    for path in files:
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(state, dict):
+            return state
+    return None
+
+
+def latest_ledger_send(folder: pathlib.Path) -> Optional[Dict[str, Any]]:
+    """The newest last send ledger_hook.py kept in any session, by the send's own time, or None."""
+    newest: Optional[Dict[str, Any]] = None
+    try:
+        files = list(folder.glob("*.json"))
+    except OSError:
+        return None
+    for path in files:
+        try:
+            found = json.loads(path.read_text(encoding="utf-8")).get(LAST_SEND_FIELD)
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(found, dict) and (newest is None or str(found.get("ts", "")) > str(newest.get("ts", ""))):
+            newest = found
+    return newest
+
+
+def describe_last_send(last: Optional[Mapping[str, Any]], now: Optional[datetime.datetime] = None) -> Tuple[Optional[bool], str]:
+    """(whether it worked, or None when nothing was sent, and a line such as "last send 16:14:40 UTC, HTTP 202, 2 events")."""
+    if not last:
+        return None, (f"no send recorded yet. In a new Claude Code session, ask Claude to run `{TEST_COMMAND}`, "
+                      "then check again.")
+    try:
+        when = datetime.datetime.fromisoformat(str(last.get("ts"))).astimezone(datetime.timezone.utc)
+        today = (now or datetime.datetime.now(datetime.timezone.utc)).astimezone(datetime.timezone.utc).date()
+        stamp = when.strftime("%H:%M:%S UTC" if when.date() == today else "%Y-%m-%d %H:%M:%S UTC")
+    except ValueError:
+        stamp = "at an unknown time"
+    count = last.get("events")
+    events = f"{count} event{'' if count == 1 else 's'}" if isinstance(count, int) else "unknown events"
+    host = f" to {last['host']}" if last.get("host") else ""
+    status = last.get("status")
+    if status == 202:
+        return True, f"last send {stamp}{host}, HTTP 202, {events}"
+    if status in (401, 403):
+        return False, (f"last send {stamp}{host}, HTTP {status}, {events}: the ledger rejected the personal access "
+                       f"token. Run /mezmo:setup with a current one ({ms.PAT_WHERE}).")
+    if status is None:
+        return False, (f"last send {stamp}{host} failed, {events}: {last.get('error') or 'no answer'}. Check the "
+                       "proxy, VPN or firewall.")
+    return False, f"last send {stamp}{host}, HTTP {status}, {events}, not 202."
+
+
+def state_dir() -> pathlib.Path:
+    import governance_hook
+
+    return governance_hook.state_dir()
+
+
+def status(claude: ClaudeRunner = mc.run_claude, cwd: Optional[pathlib.Path] = None, override: Optional[str] = None) -> int:
+    cwd = cwd or pathlib.Path.cwd()
+    url, source = current_url(override, cwd)
+    print(f"MCP URL:    {url} ({source})")
+    session = (os.environ.get(ms.MCP_URL_ENV) or "").strip() or ms.PRODUCTION_MCP_URL
+    if source not in ("--mcp-url", "default", "the environment") and session != url:
+        print(f"  This session still uses {session}; start a new session for {url} to apply.")
+    elif source == "the environment":
+        print("  No settings file sets it: it comes from the shell. If it was just removed from a settings file, "
+              f"the next session uses production; check with --mcp-url {ms.PRODUCTION_MCP_URL}.")
+    try:
+        host = ms.api_host(url)
+        print(f"Mezmo API:  {ms.api_base(url)}")
+    except ms.SettingsError as error:
+        print(f"FAIL: {error}")
+        return 1
+    current = ms.read_config()
+    if current is None:
+        print("Not set up: run /mezmo:setup.")
+        return 0
+    if current.get("unreadable"):
+        print(f"FAIL: {ms.config_path()} can't be read, so the ledger is off and governance blocks every call. "
+              "Fix or delete it, then run /mezmo:setup.")
+    incident = (os.environ.get("MEZMO_LEDGER_INCIDENT_KEY") or "").strip()
+    if incident and not (os.environ.get("MEZMO_LEDGER_LAUNCHED") or "").strip():
+        print(f"Warning: MEZMO_LEDGER_INCIDENT_KEY={incident} is set, but not by ledger_investigation.py launch, so "
+              "the ledger hooks ignore it. Remove it where it's set, then restart Claude Code.")
+    ledger_on, governance_on = ms.ledger_enabled(), ms.governance_enabled()
+    pat = ms.saved_key(ms.PAT, host)
+    governance_key = ms.saved_key(ms.GOVERNANCE, host)
+    store = f" ({pat.source})" if pat.source else ""
+    print(f"Personal access token for {host}: {mc.mask(pat.value) if pat.value else 'none'}{store}")
+    if not pat.value:
+        print(f"  The ledger and Mezmo MCP are off here until one is saved: {ms.PAT_WHERE}, then run /mezmo:setup.")
+    print(f"Ledger:     {'on' if ledger_on else 'off'}")
+    if ledger_on and pat.value:
+        worked, line = describe_last_send(latest_ledger_send(state_dir()))
+        print(("FAIL: " if worked is False else "") + f"Ledger: {line}")
+    print(f"Governance: {'on' if governance_on else 'off'}")
+    if governance_on:
+        if governance_key.value:
+            print(f"Governance service token for {host}: {mc.mask(governance_key.value)}")
+        else:
+            print(f"FAIL: governance is on, but no service token is saved for {host}, so every Bash and MCP call is "
+                  f"blocked. Type /mezmo:governance-off, then run /mezmo:setup governance ({ms.GOVERNANCE_WHERE}).")
+        session = latest_session(state_dir())
+        if session:
+            counts = session.get("counts") or {}
+            print(f"Latest session: allowed {counts.get('allowed', 0)}, denied {counts.get('denied', 0)}, "
+                  f"expired {counts.get('expired', 0)}, errors {counts.get('errors', 0)}")
+            last = session.get("last") if isinstance(session.get("last"), dict) else None
+            if last:
+                detail = f": {last['detail']}" if last.get("detail") else ""
+                who = " (decided by a person)" if last.get("by_person") else ""
+                print(f"Last result: {last.get('outcome', '?')} {last.get('tool') or ''}{who}{detail}")
+    code, output = claude(["mcp", "get", SERVER], None)
+    connected = "Connected" in output
+    print(f"Mezmo MCP:  {'connected' if connected else 'not connected'}" +
+          ("" if connected else " (run /reload-plugins or start a new session after setup)"))
+    return 0
+
+
+def check(send: Transport = mc.http_request, cwd: Optional[pathlib.Path] = None, override: Optional[str] = None) -> int:
+    url, _ = current_url(override, cwd)
+    try:
+        base, host = ms.api_base(url), ms.api_host(url)
+    except ms.SettingsError as error:
+        print(f"FAIL: {error}")
+        return 1
+    failed = False
+    kinds = [ms.PAT] + ([ms.GOVERNANCE] if ms.governance_enabled() else [])
+    for kind in kinds:
+        key = ms.saved_key(kind, host).value
+        if not key:
+            print(f"FAIL: {ms.missing_key_reason(kind, host)}; then run /mezmo:setup.")
+            failed = True
+            continue
+        result = CHECKS[kind](key, base, send)
+        print(("ok    " if result.ok else "FAIL  ") + result.detail)
+        failed = failed or not result.ok
+    return 1 if failed else 0
+
+
+def remove(here: bool, cwd: pathlib.Path) -> int:
+    url, _ = current_url(None, cwd)
+    if here:
+        changed = set_mcp_url(local_settings_path(cwd), None)
+        print(f"ok    {'removed' if changed else 'no'} MEZMO_MCP_URL in {local_settings_path(cwd)}")
+        return 0
+    # With config.json unreadable or gone, the keys are still where this machine keeps them.
+    store = ms.key_store() or ms.best_store()
+    try:
+        host: Optional[str] = ms.api_host(url)
+    except ms.SettingsError:
+        host = None
+    if host:
+        for kind in ms.KINDS:
+            if ms.delete_key(store, kind, host):
+                print(f"ok    deleted the {kind} key for {host} ({store})")
+    if os.path.lexists(ms.config_path()):
+        ms.config_path().unlink()
+        print(f"ok    deleted {ms.config_path()}")
+    if set_mcp_url(user_settings_path(), None):
+        print(f"ok    removed MEZMO_MCP_URL from {user_settings_path()}")
+    print("Mezmo is off here and in the Codex plugin, which shares ~/.mezmo/config.json: the ledger, governance "
+          "and Mezmo MCP. Tokens saved for other Mezmo environments stay; run /mezmo:remove in a directory pointed "
+          "at one before this, or delete them from the store by hand.")
+    return 0
+
+
+# --- command line --------------------------------------------------------------------------------
+
+
+def _parser() -> argparse.ArgumentParser:
+    # No abbreviations: --key must never be read as --key-file, or any other option.
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("preflight", help="Check Python and Claude Code, before any key is read")
+    url = sub.add_parser("url", help="Set or clear MEZMO_MCP_URL", allow_abbrev=False)
+    which = url.add_mutually_exclusive_group(required=True)
+    which.add_argument("--mcp-url", help="the Mezmo MCP URL, such as https://mcp.use.dev.mezmo.it/mcp")
+    which.add_argument("--default", action="store_true", help="clear it, so production is used")
+    url.add_argument("--here", action="store_true", help="only this directory (.claude/settings.local.json)")
+    save = sub.add_parser("save-key", help="Check a key against Mezmo and save it for the API host", allow_abbrev=False)
+    save.add_argument("--kind", choices=ms.KINDS, required=True)
+    save.add_argument("--key-file", type=pathlib.Path, required=True, help="a private 0600 file holding the key")
+    save.add_argument("--delete-key-file", action="store_true", help="delete the key file afterwards, even on failure")
+    save.add_argument("--mcp-url", help="save it for this MCP URL's environment instead of the current one")
+    toggle = sub.add_parser("set", help="Turn the ledger or governance on or off")
+    toggle.add_argument("--ledger", choices=("on", "off"))
+    toggle.add_argument("--governance", choices=("on", "off"))
+    for name, text in (("status", "Show the settings in effect, never a key"),
+                       ("check", "Ask Mezmo whether it accepts the saved keys; records nothing")):
+        sub.add_parser(name, help=text, allow_abbrev=False).add_argument(
+            "--mcp-url", help="for this MCP URL's environment instead of the one the settings files name")
+    gone = sub.add_parser("remove", help="Delete the settings, this host's keys and MEZMO_MCP_URL")
+    gone.add_argument("--here", action="store_true", help="only clear this directory's MEZMO_MCP_URL")
+    return parser
+
+
+def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request,
+         claude: ClaudeRunner = mc.run_claude, cwd: Optional[pathlib.Path] = None) -> int:
+    args = _parser().parse_args(argv)
+    cwd = cwd or pathlib.Path.cwd()
+    try:
+        if args.command == "preflight":
+            preflight(claude)
+            return 0
+        if args.command == "url":
+            path = local_settings_path(cwd) if args.here else user_settings_path()
+            value = None if args.default else args.mcp_url.strip()
+            if value is not None:
+                ms.api_base(value)
+            changed = set_mcp_url(path, value)
+            what = f"MEZMO_MCP_URL={value}" if value else "MEZMO_MCP_URL (production)"
+            print(f"ok    {what} in {path}" + ("" if changed else ", already so"))
+            print("Start a new Claude Code session (or /reload-plugins) for it to apply.")
+            return 0
+        if args.command == "save-key":
+            try:
+                key = mc.read_key_file(args.key_file)
+                save_key(args.kind, key, current_url(args.mcp_url, cwd)[0], send)
+            finally:
+                mc.cleanup_key_file(args)
+            return 0
+        if args.command == "set":
+            data = config()
+            for name in ("ledger", "governance"):
+                value = getattr(args, name)
+                if value is not None:
+                    data[name] = value == "on"
+            ms.write_config(data)
+            print(f"ok    ledger {'on' if data.get('ledger', True) else 'off'}, governance {'on' if data.get('governance') else 'off'}")
+            return 0
+        if args.command == "status":
+            return status(claude, cwd, args.mcp_url)
+        if args.command == "check":
+            return check(send, cwd, args.mcp_url)
+        if args.command == "remove":
+            return remove(args.here, cwd)
+    except (SetupError, ms.SettingsError, ValueError, OSError, subprocess.SubprocessError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

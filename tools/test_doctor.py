@@ -18,9 +18,14 @@ from typing import Any, Callable, Union
 
 DOCTOR = Path(__file__).resolve().with_name("doctor.py")
 REPO = DOCTOR.parent.parent
+# Mezmo setup's files under a temporary HOME, as the plugin tests write them.
+sys.path.insert(0, str(REPO / "codex"))
+import support_settings  # noqa: E402
 # The shape of what ledger_investigation.py launch sets MEZMO_LEDGER_LAUNCHED to: the name of its one-time claim.
 LAUNCH_MARKER = "0123456789abcdef" * 2
 CANARY = "canary-key-7f3e9b21"
+# The personal access token holds the canary too, so the check that output never holds it covers both keys.
+PAT = CANARY + "-pat"
 ENOAGENT = {
     "status": 403,
     "code": "ENOAGENT",
@@ -90,6 +95,15 @@ class StubMezmo(ThreadingHTTPServer):
     def ledger_url(self) -> str:
         return f"http://127.0.0.1:{self.server_address[1]}/v1/audit/events"
 
+    @property
+    def mcp_url(self) -> str:
+        """The MCP URL whose Mezmo API is this stub: a server on this machine serves both."""
+        return f"http://127.0.0.1:{self.server_address[1]}/mcp"
+
+    @property
+    def api_host(self) -> str:
+        return f"127.0.0.1:{self.server_address[1]}"
+
     def close(self) -> None:
         self.shutdown()
         self.server_close()
@@ -143,6 +157,16 @@ class DoctorTestCase(unittest.TestCase):
         )
         fake.chmod(0o755)
 
+    def set_up_mezmo(
+        self, governance: bool = False, ledger: bool = True, pat: str | None = PAT, governance_key: str | None = CANARY, host: str = ""
+    ) -> None:
+        """~/.mezmo as Mezmo setup leaves it, keys in the file store for the stub's API host (or host)."""
+        folder = self.home / ".mezmo"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        (folder / "config.json").write_text(json.dumps({"governance": governance, "ledger": ledger, "key_store": "file"}))
+        support_settings.save_key(folder, "pat", pat, host or self.stub.api_host)
+        support_settings.save_key(folder, "governance", governance_key, host or self.stub.api_host)
+
     def write(self, relative: str, content: Any) -> Path:
         path = self.home / relative
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -163,7 +187,7 @@ class DoctorTestCase(unittest.TestCase):
         base = {
             key: value
             for key, value in os.environ.items()
-            if not key.startswith(("MEZMO_GOVERNANCE_", "MEZMO_LEDGER_", "CLAUDE_PLUGIN_OPTION_"))
+            if not key.startswith(("MEZMO_GOVERNANCE_", "MEZMO_LEDGER_", "MEZMO_MCP_"))
             and key not in CONFIG_OVERRIDES
             and key.lower() not in {"http_proxy", "https_proxy", "all_proxy"}
         }
@@ -174,8 +198,8 @@ class DoctorTestCase(unittest.TestCase):
                 "NO_PROXY": "*",
                 "MEZMO_GOVERNANCE_URL": self.stub.url,
                 "MEZMO_GOVERNANCE_TOKEN": CANARY,
-                # The Claude Code plugin's ledger defaults to production; keep its check on the stub.
-                "MEZMO_LEDGER_URL": self.stub.ledger_url,
+                # The Claude Code plugin follows MEZMO_MCP_URL, else production; keep it on the stub.
+                "MEZMO_MCP_URL": self.stub.mcp_url,
             }
         )
         for key, value in env.items():
@@ -215,12 +239,18 @@ class DoctorTestCase(unittest.TestCase):
 
 
 class SettingsTests(DoctorTestCase):
-    def test_missing_settings_fail_and_skip_the_mezmo_check(self) -> None:
-        result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None, MEZMO_LEDGER_URL=None)
-
+    def test_missing_settings_fail_only_where_an_agent_reads_them(self) -> None:
+        # No agent here reads the variables: the Claude Code and Codex plugins use their own setup.
+        result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
+        self.assertStatus(result, "MEZMO_GOVERNANCE_URL", "info")
+        self.assertStatus(result, "MEZMO_GOVERNANCE_TOKEN", "info")
+        self.assertStatus(result, "Mezmo", "skip")
+        self.assertEqual(self.stub.requests, [])
+        # Cursor reads them, so unset is a failure.
+        self.agent("cursor-agent", "2026.10.14")
+        result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertStatus(result, "MEZMO_GOVERNANCE_URL", "FAIL")
-        self.assertStatus(result, "MEZMO_GOVERNANCE_TOKEN", "FAIL")
+        self.assertIn("Cursor read it", self.assertStatus(result, "MEZMO_GOVERNANCE_URL", "FAIL"))
         self.assertStatus(result, "Mezmo", "skip")
         self.assertEqual(self.stub.requests, [])
 
@@ -445,6 +475,8 @@ class ClaudeCodeTests(DoctorTestCase):
         path = self.home / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / "claude-code" / "scripts" / "governance_hook.py", path)
+        # The hook imports the settings loader beside it.
+        shutil.copy(REPO / "claude-code" / "scripts" / "mezmo_settings.py", path.parent)
         return path
 
     def install_plugin(self, enabled: bool = True, name: str = "mezmo") -> Path:
@@ -457,56 +489,45 @@ class ClaudeCodeTests(DoctorTestCase):
         self.write(".claude/settings.json", {"enabledPlugins": {f"{name}@mezmo": enabled}})
         return folder
 
-    def fake_claude(self, key_set: bool = True, enabled: bool = True, ledger_enabled: bool = True) -> None:
-        """A claude whose `plugin configure --json` answers as the real one: option names, never the key."""
-        options = {
-            "configured": ["governance_access_key"] if key_set else [],
-            "inputs": {"governance_enabled": enabled, "ledger_enabled": ledger_enabled},
-        }
-        fake = self.bin / "claude"
-        fake.write_text(
-            "#!/bin/sh\n"
-            'if [ "$1" = --version ]; then echo "2.1.300 (Claude Code)"; exit 0; fi\n'
-            'if [ "$1 $2 $3 $4" = "plugin configure mezmo@mezmo --json" ]; then\n'
-            f"  echo '{json.dumps(options)}'; exit 0\n"
-            "fi\n"
-            "exit 1\n"
-        )
-        fake.chmod(0o755)
+    def fake_claude(self) -> None:
+        self.agent("claude", "2.1.300 (Claude Code)")
 
-    def test_a_plugin_that_no_key_reaches_does_not_fail_closed(self) -> None:
-        # governance_hook.py allows every call when no key reaches it, unless MEZMO_GOVERNANCE_REQUIRED=1.
-        no_shell = {"MEZMO_GOVERNANCE_TOKEN": None}
+    def test_the_plugins_governance_follows_mezmo_setup(self) -> None:
+        # governance_hook.py asks Mezmo only while /mezmo:setup has governance on; off is the default.
         cases = [
-            ({"key_set": False}, no_shell, {}, "FAIL", "no key is saved"),
-            ({"enabled": False}, no_shell, {}, "FAIL", "governance switch is off"),
-            ({"key_set": False}, {}, {}, "warn", "only in this shell"),
-            (None, no_shell, {}, "warn", "could not read the plugin options"),
-            ({"key_set": False}, no_shell, {"MEZMO_GOVERNANCE_REQUIRED": "1"}, "ok", "MEZMO_GOVERNANCE_REQUIRED=1"),
-            ({"key_set": False}, no_shell, {"MEZMO_GOVERNANCE_ACCESS_KEY": CANARY}, "ok", "a key is set under env"),
-            ({}, no_shell, {}, "ok", "a key is saved in the plugin options"),
+            (None, {}, "warn", "Claude Code Mezmo", "not set up"),
+            ({}, {}, "info", "Claude Code governance", "off (the default)"),
+            ({"governance": True}, {}, "ok", "Claude Code governance", f"on, with a service token saved for {self.stub.api_host}"),
+            ({"governance": True, "governance_key": None}, {}, "FAIL", "Claude Code governance", "the hooks block every call"),
+            # A key saved for another host is never sent to this one.
+            ({"governance": True, "host": "api.example.test"}, {}, "FAIL", "Claude Code governance", "the hooks block every call"),
+            ({"governance": True}, {"MEZMO_MCP_URL": "https://api.example.test/mcp"}, "FAIL", "Claude Code Mezmo", "must start with mcp."),
         ]
-        for options, shell, env, status, words in cases:
-            with self.subTest(options=options, shell=shell, env=env):
+        for setup, env, status, subject, words in cases:
+            with self.subTest(setup=setup, env=env):
                 shutil.rmtree(self.home / ".claude", ignore_errors=True)
-                if options is None:
-                    self.agent("claude", "2.1.300 (Claude Code)")
-                else:
-                    self.fake_claude(**options)
+                shutil.rmtree(self.home / ".mezmo", ignore_errors=True)
+                self.fake_claude()
                 self.install_plugin()
+                if setup is not None:
+                    self.set_up_mezmo(**setup)
+                # Claude Code hands the plugin MEZMO_MCP_URL from its settings, ahead of the shell's.
                 self.write(".claude/settings.json", {"enabledPlugins": {"mezmo@mezmo": True}, "env": env})
 
-                result = self.doctor(**shell)
+                result = self.doctor()
 
-                closed = [line for line in self.lines(result, "Claude Code plugin") if "fails closed" in line]
-                self.assertEqual(bool(closed and closed[0].startswith("ok")), status == "ok", result.stdout)
-                line = self.assertStatus(result, "Claude Code key", status)
+                line = self.assertStatus(result, subject, status) if subject != "Claude Code Mezmo" else next(
+                    found for found in self.lines(result, subject) if found.startswith(status + " ")
+                )
                 self.assertIn(words, line)
-                if status == "FAIL":
-                    self.assertIn("so every tool call runs ungoverned", line)
-                if status != "ok":
-                    self.assertIn('"MEZMO_GOVERNANCE_REQUIRED": "1"', line)
-                    self.assertIn("Dock", line)
+                closed = [found for found in self.lines(result, "Claude Code plugin") if "onFailure" in found]
+                on = setup is not None and setup.get("governance") is True
+                self.assertEqual(closed[0].startswith("ok") and "fails closed" in closed[0], on, result.stdout)
+                if status == "FAIL" and subject == "Claude Code governance":
+                    self.assertIn("Organization > API Keys", line)
+                if env:
+                    self.assertIn("MEZMO_MCP_URL under env in ~/.claude/settings.json", line)
+                self.assertNotIn(PAT, result.stdout)
 
     def test_the_plugins_ledger_hook_reports_its_last_send(self) -> None:
         sessions = self.home / ".mezmo" / "governance" / "sessions"
@@ -522,6 +543,7 @@ class ClaudeCodeTests(DoctorTestCase):
                 shutil.rmtree(self.home / ".claude", ignore_errors=True)
                 shutil.rmtree(sessions, ignore_errors=True)
                 sessions.mkdir(parents=True)
+                self.set_up_mezmo()
                 if last is not None:
                     entry = {"ts": "2026-11-18T16:14:40.000000+00:00", "host": "api.example.test", "events": 2, **last}
                     (sessions / "s-1.json").write_text(json.dumps({"session_id": "s-1", "ledger_last_send": entry}))
@@ -535,12 +557,11 @@ class ClaudeCodeTests(DoctorTestCase):
                 if last is None:
                     self.assertIn("printf 'mezmo-onboarding-test\\n'", line)
                 if status == "FAIL" and last["status"] == 401:
-                    self.assertIn("/mezmo:setup governance", line)
+                    self.assertIn("/mezmo:setup", line)
+                    self.assertIn("User Preferences > Access Tokens", line)
         # With the ledger off, no last send is reported.
-        shutil.rmtree(self.home / ".claude", ignore_errors=True)
-        self.fake_claude(ledger_enabled=False)
-        self.install_plugin()
-        self.assertEqual(self.lines(self.doctor(MEZMO_LEDGER_URL=None), "Claude Code ledger last send"), [])
+        self.set_up_mezmo(ledger=False)
+        self.assertEqual(self.lines(self.doctor(), "Claude Code ledger last send"), [])
 
     def test_a_stray_incident_key_and_account_warn_for_claude_code(self) -> None:
         self.fake_claude()
@@ -576,24 +597,27 @@ class ClaudeCodeTests(DoctorTestCase):
         self.assertIn("set by ledger_investigation.py launch", self.assertStatus(result, "Claude Code incident key", "info"))
 
     def test_the_plugins_ledger_gets_an_empty_batch(self) -> None:
-        # (plugin options, environment, ledger answer, status, words)
+        # (setup, settings env, ledger answer, status, words)
         cases = [
             ({}, {}, None, "ok", "accepted an empty batch"),
-            ({}, {}, (401, {"code": "EAUTH"}), "FAIL", "rejected the key (HTTP 401)"),
+            ({}, {}, (401, {"code": "EAUTH"}), "FAIL", "rejected the personal access token (HTTP 401)"),
             ({}, {}, (404, {}), "FAIL", "HTTP 404, not 202"),
-            ({"ledger_enabled": False}, {"MEZMO_LEDGER_URL": None}, None, "ok", "ledger_enabled option is off"),
-            # The switch wins over MEZMO_LEDGER_URL, as in ledger.py: the key goes nowhere.
-            ({"ledger_enabled": False}, {}, None, "ok", "ledger_enabled option is off"),
-            ({}, {"MEZMO_GOVERNANCE_TOKEN": None}, None, "skip", "sensitive plugin option"),
-            ({"key_set": False}, {"MEZMO_GOVERNANCE_TOKEN": None}, None, "skip", "no key reaches it"),
+            ({"ledger": False}, {}, None, "ok", "off: /mezmo:setup turned it off"),
+            ({"pat": None}, {}, None, "warn", "no personal access token is saved for"),
+            # The token saved for another host stays there.
+            ({"host": "api.example.test"}, {}, None, "warn", "no personal access token is saved for"),
+            (None, {}, None, "skip", "Mezmo is not set up"),
         ]
-        for options, env, answer, status, words in cases:
-            with self.subTest(options=options, env=env, answer=answer):
+        for setup, env, answer, status, words in cases:
+            with self.subTest(setup=setup, answer=answer):
                 shutil.rmtree(self.home / ".claude", ignore_errors=True)
+                shutil.rmtree(self.home / ".mezmo", ignore_errors=True)
                 self.stub.requests.clear()
                 self.stub.answers[("LEDGER", True)] = answer or (202, {"accepted": 0})
-                self.fake_claude(**options)
+                self.fake_claude()
                 self.install_plugin()
+                if setup is not None:
+                    self.set_up_mezmo(**setup)
 
                 result = self.doctor(**env)
 
@@ -601,11 +625,30 @@ class ClaudeCodeTests(DoctorTestCase):
                 self.assertIn(words, line)
                 self.assertNotIn(CANARY, result.stdout)
                 ledger = [request for request in self.stub.requests if request["path"] == "/v1/audit/events"]
-                if status in ("ok", "FAIL") and "option is off" not in words:
+                if status in ("ok", "FAIL") and "off" not in words:
                     self.assertEqual([(request["method"], request["body"]) for request in ledger], [("POST", [])])
-                    self.assertEqual(ledger[0]["auth"], f"Token {CANARY}")
+                    # The personal access token, not the governance service token.
+                    self.assertEqual(ledger[0]["auth"], f"Token {PAT}")
                 else:
                     self.assertEqual(ledger, [])
+
+    def test_the_mcp_url_in_claude_settings_beats_the_shell(self) -> None:
+        self.fake_claude()
+        self.install_plugin()
+        self.set_up_mezmo()
+        self.write(".claude/settings.json", {"enabledPlugins": {"mezmo@mezmo": True}, "env": {"MEZMO_MCP_URL": self.stub.mcp_url}})
+
+        result = self.doctor(MEZMO_MCP_URL="https://mcp.example.test/mcp")
+
+        self.assertIn(f"so the Mezmo API is {self.stub.api_host}", self.lines(result, "Claude Code Mezmo")[0])
+        self.assertStatus(result, "Claude Code ledger", "ok")
+        # With none anywhere, production: no key is saved for it, so nothing is sent.
+        self.write(".claude/settings.json", {"enabledPlugins": {"mezmo@mezmo": True}})
+        self.stub.requests.clear()
+        result = self.doctor(MEZMO_MCP_URL=None)
+        self.assertIn("production, as nothing sets one", self.lines(result, "Claude Code Mezmo")[0])
+        self.assertStatus(result, "Claude Code ledger", "warn")
+        self.assertEqual([request for request in self.stub.requests if request["path"] == "/v1/audit/events"], [])
 
     def test_an_agent_without_the_plugin_warns(self) -> None:
         self.agent("claude", "2.1.301 (Claude Code)")
@@ -674,6 +717,7 @@ class ClaudeCodeTests(DoctorTestCase):
     def test_plugin_install_passes_and_a_disabled_plugin_fails(self) -> None:
         self.fake_claude()
         self.install_plugin()
+        self.set_up_mezmo(governance=True)
 
         result = self.doctor()
 
@@ -762,6 +806,7 @@ class ClaudeCodeTests(DoctorTestCase):
         folder = self.install_plugin(name="mezmo-governance")
         # That plugin ran mezmo_governance_hook.py, with AGENT = "claude_code", from its root.
         shutil.copy(REPO / "claude-code" / "scripts" / "governance_hook.py", folder / "mezmo_governance_hook.py")
+        shutil.copy(REPO / "claude-code" / "scripts" / "mezmo_settings.py", folder)
         hooks = (folder / "hooks" / "hooks.json").read_text(encoding="utf-8")
         (folder / "hooks" / "hooks.json").write_text(hooks.replace("scripts/governance_hook.py", "mezmo_governance_hook.py"))
 
@@ -852,33 +897,37 @@ class CodexTests(DoctorTestCase):
         self.assertNotIn("mezmo_ledger_hook.py", result.stdout)
         self.assertIn("preToolUse (untrusted)", self.assertStatus(result, "Codex ledger trust", "warn"))
 
-    def test_governance_is_off_with_no_key_configured(self) -> None:
-        self.install()
+    def test_governance_follows_mezmo_setup(self) -> None:
+        mcp = f'\n[mcp_servers.mezmo]\nurl = "{self.stub.mcp_url}"\n'
+        # (setup, status, subject, words)
+        cases = [
+            (None, "warn", "Codex Mezmo", "not set up"),
+            ({}, "info", "Codex governance", "off (the default)"),
+            ({"governance": True}, "ok", "Codex governance", "on, with a service token saved"),
+            ({"governance": True, "governance_key": None}, "FAIL", "Codex governance", "the hooks block every call"),
+        ]
+        for setup, status, subject, words in cases:
+            with self.subTest(setup=setup):
+                shutil.rmtree(self.home / ".mezmo", ignore_errors=True)
+                self.install(extra=mcp)
+                if setup is not None:
+                    self.set_up_mezmo(**setup)
 
-        # The hook allows every call with no key, so doctor warns rather than fails.
-        result = self.doctor(MEZMO_GOVERNANCE_TOKEN=None)
-        line = self.assertStatus(result, "Codex governance", "warn")
-        self.assertIn("governance is off: no key configured", line)
-        self.assertIn("~/.mezmo/bin/mezmo-setup", line)
+                result = self.doctor()
 
-        result = self.doctor(MEZMO_GOVERNANCE_TOKEN=None, MEZMO_GOVERNANCE_REQUIRED="1")
-        self.assertIn("every call is denied", self.assertStatus(result, "Codex governance", "info"))
-
-        # A key from setup, even one that can't be read now, is configured: the hook fails closed on it.
-        self.write(".mezmo/codex.json", {"key_store": "file"})
-        result = self.doctor(MEZMO_GOVERNANCE_TOKEN=None)
-        self.assertEqual(self.lines(result, "Codex governance"), [], result.stdout)
-        result = self.doctor()
-        self.assertEqual(self.lines(result, "Codex governance"), [], result.stdout)
+                line = next(found for found in self.lines(result, subject) if found.startswith(status + " "))
+                self.assertIn(words, line)
+                self.assertEqual(result.returncode, 1 if status == "FAIL" else 0, result.stdout)
+                if status == "warn":
+                    self.assertIn("~/.mezmo/bin/mezmo-setup", line)
+                if status == "FAIL":
+                    self.assertIn("Organization > API Keys", line)
+                self.assertIn("(from ~/.codex/config.toml)", self.lines(result, "Codex Mezmo")[0])
 
     def test_settings_saved_by_setup_pass_with_no_variables(self) -> None:
-        # What setup codex saves: the API URL in codex.json, the key in a 0600 file (the store with no OS service).
-        self.install()
-        base = self.stub.url.rsplit("/governance/", 1)[0]
-        self.write(".mezmo/codex.json", {"api_url": base, "ledger_enabled": True, "key_store": "file"})
-        key = self.write(".mezmo/codex-key", CANARY + "\n")
-        key.chmod(0o600)
-        (self.home / ".mezmo").chmod(0o700)
+        # What setup codex saves: the MCP URL in config.toml, config.json, and the keys in 0600 files (the store with no OS service).
+        self.install(extra=f'\n[mcp_servers.mezmo]\nurl = "{self.stub.mcp_url}"\n')
+        self.set_up_mezmo(governance=True)
 
         def ledger(request: dict) -> tuple:
             if request["path"] == "/v1/audit/events":
@@ -886,18 +935,21 @@ class CodexTests(DoctorTestCase):
             return 200, {"approved": True}
 
         self.stub.answers[("POST", True)] = ledger
+        unset = {"MEZMO_GOVERNANCE_URL": None, "MEZMO_GOVERNANCE_TOKEN": None, "MEZMO_MCP_URL": None}
 
-        result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None, MEZMO_LEDGER_URL=None)
+        result = self.doctor(**unset)
 
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn("codex.json, which only the Codex hooks read", self.assertStatus(result, "MEZMO_GOVERNANCE_URL", "ok"))
-        self.assertIn("codex-key", self.assertStatus(result, "MEZMO_GOVERNANCE_TOKEN", "ok"))
-        self.assertStatus(result, "Mezmo token", "ok")
-        self.assertIn("from ~/.mezmo/codex.json", self.line(result, "Codex ledger URL"))
-        self.assertIn("found (from ~/.mezmo/codex-key)", self.line(result, "Codex governance key"))
+        # Codex's saved token never stands in for the shell variables, which only the other agents read.
+        self.assertStatus(result, "MEZMO_GOVERNANCE_URL", "info")
+        self.assertStatus(result, "MEZMO_GOVERNANCE_TOKEN", "info")
+        self.assertIn(f"so the Mezmo API is {self.stub.api_host}", self.lines(result, "Codex Mezmo")[0])
+        self.assertIn("saved for", self.assertStatus(result, "Codex personal access token", "info"))
+        self.assertIn("saved for", self.assertStatus(result, "Codex governance service token", "info"))
+        self.assertStatus(result, "Codex governance", "ok")
         self.assertStatus(result, "Codex ledger", "ok")
         batch = [request for request in self.stub.requests if request["path"] == "/v1/audit/events"]
-        self.assertEqual([(request["body"], request["auth"]) for request in batch], [([], f"Token {CANARY}")])
+        self.assertEqual([(request["body"], request["auth"]) for request in batch], [([], f"Token {PAT}")])
         self.assertIn("no send recorded yet", self.assertStatus(result, "Codex ledger last send", "info"))
 
         # The hooks' last send, kept in the Codex session state.
@@ -905,23 +957,38 @@ class CodexTests(DoctorTestCase):
         sessions.mkdir(parents=True)
         entry = {"ts": "2026-11-18T16:14:40.000000+00:00", "host": "api.example.test", "events": 1, "error": None}
         (sessions / "s-1.json").write_text(json.dumps({"ledger_last_send": {**entry, "status": 202}}))
-        result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None, MEZMO_LEDGER_URL=None)
+        result = self.doctor(**unset)
         self.assertIn("HTTP 202, 1 event", self.assertStatus(result, "Codex ledger last send", "ok"))
         (sessions / "s-1.json").write_text(json.dumps({"ledger_last_send": {**entry, "status": 401}}))
-        result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None, MEZMO_LEDGER_URL=None)
+        result = self.doctor(**unset)
         line = self.assertStatus(result, "Codex ledger last send", "FAIL")
         self.assertIn("HTTP 401", line)
-        self.assertIn("with a current key", line)
+        self.assertIn("User Preferences > Access Tokens", line)
 
-        # ledger_enabled false: no batch is sent.
-        self.write(".mezmo/codex.json", {"api_url": base, "ledger_enabled": False, "key_store": "file"})
+        # Ledger off: no batch is sent.
+        self.set_up_mezmo(governance=True, ledger=False)
         self.stub.requests.clear()
-        result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None, MEZMO_LEDGER_URL=None)
-        self.assertIn("off: ledger_enabled is false", self.assertStatus(result, "Codex ledger", "info"))
+        result = self.doctor(**unset)
+        self.assertIn("off: setup turned it off", self.assertStatus(result, "Codex ledger", "ok"))
         self.assertEqual([request for request in self.stub.requests if request["path"] == "/v1/audit/events"], [])
-        # The switch wins over MEZMO_LEDGER_URL too.
-        result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None, MEZMO_LEDGER_URL=self.stub.ledger_url)
-        self.assertIn("off: ledger_enabled is false", self.assertStatus(result, "Codex ledger", "info"))
+        # Governance off is the default, not a failure.
+        self.set_up_mezmo()
+        self.assertStatus(self.doctor(**unset), "Codex governance", "info")
+
+    def test_a_rejected_token_and_no_token_warn_for_the_codex_ledger(self) -> None:
+        self.install(extra=f'\n[mcp_servers.mezmo]\nurl = "{self.stub.mcp_url}"\n')
+        self.set_up_mezmo()
+        self.stub.answers[("LEDGER", True)] = (401, {"code": "EAUTH"})
+        result = self.doctor()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        line = self.assertStatus(result, "Codex ledger", "warn")
+        self.assertIn("rejected the personal access token (HTTP 401)", line)
+        self.assertIn("User Preferences > Access Tokens", line)
+
+        self.set_up_mezmo(pat=None)
+        self.stub.requests.clear()
+        self.assertIn("no personal access token is saved", self.assertStatus(self.doctor(), "Codex ledger", "warn"))
+        self.assertIn("no personal access token is saved", self.assertStatus(self.doctor(), "Codex personal access token", "info"))
         self.assertEqual([request for request in self.stub.requests if request["path"] == "/v1/audit/events"], [])
 
     def test_the_file_hook_trust_is_what_codex_lists(self) -> None:
@@ -1018,14 +1085,13 @@ class CodexTests(DoctorTestCase):
         self.stub.answers[("POST", True)] = post
 
     def test_the_mcp_helper_setup_writes_connects(self) -> None:
-        # What setup writes: the header helper and the settings loader in ~/.mezmo/codex-mcp, the key in its store.
+        # What setup writes: the header helper and the settings loader in ~/.mezmo/codex-mcp, the token in its store.
         helper = self.home / ".mezmo/codex-mcp"
         helper.mkdir(parents=True)
         (self.home / ".mezmo").chmod(0o700)
         for name in ("mezmo_mcp_headers.py", "mezmo_settings.py"):
             shutil.copy(REPO / "codex" / name, helper)
-        self.write(".mezmo/codex.json", {"api_url": "https://api.example.test", "key_store": "file"})
-        self.write(".mezmo/codex-key", CANARY + "\n").chmod(0o600)
+        self.set_up_mezmo()
         self.mcp(
             "# Written by Mezmo setup: run it again to change this table, or with --remove to delete it.\n"
             '[mcp_servers.mezmo]\nurl = "MCP_URL"\n'
@@ -1041,7 +1107,7 @@ class CodexTests(DoctorTestCase):
         # Codex reads the table when a session starts.
         self.assertIn("start a new Codex session to use the Mezmo MCP", self.assertStatus(result, "Codex MCP session", "info"))
         (call,) = [request for request in self.stub.requests if request["path"] == "/mcp"]
-        self.assertEqual((call["auth"], call["body"]["method"]), (f"Token {CANARY}", "initialize"))
+        self.assertEqual((call["auth"], call["body"]["method"]), (f"Token {PAT}", "initialize"))
 
     def test_mcp_problems_warn(self) -> None:
         cases = [

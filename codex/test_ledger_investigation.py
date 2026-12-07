@@ -20,6 +20,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import support_settings
+
 ADAPTER_DIR = Path(__file__).resolve().parent
 CLI_PATH = ADAPTER_DIR / "ledger_investigation.py"
 CLAUDE_CODE_CLI_PATH = ADAPTER_DIR.parent / "claude-code" / "scripts" / "ledger_investigation.py"
@@ -47,7 +49,7 @@ def serve(requests: list[Any], test: unittest.TestCase) -> str:
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
     test.addCleanup(server.server_close)
     test.addCleanup(server.shutdown)
-    return f"http://127.0.0.1:{server.server_port}/v1/events"
+    return f"http://127.0.0.1:{server.server_port}/v1/audit/events"
 
 
 class LedgerInvestigationTests(unittest.TestCase):
@@ -73,12 +75,13 @@ class LedgerInvestigationTests(unittest.TestCase):
             "GIT_CONFIG_GLOBAL": str(git_config),
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_DIR": str(folder / "no-git"),
-            "HOME": str(folder),
             "MEZMO_GOVERNANCE_AUDIT_LOG": str(folder / "audit.jsonl"),
             "MEZMO_GOVERNANCE_STATE_DIR": str(folder / "codex-sessions"),
-            "MEZMO_LEDGER_KEY": "ledger-test",
+            **support_settings.set_up_home(
+                folder, mcp_url=serve(requests, self).replace("/v1/audit/events", "/mcp"), governance=False,
+                ledger=True, pat="ledger-test",
+            ),
             "MEZMO_LEDGER_SPOOL": str(folder / "spool" / "ledger-spool.jsonl"),
-            "MEZMO_LEDGER_URL": serve(requests, self),
             "NO_PROXY": "*",
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         }
@@ -142,12 +145,13 @@ class LedgerInvestigationTests(unittest.TestCase):
             "GIT_CONFIG_GLOBAL": str(git_config),
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_DIR": str(folder / "no-git"),
-            "HOME": str(folder),
             "MEZMO_GOVERNANCE_AUDIT_LOG": str(folder / "audit.jsonl"),
             "MEZMO_GOVERNANCE_STATE_DIR": str(folder / "codex-sessions"),
-            "MEZMO_LEDGER_KEY": "ledger-test",
+            **support_settings.set_up_home(
+                folder, mcp_url=serve(requests, self).replace("/v1/audit/events", "/mcp"), governance=False,
+                ledger=True, pat="ledger-test",
+            ),
             "MEZMO_LEDGER_SPOOL": str(folder / "spool" / "ledger-spool.jsonl"),
-            "MEZMO_LEDGER_URL": serve(requests, self),
             "NO_PROXY": "*",
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         }

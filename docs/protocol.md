@@ -18,18 +18,14 @@ https://api.mezmo.com/governance/workflow/authorize
 
 Post-tool hooks only append a local JSONL file. They do not call the
 Governance service. The Claude Code and Codex plugins can also send each
-call's start and result to the Mezmo ledger service, at the Mezmo API URL plus
-`/v1/audit/events`, by default whenever the plugin has a key: Claude Code
-unless its `ledger_enabled` option is off, and Codex unless
-`./mezmo-governance setup codex --no-ledger` saved `ledger_enabled` false.
-Codex takes the API URL from setup, else the host of `MEZMO_GOVERNANCE_URL`,
-else `https://api.mezmo.com`; `MEZMO_LEDGER_URL` overrides it in both, but
-not the off switch, and neither sends without a key. The
-ledger is a separate hook that never blocks a call; for a call governance
-refuses, the governance hook sends the one ledger record itself. Without
-`MEZMO_LEDGER_KEY` the governance key is sent to the ledger (see
-[claude-code/README.md](../claude-code/README.md#ledger) and
-[codex/README.md](../codex/README.md#ledger)).
+call's start and result to the Mezmo ledger service, at `/v1/audit/events` on
+the Mezmo API next to their MCP URL, once their setup saves a personal access
+token. Neither plugin reads the variables below: setup saves a personal access
+token for the ledger and MCP, and an optional governance service token, for
+one Mezmo environment. The ledger is a separate hook that never blocks a
+call; for a call governance refuses, the governance hook sends the one ledger
+record itself (see [claude-code/README.md](../claude-code/README.md#ledger)
+and [codex/README.md](../codex/README.md#ledger)).
 
 ## Authentication
 
@@ -259,8 +255,8 @@ MCP tool names of the form `mcp__<server>__<tool>` split into namespace
 
 | Variable | Required | Default | Meaning |
 | --- | --- | --- | --- |
-| `MEZMO_GOVERNANCE_URL` | yes (Claude Code: no) | — | Full authorize URL. The Claude Code plugin defaults to `https://api.mezmo.com/governance/workflow/authorize` |
-| `MEZMO_GOVERNANCE_TOKEN` | yes (Claude Code: no; without a key it lets calls run unless `MEZMO_GOVERNANCE_REQUIRED=1`) | — | Service account token (plugins prefix `Token `). The Claude Code plugin also reads `MEZMO_GOVERNANCE_ACCESS_KEY`, which wins over this variable |
+| `MEZMO_GOVERNANCE_URL` | yes (Claude Code and Codex: not read) | — | Full authorize URL. The Claude Code and Codex plugins derive it from their MCP URL |
+| `MEZMO_GOVERNANCE_TOKEN` | yes (Claude Code and Codex: not read) | — | Service account token (plugins prefix `Token `). The Claude Code and Codex plugins use the governance service token their setup saved |
 | `MEZMO_GOVERNANCE_TIMEOUT_SECONDS` | no | `590` | Overall deadline, under the 600s hook timeout. Capped at 590; `nan`, `inf` and values ≤ 0 are refused |
 | `MEZMO_GOVERNANCE_POLL_INTERVAL_SECONDS` | no | `5` | Status poll spacing, at least 1 second |
 | `MEZMO_GOVERNANCE_AUDIT_LOG` | no | `~/.mezmo/governance-audit.jsonl` | Local post-tool log |

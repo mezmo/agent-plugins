@@ -172,7 +172,10 @@ def launch(*, command: Sequence[str], incident_key: str, service: Optional[str] 
         warn(f"could not load the Mezmo ledger beside this file: {str(error) or type(error).__name__}")
         return USAGE_ERROR
     if config is None:
-        warn("launch needs the Mezmo ledger on, with safe settings (see the plugin's README); nothing was run")
+        warn(
+            "launch needs the Mezmo ledger on, with a personal access token saved for the Mezmo environment: "
+            "run Mezmo setup with one (create one in Mezmo under User Preferences > Access Tokens); nothing was run"
+        )
         return USAGE_ERROR
     # Looked up first, so a command that isn't there, or is there but can't be run, gets no `opened`.
     if shutil.which(command[0], mode=os.F_OK) is None:

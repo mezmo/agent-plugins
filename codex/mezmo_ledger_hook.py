@@ -8,9 +8,9 @@ Codex runs it alongside mezmo_governance_hook.py for every tool call.
 - Codex does not report a failed Bash command, so those are sent as `ran`.
 - A call governance refuses is sent as `not_run`. The governance hook reports it through
   `end_governance_refusal`, because Codex says nothing more about a denied call.
-- On whenever there is a key and a ledger URL: the environment, else what mezmo_setup.py saved, else
-  the production API (mezmo_settings.py). ledger_enabled false in ~/.mezmo/codex.json turns it off.
-  The ledger service takes the account from the key and the investigation from `extra.incident_key`.
+- On once Mezmo setup turns the ledger on and saves a personal access token for the API host derived
+  from the MCP URL (mezmo_settings.py). The ledger service takes the account and the person from the
+  key and the investigation from `extra.incident_key`.
 - It always exits 0 and prints no hook output, so it can never block or change a tool call.
 - A Bash call that runs ledger_investigation.py join or close, and printed its result line, also
   joins or leaves the investigation in the session state and sends `joined` or `closed`.
@@ -25,7 +25,6 @@ Codex runs it alongside mezmo_governance_hook.py for every tool call.
 from __future__ import annotations
 
 import errno
-import functools
 import hashlib
 import json
 import os
@@ -33,7 +32,6 @@ import re
 import secrets
 import shlex
 import stat
-import subprocess
 import sys
 import threading
 import time
@@ -62,8 +60,6 @@ from mezmo_governance_hook import (  # noqa: E402
 )
 import mezmo_settings  # noqa: E402
 
-GOVERNANCE_TOKEN_ENV = "MEZMO_GOVERNANCE_TOKEN"
-GOVERNANCE_URL_ENV = "MEZMO_GOVERNANCE_URL"
 LEDGER_INCIDENT_KEY_ENV = "MEZMO_LEDGER_INCIDENT_KEY"
 # Set by ledger_investigation.py launch beside MEZMO_LEDGER_INCIDENT_KEY, to the name of its claim
 # file in launches_dir(): the first session to take that file joins the investigation.
@@ -75,9 +71,7 @@ LAUNCH_CLAIM_MAX_AGE_SECONDS = 24 * 3600
 LAUNCH_MARKER_PATTERN = re.compile(r"[0-9a-f]{32}")
 # Where the session state keeps the MEZMO_LEDGER_INCIDENT_KEY it warned is ignored, so it warns once.
 IGNORED_INCIDENT_KEY_FIELD = "ignored_incident_key"
-LEDGER_KEY_ENV = "MEZMO_LEDGER_KEY"
 LEDGER_SPOOL_ENV = "MEZMO_LEDGER_SPOOL"
-LEDGER_URL_ENV = "MEZMO_LEDGER_URL"
 DEFAULT_LEDGER_SPOOL = Path.home() / ".mezmo" / "ledger-spool.jsonl"
 # Where a session's investigation and references are read from. A join or a close writes the
 # investigation, and a Memory or Insights read its references.
@@ -127,7 +121,7 @@ MAX_REFERENCES = 20
 MEMORY_BRIEF_TOOL_NAME = "mezmo_memory_brief"
 # For application.version. A file install has no manifest beside the script, so this is a
 # constant, and test_ledger.py checks it against .codex-plugin/plugin.json.
-LEDGER_VERSION = "0.11.0"
+LEDGER_VERSION = "0.12.0"
 # The socket timeout of each request this hook makes, and the deadline its main thread waits for
 # its ledger threads from when they start. A socket timeout alone bounds neither DNS nor the whole
 # request, hence the threads. Read at call time, so a test can patch it.
@@ -316,36 +310,50 @@ def _locked(path: Path, timeout: Optional[float] = None) -> Iterator[None]:
 
 
 def governance_configured() -> bool:
-    """Whether the governance hook has both of its settings, so this call has a decision there."""
-    return mezmo_settings.governance_key().value is not None and mezmo_settings.governance_url().value is not None
+    """Whether governance is on and can reach the service, so this call has a decision there."""
+    if not mezmo_settings.governance_enabled():
+        return False
+    try:
+        return mezmo_settings.key_for(mezmo_settings.GOVERNANCE, mezmo_settings.CODEX).value is not None
+    except mezmo_settings.SettingsError:
+        return False
 
 
 def ledger_configured() -> bool:
-    """Whether Mezmo ledger sending is on: there is a key and a ledger URL (see mezmo_settings.py)."""
-    return mezmo_settings.ledger_url().value is not None and mezmo_settings.ledger_key().value is not None
+    """Whether Mezmo ledger sending is on: turned on, with a personal access token for the host."""
+    if not mezmo_settings.ledger_enabled():
+        return False
+    try:
+        return mezmo_settings.key_for(mezmo_settings.PAT, mezmo_settings.CODEX).value is not None
+    except mezmo_settings.SettingsError:
+        return True  # load_ledger_config says why it is off
 
 
 def load_ledger_config() -> Optional[LedgerConfig]:
-    """The ledger settings, or None when sending is off or the settings aren't safe to use."""
-    url = mezmo_settings.ledger_url().value
-    # MEZMO_LEDGER_KEY, else the governance key (environment, then key store). No key, no ledger.
-    key, key_setting = mezmo_settings.ledger_key()
-    if url is None or key is None:
+    """The ledger settings, or None when sending is off or the settings aren't safe to use.
+
+    The URL is the ledger on the API host derived from the MCP URL, and the key is the personal access
+    token saved for that host; with none, sending is off.
+    """
+    if not mezmo_settings.ledger_enabled():
+        return None
+    try:
+        url = mezmo_settings.ledger_url(mezmo_settings.CODEX)
+    except mezmo_settings.SettingsError as error:
+        print(f"Mezmo ledger sending is off: {error}", file=sys.stderr)
+        return None
+    key = mezmo_settings.saved_key(mezmo_settings.PAT, urlparse(url).netloc).value
+    if key is None:
         return None
     # The messages name the setting, never its value.
     try:
         refuse_exposed_token(url, "")
     except (HookContractError, ValueError):
-        print(
-            f"Mezmo ledger sending is off: the ledger URL ({mezmo_settings.ledger_url().source}) must use https://, "
-            "or http:// to this machine, "
-            "with no user name or password",
-            file=sys.stderr,
-        )
+        print("Mezmo ledger sending is off: the MCP URL must use https://, with no user name or password", file=sys.stderr)
         return None
-    if key is not None and not (key.isascii() and key.isprintable()):
+    if not (key.isascii() and key.isprintable()):
         print(
-            f"Mezmo ledger sending is off: {key_setting} holds a character an HTTP header cannot carry",
+            "Mezmo ledger sending is off: the saved personal access token holds a character an HTTP header cannot carry",
             file=sys.stderr,
         )
         return None
@@ -1049,23 +1057,6 @@ def ledger_context(*, hook_input: Mapping[str, Any]) -> Dict[str, Any]:
     return context
 
 
-@functools.lru_cache(maxsize=None)
-def person_email() -> Optional[str]:
-    """The git email of whoever runs this session, or None. Asks git once per run and never raises."""
-    try:
-        result = subprocess.run(
-            ["git", "config", "--get", "user.email"],
-            capture_output=True,
-            stdin=subprocess.DEVNULL,
-            text=True,
-            timeout=1,
-        )
-    except Exception:
-        return None
-    email = result.stdout.strip() if result.returncode == 0 else ""
-    return email or None
-
-
 def ledger_envelope(
     *,
     entity_id: Optional[str],
@@ -1078,12 +1069,10 @@ def ledger_envelope(
     """The top-level fields audit-service takes, for any entity. `event` is the event name.
 
     No account and no correlation_id: the ledger service sets them from the key and from
-    `extra.incident_key`, and sets entity_id too when it is None, as for an investigation's events. `extra` gains person_email when git has one and `extra` gives none.
+    `extra.incident_key`, and sets entity_id too when it is None, as for an investigation's events.
+    The person is the one the key names: the client never says who it is.
     """
     stamped = dict(extra)
-    email = person_email()
-    if email is not None:
-        stamped.setdefault("person_email", email)
     envelope: Dict[str, Any] = {
         "actor": {"pk": f"{AGENT}:{session_id}", "type": "agent"},
         "application": {"name": LEDGER_APPLICATION, "version": LEDGER_VERSION},
@@ -1540,8 +1529,9 @@ def drain_ledger_spool(*, config: LedgerConfig, ledger_http: LedgerHttp) -> None
     """Resend up to LEDGER_DRAIN_BATCH saved events for this URL in one request. Never raises.
 
     A resent event is never saved a second time: its line stays until the server takes it or
-    refuses it for good. A line saved for another URL is removed unsent. A line saved with another
-    key stays, unsent, for that key. Past LEDGER_SPOOL_MAX_LINES the oldest lines are removed.
+    refuses it for good. A line saved for another URL or with another key stays, unsent, for that
+    environment and key: a directory pointed at another Mezmo environment shares this file. Past
+    LEDGER_SPOOL_MAX_LINES the oldest lines are removed.
     """
     try:
         path = ledger_spool_path()
@@ -1554,7 +1544,6 @@ def drain_ledger_spool(*, config: LedgerConfig, ledger_http: LedgerHttp) -> None
                 lines = _read_lines(path)
             taken: List[Tuple[str, Dict[str, Any]]] = []
             finished: List[str] = []
-            other_url = 0
             key_id = key_fingerprint(config.key)
             for line in lines:
                 try:
@@ -1565,11 +1554,9 @@ def drain_ledger_spool(*, config: LedgerConfig, ledger_http: LedgerHttp) -> None
                 usable = isinstance(entry, dict) and isinstance(entry.get("event"), dict) and isinstance(entry.get("url"), str)
                 if not usable:
                     finished.append(line)  # a bad line
-                elif entry["url"] != config.url:
-                    finished.append(line)  # MEZMO_LEDGER_URL has changed, so nothing would resend it
-                    other_url += 1
-                elif entry.get("key_id") != key_id:
-                    # Queued with another key, or before records named their key: left for that key, never sent with this one.
+                elif entry["url"] != config.url or entry.get("key_id") != key_id:
+                    # Queued for another environment, with another key, or before records named their key: left
+                    # for that environment and key, never sent with this one.
                     continue
                 elif len(taken) < LEDGER_DRAIN_BATCH:
                     taken.append((line, entry["event"]))
@@ -1589,8 +1576,6 @@ def drain_ledger_spool(*, config: LedgerConfig, ledger_http: LedgerHttp) -> None
                 with _open_retry_file(mode="w", path=temporary) as handle:
                     handle.write("".join(line + "\n" for line in remaining))
                 os.replace(temporary, path)
-            if other_url:
-                LEDGER_MESSAGES.append(f"Mezmo ledger dropped {other_url} saved event(s): saved for another URL")
             if over:
                 LEDGER_MESSAGES.append(
                     f"Mezmo ledger dropped {over} saved event(s): the retry file keeps at most {LEDGER_SPOOL_MAX_LINES}"
@@ -1671,7 +1656,7 @@ def record_governance_refusal(
     caller to act on.
     """
     thread: Optional[threading.Thread] = None
-    # From before the event is built, so the git lookup for person_email counts against the wait.
+    # From before the event is built, so building it counts against the wait.
     deadline = time.monotonic() + REFUSED_TIMEOUT_SECONDS
     try:
         if _skip_ledger_mcp_tool(hook_input=hook_input):

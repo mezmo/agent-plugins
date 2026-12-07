@@ -8,8 +8,8 @@ Bash and MCP group, and Claude Code runs the two in parallel:
   PermissionDenied, auto mode's block, sends `not_run`. A call governance refuses gets its
   `not_run` from governance_hook.py (ledger.record_governance_refusal), because no hook runs
   after a deny.
-- Off while ledger.load_ledger_config finds no key, or the ledger_enabled option is off: then it
-  exits at once.
+- Off until /mezmo:setup turns the ledger on and saves a personal access token for the API host
+  (ledger.load_ledger_config): then it exits at once.
 - A Bash call that ran ledger_investigation.py's join or close puts the session in that
   investigation, or takes it out, in the session state, and sends `joined` or `closed`.
 - A Mezmo Memory brief or Insights read that ran adds its references to the session state, so

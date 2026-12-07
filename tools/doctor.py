@@ -13,7 +13,9 @@ prints the token.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -21,13 +23,14 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NamedTuple, Optional
-from urllib.error import HTTPError
-from urllib.parse import urlparse
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlparse, urlsplit, urlunsplit
 from urllib.request import Request, build_opener
 
 REPO = Path(__file__).resolve().parent.parent
@@ -36,10 +39,6 @@ HOOK_FILE = "mezmo_governance_hook.py"
 # mezmo-governance plugin, which ran mezmo_governance_hook.py.
 CLAUDE_HOOK_FILE = "governance_hook.py"
 CLAUDE_PLUGINS = ("mezmo@", "mezmo-governance@")
-DEFAULT_API_URL = "https://api.mezmo.com"
-DEFAULT_URL = DEFAULT_API_URL + "/governance/workflow/authorize"
-# The Claude Code plugin's ledger: the API URL plus this path, unless MEZMO_LEDGER_URL is set.
-LEDGER_PATH = "/v1/audit/events"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 REQUEST_SECONDS = 15.0
 APP_SERVER_SECONDS = 10.0
@@ -59,14 +58,19 @@ def load_hook() -> Any:
 
 
 hook = load_hook()
-# The Codex settings loader and setup command, which the hook just put on sys.path.
+# The settings both plugins share and Codex's setup command, which the hook just put on sys.path.
 codex_settings = hook.mezmo_settings
 import mezmo_setup  # noqa: E402
 # The ledger hook beside it, for the marker ledger_investigation.py launch sets beside the incident key.
 import mezmo_ledger_hook  # noqa: E402
 
+CODEX = codex_settings.CODEX
 CODEX_LEDGER_FILE = "mezmo_ledger_hook.py"
-CODEX_SETUP = "./mezmo-governance setup codex"
+CODEX_SETUP_FIX = "ask Codex to set up Mezmo, or run ~/.mezmo/bin/mezmo-setup in a terminal"
+CLAUDE_SETUP_FIX = "run /mezmo:setup in Claude Code"
+DEFAULT_URL = codex_settings.api_base(codex_settings.PRODUCTION_MCP_URL) + codex_settings.GOVERNANCE_PATH
+LEDGER_PATH = codex_settings.LEDGER_PATH
+KEY_NAMES = {codex_settings.PAT: "personal access token", codex_settings.GOVERNANCE: "governance service token"}
 
 
 def configured(name: str) -> str:
@@ -74,28 +78,54 @@ def configured(name: str) -> str:
     return setting(name)[0]
 
 
-def codex_source(source: str) -> str:
-    """Where a Codex setting came from, in words."""
-    if source == "codex.json":
-        return shown(codex_settings.config_path())
-    if source in codex_settings.KEY_STORES:
-        return mezmo_setup.store_name(source) if source != codex_settings.KEY_FILE else shown(codex_settings.key_path())
-    return source or "nowhere"
+def store_shown(store: str, kind: str, host: str) -> str:
+    """Where a key store keeps a key, in words."""
+    if store == codex_settings.KEY_FILE:
+        return shown(codex_settings.key_path(kind, host))
+    return mezmo_setup.store_name(store, kind, host)
 
 
 def setting(name: str) -> tuple:
-    """(value, " (from ...)") for MEZMO_GOVERNANCE_URL or _TOKEN: the shell's, else what setup codex saved.
+    """(value, "") for MEZMO_GOVERNANCE_URL or _TOKEN from the shell, which the other agents read.
 
-    Only the Codex hooks read the saved settings, so they count only once setup codex has run.
+    Never what the Claude Code or Codex plugin saved: a URL from one place and a token from another could send a
+    token to a host it wasn't saved for. Their own checks cover those plugins.
     """
     value = (os.environ.get(name) or "").strip()
     if value:
         return value, ""
-    if codex_settings.config_path().is_file():
-        found = codex_settings.governance_url() if name == "MEZMO_GOVERNANCE_URL" else codex_settings.governance_key()
-        if found.value:
-            return found.value, f" (from {codex_source(found.source)}, which only the Codex hooks read)"
     raise hook.HookContractError(f"set {name}")
+
+
+def governance_url() -> str:
+    return configured("MEZMO_GOVERNANCE_URL")
+
+
+def mezmo_json(method: str, url: str, payload: Optional[dict]) -> tuple:
+    """(status, JSON object) for one governance request, sent as the hooks send it, with the key setting() finds.
+
+    The Codex hook's own client sends only the key Codex's setup saved, so the doctor builds the request here.
+    """
+    authorization = codex_settings.authorization(configured("MEZMO_GOVERNANCE_TOKEN"))
+    hook.refuse_exposed_token(url, authorization)
+    headers = {"Authorization": authorization, "Accept": "application/json"}
+    data = None if payload is None else json.dumps(payload, separators=(",", ":")).encode()
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    try:
+        with build_opener(hook.RefuseRedirect).open(Request(url, data, headers, method=method), timeout=REQUEST_SECONDS) as response:
+            return response.status, hook.parse_object(response.read())
+    except HTTPError as error:
+        try:
+            return error.code, hook.parse_object(error.read())
+        except hook.HookContractError:
+            return error.code, {}
+    except URLError as error:
+        if isinstance(error.reason, socket.timeout) or "timed out" in str(error).lower():
+            raise TimeoutError(str(error)) from error
+        raise
+    except socket.timeout as error:
+        raise TimeoutError(str(error)) from error
 
 
 class Unknown(Exception):
@@ -379,7 +409,13 @@ def shown_url(url: str) -> str:
 # --- settings and Mezmo -------------------------------------------------------
 
 
-def check_settings(report: Report) -> bool:
+# The plugins with a Mezmo setup of their own, which read neither shell variable.
+OWN_SETUP = ("claude-code", "codex")
+
+
+def check_settings(report: Report, agents: tuple = ()) -> bool:
+    """The shell variables the other agents read. Unset is a failure only when one of those is installed."""
+    readers = [agent.name for agent in agents if agent.readme not in OWN_SETUP and shutil.which(agent.binary)]
     ready = True
     for name, fix in (
         ("MEZMO_GOVERNANCE_URL", f"export MEZMO_GOVERNANCE_URL={DEFAULT_URL}"),
@@ -391,13 +427,13 @@ def check_settings(report: Report) -> bool:
         try:
             value, where = setting(name)
         except hook.HookContractError:
-            report.line(
-                "FAIL",
-                name,
-                "not set",
-                f"{fix}. The Claude Code plugin and OpenCode 2.x keep their own copy, and Codex can use"
-                f" {CODEX_SETUP}; the other agents and this check read the variable.",
-            )
+            # Only the other agents read it: the Claude Code and Codex plugins are checked from their own setup.
+            note = ("The Claude Code and Codex plugins use their own Mezmo setup (checked in their sections), and"
+                    " OpenCode 2.x keeps its own copy.")
+            if readers:
+                report.line("FAIL", name, f"not set, and {', '.join(readers)} read it", f"{fix}. {note}")
+            else:
+                report.line("info", name, "not set; no agent here reads it, so the check below is skipped", f"{fix} for one that does. {note}")
             ready = False
             continue
         if name == "MEZMO_GOVERNANCE_URL":
@@ -454,9 +490,9 @@ def probe_payload() -> dict:
 
 def check_mezmo(report: Report, ready: bool, probe: bool) -> None:
     if not ready:
-        report.line("skip", "Mezmo", "not checked: fix the settings above first")
+        report.line("skip", "Mezmo", "not checked: set or fix MEZMO_GOVERNANCE_URL and MEZMO_GOVERNANCE_TOKEN above")
         return
-    url = hook.status_url(str(uuid.uuid4()))
+    url = hook.status_url(str(uuid.uuid4()), governance_url())
     network = "check MEZMO_GOVERNANCE_URL and your network"
     try:
         status = get_without_key(url)
@@ -474,7 +510,7 @@ def check_mezmo(report: Report, ready: bool, probe: bool) -> None:
     report.line("ok", "Mezmo URL", "reached; the endpoint asks for a key")
 
     try:
-        status, body = hook.http_json("GET", url, None, REQUEST_SECONDS)
+        status, body = mezmo_json("GET", url, None)
     except Exception as error:  # noqa: BLE001
         report.line("FAIL", "Mezmo token", f"no answer: {hook.error_detail(str(error))}", network)
         return
@@ -496,7 +532,7 @@ def check_mezmo(report: Report, ready: bool, probe: bool) -> None:
         )
         return
     try:
-        status, body = hook.http_json("POST", hook.post_url(), probe_payload(), REQUEST_SECONDS)
+        status, body = mezmo_json("POST", hook.post_url(governance_url()), probe_payload())
     except TimeoutError:
         report.line(
             "warn",
@@ -584,88 +620,86 @@ def old_guard(report: Report, subject: str, command: str, fix: str) -> None:
         report.line("warn", subject, 'the || exit 2 guard is the old one: a deliberate block also prints "hook failed"', fix)
 
 
-CLAUDE_KEYS = ("MEZMO_GOVERNANCE_ACCESS_KEY", "MEZMO_GOVERNANCE_TOKEN")
-CLAUDE_REQUIRED = "MEZMO_GOVERNANCE_REQUIRED"
+class MezmoSetup(NamedTuple):
+    """What a plugin's Mezmo setup saved, as its hooks read it. Never holds a key, only whether one is saved."""
+
+    configured: bool
+    # The Mezmo API base, such as https://api.mezmo.com, and its host, which keys are saved under.
+    api: Optional[str]
+    host: Optional[str]
+    ledger: bool
+    governance: bool
+    pat: bool
+    governance_key: bool
 
 
-def required(value: Any) -> bool:
-    """MEZMO_GOVERNANCE_REQUIRED as governance_hook.py reads it."""
-    return str(value or "").strip().lower() in ("1", "true", "yes")
+def mezmo_setup_state(report: Report, agent: str, mcp: Any, fix: str) -> MezmoSetup:
+    """Report the MCP URL in effect, the API host it gives, what is on and which keys are saved, for either plugin.
 
-
-def claude_options(plugin: str) -> Optional[dict]:
-    """The plugin's saved option names, API URL and switches, from `claude plugin configure --json`, or None when unknown.
-
-    Its JSON holds no sensitive value: Claude Code keeps the key out of it (claude-code/scripts/governance_config.py).
+    mcp is the plugin's mezmo_settings.Setting. Only a key the hooks would send is read, and it is redacted.
     """
-    binary = shutil.which("claude")
-    if binary is None:
-        return None
+    source = "production, as nothing sets one" if mcp.source == "default" else f"from {mcp.source}"
+    # The hooks' "ignoring config.json" warning would repeat on every read: the report says it once below.
+    with contextlib.redirect_stderr(io.StringIO()):
+        config = codex_settings.read_config()
+        governance = codex_settings.governance_enabled()
     try:
-        result = subprocess.run(
-            [binary, "plugin", "configure", plugin, "--json"],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20, check=False,
+        api = codex_settings.api_base(mcp.value or "")
+        host = codex_settings.api_host(mcp.value or "")
+    except codex_settings.SettingsError as error:
+        blocked = ", so every call is blocked" if governance else ""
+        report.line("FAIL" if governance else "warn", f"{agent} Mezmo", f"MCP URL {shown_url(mcp.value or '')} ({source}): {error}{blocked}", fix)
+        return MezmoSetup(config is not None, None, None, False, governance, False, False)
+    report.line("info", f"{agent} Mezmo", f"MCP URL {shown_url(mcp.value or '')} ({source}), so the Mezmo API is {host}")
+    if config is None:
+        report.line("warn", f"{agent} Mezmo", f"not set up: there is no {shown(codex_settings.config_path())}, so the ledger, Mezmo MCP and governance are off", fix)
+        return MezmoSetup(False, api, host, False, False, False, False)
+    if config.get("unreadable"):
+        report.line(
+            "FAIL", f"{agent} Mezmo", f"{shown(codex_settings.config_path())} can't be read, so the ledger is off and the hooks block every call",
+            f"fix or delete it, then {fix}",
         )
-        data = json.loads(result.stdout) if result.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return None
-    if not isinstance(data, dict):
-        return None
-    inputs = as_dict(data.get("inputs"))
-    configured = as_list(data.get("configured"))
+        return MezmoSetup(True, api, host, False, True, False, False)
+    ledger = codex_settings.ledger_enabled()
+    saved = {}
+    for kind in codex_settings.KINDS:
+        with contextlib.redirect_stderr(io.StringIO()):
+            key = codex_settings.saved_key(kind, host)
+        saved[kind] = bool(key.value)
+        if key.value:
+            bare = re.sub(r"^(token|bearer) +", "", key.value, flags=re.I)
+            report.secrets += [secret for secret in (key.value, bare) if len(secret) >= 4]
+            report.line("info", f"{agent} {KEY_NAMES[kind]}", f"saved for {host} in {store_shown(key.source, kind, host)} (not shown)")
+        else:
+            report.line("info", f"{agent} {KEY_NAMES[kind]}", codex_settings.missing_key_reason(kind, host))
+    if not governance:
+        report.line("info", f"{agent} governance", "off (the default), so the hooks let every call run without asking Mezmo")
+    elif saved[codex_settings.GOVERNANCE]:
+        report.line("ok", f"{agent} governance", f"on, with a service token saved for {host}")
+    else:
+        report.line(
+            "FAIL", f"{agent} governance", f"on, but {codex_settings.missing_key_reason(codex_settings.GOVERNANCE, host)}, so the hooks block every call",
+            f"{fix}, or turn governance off there",
+        )
+    return MezmoSetup(True, api, host, ledger, governance, saved[codex_settings.PAT], saved[codex_settings.GOVERNANCE])
 
-    def switch(name: str) -> bool:
-        value = inputs.get(name, True)
-        return value.strip().lower() not in ("0", "false", "no", "off") if isinstance(value, str) else bool(value)
 
-    api_url = inputs.get("api_url") if "api_url" in configured else None
-    return {
-        "key": "governance_access_key" in configured,
-        "enabled": switch("governance_enabled"),
-        "api_url": api_url.strip() if isinstance(api_url, str) and api_url.strip() else None,
-        "ledger_enabled": switch("ledger_enabled"),
-    }
+def claude_mcp_url(sources: list) -> Any:
+    """MEZMO_MCP_URL as Claude Code hands it to the plugin: from the env of its settings files, highest first, else this shell."""
+    name = codex_settings.MCP_URL_ENV
+    for source in sources:
+        value = str(as_dict(source.data.get("env")).get(name) or "").strip()
+        if value:
+            return codex_settings.Setting(value, f"{name} under env in {shown(source.path)}")
+    value = (os.environ.get(name) or "").strip()
+    if value:
+        return codex_settings.Setting(value, f"{name} in this shell")
+    return codex_settings.Setting(codex_settings.PRODUCTION_MCP_URL, "default")
 
 
-def claude_ledger(report: Report, plugin: str, settings: dict) -> bool:
-    """Check the plugin's ledger as ledger.py finds it: POST an empty batch, which records nothing. Returns whether it is on.
-
-    The URL is MEZMO_LEDGER_URL, else the plugin's api_url option plus LEDGER_PATH, else production. The key is
-    MEZMO_LEDGER_KEY, else a governance key, from the env of settings.json, then this shell. A key kept as a
-    sensitive plugin option can't be read here, so that check is left to /mezmo:test.
-    """
-    env = as_dict(settings.get("env"))
-
-    def value(*names: str) -> str:
-        for source in (env, os.environ):
-            found = next((str(source.get(name) or "").strip() for name in names if str(source.get(name) or "").strip()), "")
-            if found:
-                return found
-        return ""
-
-    options = claude_options(plugin)
-    url = value("MEZMO_LEDGER_URL")
-    # As in ledger.py, the switch wins over MEZMO_LEDGER_URL.
-    if options is not None and not options["ledger_enabled"]:
-        report.line("ok", "Claude Code ledger", "off: the plugin's ledger_enabled option is off")
-        return False
-    url = url or ((options or {}).get("api_url") or DEFAULT_API_URL).rstrip("/") + LEDGER_PATH
-    key = value("MEZMO_LEDGER_KEY") or value(*CLAUDE_KEYS)
-    if not key:
-        if options is not None and options["key"]:
-            report.line(
-                "skip", "Claude Code ledger", f"on, sending to {shown_url(url)}; its key is a sensitive plugin option the doctor cannot read",
-                "run /mezmo:test in Claude Code to check it",
-            )
-            return True
-        report.line("skip", "Claude Code ledger", "off: no key reaches it")
-        return False
-    problem = url_problem(url)
-    if problem:
-        report.line("FAIL", "Claude Code ledger", f"{shown_url(url)} {problem}", f"set MEZMO_LEDGER_URL to {DEFAULT_API_URL}{LEDGER_PATH}")
-        return True
-    authorization = key if key.lower().startswith(("token ", "bearer ")) else f"Token {key}"
-    headers = {"Accept": "application/json", "Authorization": authorization, "Content-Type": "application/json"}
+def check_ledger_batch(report: Report, subject: str, url: str, key: str, fix: str, failed: str = "FAIL") -> None:
+    """POST the ledger an empty batch with the personal access token, which records nothing."""
+    headers = {"Accept": "application/json", "Authorization": codex_settings.authorization(key), "Content-Type": "application/json"}
     request = Request(url, data=b"[]", headers=headers, method="POST")
     try:
         with build_opener(hook.RefuseRedirect).open(request, timeout=REQUEST_SECONDS) as response:
@@ -673,21 +707,37 @@ def claude_ledger(report: Report, plugin: str, settings: dict) -> bool:
     except HTTPError as error:
         status, body = error.code, error.read()
     except Exception as error:  # noqa: BLE001 - any failure means "not reached"
-        report.line("FAIL", "Claude Code ledger", f"{shown_url(url)} not reached: {hook.error_detail(str(error))}",
-                    "check the API URL and your network")
-        return True
+        report.line(failed, subject, f"{shown_url(url)} not reached: {hook.error_detail(str(error))}", "check the MCP URL and your network")
+        return
     try:
         accepted = json.loads(body).get("accepted")
     except (ValueError, AttributeError):
         accepted = None
     if status == 202 and accepted == 0:
-        report.line("ok", "Claude Code ledger", f"{shown_url(url)} accepted an empty batch with this key; nothing was recorded")
+        report.line("ok", subject, f"{shown_url(url)} accepted an empty batch with the personal access token; nothing was recorded")
     elif status in (401, 403):
-        report.line("FAIL", "Claude Code ledger", f"{shown_url(url)} rejected the key (HTTP {status})",
-                    "run /mezmo:setup governance with a current service account token")
+        report.line(failed, subject, f"{shown_url(url)} rejected the personal access token (HTTP {status})", fix)
     else:
-        report.line("FAIL", "Claude Code ledger", f"{shown_url(url)} answered an empty batch with HTTP {status}, not 202 with accepted 0",
-                    f"check the API URL; production is {DEFAULT_API_URL}")
+        report.line(failed, subject, f"{shown_url(url)} answered an empty batch with HTTP {status}, not 202 with accepted 0", "check the MCP URL")
+
+
+def claude_ledger(report: Report, state: MezmoSetup) -> bool:
+    """Check the plugin's ledger as ledger.py finds it: on in config.json, with the personal access token for the API host.
+
+    Returns whether it sends.
+    """
+    fix = f"{CLAUDE_SETUP_FIX} with a current personal access token ({codex_settings.PAT_WHERE})"
+    if not state.configured or state.api is None:
+        report.line("skip", "Claude Code ledger", "off: Mezmo is not set up")
+        return False
+    if not state.ledger:
+        report.line("ok", "Claude Code ledger", "off: /mezmo:setup turned it off")
+        return False
+    if not state.pat:
+        report.line("warn", "Claude Code ledger", f"on, but no personal access token is saved for {state.host}, so nothing is recorded", fix)
+        return False
+    key = codex_settings.saved_key(codex_settings.PAT, state.host or "").value or ""
+    check_ledger_batch(report, "Claude Code ledger", state.api + LEDGER_PATH, key, fix)
     return True
 
 
@@ -733,9 +783,9 @@ def ledger_last_send(report: Report, subject: str, folder: Path, agent: str, fix
         report.line("FAIL", subject, f"{stamp}{host}, HTTP {status}, {events}: the ledger rejected the key, a wrong key or one for another account", fix)
     elif status is None:
         report.line("FAIL", subject, f"{stamp}{host} failed, {events}: {hook.error_detail(str(last.get('error') or 'no answer'))}",
-                    "check the API URL and your network")
+                    "check the MCP URL and your network")
     else:
-        report.line("FAIL", subject, f"{stamp}{host}, HTTP {status}, {events}, not 202", f"check the API URL; production is {DEFAULT_API_URL}")
+        report.line("FAIL", subject, f"{stamp}{host}, HTTP {status}, {events}, not 202", "check the MCP URL")
 
 
 LEDGER_ACCOUNT_ENV = "MEZMO_LEDGER_ACCOUNT"
@@ -780,39 +830,6 @@ def state_folder(default: Path) -> Path:
     return Path(configured).expanduser() if configured else home() / default
 
 
-def claude_key(report: Report, plugin: str, settings: dict, path: Path) -> bool:
-    """Whether a call with no key is blocked: governance_hook.py allows it unless MEZMO_GOVERNANCE_REQUIRED=1.
-
-    The hook takes its key from the env of settings.json or the shell, else the plugin options while governance_enabled is on.
-    """
-    env = as_dict(settings.get("env"))
-    if required(env.get(CLAUDE_REQUIRED)):
-        report.line("ok", "Claude Code key", f"{CLAUDE_REQUIRED}=1 under env in {shown(path)}, so a call with no key is denied")
-        return True
-    if any(str(env.get(name) or "").strip() for name in CLAUDE_KEYS):
-        report.line("ok", "Claude Code key", f"a key is set under env in {shown(path)} (not shown)")
-        return True
-    options = claude_options(plugin)
-    if options is not None and options["key"] and options["enabled"]:
-        report.line("ok", "Claude Code key", "a key is saved in the plugin options (not shown)")
-        return True
-    fix = (
-        f'add "{CLAUDE_REQUIRED}": "1" under env in {shown(path)}, so a call with no key is denied,'
-        " then run /mezmo:setup governance; an export in your shell does not reach Claude Code started from the Dock or another app"
-    )
-    shell = required(os.environ.get(CLAUDE_REQUIRED)) or any((os.environ.get(name) or "").strip() for name in CLAUDE_KEYS)
-    if shell:
-        detail = f"a key or {CLAUDE_REQUIRED} is set only in this shell; Claude Code started without it lets every call run"
-        report.line("warn", "Claude Code key", detail, fix)
-    elif options is None:
-        detail = "could not read the plugin options (claude plugin configure); with no key the plugin lets every call run"
-        report.line("warn", "Claude Code key", detail, fix)
-    else:
-        why = "the plugin's governance switch is off" if options["key"] else "no key is saved in the plugin options or settings"
-        report.line("FAIL", "Claude Code key", f"{why}, so the plugin lets every call run, {UNGOVERNED}", fix)
-    return False
-
-
 def check_claude_code(report: Report, version: Optional[tuple]) -> Optional[list]:
     root = claude_dir()
     settings = as_dict(read_json(root / "settings.json"))
@@ -829,6 +846,7 @@ def check_claude_code(report: Report, version: Optional[tuple]) -> Optional[list
     registry = as_dict(read_json(root / "plugins" / "installed_plugins.json"))
     smokes = []
     plugins = [key for key in as_dict(registry.get("plugins")) if key.startswith(CLAUDE_PLUGINS)]
+    state: Optional[MezmoSetup] = None
     forced = {
         key for key in plugins
         if next((s.data["enabledPlugins"][key] for s in managed if key in as_dict(s.data.get("enabledPlugins"))), None) is True
@@ -868,12 +886,15 @@ def check_claude_code(report: Report, version: Optional[tuple]) -> Optional[list
             scripts.append(hook_path(command, CLAUDE_HOOK_FILE))
             smokes.append(Smoke("Claude Code", scripts[-1], CLAUDE_EVENT))
         blocks = all(handler.get("onFailure") == "block" for *_, handler in found)
-        # The older mezmo-governance plugin's mezmo_governance_hook.py denies with no key; governance_hook.py allows.
-        keyed = not blocks or not enabled or all(script.name != CLAUDE_HOOK_FILE for script in scripts)
-        if keyed or claude_key(report, key, settings, root / "settings.json"):
+        # The older mezmo-governance plugin's mezmo_governance_hook.py denies with no key; governance_hook.py asks
+        # Mezmo only while /mezmo:setup has governance on.
+        current = enabled and any(script.name == CLAUDE_HOOK_FILE for script in scripts)
+        if current and state is None:
+            state = mezmo_setup_state(report, "Claude Code", claude_mcp_url(sources), CLAUDE_SETUP_FIX)
+        if not blocks or not current or (state is not None and state.governance):
             fail_closed(report, "Claude Code plugin", blocks, 'onFailure: "block"', "claude-code/hooks/hooks.json")
         else:
-            report.line("warn", "Claude Code plugin", 'onFailure: "block" blocks a hook crash only once a key reaches the hook')
+            report.line("info", "Claude Code plugin", 'onFailure: "block" blocks a hook crash once governance is on')
     found = mezmo_handlers(as_dict(settings.get("hooks")).get("PreToolUse"))
     for *_, handler in found:
         report.line("ok", "Claude Code settings", f"PreToolUse hook in {shown(root / 'settings.json')}")
@@ -893,9 +914,11 @@ def check_claude_code(report: Report, version: Optional[tuple]) -> Optional[list
             )
     if not plugins and not found:
         return None
-    if enabled_plugins and claude_ledger(report, enabled_plugins[0], settings):
+    if enabled_plugins and state is None:
+        state = mezmo_setup_state(report, "Claude Code", claude_mcp_url(sources), CLAUDE_SETUP_FIX)
+    if state is not None and claude_ledger(report, state):
         ledger_last_send(report, "Claude Code ledger last send", state_folder(CLAUDE_STATE_DIR), "Claude Code",
-                         "run /mezmo:setup governance with a current service account token")
+                         f"{CLAUDE_SETUP_FIX} with a current personal access token ({codex_settings.PAT_WHERE})")
     if enabled_plugins:
         ledger_leftovers(
             report, "Claude Code",
@@ -1047,52 +1070,47 @@ def check_codex(report: Report, version: Optional[tuple]) -> Optional[list]:
         smokes.append(Smoke("Codex", hook_path(command), CLAUDE_EVENT))
     if plugins:
         smokes += check_codex_plugin(report, plugins, hooks, why)
-    check_codex_governance_off(report)
     check_codex_ledger(report, hooks)
     check_codex_mcp(report)
     return smokes
 
 
-def check_codex_governance_off(report: Report) -> None:
-    """mezmo_governance_hook.py lets every call run with no key configured, unless MEZMO_GOVERNANCE_REQUIRED=1."""
-    if codex_settings.governance_configured():
-        return
-    fix = "ask Codex to set up Mezmo, or run ~/.mezmo/bin/mezmo-setup in a terminal"
-    if codex_settings.governance_required():
-        report.line("info", "Codex governance", "no key configured, and MEZMO_GOVERNANCE_REQUIRED=1, so every call is denied", fix)
-    else:
-        report.line("warn", "Codex governance", "governance is off: no key configured, so the Codex hooks let every call run and record nothing", fix)
+def codex_mcp_setting(report: Report) -> Optional[Any]:
+    """The MCP URL the Codex hooks follow, or None when Codex's config.toml can't be read."""
+    try:
+        found = codex_settings.mcp_url(CODEX)
+        return found if found.source == "default" else found._replace(source=shown(Path(found.source)))
+    except codex_settings.SettingsError as error:
+        with contextlib.redirect_stderr(io.StringIO()):
+            governance = codex_settings.governance_enabled()
+        if governance:
+            report.line("FAIL", "Codex Mezmo", f"{error}, so with governance on the Codex hooks block every call", CODEX_SETUP_FIX)
+        else:
+            report.line("warn", "Codex Mezmo", f"{error}, so the Codex ledger and Mezmo MCP are off", CODEX_SETUP_FIX)
+        return None
 
 
 def check_codex_ledger(report: Report, hooks: Optional[list]) -> None:
-    """Where each Codex setting comes from, whether the ledger takes an empty batch, and whether Codex trusts its hooks.
+    """What Codex's Mezmo setup saved, whether the ledger takes an empty batch, and whether Codex trusts its hooks.
 
     The ledger hook can never block a call, so its problems are warnings.
     """
     ledger_leftovers(report, "Codex", [("in this shell", os.environ)], CODEX_DAEMON)
-    for name, value, source in codex_settings.describe():
-        shown_value = shown_url(value) if name.endswith("URL") and value != "off" else value
-        report.line("info", f"Codex {name}", f"{shown_value} (from {codex_source(source)})")
-    ledger_url = codex_settings.ledger_url()
-    url, key = ledger_url.value, codex_settings.ledger_key().value
-    if url is None:
-        report.line("info", "Codex ledger", f"off: ledger_enabled is false in {shown(codex_settings.config_path())}", f"run {CODEX_SETUP} to turn it on")
-    elif key is None:
-        report.line("warn", "Codex ledger", "off: no key", f"run {CODEX_SETUP}")
-    elif ledger_url.source == "default":
-        # Only the key is set: the URL check above already failed, and the key may not be for production.
-        report.line("skip", "Codex ledger", "not checked: no URL is set", f"run {CODEX_SETUP}")
-    elif url_problem(url):
-        report.line("warn", "Codex ledger", f"{shown_url(url)} {url_problem(url)}, so the ledger hook sends nothing", "use https")
+    mcp = codex_mcp_setting(report)
+    state = None if mcp is None else mezmo_setup_state(report, "Codex", mcp, CODEX_SETUP_FIX)
+    fix = f"{CODEX_SETUP_FIX}, with a current personal access token ({codex_settings.PAT_WHERE})"
+    if state is None or state.api is None:
+        report.line("skip", "Codex ledger", "off: the Codex hooks can't tell where to send (above)")
+    elif not state.configured:
+        report.line("skip", "Codex ledger", "off: Mezmo is not set up")
+    elif not state.ledger:
+        report.line("ok", "Codex ledger", "off: setup turned it off")
+    elif not state.pat:
+        report.line("warn", "Codex ledger", f"on, but no personal access token is saved for {state.host}, so nothing is recorded", fix)
     else:
-        try:
-            mezmo_setup.check_ledger(url, key)
-        except mezmo_setup.SetupError as error:
-            report.line("warn", "Codex ledger", f"{error}, so calls are governed but not recorded", f"check the URL and key, or run {CODEX_SETUP}")
-        else:
-            report.line("ok", "Codex ledger", f"{shown_url(url)} took an empty batch (HTTP 202, accepted 0)")
-    if url is not None and key is not None:
-        ledger_last_send(report, "Codex ledger last send", state_folder(CODEX_STATE_DIR), "Codex", f"run {CODEX_SETUP} with a current key")
+        key = codex_settings.saved_key(codex_settings.PAT, state.host or "").value or ""
+        check_ledger_batch(report, "Codex ledger", state.api + LEDGER_PATH, key, fix, failed="warn")
+        ledger_last_send(report, "Codex ledger last send", state_folder(CODEX_STATE_DIR), "Codex", fix)
     if hooks is None:
         return
     fix = "start codex, run /hooks, and trust all five Mezmo hooks"
@@ -1115,7 +1133,7 @@ def check_codex_ledger(report: Report, hooks: Optional[list]) -> None:
         report.line("ok", "Codex ledger trust", f"{len(listed)} ledger hooks are trusted")
 
 
-CODEX_MCP_FIX = "ask Codex to set up Mezmo, or run " + CODEX_SETUP
+CODEX_MCP_FIX = CODEX_SETUP_FIX
 MCP_SECONDS = 10.0
 
 
@@ -1893,6 +1911,38 @@ def script_agent(report: Report, smoke: Smoke) -> None:
     )
 
 
+def setup_home(folder: Path, url: str, key: str) -> dict:
+    """A HOME and CODEX_HOME under folder as Mezmo setup leaves them, with governance on for url, key saved, and the ledger off.
+
+    url is an authorize URL, such as MEZMO_GOVERNANCE_URL. Returns the variables that point the Claude Code and Codex
+    hooks there, MEZMO_MCP_URL among them. Raises ValueError for a URL setup can't produce from an MCP URL.
+    """
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if parts.path != codex_settings.GOVERNANCE_PATH or parts.query or parts.fragment:
+        raise ValueError(f"{shown_url(url)} is not an API host followed by {codex_settings.GOVERNANCE_PATH}")
+    if not codex_settings.is_loopback(host):
+        if not host.startswith("api."):
+            raise ValueError(f"{shown_url(url)} has no api. host, so no MCP URL leads to it")
+        host = "mcp." + host[len("api."):]
+    netloc = (f"[{host}]" if ":" in host else host) + (f":{parts.port}" if parts.port else "")
+    mcp_url = urlunsplit((parts.scheme, netloc, "/mcp", "", ""))
+    if codex_settings.api_base(mcp_url) + codex_settings.GOVERNANCE_PATH != url:
+        raise ValueError(f"{shown_url(url)} is not the URL Mezmo setup derives")
+    api_host = codex_settings.api_host(mcp_url)
+    mezmo = folder / ".mezmo"
+    keys = mezmo / "keys"
+    keys.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (mezmo / "config.json").write_text(json.dumps({"governance": True, "ledger": False, "key_store": codex_settings.KEY_FILE}))
+    path = keys / f"{api_host.replace(':', '_')}.{codex_settings.GOVERNANCE}"
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
+        handle.write(key + "\n")
+    codex = folder / ".codex"
+    codex.mkdir(exist_ok=True)
+    (codex / "config.toml").write_text(f"[mcp_servers.mezmo]\nurl = {json.dumps(mcp_url)}\n")
+    return {"HOME": str(folder), "CODEX_HOME": str(codex), codex_settings.MCP_URL_ENV: mcp_url}
+
+
 def readme_of(name: str) -> Optional[str]:
     """The adapter folder name of the agent whose display name is name."""
     return next((agent.readme for agent in AGENTS if agent.name == name), None)
@@ -1919,7 +1969,10 @@ def check_smokes(report: Report, smokes: list) -> None:
         report.line("FAIL", "python3", f"{dotted(version)} is older than 3.9, which the hooks need", "install Python 3.9 or later")
     else:
         report.line("ok", "python3", f"{dotted(version)} at {shown(Path(python))}")
-    env = {key: value for key, value in os.environ.items() if not key.startswith(("MEZMO_GOVERNANCE_", "MEZMO_LEDGER_", "CLAUDE_PLUGIN_OPTION_"))}
+    env = {
+        key: value for key, value in os.environ.items()
+        if not key.startswith(("MEZMO_GOVERNANCE_", "MEZMO_LEDGER_")) and key != codex_settings.MCP_URL_ENV
+    }
     env.update(
         {
             "MEZMO_GOVERNANCE_URL": UNREACHABLE_URL,
@@ -1928,10 +1981,7 @@ def check_smokes(report: Report, smokes: list) -> None:
             # The Claude Code plugin keeps session state for its status display and
             # skips it when it cannot write; no folder can exist under /dev/null.
             "MEZMO_GOVERNANCE_STATE_DIR": os.devnull + "/mezmo-governance",
-            # The Claude Code plugin's ledger is on wherever governance has a key; a smoke call is not one to record.
-            "CLAUDE_PLUGIN_OPTION_LEDGER_ENABLED": "false",
-            # The Codex ledger follows MEZMO_GOVERNANCE_URL to the closed port, so its not_run fails to send;
-            # the retry file it would then write cannot exist under /dev/null either.
+            # No retry file a ledger hook might write can exist under /dev/null either.
             "MEZMO_LEDGER_SPOOL": os.devnull + "/mezmo-ledger-spool.jsonl",
         }
     )
@@ -1943,16 +1993,20 @@ def check_smokes(report: Report, smokes: list) -> None:
                 script_agent(report, smoke)
             finally:
                 report.agent = None
-    seen = set()
-    for smoke in smokes:
-        if (smoke.path, smoke.args) in seen:
-            continue
-        seen.add((smoke.path, smoke.args))
-        report.agent = readme_of(smoke.agent)
-        try:
-            smoke_one(report, smoke, python, env)
-        finally:
-            report.agent = None
+    with tempfile.TemporaryDirectory(prefix="mezmo-doctor-") as folder:
+        # The Claude Code and Codex hooks read what setup saved, not the variables, so every hook gets a stand-in
+        # home where setup turned governance on for the same closed port.
+        env.update(setup_home(Path(folder), UNREACHABLE_URL, "doctor-smoke"))
+        seen = set()
+        for smoke in smokes:
+            if (smoke.path, smoke.args) in seen:
+                continue
+            seen.add((smoke.path, smoke.args))
+            report.agent = readme_of(smoke.agent)
+            try:
+                smoke_one(report, smoke, python, env)
+            finally:
+                report.agent = None
 
 
 def smoke_one(report: Report, smoke: Smoke, python: str, env: dict) -> None:
@@ -2009,7 +2063,7 @@ def agent_forms(report: Report, agents: tuple) -> None:
 
 def run(agents: tuple = AGENTS, probe: bool = False, as_json: bool = False) -> int:
     report = JsonReport() if as_json else Report()
-    check_mezmo(report, check_settings(report), probe)
+    check_mezmo(report, check_settings(report, agents), probe)
     check_smokes(report, check_agents(report, agents))
     agent_forms(report, agents)
     report.line("skip", "libraries", f"{LIBRARIES} are set up in app code, so the doctor does not check them; run examples/check.sh")

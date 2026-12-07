@@ -28,6 +28,9 @@ CANARY = "canary-key-5d1c8e40"
 ADMIN = "admin-key-9b27f6d3"
 sys.path.insert(0, str(TOOLS))
 import mock_governance  # noqa: E402
+# Mezmo setup's files under a temporary HOME, as the plugin tests write them.
+sys.path.insert(0, str(REPO / "codex"))
+import support_settings  # noqa: E402
 AGENTS = ("claude-code", "codex", "cursor", "gemini-cli", "copilot", "goose", "opencode", "pi", "droid", "windsurf", "antigravity")
 VERSIONS = {
     "claude": "2.1.300 (Claude Code)",
@@ -164,7 +167,7 @@ class CliTestCase(unittest.TestCase):
         self.env = {
             key: value
             for key, value in os.environ.items()
-            if not key.startswith(("MEZMO_GOVERNANCE_", "MEZMO_LEDGER_", "CLAUDE_PLUGIN_OPTION_"))
+            if not key.startswith(("MEZMO_GOVERNANCE_", "MEZMO_LEDGER_", "MEZMO_MCP_"))
             and key.lower() not in {"http_proxy", "https_proxy", "all_proxy"}
         }
         self.env.update(
@@ -182,9 +185,6 @@ class CliTestCase(unittest.TestCase):
                 "PI_CODING_AGENT_DIR": str(self.tmp / "pi"),
                 "FACTORY_HOME_OVERRIDE": str(self.tmp / "factory"),
                 "MEZMO_GOVERNANCE_TOKEN": CANARY,
-                # The doctor checks the Claude Code plugin's ledger, which defaults to production. Nothing
-                # listens on port 9, so that check stays on this machine.
-                "MEZMO_LEDGER_URL": "http://127.0.0.1:9/v1/audit/events",
             }
         )
 
@@ -1152,7 +1152,8 @@ class CommandTests(CliTestCase):
         self.assertIn(None, {check["agent"] for check in report["checks"]})
 
     def test_doctor_json_fails_with_lowercase_statuses(self) -> None:
-        result = self.cli("doctor", "codex", "--json", MEZMO_GOVERNANCE_TOKEN="")
+        # A bad URL in the variables the other agents read is a failure whatever is installed.
+        result = self.cli("doctor", "codex", "--json", MEZMO_GOVERNANCE_URL="http://api.example.test/governance/workflow/authorize")
         report = json.loads(result.stdout)
         self.assertEqual(result.returncode, 1)
         self.assertFalse(report["ok"])
@@ -1178,19 +1179,34 @@ class CommandTests(CliTestCase):
                 result = self.cli(*args)
                 self.assertEqual(result.returncode, 2, result.stdout)
                 self.assertIn("Usage: ./mezmo-governance", result.stderr)
-        # --remove with nothing saved touches only the temp HOME: no codex.json names a key store.
-        mezmo = self.tmp / "home/.mezmo"
-        mezmo.mkdir(mode=0o700)
-        (mezmo / "codex-key").write_text("x\n")
+        # Options go to mezmo_setup.py as they are, once each is known and has its value.
+        for args in (("setup", "codex", "--mcp-url"), ("setup", "codex", "--status=yes"), ("setup", "codex", "--key", "x")):
+            with self.subTest(args=args):
+                self.assertEqual(self.cli(*args).returncode, 2)
+        # --remove touches only the temp HOME and CODEX_HOME: config.json names the file store, and the keys
+        # are this MCP URL's.
+        home = self.tmp / "home"
+        support_settings.set_up(home / ".mezmo", self.tmp / "codex", governance=True, ledger=True)
+        mezmo = home / ".mezmo"
+        result = self.cli("setup", "codex", "--status")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"MCP URL: {support_settings.MCP_URL}", result.stdout)
+        self.assertIn("governance: on", result.stdout)
+        self.assertNotIn("sta_test", result.stdout)
         result = self.cli("setup", "codex", "--remove")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("deleted the key from", result.stdout)
-        self.assertFalse((mezmo / "codex-key").exists())
-        # A check that fails saves nothing; the key comes from getpass, which reads stdin without a terminal.
-        result = self.cli("setup", "codex", stdin="http://api.example.test\n" + CANARY + "\n")
+        self.assertIn("deleted the pat key for api.example.test", result.stdout)
+        self.assertEqual(sorted(path.name for path in (mezmo / "keys").iterdir()), [])
+        self.assertFalse((mezmo / "config.json").exists())
+        # The test's MCP entry has no setup marker, so --remove left it.
+        self.assertIn("left the mezmo MCP server", result.stdout)
+        (self.tmp / "codex/config.toml").unlink()
+        # Without a terminal or a key file there is no token to save: nothing is saved, and no host is called.
+        result = self.cli("setup", "codex", "--mcp-url", "https://mcp.example.test/mcp", stdin="")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("Nothing was saved", result.stderr)
-        self.assertEqual(sorted(path.name for path in mezmo.iterdir()), [])
+        self.assertIn("User Preferences > Access Tokens", result.stderr)
+        self.assertFalse((mezmo / "config.json").exists())
 
     def test_mock_prints_the_export_lines(self) -> None:
         process = subprocess.Popen(
@@ -1256,8 +1272,11 @@ class SmokeTests(CliTestCase):
         seen = self.tmp / "seen.jsonl"
         (self.tmp / "codex/hooks/mezmo_governance_hook.py").write_text(
             "import json, os, sys\n"
+            "from pathlib import Path\n"
+            "config = json.loads((Path(os.environ['HOME']) / '.mezmo' / 'config.json').read_text())\n"
             f"with open({str(seen)!r}, 'a') as log:\n"
-            "    log.write(json.dumps({name: value for name, value in os.environ.items() if name.startswith('MEZMO_LEDGER_')}) + '\\n')\n"
+            "    ledger = {name: value for name, value in os.environ.items() if name.startswith('MEZMO_LEDGER_')}\n"
+            "    log.write(json.dumps({'ledger': ledger, 'config': config, 'home': os.environ['HOME'], 'codex': os.environ['CODEX_HOME']}) + '\\n')\n"
             "sys.exit(2)\n"
         )
         ledger = {"MEZMO_LEDGER_KEY": "key", "MEZMO_LEDGER_URL": "https://ledger.example.test/v1/audit/events"}
@@ -1269,11 +1288,14 @@ class SmokeTests(CliTestCase):
 
                 runs = [json.loads(line) for line in seen.read_text().splitlines()]
                 self.assertTrue(runs)
-                # Only the smoke's own: a closed port, and a retry file in its scratch folder. None of the user's key or URL.
+                # Only the smoke's own: a retry file in its scratch folder, and a stand-in home with the ledger off.
                 for run in runs:
-                    self.assertEqual(sorted(run), ["MEZMO_LEDGER_SPOOL", "MEZMO_LEDGER_URL"])
-                    self.assertEqual(run["MEZMO_LEDGER_URL"], "http://127.0.0.1:9/v1/audit/events")
-                    self.assertIn("mezmo-governance-smoke-", run["MEZMO_LEDGER_SPOOL"])
+                    self.assertEqual(sorted(run["ledger"]), ["MEZMO_LEDGER_SPOOL"])
+                    self.assertIn("mezmo-governance-smoke-", run["ledger"]["MEZMO_LEDGER_SPOOL"])
+                    self.assertEqual(run["config"], {"governance": True, "ledger": False, "key_store": "file"})
+                    for name in ("home", "codex"):
+                        self.assertIn("mezmo-governance-smoke-", run[name])
+                self.assertFalse((self.tmp / "home/.mezmo").exists())
 
     def test_codex_hooks_run_as_codex_runs_them_and_uninstall_removes_what_it_installed(self) -> None:
         self.write(ORIGINALS["codex"])
@@ -1294,10 +1316,11 @@ class SmokeTests(CliTestCase):
                 "MEZMO_GOVERNANCE_AUDIT_LOG": str(scratch / "audit.jsonl"),
                 "MEZMO_GOVERNANCE_STATE_DIR": str(scratch / "state"),
                 "MEZMO_GOVERNANCE_TIMEOUT_SECONDS": "10",
-                "MEZMO_GOVERNANCE_URL": f"http://127.0.0.1:{server.server_port}{mock_governance.PATH}",
-                # The ledger is on, so a deny loads the ledger script; nothing listens on port 9, so each event is saved.
+                # The ledger is on, so a deny loads the ledger script and sends to the mock's ledger.
                 "MEZMO_LEDGER_SPOOL": str(scratch / "ledger-spool.jsonl"),
-                "MEZMO_LEDGER_URL": "http://127.0.0.1:9/v1/audit/events",
+                # Setup's files, with governance and the ledger on, pointed at the mock: a server on this machine
+                # is its own Mezmo API.
+                **support_settings.set_up_home(scratch / "home", mcp_url=f"http://127.0.0.1:{server.server_port}/mcp", ledger=True),
             }
         )
         call = {"session_id": "smoke", "tool_input": {"command": "echo hi"}, "tool_name": "Bash", "tool_use_id": "smoke-1", "turn_id": "turn-1"}
@@ -1421,7 +1444,7 @@ class LiveSmokeTests(CliTestCase):
         import mezmo_governance_cli as cli
 
         scratch = self.tmp / "scratch"
-        base = {"MEZMO_GOVERNANCE_URL": "https://example.test/governance/workflow/authorize", "MEZMO_GOVERNANCE_TOKEN": CANARY,
+        base = {"MEZMO_GOVERNANCE_URL": "https://api.example.test/governance/workflow/authorize", "MEZMO_GOVERNANCE_TOKEN": CANARY,
                 "MEZMO_GOVERNANCE_AUDIT_LOG": "/somewhere/audit.jsonl",
                 "MEZMO_LEDGER_URL": "https://ledger.example.test/v1/audit/events"}
         for limit, want in (("", "15"), ("40", "40")):
@@ -1431,10 +1454,32 @@ class LiveSmokeTests(CliTestCase):
                 self.assertEqual(env["MEZMO_GOVERNANCE_AUDIT_LOG"], str(scratch / "audit.jsonl"))
                 self.assertEqual(env["MEZMO_GOVERNANCE_TOKEN"], CANARY)
                 # A live smoke asks Mezmo for a decision; it records nothing in the ledger: the user's ledger settings
-                # are replaced by a closed port and a retry file in the scratch folder.
+                # are replaced by a retry file in the scratch folder.
                 self.assertEqual({name: value for name, value in env.items() if name.startswith("MEZMO_LEDGER_")}, cli.smoke_ledger(scratch))
-                # Nor does the Claude Code plugin's ledger, which a governance key alone turns on.
-                self.assertEqual(env["CLAUDE_PLUGIN_OPTION_LEDGER_ENABLED"], "false")
+                # The Claude Code and Codex hooks get a stand-in home: governance on for the same URL, the ledger off.
+                self.assertEqual(env["MEZMO_MCP_URL"], "https://mcp.example.test/mcp")
+                self.assertEqual(env["HOME"], str(scratch / "home"))
+                config = json.loads((scratch / "home/.mezmo/config.json").read_text())
+                self.assertEqual((config["governance"], config["ledger"]), (True, False))
+                self.assertIn('url = "https://mcp.example.test/mcp"', (scratch / "home/.codex/config.toml").read_text())
+
+    def test_a_url_setup_could_not_derive_is_refused(self) -> None:
+        import mezmo_governance_cli as cli
+
+        for url in ("https://example.test/governance/workflow/authorize", "https://api.example.test/v1/authorize"):
+            with self.subTest(url=url), mock.patch.dict(os.environ, {"MEZMO_GOVERNANCE_URL": url, "MEZMO_GOVERNANCE_TOKEN": CANARY}):
+                with self.assertRaises(cli.Failure) as raised:
+                    cli.live_env(self.tmp / "scratch")
+                self.assertIn("only follow a URL Mezmo setup derives", str(raised.exception))
+        # Checking only other agents, a URL they accept is fine, and no stand-in home is made.
+        url = "https://api.mezmo.com/governance/workflow/authorize?response_type=poll"
+        with mock.patch.dict(os.environ, {"MEZMO_GOVERNANCE_URL": url, "MEZMO_GOVERNANCE_TOKEN": CANARY}):
+            env = cli.live_env(self.tmp / "scratch", ["cursor"])
+            self.assertEqual(env["MEZMO_GOVERNANCE_URL"], url)
+            self.assertFalse((self.tmp / "scratch" / "home").exists())
+            for names in (["cursor", "codex"], ["claude-code"], None):
+                with self.subTest(names=names), self.assertRaises(cli.Failure):
+                    cli.live_env(self.tmp / "scratch", names)
 
 
     def test_a_live_deny_sends_the_codex_ledger_nowhere_real(self) -> None:
@@ -1460,7 +1505,8 @@ class LiveSmokeTests(CliTestCase):
         result = subprocess.run([sys.executable, "-c", spy, str(REPO / "codex"), str(log)], input=json.dumps(event), env=env,
                                 capture_output=True, text=True, timeout=60, check=False)
         self.assertIn("mock policy: codex:Bash is denied", result.stdout, result.stderr)
-        self.assertEqual(log.read_text().splitlines(), [cli.SMOKE_LEDGER_URL])
+        # The stand-in home has the ledger off, so nothing is posted anywhere.
+        self.assertFalse(log.exists())
         self.assertFalse((self.tmp / "home/.mezmo").exists())
 
 

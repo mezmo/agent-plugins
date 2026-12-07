@@ -60,9 +60,9 @@ Call the `get_ledger_investigation` MCP tool with the same `incident_key`. It sh
 agents and people already ran, what they changed, and what is waiting for approval. Build on that
 work: don't repeat a change someone already made, or undo one they are waiting on.
 
-If no `get_ledger_investigation` tool is available, the Mezmo plugin has no service key: tell the
-user to add it with `/plugin configure mezmo@mezmo`, then `/reload-plugins`, and go on without the
-read only if they say to.
+If no `get_ledger_investigation` tool is available, Mezmo MCP has no personal access token for this
+environment: tell the user to create one in Mezmo under User Preferences > Access Tokens, run
+`/mezmo:setup`, then `/reload-plugins`, and go on without the read only if they say to.
 
 ## 4. Work the incident
 

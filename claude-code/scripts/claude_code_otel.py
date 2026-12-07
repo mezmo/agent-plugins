@@ -359,7 +359,7 @@ def managed_settings_with_otel(platform: str = sys.platform) -> List[str]:
     candidates = [root / "managed-settings.json"]
     dropins = root / "managed-settings.d"
     if dropins.is_dir():
-        candidates += sorted(dropins.glob("*.json"))
+        candidates += sorted(path for path in dropins.glob("*.json") if not path.name.startswith("."))
     found = []
     for candidate in candidates:
         try:
@@ -473,7 +473,7 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Mapping[str, st
             if not args.output:
                 sys.stdout.write(json.dumps(managed_document(opts), indent=2) + "\n")
                 return 0
-            # Merge, so governance_config.py managed can write to the same file in either order.
+            # Merge, so the file's other settings stay.
             document = merge_managed(read_settings(args.output), opts)
             args.output.parent.mkdir(parents=True, exist_ok=True)
             args.output.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")

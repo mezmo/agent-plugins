@@ -7,21 +7,26 @@ import unittest
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import mezmo_env  # noqa: E402
+
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "setup_notice.py"
 HOOKS = Path(__file__).resolve().parent.parent / "hooks" / "hooks.json"
-KEY = "sts_notice-test"
-NO_KEY = (
-    "Mezmo is installed but has no service key, so Mezmo Governance, the Mezmo ledger and Mezmo MCP are off. "
-    "Run /plugin configure mezmo@mezmo to add it, then /reload-plugins."
-)
-NO_PLUGIN_KEY = (
-    "Mezmo's key comes from your settings, not the plugin's options, so the plugin's Mezmo MCP server can't "
-    "connect. Add the key with /plugin configure mezmo@mezmo, then /reload-plugins."
+PAT = "sta_notice-test"
+NOT_SET_UP = (
+    "Mezmo isn't set up, so the Mezmo ledger, Mezmo MCP and Mezmo Governance are off. "
+    "Run /mezmo:setup to set it up."
 )
 OLD_SERVER = (
     "Claude Code has a mezmo MCP server an earlier Mezmo setup added, and the plugin now brings its own, so "
     "their tools are duplicated. Remove the old one: claude mcp remove mezmo -s {scope}"
 )
+
+
+def no_pat(host: str) -> str:
+    return (f"Mezmo has no personal access token for {host}, so the Mezmo ledger and Mezmo MCP are off here. "
+            "Run /mezmo:setup and paste one in: create one in Mezmo under User Preferences > Access Tokens.")
 
 
 class SetupNoticeTests(unittest.TestCase):
@@ -31,16 +36,22 @@ class SetupNoticeTests(unittest.TestCase):
         self.dir = Path(scratch.name)
         self.config_dir = self.dir / "claude-config"
         self.project = self.dir / "project"
-        self.config_dir.mkdir()
-        self.project.mkdir()
+        self.home = self.dir / "home"
+        for folder in (self.config_dir, self.project, self.home):
+            folder.mkdir()
         self.sessions = 0
+
+    def set_up(self, *, governance: bool = False, pat: Optional[str] = PAT, governance_key: Optional[str] = None,
+               host: str = "api.mezmo.com") -> None:
+        mezmo_env.write_settings(str(self.home), governance=governance, ledger=True, pat=pat,
+                                 governance_key=governance_key, host=host)
 
     def run_hook(self, options: Optional[Dict[str, str]] = None, stdin: Optional[str] = None,
                  event: str = "UserPromptSubmit", session: Optional[str] = None) -> Any:
         # Built from nothing, so no key or setting of the developer's own reaches the hook.
         env = {
             "CLAUDE_CONFIG_DIR": str(self.config_dir),
-            "HOME": str(self.dir / "home"),
+            "HOME": str(self.home),
             "MEZMO_GOVERNANCE_STATE_DIR": str(self.dir / "state"),
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             **(options or {}),
@@ -56,9 +67,6 @@ class SetupNoticeTests(unittest.TestCase):
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         return json.loads(result.stdout) if result.stdout.strip() else None
 
-    def keyed(self) -> Dict[str, str]:
-        return {"CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY": KEY}
-
     def write_claude_json(self, data: Any) -> None:
         (self.config_dir / ".claude.json").write_text(json.dumps(data), encoding="utf-8")
 
@@ -68,50 +76,109 @@ class SetupNoticeTests(unittest.TestCase):
             "hookSpecificOutput": {"hookEventName": event, "additionalContext": message},
         })
 
-    def test_no_key_says_how_to_add_it_at_startup_and_on_the_next_prompt(self) -> None:
-        self.assert_says(self.run_hook(event="SessionStart"), NO_KEY, event="SessionStart")
-        self.assert_says(self.run_hook(), NO_KEY)
+    def test_not_set_up_says_run_setup_at_startup_and_on_the_next_prompt(self) -> None:
+        self.assert_says(self.run_hook(event="SessionStart"), NOT_SET_UP, event="SessionStart")
+        self.assert_says(self.run_hook(), NOT_SET_UP)
+
+    def test_the_old_settings_do_not_count_as_set_up(self) -> None:
+        old = {"CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY": "sts_old", "MEZMO_GOVERNANCE_ACCESS_KEY": "sts_old",
+               "MEZMO_LEDGER_KEY": "sts_old", "MEZMO_MCP_KEY": "sts_old"}
+        self.assert_says(self.run_hook(old), NOT_SET_UP)
 
     def test_each_session_is_told_once(self) -> None:
-        self.assert_says(self.run_hook(session="s-1", event="SessionStart"), NO_KEY, event="SessionStart")
+        self.assert_says(self.run_hook(session="s-1", event="SessionStart"), NOT_SET_UP, event="SessionStart")
         self.assertIsNone(self.run_hook(session="s-1"))
         self.assertIsNone(self.run_hook(session="s-1"))
-        self.assert_says(self.run_hook(session="s-2"), NO_KEY)
+        self.assert_says(self.run_hook(session="s-2"), NOT_SET_UP)
 
-    def test_governance_turned_off_without_a_key_says_nothing(self) -> None:
-        for value in ("false", "0", "off", " NO "):
-            with self.subTest(value=value):
-                self.assertIsNone(self.run_hook({"CLAUDE_PLUGIN_OPTION_GOVERNANCE_ENABLED": value}))
-
-    def test_a_key_with_nothing_missing_says_nothing(self) -> None:
-        self.assertIsNone(self.run_hook(self.keyed()))
-        # Governance off with a key, as an MCP-only setup saves it, still uses the plugin's server.
-        self.assertIsNone(self.run_hook({**self.keyed(), "CLAUDE_PLUGIN_OPTION_GOVERNANCE_ENABLED": "false"}))
+    def test_set_up_with_nothing_missing_says_nothing(self) -> None:
+        self.set_up()
+        self.assertIsNone(self.run_hook())
         # Another server, one in another project, or a project's own .mcp.json aren't setup's leftovers.
         self.write_claude_json({"mcpServers": {"other": {}}, "projects": {"/elsewhere": {"mcpServers": {"mezmo": {}}}}})
         (self.project / ".mcp.json").write_text(json.dumps({"mcpServers": {"mezmo": {}}}))
-        self.assertIsNone(self.run_hook(self.keyed()))
+        self.assertIsNone(self.run_hook())
         # An unreadable config counts as no old server, and the hook still exits 0.
         (self.config_dir / ".claude.json").write_text("{not json", encoding="utf-8")
-        self.assertIsNone(self.run_hook(self.keyed()))
+        self.assertIsNone(self.run_hook())
+
+    def test_no_personal_access_token_says_where_to_make_one(self) -> None:
+        self.set_up(pat=None)
+        self.assert_says(self.run_hook(), no_pat("api.mezmo.com"))
+
+    def test_a_directory_pointed_at_another_environment_needs_its_token(self) -> None:
+        self.set_up()
+        url = "https://mcp.use.dev.mezmo.it/mcp"
+        settings = self.project / ".claude" / "settings.local.json"
+        settings.parent.mkdir()
+        settings.write_text(json.dumps({"env": {"MEZMO_MCP_URL": url}}))
+        self.assert_says(self.run_hook({"MEZMO_MCP_URL": url}), (
+            f"Mezmo: this session uses api.use.dev.mezmo.it (MEZMO_MCP_URL from {settings}). " + no_pat("api.use.dev.mezmo.it")
+        ))
+        # With dev's token saved, the notice only names the environment.
+        self.set_up(host="api.use.dev.mezmo.it")
+        self.assert_says(self.run_hook({"MEZMO_MCP_URL": url}),
+                         f"Mezmo: this session uses api.use.dev.mezmo.it (MEZMO_MCP_URL from {settings}).")
+
+    def test_an_mcp_url_set_outside_settings_files_says_so(self) -> None:
+        self.set_up(host="api.use.dev.mezmo.it")
+        self.assert_says(self.run_hook({"MEZMO_MCP_URL": "https://mcp.use.dev.mezmo.it/mcp"}),
+                         "Mezmo: this session uses api.use.dev.mezmo.it (MEZMO_MCP_URL from the environment).")
+
+    def test_an_mcp_url_with_no_api_says_how_to_fix_it(self) -> None:
+        self.set_up()
+        output = self.run_hook({"MEZMO_MCP_URL": "https://mcp2.use.dev.mezmo.it/mcp"})
+        self.assertIn("Mezmo is off in this session", output["systemMessage"])
+        self.assertIn("must start with mcp.", output["systemMessage"])
+
+    def test_governance_on_without_its_service_token_says_calls_are_blocked(self) -> None:
+        self.set_up(governance=True)
+        message = self.run_hook()["systemMessage"]
+        self.assertIn("every Bash and MCP call is blocked", message)
+        self.assertIn("Organization > API Keys", message)
+        self.assertIn("/mezmo:setup governance", message)
+        self.set_up(governance=True, governance_key="sts_gov")
+        self.assertIsNone(self.run_hook())
+
+    def test_an_unreadable_config_names_itself(self) -> None:
+        self.set_up(governance=True)
+        (self.home / ".mezmo" / "config.json").write_text("{broken")
+        message = self.run_hook()["systemMessage"]
+        self.assertIn("can't read", message)
+        self.assertIn("config.json", message)
+        self.assertNotIn("no governance service token", message)
 
     def test_an_old_mezmo_server_in_user_or_local_scope_is_named_with_how_to_remove_it(self) -> None:
+        self.set_up()
         self.write_claude_json({"mcpServers": {"mezmo": {"type": "http"}}})
-        self.assert_says(self.run_hook(self.keyed()), OLD_SERVER.format(scope="user"))
+        self.assert_says(self.run_hook(), OLD_SERVER.format(scope="user"))
         self.write_claude_json({"projects": {str(self.project): {"mcpServers": {"mezmo": {}}}}})
-        self.assert_says(self.run_hook(self.keyed()), OLD_SERVER.format(scope="local"))
+        self.assert_says(self.run_hook(), OLD_SERVER.format(scope="local"))
 
     def test_without_claude_config_dir_it_reads_the_home_config(self) -> None:
-        home = self.dir / "home"
-        home.mkdir()
-        (home / ".claude.json").write_text(json.dumps({"mcpServers": {"mezmo": {}}}), encoding="utf-8")
-        self.assertIsNone(self.run_hook(self.keyed()))
-        self.assert_says(self.run_hook({**self.keyed(), "CLAUDE_CONFIG_DIR": ""}), OLD_SERVER.format(scope="user"))
+        self.set_up()
+        (self.home / ".claude.json").write_text(json.dumps({"mcpServers": {"mezmo": {}}}), encoding="utf-8")
+        self.assertIsNone(self.run_hook())
+        self.assert_says(self.run_hook({"CLAUDE_CONFIG_DIR": ""}), OLD_SERVER.format(scope="user"))
+
+    def test_a_mezmo_server_for_another_environment_is_not_a_duplicate(self) -> None:
+        self.set_up(host="api.example-dev.test")
+        dev = {"MEZMO_MCP_URL": "https://mcp.example-dev.test/mcp"}
+        environment = "Mezmo: this session uses api.example-dev.test (MEZMO_MCP_URL from the environment)."
+        self.write_claude_json({"mcpServers": {"mezmo": {"type": "http", "url": "https://mcp.example-int.test/mcp"}}})
+        self.assert_says(self.run_hook(dev), environment)
+        # The same host as the plugin's server is still a duplicate.
+        self.write_claude_json({"mcpServers": {"mezmo": {"type": "http", "url": "https://mcp.example-dev.test/mcp"}}})
+        self.assert_says(self.run_hook(dev), environment + " " + OLD_SERVER.format(scope="user"))
+        # With no MCP URL set, the plugin's server is production's.
+        self.set_up()
+        self.write_claude_json({"mcpServers": {"mezmo": {"type": "http", "url": "https://mcp.mezmo.com/mcp"}}})
+        self.assert_says(self.run_hook(), OLD_SERVER.format(scope="user"))
 
     def test_input_it_cant_read_still_exits_0(self) -> None:
         for stdin in ("", "not json", "[1]", '{"cwd": 5}'):
             with self.subTest(stdin=stdin):
-                self.assert_says(self.run_hook(stdin=stdin), NO_KEY, event="SessionStart")
+                self.assert_says(self.run_hook(stdin=stdin), NOT_SET_UP, event="SessionStart")
 
     def test_it_runs_at_startup_and_on_each_prompt(self) -> None:
         hooks = json.loads(HOOKS.read_text(encoding="utf-8"))["hooks"]
@@ -124,70 +191,17 @@ class SetupNoticeTests(unittest.TestCase):
             self.assertEqual(handler["command"], command)
             self.assertLessEqual(handler["timeout"], 5)
 
-    def test_a_key_only_in_settings_never_calls_a_working_server_a_duplicate(self) -> None:
-        env_key = {"MEZMO_GOVERNANCE_ACCESS_KEY": KEY}
-        self.assert_says(self.run_hook(env_key), NO_PLUGIN_KEY)
-        # The user's own mezmo server is then the one that works: leave it alone.
-        self.write_claude_json({"mcpServers": {"mezmo": {"type": "http"}}})
-        self.assertIsNone(self.run_hook(env_key))
-
-    def test_a_mezmo_server_for_another_environment_is_not_a_duplicate(self) -> None:
-        dev = {**self.keyed(), "CLAUDE_PLUGIN_OPTION_MCP_URL": "https://mcp.example-dev.test/mcp"}
-        self.write_claude_json({"mcpServers": {"mezmo": {"type": "http", "url": "https://mcp.example-int.test/mcp"}}})
-        self.assertIsNone(self.run_hook(dev))
-        # The same host as the plugin's server is still a duplicate.
-        self.write_claude_json({"mcpServers": {"mezmo": {"type": "http", "url": "https://mcp.example-dev.test/mcp"}}})
-        self.assert_says(self.run_hook(dev), OLD_SERVER.format(scope="user"))
-        # With no MCP URL set, the plugin's server is production's.
-        self.write_claude_json({"mcpServers": {"mezmo": {"type": "http", "url": "https://mcp.mezmo.com/mcp"}}})
-        self.assert_says(self.run_hook(self.keyed()), OLD_SERVER.format(scope="user"))
-
-    def test_mezmo_mcp_url_overrides_the_option(self) -> None:
-        self.write_claude_json({"mcpServers": {"mezmo": {"type": "http", "url": "https://mcp.example-int.test/mcp"}}})
-        options = {**self.keyed(), "CLAUDE_PLUGIN_OPTION_MCP_URL": "https://mcp.example-dev.test/mcp"}
-        # The directory points the plugin's server at int, so the user's int server duplicates it.
-        self.assert_says(self.run_hook({**options, "MEZMO_MCP_URL": "https://mcp.example-int.test/mcp"}),
-                         OLD_SERVER.format(scope="user"))
-        # And production's MCP URL beside another API is named, whichever sets it.
-        other = {**self.keyed(), "CLAUDE_PLUGIN_OPTION_API_URL": "https://api.example.test/",
-                 "CLAUDE_PLUGIN_OPTION_MCP_URL": "https://mcp.example.test/mcp", "MEZMO_MCP_URL": "https://mcp.mezmo.com/mcp"}
-        self.write_claude_json({})
-        self.assertIsNotNone(self.run_hook(other))
-
-    def test_an_mcp_key_from_the_environment_connects_without_a_plugin_key(self) -> None:
-        settings_key = {"MEZMO_GOVERNANCE_ACCESS_KEY": KEY}
-        self.assert_says(self.run_hook(settings_key), NO_PLUGIN_KEY)
-        self.assertIsNone(self.run_hook({**settings_key, "MEZMO_MCP_KEY": KEY}))
-
-    def test_mcp_turned_off_says_nothing_about_it(self) -> None:
-        self.write_claude_json({"mcpServers": {"mezmo": {}}})
-        self.assertIsNone(self.run_hook({**self.keyed(), "CLAUDE_PLUGIN_OPTION_MCP_URL": "off"}))
-        self.assertIsNone(self.run_hook({"MEZMO_GOVERNANCE_ACCESS_KEY": KEY, "CLAUDE_PLUGIN_OPTION_MCP_URL": "off"}))
-
-    def test_another_api_with_productions_mcp_url_says_to_set_it(self) -> None:
-        other = {**self.keyed(), "CLAUDE_PLUGIN_OPTION_API_URL": "https://api.example.test/"}
-        message = ("Mezmo MCP points at production, but your Mezmo API URL is https://api.example.test. Set that "
-                   "environment's MCP URL with /plugin configure mezmo@mezmo, then /reload-plugins.")
-        self.assert_says(self.run_hook(other), message)
-        self.assert_says(self.run_hook({**other, "CLAUDE_PLUGIN_OPTION_MCP_URL": "https://mcp.mezmo.com/mcp"}), message)
-        self.assertIsNone(self.run_hook({**other, "CLAUDE_PLUGIN_OPTION_MCP_URL": "https://mcp.example.test/mcp"}))
-        self.assertIsNone(self.run_hook({**self.keyed(), "CLAUDE_PLUGIN_OPTION_API_URL": "https://api.mezmo.com"}))
-
 
 class ManifestTests(unittest.TestCase):
-    def test_the_plugin_brings_the_mezmo_mcp_server_from_its_options(self) -> None:
+    def test_the_plugin_brings_the_mezmo_mcp_server_with_no_options(self) -> None:
         manifest = json.loads((SCRIPT.parent.parent / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["mcpServers"], {"mezmo": {
             "type": "http",
-            "url": "${MEZMO_MCP_URL:-${user_config.mcp_url}}",
-            "headers": {"Authorization": "Bearer ${MEZMO_MCP_KEY:-${user_config.governance_access_key}}"},
+            "url": "${MEZMO_MCP_URL:-https://mcp.mezmo.com/mcp}",
+            "headersHelper": 'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_mcp_headers.py" claude-code',
         }})
-        options = manifest["userConfig"]
-        self.assertEqual(options["mcp_url"]["default"], "https://mcp.mezmo.com/mcp")
-        self.assertNotIn("sensitive", options["mcp_url"])
-        self.assertTrue(options["governance_access_key"]["sensitive"])
-        # The install dialog says what the key turns on.
-        self.assertIn("Mezmo MCP", options["governance_access_key"]["description"])
+        # Only /mezmo:setup sets the plugin up: /plugin configure has nothing to show.
+        self.assertNotIn("userConfig", manifest)
 
 
 if __name__ == "__main__":
