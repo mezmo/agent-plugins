@@ -971,9 +971,9 @@ class ClaudeCodeTests(DoctorTestCase):
         self.write(".copilot/hooks/mezmo-governance.json", {"version": 1, "hooks": {"preToolUse": [good]}})
         no_shell = {"MEZMO_GOVERNANCE_URL": None, "MEZMO_GOVERNANCE_TOKEN": None, "MEZMO_LEDGER_URL": None}
         self.assertIn("Copilot CLI read them", self.assertStatus(self.doctor(**no_shell), "shell settings", "FAIL"))
-        result = self.doctor("--check", "smoke.copilot-smoke", **no_shell)
+        result = self.doctor("--check", "smoke.copilot-cli-smoke", **no_shell)
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn("settings.shell-settings failed", self.assertStatus(result, "copilot-smoke", "FAIL"))
+        self.assertIn("settings.shell-settings failed", self.assertStatus(result, "copilot-cli-smoke", "FAIL"))
 
     def test_a_plugin_key_beside_opencode_2_with_its_own_options_passes(self) -> None:
         # OpenCode 2.x reads its key from the plugin options, never the shell; OpenCode 1.x files read the shell.
@@ -1943,15 +1943,15 @@ class OtherHookAgentTests(DoctorTestCase):
         self.assertEqual([line.split(":")[0] for line in result.stdout.splitlines()], ["ok    Droid smoke"])
 
     def test_copilot_smoke_id_finds_its_agent(self) -> None:
-        # Copilot's lines say "Copilot", its agent is "Copilot CLI": its smoke id must still reach that agent's
-        # lines, or --check smoke.copilot-smoke passes where the full report fails (sd:12829).
+        # Copilot's smoke says "Copilot CLI", its agent's name (main's da83aa5): its smoke id must reach that
+        # agent's lines, or --check smoke.copilot-cli-smoke passes where the full report fails (sd:12829).
         self.agent("copilot", "GitHub Copilot CLI 1.0.95.")
         self.copy_hook("copilot", ".copilot/hooks/mezmo_governance_hook.py")
         good = json.loads((REPO / "copilot/hooks.example.json").read_text())["hooks"]["preToolUse"][0]
         self.write(".copilot/hooks/mezmo-governance.json",
                    {"version": 1, "disableAllHooks": True, "hooks": {"preToolUse": [good]}})
         self.assertEqual(self.doctor().returncode, 1)
-        for check in ("smoke.copilot-smoke", "smoke"):
+        for check in ("smoke.copilot-cli-smoke", "smoke"):
             with self.subTest(check=check):
                 result = self.doctor("--check", check)
                 self.assertEqual(result.returncode, 1, result.stdout)
@@ -1959,9 +1959,9 @@ class OtherHookAgentTests(DoctorTestCase):
         # A hook script made for another agent fails Copilot's smoke as it fails Droid's.
         self.write(".copilot/hooks/mezmo-governance.json", {"version": 1, "hooks": {"preToolUse": [good]}})
         moved = self.copy_hook("codex", "elsewhere/codex/mezmo_governance_hook.py")
-        result = self.doctor("--check", "smoke.copilot-smoke", MEZMO_GOVERNANCE_HOOK=str(moved))
+        result = self.doctor("--check", "smoke.copilot-cli-smoke", MEZMO_GOVERNANCE_HOOK=str(moved))
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn("smoke.copilot-hook-script failed", self.assertStatus(result, "copilot-smoke", "FAIL"))
+        self.assertIn("smoke.copilot-cli-hook-script failed", self.assertStatus(result, "copilot-cli-smoke", "FAIL"))
 
     def test_a_shared_script_smoke_id_fails_for_the_agent_it_is_not_for(self) -> None:
         # The smoke runs the shared script once, as Droid's; Windsurf's smoke id has no line of its own.
@@ -2668,7 +2668,7 @@ class SmokeNameTests(unittest.TestCase):
         self.addCleanup(sys.path.remove, str(DOCTOR.parent))
         import doctor
 
-        names = {doctor.smoke_name(agent) for agent in doctor.AGENTS if agent.smoked}
+        names = {agent.name for agent in doctor.AGENTS if agent.smoked}
         calls = re.findall(r"(?<!class )\bSmoke\((.{0,40})", Path(doctor.__file__).read_text())
         self.assertTrue(calls)
         for call in calls:
