@@ -188,6 +188,9 @@ stays byte for byte; its own `response_type` is dropped and
 
 ## Client wait strategy
 
+`docs/http-status-policy.json` lists what each client does with each status,
+and `tools/test_http_status_policy.py` holds every copy to it.
+
 1. `POST` the authorize URL with remaining time until the overall deadline.
 2. HTTP 200 with `approved: true` or `approved: false` is the decision.
 3. HTTP 207: a person must decide. Ignore the body's `approved` and poll

@@ -1355,7 +1355,10 @@ def listed(base: str, key: str, path: str, what: str) -> list:
     seen: set = set()
     while True:
         body = answer(api(what, key, "GET", url), 200, what)
-        items += as_list(body.get("data"))
+        data = body.get("data")
+        if not isinstance(data, list):
+            raise Failure(f"{what}: a page's data is not a list, so the list is incomplete")
+        items += data
         link = as_dict(as_dict(body.get("meta")).get("page")).get("next")
         if link is None or link == "":
             return items

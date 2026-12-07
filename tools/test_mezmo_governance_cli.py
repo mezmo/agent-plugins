@@ -7,6 +7,7 @@ including what each leaves behind after an uninstall.
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -1761,10 +1762,25 @@ class PolicyTests(CliTestCase):
             ([{"meta": {"page": {"next": "/v3/governance/policy?limit=50&after=a"}}, "data": [{}]}] * 2, "repeats cursor a"),
             ([{"meta": {"page": {"next": "/v3/governance/policy?page=2"}}, "data": [{}]}], "no after cursor"),
             ([{"meta": {"page": {"next": 7}}, "data": [{}]}], "no after cursor"),
+            # A page whose data is not a list would read as an empty, complete list.
+            ([{"meta": {"page": {"next": None}}, "data": {"policy_id": "a"}}], "data is not a list"),
+            ([{"meta": {"page": {"next": None}}}], "data is not a list"),
+            ([{"meta": {"page": {"next": "/v3/governance/policy?limit=50&after=a"}}, "data": [{}]},
+              {"meta": {"page": {"next": None}}, "data": "a"}], "data is not a list"),
         ):
             with self.subTest(words=words), mock.patch.object(cli, "api", side_effect=[(200, page) for page in pages]):
                 with self.assertRaisesRegex(cli.Failure, words):
                     cli.listed("https://example.test/v3/governance", ADMIN, "/policy", "read policies")
+
+    def test_no_list_is_read_past_listed(self) -> None:
+        # as_list turns a malformed page into an empty one; listed checks each page instead.
+        source = (REPO / "tools" / "mezmo_governance_cli.py").read_text(encoding="utf-8")
+        reads = [
+            f"line {node.lineno}" for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "as_list"
+            and '"data"' in (ast.get_source_segment(source, node) or "")
+        ]
+        self.assertEqual(reads, [], "read a Mezmo list with listed()")
 
     def test_the_admin_key_is_sent_and_never_the_hook_token(self) -> None:
         self.cli("install", "claude-code")
