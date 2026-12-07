@@ -7,23 +7,30 @@ including what each leaves behind after an uninstall.
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
+import shlex
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
+from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
 TOOLS = Path(__file__).resolve().parent
 REPO = TOOLS.parent
 WRAPPER = REPO / "mezmo-governance"
+# The launcher as every printed step names it: absolute, so it runs from any folder.
+LAUNCHER = shlex.quote(str(WRAPPER))
 CANARY = "canary-key-5d1c8e40"
 ADMIN = "admin-key-9b27f6d3"
 sys.path.insert(0, str(TOOLS))
@@ -31,6 +38,8 @@ import mock_governance  # noqa: E402
 # Mezmo setup's files under a temporary HOME, as the plugin tests write them.
 sys.path.insert(0, str(REPO / "codex"))
 import support_settings  # noqa: E402
+import mezmo_governance_cli as cli  # noqa: E402
+from test_setup_output import command_problem  # noqa: E402
 AGENTS = ("claude-code", "codex", "cursor", "gemini-cli", "copilot", "goose", "opencode", "pi", "droid", "windsurf", "antigravity")
 VERSIONS = {
     "claude": "2.1.300 (Claude Code)",
@@ -169,6 +178,8 @@ class CliTestCase(unittest.TestCase):
             for key, value in os.environ.items()
             if not key.startswith(("MEZMO_GOVERNANCE_", "MEZMO_LEDGER_", "MEZMO_MCP_", "MEZMO_CODEX_"))
             and key.lower() not in {"http_proxy", "https_proxy", "all_proxy"}
+            # The harness running the tests sets its own signal; each test sets the one it checks.
+            and key not in ("CLAUDECODE", "GEMINI_CLI", "CURSOR_AGENT", "AGENT", "GOOSE_TERMINAL", "COPILOT_AGENT_PROMPT")
         }
         self.env.update(
             {
@@ -1073,12 +1084,135 @@ class CommandTests(CliTestCase):
                 self.assertIn("Usage: ./mezmo-governance", result.stderr)
         self.assertIn("unknown agent: nope", self.cli("install", "nope").stderr)
 
+    def test_a_usage_stop_says_what_to_do_and_json_gives_one_object(self) -> None:
+        result = self.cli("install", "nope")
+        self.assertIn(f"next  {LAUNCHER} help", result.stderr)
+        result = self.cli("install", "nope", "--json")
+        self.assertEqual(result.returncode, 2)
+        stop = json.loads(result.stdout)
+        self.assertEqual((stop["ok"], stop["command"], stop["who"]), (False, "install", "you"))
+        self.assertEqual(stop["nextStep"], f"{LAUNCHER} help")
+        self.assertIn("unknown agent: nope", stop["userMessage"])
+
+    def test_install_json_still_shows_the_trust_notice_on_stderr(self) -> None:
+        result = self.cli("install", "opencode", "--dry-run", "--json")
+        self.assertIn("Before this changes anything", result.stderr)
+        self.assertNotIn("Before this changes anything", result.stdout)
+        json.loads(result.stdout)
+
+    def test_every_next_step_the_cli_prints_is_a_command_line(self) -> None:
+        stops = [cli.json_default(verb) for verb in (*cli.FLAGS, "policy")]
+        stops.append(cli.policy_stop(cli.Failure("x")))
+        with mock.patch.dict(os.environ, {cli.ADMIN_KEY: ""}), mock.patch.object(sys.stdin, "isatty", lambda: False):
+            with self.assertRaises(cli.Failure) as caught:
+                cli.admin_key()
+        stops.append(cli.policy_stop(caught.exception))
+        for stop in stops:
+            with self.subTest(next_step=stop.next_step):
+                self.assertIsNone(command_problem(stop.next_step))
+
+    def one_object(self, stdout: str) -> dict:
+        lines = stdout.splitlines()
+        self.assertEqual(len(lines), 1, stdout)
+        return json.loads(lines[0])
+
+    def test_help_under_json_gives_one_object_with_the_text_on_stderr(self) -> None:
+        for args in (("help", "--json"), ("--json", "help"), ("--json",), ("--help", "--json")):
+            with self.subTest(args=args):
+                result = self.cli(*args)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(self.one_object(result.stdout), {"ok": True, "command": "help"})
+                self.assertIn("Usage: ./mezmo-governance", result.stderr)
+
+    def test_mock_under_json_gives_one_object(self) -> None:
+        # A bad option is a stop; Ctrl-C ends a running mock with ok.
+        result = self.cli("mock", "--port", "x", "--json")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        stop = self.one_object(result.stdout)
+        self.assertEqual((stop["ok"], stop["command"], stop["who"]), (False, "mock", "you"))
+        self.assertIn("its error is on stderr", stop["failed"])
+        self.assertIn("invalid int value", result.stderr)
+        self.assertIsNone(command_problem(stop["nextStep"]))
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        process = subprocess.Popen(
+            [str(WRAPPER), "mock", "--port", str(port), "--json"], env=self.env, cwd=self.tmp, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+        )
+        self.addCleanup(lambda: process.poll() is None and process.kill())
+        # The mock's banner goes to stderr; once it is there, the mock serves.
+        self.assertIn("Mock Mezmo Governance on", process.stderr.readline())
+        os.killpg(process.pid, signal.SIGINT)
+        stdout, stderr = process.communicate(timeout=60)
+        self.assertEqual(process.returncode, 0, stdout + stderr)
+        self.assertEqual(self.one_object(stdout), {"ok": True, "command": "mock"})
+
+    def test_ctrl_c_under_json_gives_one_stop_object(self) -> None:
+        # A server that takes the connection and never answers: the command waits until Ctrl-C.
+        with socket.socket() as server:
+            server.bind(("127.0.0.1", 0))
+            server.listen(1)
+            server.settimeout(60)
+            url = f"http://127.0.0.1:{server.getsockname()[1]}/v3/governance"
+            process = subprocess.Popen(
+                [str(WRAPPER), "policy", "show", "--json", "--url", url], env={**self.env, "MEZMO_GOVERNANCE_ADMIN_KEY": ADMIN},
+                cwd=self.tmp, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                start_new_session=True,
+            )
+            self.addCleanup(lambda: process.poll() is None and process.kill())
+            connection, _ = server.accept()
+            with connection:
+                os.killpg(process.pid, signal.SIGINT)
+                stdout, stderr = process.communicate(timeout=60)
+        self.assertEqual(process.returncode, 130, stdout + stderr)
+        stop = self.one_object(stdout)
+        self.assertEqual((stop["ok"], stop["command"], stop["who"]), (False, "policy show", "you"))
+        self.assertIn("Ctrl-C", stop["failed"])
+        self.assertEqual(stop["nextStep"], f"{LAUNCHER} policy show --url {url}")
+        self.assertIsNone(command_problem(stop["nextStep"]))
+        self.assertNotIn("Traceback", stderr)
+
+    def test_json_gives_one_object_on_stdout_for_every_command(self) -> None:
+        # Progress goes to stderr; stdout is the one object, a stop or ok, whatever the command does.
+        no_key = {"MEZMO_GOVERNANCE_URL": "", "MEZMO_GOVERNANCE_TOKEN": ""}
+        cases = [
+            (("smoke", "--live"), no_key, 1, "set MEZMO_GOVERNANCE_URL in this shell"),
+            (("doctor", "gemini-cli"), no_key, 1, "MEZMO_GOVERNANCE_URL: not set"),
+            (("setup", "codex"), no_key, None, None),
+            (("agents",), {}, 0, None),
+            (("install", "codex", "--dry-run"), {}, 0, None),
+            (("uninstall", "codex"), {}, 0, None),
+        ]
+        for args, env, code, words in cases:
+            with self.subTest(args=args):
+                result = self.cli(*args, "--json", stdin="", **env)
+                if code is not None:
+                    self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                lines = result.stdout.splitlines()
+                self.assertEqual(len(lines), 1, result.stdout)
+                answer = json.loads(lines[0])
+                self.assertEqual(answer["ok"], result.returncode == 0, answer)
+                self.assertEqual(answer["command"], args[0] if args[0] not in ("setup",) else "setup codex")
+                if result.returncode:
+                    for field in ("failed", "needs", "who", "nextStep", "userMessage"):
+                        self.assertTrue(answer[field], (field, answer))
+                if words:
+                    self.assertIn(words, answer["failed"])
+
+    def test_install_and_setup_show_what_leaves_the_machine_first(self) -> None:
+        result = self.cli("install", "codex", "--dry-run")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("what leaves this machine and why", result.stderr)
+        self.assertIn("full arguments go to Mezmo", result.stderr)
+        self.assertNotIn("what leaves this machine", self.cli("status").stderr)
+
     def test_agents_shows_binary_version_install_and_fail_closed(self) -> None:
         (self.bin / "goose").unlink()
         self.cli("install", "codex", "pi")
         # Trusted in /hooks; the fake codex lists no hooks, so the saved hash goes unchecked.
         (self.tmp / "codex/config.toml").write_text(f'[hooks.state."{self.tmp}/codex/hooks.json:pre_tool_use:0:0"]\ntrusted_hash = "sha256:00"\n')
-        lines = self.cli("status").stdout.splitlines()
+        lines = self.cli("status").stdout.splitlines()[: len(AGENTS)]
         self.assertEqual([line.split()[0] for line in lines], list(AGENTS))
         self.assertIn("codex 0.162.1", lines[1])
         self.assertIn("installed: yes", lines[1])
@@ -1086,6 +1220,48 @@ class CommandTests(CliTestCase):
         self.assertIn("goose not found", lines[5])
         self.assertIn("installed: no", lines[5])
         self.assertIn("fails closed: n/a", lines[7])
+
+    def test_agents_marks_the_harness_it_runs_in_one_signal_each(self) -> None:
+        signals = (
+            ({"CLAUDECODE": "1"}, "claude-code"),
+            ({"GEMINI_CLI": "1"}, "gemini-cli"),
+            ({"CURSOR_AGENT": "1"}, "cursor"),
+            ({"AGENT": "goose"}, "goose"),
+            ({"GOOSE_TERMINAL": "1"}, "goose"),
+            ({"COPILOT_AGENT_PROMPT": "fix the build"}, "copilot"),
+        )
+        for env, name in signals:
+            with self.subTest(env=env):
+                lines = self.cli("agents", **env).stdout.splitlines()
+                marked = [line.split()[0] for line in lines if line.endswith("running here")]
+                self.assertEqual(marked, [name])
+                self.assertEqual(lines[-1], f"running in: {name}")
+
+    def test_agents_asks_when_no_or_a_loose_signal_names_the_harness(self) -> None:
+        # A value other than the documented one is no signal: AGENT=goose-like or CLAUDECODE=0.
+        for env in ({}, {"CLAUDECODE": "0"}, {"AGENT": "goose2"}, {"GEMINI_CLI": "true\n"}, {"CLAUDE_PLUGIN_ROOT": "/x"}):
+            with self.subTest(env=env):
+                lines = self.cli("agents", **env).stdout.splitlines()
+                self.assertFalse([line for line in lines if line.endswith("running here")])
+                self.assertTrue(lines[-1].startswith("running in: unknown"), lines[-1])
+                self.assertIn("which agent", lines[-1])
+
+    def test_agents_asks_when_two_harnesses_claim_the_session(self) -> None:
+        lines = self.cli("agents", CLAUDECODE="1", GEMINI_CLI="1").stdout.splitlines()
+        self.assertFalse([line for line in lines if line.endswith("running here")])
+        self.assertIn("claude-code, gemini-cli", lines[-1])
+        self.assertIn("which agent", lines[-1])
+
+    def test_agents_json_names_the_harness_it_runs_in(self) -> None:
+        # One object: main's schema and agents, this branch's running_in, ok and command.
+        result = self.cli("agents", "codex", "--json", CLAUDECODE="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        answer = self.one_object(result.stdout)
+        self.assertEqual((answer["ok"], answer["command"], answer["schema"]), (True, "agents", 1))
+        self.assertEqual(answer["running_in"], "claude-code")
+        self.assertEqual([entry["agent"] for entry in answer["agents"]], ["codex"])
+        self.assertIn("running in: claude-code", result.stderr)
+        self.assertIsNone(self.one_object(self.cli("agents", "codex", "--json").stdout)["running_in"])
 
     def test_agents_says_a_disabled_install_does_not_fail_closed(self) -> None:
         self.cli("install", "claude-code")
@@ -1161,10 +1337,17 @@ class CommandTests(CliTestCase):
         self.assertIn("fail", statuses)
         self.assertEqual(statuses, {status.lower() for status in statuses})
 
-    def test_json_is_only_for_agents_and_doctor(self) -> None:
-        for args in (("install", "codex", "--json"), ("smoke", "--json")):
+    def test_json_on_other_commands_gives_the_ok_or_stop_object(self) -> None:
+        # --json on a command other than agents, status and doctor is PR #60's global stop object:
+        # the same exit code as without it, one object with ok and command, and no schema or payload.
+        for args in (("install", "codex"), ("smoke",)):
             with self.subTest(args=args):
-                self.assertEqual(self.cli(*args).returncode, 2)
+                plain = self.cli(*args).returncode
+                result = self.cli(*args, "--json")
+                self.assertEqual(result.returncode, plain, result.stdout + result.stderr)
+                answer = self.one_object(result.stdout)
+                self.assertEqual((answer["ok"], answer["command"]), (plain == 0, args[0]))
+                self.assertNotIn("schema", answer)
 
     def test_doctor_checks_only_the_named_agents(self) -> None:
         self.cli("install", "codex")
@@ -1172,6 +1355,50 @@ class CommandTests(CliTestCase):
         self.assertIn("Codex hook", result.stdout)
         self.assertNotIn("Claude Code", result.stdout)
         self.assertIn("ok    Codex smoke", result.stdout)
+
+    def test_doctor_check_keeps_the_named_agents(self) -> None:
+        self.cli("install", "codex")
+        url = "http://127.0.0.1:9/governance/workflow/authorize"
+        result = self.cli("doctor", "codex", "--check", "smoke", "--json", MEZMO_GOVERNANCE_URL=url)
+        # The install leaves the hook untrusted, so Codex skips it: the smoke group fails as the full report
+        # does, naming that line, though the smoke ran the script by hand and it denied.
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        data = json.loads(result.stdout)
+        self.assertEqual({check["group"] for check in data["checks"]}, {"smoke"})
+        self.assertIn("smoke.codex-smoke", [check["id"] for check in data["checks"]])
+        (group,) = [check for check in data["checks"] if check["id"] == "smoke.smoke"]
+        self.assertEqual(group["status"], "fail")
+        self.assertIn("codex.codex-trust failed", group["detail"])
+        # --check=ID works too, and a group outside the named agents is refused.
+        only = self.cli("doctor", "codex", "--check=codex", MEZMO_GOVERNANCE_URL=url)
+        self.assertIn("  Codex hook", only.stdout)
+        self.assertNotIn("Codex smoke", only.stdout)
+        self.assertNotIn("libraries", only.stdout)
+        for args in (("doctor", "codex", "--check", "cursor"), ("doctor", "--check"), ("doctor", "--check", "nope")):
+            with self.subTest(args=args):
+                refused = self.cli(*args)
+                self.assertEqual(refused.returncode, 2, refused.stdout)
+                self.assertIn("doctor:", refused.stderr)
+
+    def test_doctor_list_checks_follows_the_named_agents(self) -> None:
+        result = self.cli("doctor", "codex", "--list-checks")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        groups = [line.split()[0] for line in result.stdout.splitlines()]
+        self.assertEqual(groups, ["settings", "mezmo", "codex", "mws", "smoke", "forms", "libraries"])
+
+    def test_doctor_json_holds_the_stop_and_the_lines_shown(self) -> None:
+        # PR #56's one object per command keeps PR #55's checks list for the doctor.
+        # Gemini CLI reads the shell's settings, so with them unset they fail.
+        result = self.cli("doctor", "gemini-cli", "--check", "settings", "--json",
+                          MEZMO_GOVERNANCE_URL="", MEZMO_GOVERNANCE_TOKEN="")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        (line,) = result.stdout.splitlines()
+        answer = json.loads(line)
+        self.assertEqual((answer["ok"], answer["command"]), (False, "doctor"))
+        self.assertIn("MEZMO_GOVERNANCE_URL: not set", answer["failed"])
+        self.assertEqual({check["group"] for check in answer["checks"]}, {"settings"})
+        self.assertIn(("settings.mezmo-governance-url", "fail"),
+                      [(check["id"], check["status"]) for check in answer["checks"]])
 
     def test_setup_is_for_codex_and_runs_its_setup_script(self) -> None:
         for args in (("setup",), ("setup", "cursor"), ("setup", "codex", "cursor"), ("setup", "codex", "--force")):
@@ -1217,6 +1444,172 @@ class CommandTests(CliTestCase):
         self.assertIn("Nothing was saved", result.stderr)
         self.assertIn("User Preferences > Access Tokens", result.stderr)
         self.assertFalse((mezmo / "config.json").exists())
+
+    def test_setup_codex_json_names_the_failing_stage(self) -> None:
+        # Nothing saved and no terminal: the stop is the setup's own FAIL line, not a generic one.
+        result = self.cli("setup", "codex", "--json", stdin="")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        stop = self.one_object(result.stdout)
+        self.assertIn("no personal access token to save", stop["failed"])
+        self.assertEqual(stop["nextStep"], f"{LAUNCHER} setup codex")
+
+    def test_setup_codex_json_after_the_key_is_saved_does_not_ask_for_it_again(self) -> None:
+        stop = self.setup_fails_after_the_save()
+        self.assertNotIn("ask for the personal access token", stop["needs"])
+        self.assertEqual(stop["nextStep"], f"{LAUNCHER} setup codex --keep-key")
+        self.assertIsNone(command_problem(stop["nextStep"]))
+
+    def test_setup_codex_retry_after_the_save_keeps_the_ledger_off(self) -> None:
+        # Without --no-ledger the retry would save the ledger as on, and send tool calls after the opt-out.
+        stop = self.setup_fails_after_the_save("--no-ledger")
+        self.assertIs(json.loads((self.tmp / "home/.mezmo/config.json").read_text())["ledger"], False)
+        self.assertEqual(stop["nextStep"], f"{LAUNCHER} setup codex --no-ledger --keep-key")
+        self.assertIsNone(command_problem(stop["nextStep"]))
+
+    def test_setup_codex_retry_before_the_save_keeps_the_options_given(self) -> None:
+        result = self.cli("setup", "codex", "--no-ledger", "--json", stdin="")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        stop = self.one_object(result.stdout)
+        self.assertIn("no personal access token to save", stop["failed"])
+        self.assertEqual(stop["nextStep"], f"{LAUNCHER} setup codex --no-ledger")
+        self.assertIsNone(command_problem(stop["nextStep"]))
+
+    def test_setup_codex_takes_the_replace_mcp_its_fail_line_names(self) -> None:
+        # codex/mezmo_setup.py's FAIL for a hand-written mezmo MCP says to run setup again with --replace-mcp.
+        source = (REPO / "codex" / "mezmo_setup.py").read_text(encoding="utf-8")
+        self.assertIn("run setup again with --replace-mcp", source)
+        result = self.cli("setup", "codex", "--replace-mcp", "--json", stdin="")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        stop = self.one_object(result.stdout)
+        self.assertIn("no personal access token to save", stop["failed"])
+        self.assertTrue(stop["nextStep"].endswith("setup codex --replace-mcp"), stop["nextStep"])
+
+    def test_every_retry_keeps_the_options_that_change_what_the_command_does(self) -> None:
+        url = "http://example.test/v3/governance/api"
+        saved = ("saved the keys for api.example.test in a protected file, and the settings in x\n"
+                 "FAIL  the Mezmo MCP was not set up: could not write config.toml. The keys and settings are saved.\n")
+        unsaved = "FAIL  no personal access token is saved for api.example.test, so there is none to keep. Nothing was saved.\n"
+        # The token was saved before the governance token's store failed: the retry keeps it too.
+        token_only = ("FAIL  the file store did not take the key (x). Only the personal access token was saved;"
+                      " the settings are unchanged.\n")
+        cases = [
+            # Only --keep-key is the retry's own: kept once the key is saved, dropped so a run can ask for it.
+            (cli.setup_stop(saved, ["--no-ledger", "--keep-key"]), "setup codex --no-ledger --keep-key"),
+            (cli.setup_stop(saved, ["--no-ledger"]), "setup codex --no-ledger --keep-key"),
+            (cli.setup_stop(unsaved, ["--keep-key", "--no-ledger"]), "setup codex --no-ledger"),
+            (cli.setup_stop(token_only, ["--no-ledger"]), "setup codex --no-ledger --keep-key"),
+            (cli.setup_stop("FAIL  could not remove the key\n", ["--remove"]), "setup codex --remove"),
+            (cli.json_default("setup", ["codex", "--no-ledger"]), "setup codex --no-ledger"),
+            (cli.json_default("doctor", ["codex", "--mws", "--check", "G5"]), "doctor codex --mws --check G5"),
+            (cli.json_default("smoke", ["codex", "--live"]), "doctor codex"),
+            (cli.json_default("status", ["codex"]), "doctor codex"),
+            (cli.json_default("install", ["codex", "--dry-run"]), "install codex --dry-run"),
+            (cli.json_default("policy", ["apply", "claude-code", "--url", url, "--agent", "a1"]),
+             f"policy show --url {url} --agent a1"),
+            (cli.policy_stop(cli.Failure("x"), cli.policy_show_line(url, None)), f"policy show --url {url}"),
+        ]
+        for stop, retry in cases:
+            with self.subTest(retry=retry):
+                self.assertEqual(stop.next_step, f"{LAUNCHER} {retry}")
+                self.assertIsNone(command_problem(stop.next_step))
+        self.assertNotIn("ask for the personal access token", cases[4][0].need)
+        # The FAIL the token-only case reads is the one codex/mezmo_setup.py prints.
+        source = (REPO / "codex" / "mezmo_setup.py").read_text(encoding="utf-8")
+        self.assertIn('saved.append("the personal access token")', source)
+        self.assertIn('f"Only {saved[0]} was saved', source)
+
+    def test_an_interactive_setup_stop_names_the_fail_after_a_prompt(self) -> None:
+        # input() writes its prompt to stdout with no newline, so the FAIL that follows shares its line.
+        taken = ("Mezmo API URL [https://api.mezmo.com]: FAIL  /h/.codex/config.toml already has mezmo. Nothing"
+                 " was saved. Remove it, or run setup again with --replace-mcp to replace it\n")
+        refused = "Mezmo API URL [https://api.mezmo.com]: Mezmo MCP URL (blank to skip the MCP): FAIL  bad URL. Nothing was saved.\n"
+        for output, words in ((taken, "run setup again with --replace-mcp"), (refused, "bad URL")):
+            with self.subTest(words=words):
+                stop = cli.setup_stop(output, [])
+                self.assertTrue(stop.failed.startswith(output.split("FAIL  ")[1].split(".")[0]), stop.failed)
+                self.assertIn(words, stop.failed)
+                # The person is at a terminal already: a retry there fails again until the cause is fixed.
+                self.assertNotIn("plain terminal", stop.need)
+                self.assertIn("the cause the FAIL line names fixed", stop.need)
+        # With no terminal to ask at, the retry still asks for one.
+        stop = cli.setup_stop("FAIL  no personal access token to save for api.mezmo.com: create one in Mezmo under User"
+                              " Preferences > Access Tokens, then run this in a terminal or give --key-file."
+                              " Nothing was saved.\n", [])
+        self.assertEqual(stop.need, cli.ASK_FOR_KEY)
+        source = (REPO / "codex" / "mezmo_setup.py").read_text(encoding="utf-8")
+        self.assertIn('f"' + cli.NO_KEY_TO_ASK + "{host}: ", source)
+
+    def test_a_retry_before_the_save_keeps_an_explicit_keep_key(self) -> None:
+        # Governance refused the saved key: the retry keeps it, not asking for a new one the user did not choose.
+        refused = "FAIL  governance answered HTTP 503. Nothing was saved.\n"
+        unsaved = ("FAIL  no personal access token is saved for api.example.test, so there is none to keep; create one"
+                   " in Mezmo under User Preferences > Access Tokens. Nothing was saved.\n")
+        cases = [
+            (cli.setup_stop(refused, ["--keep-key", "--no-ledger"]), "setup codex --no-ledger --keep-key"),
+            (cli.json_default("setup", ["codex", "--keep-key"]), "setup codex --keep-key"),
+            # The one pre-save failure that drops it: no key is saved, so the run must ask for one.
+            (cli.setup_stop(unsaved, ["--keep-key", "--no-ledger"]), "setup codex --no-ledger"),
+        ]
+        for stop, retry in cases:
+            with self.subTest(retry=retry):
+                self.assertEqual(stop.next_step.split(" ", 1)[1], retry)
+                self.assertEqual("ask for the personal access token" in stop.need, "--keep-key" not in retry)
+        # The FAIL the retry reads is the one codex/mezmo_setup.py raises.
+        source = (REPO / "codex" / "mezmo_setup.py").read_text(encoding="utf-8")
+        self.assertIn(cli.NO_KEY_TO_KEEP[len("FAIL  "):], source)
+
+    def test_policy_key_step_keeps_the_url(self) -> None:
+        url = "http://127.0.0.1:9/v3/governance/api"
+        result = self.cli("policy", "show", "--url", url, "--json", stdin="")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        stop = self.one_object(result.stdout)
+        self.assertEqual(stop["nextStep"], f"read -rs {cli.ADMIN_KEY} && export {cli.ADMIN_KEY}"
+                                           f" && {LAUNCHER} policy show --url {url}")
+        self.assertIsNone(command_problem(stop["nextStep"]))
+
+    def test_mock_ctrl_c_step_keeps_the_mock_options(self) -> None:
+        with mock.patch.object(cli, "run_json", return_value=0) as run:
+            self.assertEqual(cli.main(["mock", "--port", "0", "--deny", "Bash", "--json"]), 0)
+        self.assertEqual(run.call_args.args[3], f"{LAUNCHER} mock --port 0 --deny Bash")
+
+    def setup_fails_after_the_save(self, *flags: str) -> dict:
+        class Mezmo(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # governance: a made-up decision is unknown, so the key is accepted
+                self.send_response(404)
+                self.end_headers()
+
+            def do_POST(self) -> None:  # the ledger takes an empty batch
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                body = b'{"accepted": 0}'
+                self.send_response(202)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Mezmo)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        # Set up as a run before left it: the token saved in the file store for the MCP URL's host, so the
+        # run never reads this machine's Keychain.
+        support_settings.set_up(self.tmp / "home/.mezmo", self.tmp / "codex", governance=False, ledger=True,
+                                mcp_url=f"http://127.0.0.1:{server.server_port}/mcp", pat="saved-key-41f0")
+        # The MCP table as setup writes it, so the run may change it.
+        config = self.tmp / "codex/config.toml"
+        import mezmo_setup  # beside support_settings
+
+        config.write_text(f"{mezmo_setup.MCP_MARKER}\n{config.read_text(encoding='utf-8')}", encoding="utf-8")
+        # A file where the MCP helper's folder goes: the MCP step after the save fails.
+        (self.tmp / "home/.mezmo/codex-mcp").write_text("")
+        result = self.cli("setup", "codex", *flags, "--keep-key", "--json", stdin="")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("saved the keys for", result.stderr)
+        stop = self.one_object(result.stdout)
+        self.assertIn("the Mezmo MCP was not set up", stop["failed"])
+        return stop
 
     def test_mock_prints_the_export_lines(self) -> None:
         process = subprocess.Popen(
@@ -1368,6 +1761,61 @@ class SmokeTests(CliTestCase):
         result = self.cli("smoke")
         self.assertEqual(result.returncode, 1)
         self.assertIn("no installed hook", result.stdout)
+
+    def test_status_and_smoke_read_a_cursor_hook_without_fail_closed(self) -> None:
+        # fail_closed passes stops= to the reporter; status and smoke pass a Quiet one.
+        self.assertEqual(self.cli("install", "cursor").returncode, 0)
+        path = self.tmp / "home/.cursor/hooks.json"
+        config = json.loads(path.read_text())
+        for entry in config["hooks"]["preToolUse"]:
+            entry.pop("failClosed", None)
+        path.write_text(json.dumps(config))
+        for args in (("status", "cursor"), ("smoke", "cursor")):
+            with self.subTest(args=args):
+                result = self.cli(*args)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertNotIn("TypeError", result.stdout + result.stderr)
+                self.assertIn("cursor", result.stdout)
+        self.assertIn("fails closed: no", self.status("cursor"))
+
+
+class ReporterTests(unittest.TestCase):
+    """Every reporter takes every keyword any check passes to line()."""
+
+    @staticmethod
+    def keywords() -> set:
+        import ast
+
+        found = set()
+        for source in (TOOLS / "doctor.py", TOOLS / "mezmo_governance_cli.py"):
+            for node in ast.walk(ast.parse(source.read_text())):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "line":
+                    found |= {keyword.arg for keyword in node.keywords if keyword.arg}
+        return found
+
+    @staticmethod
+    def reporters() -> list:
+        found = [cli.doctor.Report]
+        pending = [cli.doctor.Report]
+        while pending:
+            for child in pending.pop().__subclasses__():
+                found.append(child)
+                pending.append(child)
+        return found
+
+    def test_every_reporter_takes_every_line_keyword(self) -> None:
+        keywords = self.keywords()
+        self.assertTrue({"stops", "stopped"} <= keywords, keywords)
+        reporters = self.reporters()
+        self.assertIn(cli.Quiet, reporters)
+        values = {"stops": False, "stopped": True, "fix": "a fix"}
+        for reporter in reporters:
+            for keyword in sorted(keywords):
+                with self.subTest(reporter=reporter.__name__, keyword=keyword):
+                    report = reporter()
+                    with mock.patch("builtins.print"):
+                        report.line("FAIL", "subject", "detail", **{keyword: values.get(keyword, "")})
+                    self.assertTrue(report.failed)
 
 
 class LiveSmokeTests(CliTestCase):
@@ -1540,6 +1988,38 @@ def flat(tool: dict, recourse: str, namespace: dict = None) -> dict:
     return mock_governance.compiled(definition)
 
 
+class StarterDraftInterruptTests(unittest.TestCase):
+    """policy apply's starter-rule draft: Ctrl-C before the accept is sent deletes the draft (sd:12994)."""
+
+    def run_write(self, fail_on: str) -> list:
+        calls: list = []
+        draft = {"draft_id": "d1", "base_revision_id": "r1", "name": "p", "rules": [], "description": "d",
+                 "default_action": {"recourse": "deny"}, "hitl_approval_channels": []}
+
+        def api(what: str, key: str, method: str, url: str, body: object = None) -> tuple:
+            calls.append((method, urlsplit(url).path))
+            if method == fail_on:
+                raise KeyboardInterrupt
+            if method == "POST":
+                return 201, {"data": draft}
+            if method == "PUT":
+                draft.update(body)  # the reply shows the written draft: no read-back
+            return 200, {"data": draft}
+        policy = {"policy_id": "p1", "revision_id": "r1", "name": "p", "rules": []}
+        with mock.patch.object(cli, "api", api), self.assertRaises(KeyboardInterrupt):
+            cli.write_rules("https://example.test/v3/governance", "k" * 12, policy, [], "SHOW")
+        return calls
+
+    def test_ctrl_c_during_the_write_deletes_the_draft_and_goes_on(self) -> None:
+        calls = self.run_write("PUT")
+        self.assertEqual(calls[-1], ("DELETE", "/v3/governance/policy/p1/draft/d1"))
+
+    def test_ctrl_c_during_the_accept_leaves_the_draft(self) -> None:
+        calls = self.run_write("PATCH")
+        self.assertIn("PATCH", [method for method, _ in calls])
+        self.assertNotIn("DELETE", [method for method, _ in calls])
+
+
 class PolicyTests(CliTestCase):
     """policy show and apply against the mock's in-memory agent and policy."""
 
@@ -1619,6 +2099,15 @@ class PolicyTests(CliTestCase):
                 self.policy_rules(rules)
                 result = self.policy("show")
                 self.assertIn(f"shell Bash covered ({want})", result.stdout)
+
+    def test_coverage_reads_the_recourse_from_the_rule_definition(self) -> None:
+        # A rule wrapper need not repeat the recourse: the definition holds it, as a revision's rules do.
+        self.cli("install", "claude-code")
+        deny = flat({"op": "eq", "value": "Bash"}, "deny")
+        del deny["recourse"]
+        self.policy_rules([deny])
+        result = self.policy("show")
+        self.assertIn(f"shell Bash covered (deny, rule_id {deny['rule_id']})", result.stdout)
 
     def policy_rules(self, rules: list) -> None:
         self.mock_policy["rules"] = [self.seeded, *rules]
@@ -1822,17 +2311,166 @@ class PolicyTests(CliTestCase):
                 self.assertIsNone(self.mock_policy["draft"])
                 self.assertEqual(self.governance["drafts"], {})
 
-    def test_an_accept_with_no_answer_is_unknown_and_the_draft_is_deleted(self) -> None:
+    def test_a_write_reply_of_another_shape_deletes_the_draft(self) -> None:
+        # A gateway's 200 names the open draft with rules that are no list: a mismatch, never a crash.
+        self.cli("install", "claude-code")
+        root = f"/v3/governance/policy/{self.mock_policy['policy_id']}"
+
+        def reply(state: dict) -> None:
+            draft = state["policies"][0]["draft"]
+            state["raw"][("PUT", f"{root}/draft/{draft}")] = (200, {"data": {"draft_id": draft, "rules": 1}})
+        self.governance["on"][("POST", f"{root}/draft")] = reply
+        result = self.policy("apply", "--yes")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("left unpublished", result.stdout)
+        self.assertIn("deleted the draft. The published policy is unchanged", result.stdout)
+        self.assertIsNone(self.mock_policy["draft"])
+
+    def test_a_write_answered_200_without_landing_is_never_published(self) -> None:
+        # A gateway answers the draft PUT 200 and never forwards it: the draft lacks the starter rules.
+        self.cli("install", "claude-code")
+        self.governance["fail"] = {"PUT": 200}
+        result = self.policy("apply", "--yes")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("does not hold the reviewed rules, so it is left unpublished", result.stdout)
+        self.assertIn("deleted the draft. The published policy is unchanged", result.stdout)
+        self.assertEqual([m for m, _ in self.writes()], ["POST", "PUT", "DELETE"])
+        self.assertEqual(self.mock_policy["rules"], [self.seeded])
+
+    def test_a_write_that_landed_behind_an_odd_200_is_confirmed_by_the_read_back(self) -> None:
+        self.cli("install", "claude-code")
+        self.governance["land"] = {"PUT": 200}
+        result = self.policy("apply", "--yes")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(len(self.mock_policy["rules"]), 2)
+
+    def test_an_accept_answered_200_without_landing_is_not_reported_done(self) -> None:
+        self.cli("install", "claude-code")
+        self.governance["fail"] = {"PATCH": 200}
+        result = self.policy("apply", "--yes")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertNotIn("rule added", result.stdout)
+        self.assertIn("left open", result.stdout)
+        self.assertEqual(self.mock_policy["rules"], [self.seeded])
+
+    def test_an_accept_that_keeps_the_old_rules_is_not_reported_done(self) -> None:
+        # The accept's 200 shows the draft's revision id, but the policy holds its old rules: the id alone is
+        # no proof, so the reply's content, then a read-back, decides.
+        self.cli("install", "claude-code")
+        root = f"/v3/governance/policy/{self.mock_policy['policy_id']}"
+        seeded = self.seeded
+
+        def kept(state: dict) -> None:
+            state["policies"][0]["rules"] = [seeded]
+        self.governance["on"][("PATCH", root)] = kept
+        result = self.policy("apply", "--yes")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertNotIn("rule added", result.stdout)
+        self.assertIn("rules differ from this plan", result.stdout)
+
+    def test_a_json_stop_masks_the_admin_key_a_reply_echoes(self) -> None:
+        # A server that echoes the Authorization header in its error, the key at the 300-character cut.
+        class Echo(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                data = json.dumps({"message": "x" * 240 + "bad " + str(self.headers.get("Authorization"))}).encode()
+                self.send_response(500)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Echo)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/v3/governance"
+        for json_flag in (("--json",), ()):
+            with self.subTest(json=bool(json_flag)):
+                result = self.cli("policy", "show", "--url", url, *json_flag, stdin="")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertNotIn(ADMIN[:6], result.stdout + result.stderr)
+                if json_flag:
+                    self.assertIn("HTTP 500", json.loads(result.stdout)["failed"])
+
+    def test_json_apply_failures_are_one_object(self) -> None:
+        # A failed write, and an agent no policy covers, print FAIL lines, not a Failure: --json still
+        # gives one object on stdout, with the plan on stderr.
+        self.cli("install", "claude-code")
+        self.governance["fail"] = {"PUT": 400}
+        result = self.policy("apply", "--yes", "--json")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        stop, = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual((stop["ok"], stop["command"]), (False, "policy apply"))
+        self.assertIn("write the draft: HTTP 400", stop["failed"])
+        self.assertIn("policy  Mock policy", result.stderr)
+        self.governance["fail"] = {}
+        self.governance["agents"].clear()
+        result = self.policy("apply", "codex", "--json")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        stop, = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertIn("codex", stop["failed"])
+
+    def test_an_accept_with_no_answer_is_unknown_and_the_draft_is_left_open(self) -> None:
+        # No revision has the draft's id: the accept may still land, so the draft stays for a person.
         self.cli("install", "claude-code")
         self.governance["fail"] = {"PATCH": 0}
         result = self.policy("apply", "--yes")
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn("FAIL  Mock policy: accept the draft: PATCH /v3/governance/policy/", result.stdout)
-        self.assertIn("got no answer", result.stdout)
-        self.assertIn("its result is unknown", result.stdout)
-        self.assertIn("deleted the draft", result.stdout)
-        self.assertIn("policy show", result.stdout)
+        self.assertIn("FAIL  Mock policy: accept the draft: its result is unknown", result.stdout)
+        self.assertIn("left open", result.stdout)
+        # The recovery reads the server the apply wrote to, not the default one.
+        self.assertIn(f"Run {LAUNCHER} policy show --url {self.base}, then", result.stdout)
+        self.assertNotIn("DELETE", [method for method, _ in self.writes()])
         self.assertEqual(self.mock_policy["rules"], [self.seeded])
+
+    def test_an_accept_a_gateway_answers_502_is_settled_from_the_revision(self) -> None:
+        # The service publishes the draft, then a gateway answers 502: the read-back proves the rules landed.
+        self.cli("install", "claude-code")
+        self.governance["land"] = {"PATCH": 502}
+        result = self.policy("apply", "--yes")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("ok    Mock policy: 1 rule added, 1 kept", result.stdout)
+        self.assertNotIn("DELETE", [method for method, _ in self.writes()])
+        self.assertEqual(len(self.mock_policy["rules"]), 2)
+
+    def test_an_accept_refused_by_a_502_leaves_the_draft_and_claims_nothing(self) -> None:
+        self.cli("install", "claude-code")
+        self.governance["fail"] = {"PATCH": 502}
+        result = self.policy("apply", "--yes")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("left open", result.stdout)
+        self.assertNotIn("deleted the draft", result.stdout)
+        self.assertNotIn("DELETE", [method for method, _ in self.writes()])
+
+    def test_a_delete_is_reported_by_the_read_back_not_the_reply(self) -> None:
+        self.cli("install", "claude-code")
+        for table, done in (("land", "deleted the draft"), ("fail", "is still open; delete it in Mezmo")):
+            with self.subTest(table=table):
+                self.governance["calls"].clear()
+                self.governance["fail"] = {"PUT": 400}
+                self.governance[table]["DELETE"] = 502
+                result = self.policy("apply", "--yes")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"{done}. The published policy is unchanged", result.stdout)
+                self.governance["fail"] = {}
+                self.governance["drafts"].clear()
+                self.mock_policy["draft"] = None
+
+    def test_a_draft_open_a_gateway_answers_502_is_unknown(self) -> None:
+        self.cli("install", "claude-code")
+        for table in ("land", "fail"):
+            with self.subTest(table=table):
+                self.governance[table] = {"POST": 502}
+                result = self.policy("apply", "--yes")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("open a draft: HTTP 502", result.stdout)
+                self.assertIn("its result is unknown", result.stdout)
+                self.governance["fail"] = {}
+                self.governance["drafts"].clear()
+                self.mock_policy["draft"] = None
 
     def test_apply_writes_only_to_the_policy_of_the_agents_runtime(self) -> None:
         self.cli("install", "claude-code")
@@ -1854,7 +2492,7 @@ class PolicyTests(CliTestCase):
         result = self.policy("apply", "--yes")
         self.assertEqual(result.returncode, 1, result.stdout)
         (draft,) = self.governance["drafts"]
-        self.assertIn(f"could not delete draft {draft} (HTTP 500); delete it in Mezmo", result.stdout)
+        self.assertIn(f"draft {draft} is still open; delete it in Mezmo", result.stdout)
         self.assertEqual(self.mock_policy["rules"], [self.seeded])
 
     def test_a_failed_read_is_a_failure_not_an_empty_policy(self) -> None:
@@ -1883,13 +2521,167 @@ class PolicyTests(CliTestCase):
         import mezmo_governance_cli as cli
 
         for pages, words in (
-            ([{"meta": {"page": {"next": "/v3/governance/policy?limit=50&after=a"}}, "data": [{}]}] * 2, "repeats cursor a"),
-            ([{"meta": {"page": {"next": "/v3/governance/policy?page=2"}}, "data": [{}]}], "no after cursor"),
-            ([{"meta": {"page": {"next": 7}}, "data": [{}]}], "no after cursor"),
+            ([{"meta": {"page": {"next": "/v3/governance/policy?limit=50&after=a"}}, "data": [{}]}] * 2,
+             "/policy repeats an earlier cursor"),
+            ([{"meta": {"page": {"next": "/v3/governance/policy?page=2"}}, "data": [{}]}], "/policy has no usable after"),
+            # urlparse raises ValueError on a bracket it cannot close: the list is unknown, not a crash.
+            ([{"meta": {"page": {"next": "http://[::1/v3/governance/policy?after=a"}}, "data": [{}]}], "cannot be read"),
+            ([{"meta": {"page": {"next": 7}}, "data": [{}]}], "meta.page is malformed"),
+            ([{"meta": {"page": {"next": ""}}, "data": [{}]}], "meta.page is malformed"),
+            ([{"meta": {"page": []}, "data": [{}]}], "meta.page is malformed"),
+            ([{"meta": 1, "data": [{}]}], "meta.page is malformed"),
+            ([{"meta": {"page": {"next": None}}, "data": None}], "data is not a list"),
+            ([{"data": {"a": 1}}], "data is not a list"),
+            ([{}], "data is not a list"),
         ):
             with self.subTest(words=words), mock.patch.object(cli, "api", side_effect=[(200, page) for page in pages]):
                 with self.assertRaisesRegex(cli.Failure, words):
                     cli.listed("https://example.test/v3/governance", ADMIN, "/policy", "read policies")
+
+    def test_no_list_is_read_past_listed(self) -> None:
+        # as_list turns a malformed page into an empty one; listed checks each page instead.
+        source = (REPO / "tools" / "mezmo_governance_cli.py").read_text(encoding="utf-8")
+        reads = [
+            f"line {node.lineno}" for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "as_list"
+            and '"data"' in (ast.get_source_segment(source, node) or "")
+        ]
+        self.assertEqual(reads, [], "read a Mezmo list with listed()")
+
+    def test_a_page_error_never_names_the_link_or_cursor(self) -> None:
+        # A server's next link can carry a signed query, userinfo or fragment, and a cursor is opaque: an
+        # error from listed, and the rules wrapper's Refused, name the path only.
+        import mezmo_governance_cli as cli
+
+        sig, cursor = "example-sensitive-signature", "example-opaque-cursor"
+        for link in (f"https://api.example.test/v3/governance/hitl/channel?sig={sig}",
+                     f"https://user:{sig}@api.example.test/v3/governance/hitl/channel",
+                     f"/v3/governance/hitl/channel#{sig}",
+                     f"/v3/governance/hitl/channel?after={cursor}&sig={sig}"):
+            pages = [(200, {"meta": {"page": {"next": link}}, "data": [{}]})] * 2
+            for call in ("listed", "wrapper"):
+                with self.subTest(link=link, call=call), mock.patch.object(cli, "api", side_effect=pages):
+                    if call == "listed":
+                        with self.assertRaises(cli.Failure) as caught:
+                            cli.listed("https://example.test/v3/governance", ADMIN, "/hitl/channel",
+                                       "read approval channels")
+                    else:
+                        with self.assertRaises(cli.policy_rules.Refused) as caught:
+                            cli.rules_http("https://example.test/v3/governance", ADMIN).listed(
+                                "/hitl/channel", "read approval channels")
+                    text = str(caught.exception)
+                    self.assertIn("read approval channels: the next page link for /hitl/channel", text)
+                    self.assertNotIn(sig, text)
+                    self.assertNotIn(cursor, text)
+
+    def test_a_policy_or_agent_of_another_shape_stops_show_and_apply(self) -> None:
+        self.cli("install", "claude-code")
+        for kind, change, field in (("policies", {"rules": ["x"]}, "data[0].rules[0]"), ("policies", {"rules": None}, "data[0].rules"),
+                                    ("policies", {"default_action": "deny"}, "data[0].default_action"),
+                                    ("agents", {"policy_id": ["p"]}, "data[0].policy_id")):
+            for action in ("show", "apply"):
+                with self.subTest(change=change, action=action):
+                    self.setUp()
+                    self.cli("install", "claude-code")
+                    self.governance[kind][0].update(change)
+                    result = self.policy(action, "--yes") if action == "apply" else self.policy(action)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertIn(field, result.stdout)
+                    self.assertEqual(self.writes(), [])
+
+    def test_a_draft_reply_without_its_description_keeps_the_policys(self) -> None:
+        # Mezmo clears a description the write leaves out: an opened draft whose reply leaves it out is no
+        # proof the policy has none, so the write carries the policy's own.
+        self.cli("install", "claude-code")
+        self.mock_policy["description"] = "Guards the shell"
+        root = f"/v3/governance/policy/{self.mock_policy['policy_id']}"
+
+        def partial(state: dict) -> None:
+            (draft,) = state["drafts"].values()
+            draft.pop("description")
+        self.governance["on"][("POST", f"{root}/draft")] = partial
+        result = self.policy("apply", "--yes")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        puts = [body for method, _, _, body in self.governance["calls"] if method == "PUT"]
+        self.assertEqual(puts[0].get("description"), "Guards the shell")
+        self.assertEqual(self.mock_policy["description"], "Guards the shell")
+
+    def test_a_draft_write_or_accept_error_quoting_the_key_is_masked(self) -> None:
+        # policy apply --yes prints a policy's FAIL line in text mode: a server's error text that quotes the
+        # key must reach it masked, as it does in a --json stop.
+        for method in ("PUT", "PATCH"):
+            with self.subTest(method=method):
+                self.setUp()
+                self.cli("install", "claude-code")
+                root = f"/v3/governance/policy/{self.mock_policy['policy_id']}"
+
+                def quoting(state: dict, method: str = method, root: str = root) -> None:
+                    (draft_id,) = state["drafts"]
+                    path = f"{root}/draft/{draft_id}" if method == "PUT" else root
+                    state["raw"][(method, path)] = (400, {"code": "EINVAL", "message": f"bad key {ADMIN}"})
+                self.governance["on"][("POST", f"{root}/draft")] = quoting
+                result = self.policy("apply", "--yes")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("bad key ***", result.stdout)
+
+    def test_text_mode_masks_server_text_in_every_policy_line(self) -> None:
+        # policy show, apply and propose print names, rules and stops a server sent: each line is masked in
+        # text mode as a --json run masks it on stderr, whatever path printed it.
+        self.cli("install", "claude-code")
+        self.mock_policy["name"] = f"named {ADMIN}"
+        for args in (("show",), ("apply",), ("apply", "--yes")):
+            with self.subTest(args=args):
+                result = self.policy(*args)
+                self.assertIn("named ***", result.stdout)
+
+    def test_a_draft_without_its_description_on_a_later_revision_is_not_written(self) -> None:
+        # The list's description is the draft's only when the draft opened on the revision the list read: on a
+        # later one, the description may have changed since, so the write would replace it unseen.
+        self.cli("install", "claude-code")
+        self.mock_policy["description"] = "Guards the shell"
+        root = f"/v3/governance/policy/{self.mock_policy['policy_id']}"
+
+        def later(state: dict) -> None:
+            (draft,) = state["drafts"].values()
+            draft.pop("description")
+            draft["base_revision_id"] = "later-revision"
+        self.governance["on"][("POST", f"{root}/draft")] = later
+        result = self.policy("apply", "--yes")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual([method for method, _, _, _ in self.governance["calls"] if method == "PUT"], [])
+        self.assertIn(f"{root}/draft/", result.stdout)
+        self.assertIn("nothing was written", result.stdout)
+
+    def test_a_draft_whose_rules_are_not_a_list_is_deleted_never_written(self) -> None:
+        # A draft with no rules list would be written back with the starter rules alone: every kept rule gone.
+        self.cli("install", "claude-code")
+        root = f"/v3/governance/policy/{self.mock_policy['policy_id']}"
+        for rules in (None, 1, ["x"]):
+            with self.subTest(rules=rules):
+                self.governance["calls"].clear()
+                self.governance["raw"] = {("POST", f"{root}/draft"): (201, {"data": {"draft_id": "d1", "name": "Mock policy", "rules": rules}})}
+                result = self.policy("apply", "--yes")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertIn("data.rules", result.stdout)
+                self.assertEqual([method for method, _ in self.writes()], ["POST", "DELETE"])
+
+    def test_a_draft_reply_without_its_default_or_name_is_deleted_never_written(self) -> None:
+        # The write sends the draft's default action and name: one the reply leaves out is unknown, so a write
+        # would replace the policy's unseen.
+        self.cli("install", "claude-code")
+        root = f"/v3/governance/policy/{self.mock_policy['policy_id']}"
+        whole = {"draft_id": "d1", "name": "Mock policy", "rules": [], "default_action": {"recourse": "deny"}}
+        for field in ("default_action", "name"):
+            with self.subTest(field=field):
+                self.governance["calls"].clear()
+                draft = {key: value for key, value in whole.items() if key != field}
+                self.governance["raw"] = {("POST", f"{root}/draft"): (201, {"data": draft})}
+                result = self.policy("apply", "--yes")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(field, result.stdout)
+                self.assertEqual([method for method, _ in self.writes()], ["POST", "DELETE"])
 
     def test_the_admin_key_is_sent_and_never_the_hook_token(self) -> None:
         self.cli("install", "claude-code")
@@ -1901,6 +2693,19 @@ class PolicyTests(CliTestCase):
         self.assertIn("set MEZMO_GOVERNANCE_ADMIN_KEY", result.stdout)
         self.assertIn("never MEZMO_GOVERNANCE_TOKEN", result.stdout)
         self.assertEqual(self.governance["calls"], [])
+
+    def test_a_stop_names_what_failed_what_is_needed_and_who_gives_it(self) -> None:
+        result = self.policy("show", MEZMO_GOVERNANCE_ADMIN_KEY="")
+        self.assertIn("need  MEZMO_GOVERNANCE_ADMIN_KEY set, in a plain terminal", result.stdout)
+        self.assertIn("who   a Mezmo account owner or admin", result.stdout)
+        self.assertIn("next  read -rs MEZMO_GOVERNANCE_ADMIN_KEY && export MEZMO_GOVERNANCE_ADMIN_KEY && ",
+                      result.stdout)
+        result = self.policy("show", "--json", MEZMO_GOVERNANCE_ADMIN_KEY="")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        stop = json.loads(result.stdout)
+        self.assertEqual((stop["ok"], stop["command"], stop["who"]), (False, "policy show", "a Mezmo account owner or admin"))
+        self.assertIsNone(command_problem(stop["nextStep"]))
+        self.assertTrue(stop["userMessage"].endswith("(a Mezmo account owner or admin)."), stop["userMessage"])
 
     def test_a_terminal_is_asked_for_the_key(self) -> None:
         import mezmo_governance_cli as cli
@@ -1926,6 +2731,10 @@ class PolicyTests(CliTestCase):
         for url, env, said in (
             ("http://example.test/v3/governance", {}, "uses http"),
             (None, {"MEZMO_GOVERNANCE_URL": "https://api.example.test/other"}, "pass --url"),
+            # sd:12822: a URL urlparse cannot read is a Failure line, not a traceback.
+            (None, {"MEZMO_GOVERNANCE_URL": "https://[::1/governance/workflow/authorize"}, "cannot be read"),
+            ("https://[::1/v3/governance", {}, "cannot be read"),
+            ("https://example.test:99999/v3/governance", {}, "cannot be read"),
         ):
             with self.subTest(url=url, env=env), mock.patch.dict(os.environ, {"MEZMO_GOVERNANCE_URL": "", **env}):
                 with self.assertRaisesRegex(cli.Failure, said):
@@ -2037,6 +2846,138 @@ class WrapperTests(CliTestCase):
         self.assertTrue(WRAPPER.read_text().startswith("#!/bin/sh\n"))
         self.assertLessEqual(len(WRAPPER.read_text().splitlines()), 25)
         self.assertEqual(subprocess.run(["sh", "-n", str(WRAPPER)], check=False).returncode, 0)
+
+
+class RecordingServerCase(CliTestCase):
+    """A server that records each request's path and answers 500."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.hits: list = []
+        hits = self.hits
+
+        class Record(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                hits.append(self.path)
+                self.send_response(500)
+                self.end_headers()
+
+            do_POST = do_PUT = do_PATCH = do_DELETE = do_GET
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Record)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.host = f"127.0.0.1:{server.server_port}"
+
+
+class UrlSecretTests(RecordingServerCase):
+    """Every URL the CLI, the doctor or propose takes: one with a user, password, query or fragment is
+    refused before any request, and no output names more of it than its scheme and host."""
+
+    def secret_urls(self, path: str) -> list:
+        return [f"http://user:sekrit@{self.host}{path}", f"http://sekrit@{self.host}{path}",
+                f"http://{self.host}{path}?key=sekrit", f"http://{self.host}{path}#sekrit",
+                f"https://user:sekrit@api.example.test{path}"]
+
+    def assert_refused(self, result: subprocess.CompletedProcess, url: str) -> None:
+        said = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 2, said)
+        self.assertNotIn("sekrit", said)
+        parts = urlsplit(url)
+        self.assertIn(f"{parts.scheme}://{parts.hostname}", said)
+        self.assertEqual(self.hits, [])
+
+    def test_a_policy_url_with_a_secret_is_refused_before_any_request(self) -> None:
+        rules = self.tmp / "rules.json"
+        rules.write_text("{}")
+        verbs = (("show",), ("apply", "claude-code", "--yes"), ("apply", "--rules", str(rules)),
+                 ("propose", "--agent", "a1"))
+        for verb in verbs:
+            for url in self.secret_urls("/v3/governance"):
+                for json_flag in ((), ("--json",)):
+                    with self.subTest(verb=verb, url=url, json=bool(json_flag)):
+                        result = self.cli("policy", *verb, "--url", url, *json_flag, stdin="",
+                                          MEZMO_GOVERNANCE_ADMIN_KEY=ADMIN)
+                        self.assert_refused(result, url)
+
+    def test_a_url_variable_with_a_secret_is_refused_by_every_verb(self) -> None:
+        # setup codex is not here: it reads no URL variable, only the MCP URL Codex keeps.
+        verbs = (("agents",), ("status",), ("install", "--dry-run", "claude-code"),
+                 ("uninstall", "--dry-run", "claude-code"), ("doctor",), ("smoke",),
+                 ("policy", "show"), ("policy", "propose", "--agent", "a1"))
+        paths = {"MEZMO_GOVERNANCE_URL": "/governance/workflow/authorize", "MEZMO_LEDGER_URL": "/v1/audit/events"}
+        for name, path in paths.items():
+            for url in self.secret_urls(path):
+                for verb in verbs:
+                    with self.subTest(name=name, url=url, verb=verb):
+                        result = self.cli(*verb, stdin="", MEZMO_GOVERNANCE_ADMIN_KEY=ADMIN, **{name: url})
+                        self.assert_refused(result, url)
+                        self.assertIn(name, result.stdout + result.stderr)
+
+    def test_the_doctor_on_its_own_fails_such_a_url_and_sends_nothing(self) -> None:
+        import doctor
+
+        for url in self.secret_urls("/governance/workflow/authorize"):
+            with self.subTest(url=url):
+                self.assertEqual(doctor.url_problem(url), doctor.URL_SECRET)
+                result = subprocess.run([sys.executable, str(TOOLS / "doctor.py")], stdin=subprocess.DEVNULL,
+                                        env={**self.env, "MEZMO_GOVERNANCE_URL": url}, cwd=self.tmp,
+                                        capture_output=True, text=True, timeout=120, check=False)
+                said = [line for line in (result.stdout + result.stderr).splitlines() if "MEZMO_GOVERNANCE_URL" in line]
+                self.assertNotIn("sekrit", result.stdout + result.stderr)
+                self.assertTrue(any(doctor.URL_SECRET in line for line in said), said)
+                self.assertEqual(self.hits, [])
+        for url in ("https://api.mezmo.com/v3/governance", f"http://{self.host}/v1/audit/events"):
+            with self.subTest(url=url):
+                self.assertIsNone(doctor.url_problem(url))
+
+
+
+class KeyTextTests(RecordingServerCase):
+    """The admin key, the one key the CLI and propose send: one holding whitespace or a control
+    character is refused before any request, and an exception from building a request is printed by
+    its type only, since its text can quote the header, key and all."""
+
+    # Each piece is long enough to be a key's: none may reach the output, escaped or whole. No
+    # environment holds a NUL, so \\x01 stands for the control characters.
+    BAD_KEYS = ("dummy-one-piece\ndummy-two-piece", "dummy-one-piece\r\ndummy-two-piece",
+                "dummy-one-piece\tdummy-two-piece", "dummy-one-piece dummy-two-piece",
+                "dummy-one-piece\x01dummy-two-piece", "dummy-one-piece\x7fdummy-two-piece")
+
+    def test_a_policy_admin_key_with_whitespace_or_a_control_character_is_refused_before_any_request(self) -> None:
+        rules = self.tmp / "rules.json"
+        rules.write_text("{}")
+        verbs = (("show",), ("apply", "claude-code", "--yes"), ("apply", "--rules", str(rules)),
+                 ("propose", "--agent", "a1"))
+        for verb in verbs:
+            for key in self.BAD_KEYS:
+                for json_flag in ((), ("--json",)):
+                    with self.subTest(verb=verb, key=key, json=bool(json_flag)):
+                        result = self.cli("policy", *verb, "--url", f"http://{self.host}/v3/governance",
+                                          *json_flag, stdin="", MEZMO_GOVERNANCE_ADMIN_KEY=key)
+                        said = result.stdout + result.stderr
+                        self.assertNotEqual(result.returncode, 0, said)
+                        self.assertNotIn("piece", said)
+                        self.assertIn("whitespace or a control character", said)
+                        self.assertEqual(self.hits, [])
+
+    def test_a_key_with_a_prefix_still_goes(self) -> None:
+        result = self.cli("policy", "show", "--url", f"http://{self.host}/v3/governance", stdin="",
+                          MEZMO_GOVERNANCE_ADMIN_KEY="Token " + ADMIN)
+        self.assertNotIn("whitespace", result.stdout + result.stderr)
+        self.assertNotEqual(self.hits, [])
+
+    def test_an_exception_from_building_a_request_is_named_by_its_type_only(self) -> None:
+        for key in self.BAD_KEYS[:2]:
+            with self.subTest(key=key):
+                with self.assertRaises(cli.Failure) as caught:
+                    cli.api("list the agents", key, "GET", f"http://{self.host}/v3/governance/agent")
+                self.assertIn("(ValueError)", str(caught.exception))
+                self.assertNotIn("piece", str(caught.exception))
 
 
 if __name__ == "__main__":
