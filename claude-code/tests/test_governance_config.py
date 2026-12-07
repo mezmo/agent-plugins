@@ -116,6 +116,18 @@ def saved(claude):
     return [call for call in claude.calls if "--values-stdin" in call["args"]][-1]["stdin"]
 
 
+class PluginOptionsShapeTest(unittest.TestCase):
+    def test_a_configure_reply_without_its_configured_list_is_no_proof_of_no_key(self):
+        # Read as empty, a reply with no configured field says no key is saved: remove would then report
+        # success without overwriting the key, and signup's teardown would delete a key the plugin holds.
+        for reply in ({"inputs": {}}, {"configured": None, "inputs": {}}):
+            with self.subTest(reply=reply):
+                with self.assertRaises(RuntimeError):
+                    gc.plugin_options(lambda args, stdin: (0, json.dumps(reply)), "mezmo@mezmo")
+        options = gc.plugin_options(lambda args, stdin: (0, json.dumps({"configured": [], "inputs": {}})), "mezmo@mezmo")
+        self.assertFalse(options["key_set"])
+
+
 class CheckTest(unittest.TestCase):
     def test_unknown_decision_404_means_the_key_works(self):
         http = FakeHttp()

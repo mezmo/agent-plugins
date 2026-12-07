@@ -1681,9 +1681,11 @@ def write_rules(base: str, key: str, policy: dict, names: list, show: str = "./m
         kept = [{**as_dict(rule.get("definition")), "rule_id": rule.get("rule_id")} for rule in map(as_dict, rules)]
         added = starter_rules(rules, names)
         content = {"name": draft.get("name"), "default_action": draft.get("default_action"), "rules": kept + added}
-        # Mezmo clears a description the write leaves out.
-        if draft.get("description"):
-            content["description"] = draft["description"]
+        # Mezmo clears a description the write leaves out. A reply without one shows none, so the policy's
+        # own, as the list read it, is kept: the draft was opened from it.
+        description = draft["description"] if "description" in draft else policy.get("description")
+        if description:
+            content["description"] = description
         written = answer(api("write the draft", key, "PUT", f"{root}/draft/{quote(draft_id, safe='')}", content), 200,
                          "write the draft")
         try:

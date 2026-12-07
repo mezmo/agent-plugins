@@ -2334,6 +2334,23 @@ class PolicyTests(CliTestCase):
                     self.assertIn(field, result.stdout)
                     self.assertEqual(self.writes(), [])
 
+    def test_a_draft_reply_without_its_description_keeps_the_policys(self) -> None:
+        # Mezmo clears a description the write leaves out: an opened draft whose reply leaves it out is no
+        # proof the policy has none, so the write carries the policy's own.
+        self.cli("install", "claude-code")
+        self.mock_policy["description"] = "Guards the shell"
+        root = f"/v3/governance/policy/{self.mock_policy['policy_id']}"
+
+        def partial(state: dict) -> None:
+            (draft,) = state["drafts"].values()
+            draft.pop("description")
+        self.governance["on"][("POST", f"{root}/draft")] = partial
+        result = self.policy("apply", "--yes")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        puts = [body for method, _, _, body in self.governance["calls"] if method == "PUT"]
+        self.assertEqual(puts[0].get("description"), "Guards the shell")
+        self.assertEqual(self.mock_policy["description"], "Guards the shell")
+
     def test_a_draft_whose_rules_are_not_a_list_is_deleted_never_written(self) -> None:
         # A draft with no rules list would be written back with the starter rules alone: every kept rule gone.
         self.cli("install", "claude-code")

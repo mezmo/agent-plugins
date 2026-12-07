@@ -1747,6 +1747,20 @@ class RetryTests(SignupCase):
         self.assertEqual(re.findall(r"\{AGAIN\}(?! --help\b).{0,40}", source), [])
 
 
+class SavedKeyStateTests(unittest.TestCase):
+    def test_a_status_without_its_switch_field_is_unknown(self) -> None:
+        # status --json always sends switched_off: a report without it, or with another shape, shows nothing,
+        # and teardown deletes the run's service account only on a plain False.
+        for report, want in (({"configured": False}, None), ({"configured": False, "switched_off": None}, None),
+                             ({"configured": False, "switched_off": 0}, None),
+                             ({"configured": False, "switched_off": False}, False),
+                             ({"configured": False, "switched_off": True}, True)):
+            with self.subTest(report=report):
+                done = subprocess.CompletedProcess([], 0, json.dumps(report), "")
+                with mock.patch.object(signup.subprocess, "run", return_value=done):
+                    self.assertIs(signup.saved_key_state(), want)
+
+
 class CommandTests(unittest.TestCase):
     def test_the_launcher_runs_signup_and_a_stop_is_one_json_object(self) -> None:
         with tempfile.TemporaryDirectory() as home:

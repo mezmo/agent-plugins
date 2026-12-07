@@ -471,21 +471,24 @@ def differences(record: Any, want: dict) -> list:
     want holds what the plan sets: rules (without rule_id), default_action, hitl_approval_channels, description
     and name. A field want leaves out is not compared, and a default_action field the plan leaves out is the
     server's. Every check of a server's content against a plan goes through here, so none forgets a field.
+    Rules, channels and the default action the record leaves out, sends as null or sends in another shape
+    hold otherwise: Mezmo sends each one, so a reply without one shows nothing, never an empty list.
     """
     record = as_dict(record)
     found = []
 
     def items(field: str) -> Optional[list]:
-        # Absent or null is none; any other shape, such as a gateway's 1, holds otherwise, never a crash.
+        # Any shape but a list, such as a gateway's 1 or a cut reply's nothing, holds otherwise, never a crash.
         value = record.get(field)
-        return [] if value is None else value if isinstance(value, list) else None
+        return value if isinstance(value, list) else None
 
     if "rules" in want:
         rules = items("rules")
         current = None if rules is None else sorted(canonical(as_dict(as_dict(rule).get("definition"))) for rule in rules)
         if current != sorted(canonical(rule) for rule in want["rules"]):
             found.append("rules")
-    if "default_action" in want and not same_default(record.get("default_action"), want["default_action"]):
+    if "default_action" in want and (not isinstance(record.get("default_action"), dict)
+                                     or not same_default(record.get("default_action"), want["default_action"])):
         found.append("default_action")
     if "hitl_approval_channels" in want:
         channels = items("hitl_approval_channels")
@@ -496,6 +499,15 @@ def differences(record: Any, want: dict) -> list:
         if field in want and (record.get(field) or None) != (want[field] or None):
             found.append(field)
     return found
+
+
+def unproven(reply: Any, want: dict) -> list:
+    """The fields of want a write's reply does not prove it holds: those it differs on, and those it leaves out
+    or sends as null. A reply proves only what it shows; a description the plan clears is shown by none, so
+    that write is always read back."""
+    reply = as_dict(reply)
+    found = differences(reply, want)
+    return found + [field for field in want if reply.get(field) is None and field not in found]
 
 
 def stem_of(path: str) -> str:
@@ -779,7 +791,7 @@ def create_and_assign(http: Http, plan_: Plan, show: str = "policy show") -> str
         if data.get("policy_id") is None:
             raise Refused("Mezmo created the policy but sent no policy_id; preview again: the plan finds it by its content")
         policy_id = shaped("data.policy_id", data.get("policy_id"), str, True)
-        if differences(data, reviewed(body)):
+        if unproven(data, reviewed(body)):
             confirm_created(http, policy_id, reviewed(body), show)
     assign(http, plan_, policy_id, show)
     return policy_id
@@ -835,6 +847,10 @@ def settle_accept(http: Http, parent: str, root: str, draft_id: str, content: di
                       f" draft {safe(draft_id)} may be open or published. Run {show}")
     revision = server_content("data", checked((status, body), (200,), "look up the revision").get("data"))
     shaped("data.parent_revision_id", revision.get("parent_revision_id"), str)
+    if "parent_revision_id" not in revision:
+        # Absent is no parent shown: read as none it would match a policy never published.
+        raise Refused(f"accept the draft: revision {safe(draft_id)} shows no parent revision, so its result is"
+                      f" unknown; draft {safe(draft_id)} may be open or published. Run {show}")
     if str(revision.get("parent_revision_id") or "none") != parent:
         raise Refused(f"revision {safe(draft_id)} is published on another parent than the plan's {safe(parent)};"
                       f" someone else published it. Run {show}")
@@ -864,7 +880,7 @@ def confirm_draft(http: Http, root: str, draft_id: str, content: dict, body: Any
     or a read-back of the draft does; a read-back that fails is no proof either."""
     want = reviewed(content)
     shown = as_dict(as_dict(body).get("data"))
-    if shown.get("draft_id") == draft_id and not differences(shown, want):
+    if shown.get("draft_id") == draft_id and not unproven(shown, want):
         return
     path = f"{root}/draft/{quote(draft_id, safe='')}"
     try:
@@ -883,7 +899,7 @@ def published(body: Any, draft_id: str, content: dict) -> bool:
     revision the draft's id, but the id alone does not show the channels or rules it kept. Any other body, such as
     a gateway's or one with other content, proves nothing, and settle_accept reads the revision and the policy."""
     data = as_dict(as_dict(body).get("data"))
-    return data.get("revision_id") == draft_id and not differences(data, reviewed(content))
+    return data.get("revision_id") == draft_id and not unproven(data, reviewed(content))
 
 
 def standing(http: Http, parent: str, root: str, draft_id: str, show: str = "policy show") -> str:
@@ -894,6 +910,9 @@ def standing(http: Http, parent: str, root: str, draft_id: str, show: str = "pol
                                                "read the policy back").get("data"))
     except Refused as error:
         return f"the policy could not be read back ({error}), so draft {safe(draft_id)} may be open. Run {show}"
+    if "draft" not in policy or "revision_id" not in policy:
+        # Mezmo sends both, null when none: a read-back without one shows neither the delete nor the revision.
+        return f"the policy read back shows no draft or revision field, so draft {safe(draft_id)} may be open. Run {show}"
     done = (f"draft {safe(draft_id)} is still open; delete it in Mezmo" if draft_id_of(policy) == draft_id
             else "deleted the draft")
     revision = str(policy.get("revision_id") or "none")
@@ -935,6 +954,10 @@ def through_draft(http: Http, plan_: Plan, show: str = "policy show") -> str:
     try:
         for field in ("base_revision_id", "name"):
             shaped(f"data.{field}", draft.get(field), str)
+        if "base_revision_id" not in draft:
+            # Absent is no base shown: read as none it would match a policy never published.
+            raise Refused("Mezmo opened a draft but its reply shows no base_revision_id, so the draft may not be on"
+                          f" the plan's revision {safe(plan_.revision)}")
         if str(draft.get("base_revision_id") or "none") != plan_.revision:
             raise Refused(f"someone published revision {safe(draft.get('base_revision_id'))} since the plan read {safe(plan_.revision)}")
         content = {"name": draft.get("name") or policy.get("name"), "default_action": plan_.default, "rules": plan_.rules,

@@ -1170,7 +1170,8 @@ class UnexpectedStopTests(unittest.TestCase):
 
     def run_draft(self, fail_on: str) -> tuple:
         calls: list = []
-        draft = {"draft_id": "d1", "base_revision_id": "r1", "name": "p", "rules": [], "default_action": {"recourse": "deny"}}
+        draft = {"draft_id": "d1", "base_revision_id": "r1", "name": "p", "rules": [], "default_action": {"recourse": "deny"},
+                 "hitl_approval_channels": [], "description": "d"}
 
         def call(what: str, method: str, path: str, body: object = None) -> tuple:
             calls.append((method, path))
@@ -1184,7 +1185,7 @@ class UnexpectedStopTests(unittest.TestCase):
                 return 200, {"data": draft}  # the reply shows the written draft: no read-back
             return 200, {}
         plan_ = policy_rules.Plan({"agent_id": "a1"}, {"policy_id": "p1", "name": "p"}, "r1", "x", [], {"recourse": "deny"},
-                                  [], None, None, "p", True, [], [])
+                                  [], "d", None, "p", True, [], [])
         with self.assertRaises(policy_rules.Refused) as caught:
             policy_rules.through_draft(policy_rules.Http(call, lambda path, what: []), plan_, "SHOW")
         return str(caught.exception), calls
@@ -1199,6 +1200,121 @@ class UnexpectedStopTests(unittest.TestCase):
         message, calls = self.run_draft("GET")
         self.assertNotIn("DELETE", [method for method, _ in calls])
         self.assertIn("may be open or published. Run SHOW", message)
+
+
+class PartialReplyTests(unittest.TestCase):
+    """A reply field that is missing, null or of another shape is never read as empty and taken as proof of
+    a write: a write's reply proves only what it shows, and anything else goes to a read-back or a stop.
+    One test per row of the failure table in the pull request."""
+
+    WANT = {"name": "p", "default_action": {"recourse": "deny"}, "rules": [], "hitl_approval_channels": [],
+            "description": "d"}
+
+    def http(self, replies: dict) -> tuple:
+        calls: list = []
+
+        def call(what: str, method: str, path: str, body: object = None) -> tuple:
+            calls.append((method, path))
+            if (method, path) not in replies:
+                raise policy_rules.Refused(f"{what}: no answer")
+            return replies[(method, path)]
+        return policy_rules.Http(call, lambda path, what: []), calls
+
+    def test_a_reply_without_a_list_field_differs_from_an_empty_one(self) -> None:
+        # A reviewed ruleset or channel list of [] is matched only by a list the record holds.
+        for field in ("rules", "hitl_approval_channels"):
+            for record in ({}, {field: None}):
+                with self.subTest(field=field, record=record):
+                    self.assertEqual(policy_rules.differences(record, {field: []}), [field])
+        with self.subTest(field="default_action"):
+            self.assertEqual(policy_rules.differences({"default_action": None}, {"default_action": {}}),
+                             ["default_action"])
+
+    def test_a_draft_reply_without_rules_is_read_back(self) -> None:
+        partial = {k: v for k, v in self.WANT.items() if k != "rules"}
+        stale = {"draft_id": "d1", **self.WANT, "rules": [
+            {"rule_id": "old", "definition": {"recourse": "allow", "tool": {"op": "eq", "value": "Bash"}}}]}
+        for shown in (partial, {**partial, "rules": None}):
+            with self.subTest(shown=shown):
+                http, calls = self.http({("GET", "/policy/p1/draft/d1"): (200, {"data": stale})})
+                with self.assertRaises(policy_rules.Refused) as caught:
+                    policy_rules.confirm_draft(http, "/policy/p1", "d1", self.WANT, {"data": {"draft_id": "d1", **shown}})
+                self.assertEqual(calls, [("GET", "/policy/p1/draft/d1")])
+                self.assertIn("does not hold the reviewed rules", str(caught.exception))
+
+    def test_a_draft_reply_without_a_description_to_clear_is_read_back(self) -> None:
+        # A plan that clears the description wants none, which a partial reply also shows by leaving it out.
+        want = {**self.WANT, "description": None}
+        shown = {k: v for k, v in self.WANT.items() if k != "description"}
+        http, calls = self.http({("GET", "/policy/p1/draft/d1"): (200, {"data": {"draft_id": "d1", **self.WANT}})})
+        with self.assertRaises(policy_rules.Refused):
+            policy_rules.confirm_draft(http, "/policy/p1", "d1", want, {"data": {"draft_id": "d1", **shown}})
+        self.assertEqual(calls, [("GET", "/policy/p1/draft/d1")])
+
+    def test_a_whole_draft_reply_needs_no_read_back(self) -> None:
+        http, calls = self.http({})
+        policy_rules.confirm_draft(http, "/policy/p1", "d1", self.WANT, {"data": {"draft_id": "d1", **self.WANT}})
+        self.assertEqual(calls, [])
+
+    def test_an_accept_reply_without_rules_is_not_published(self) -> None:
+        partial = {k: v for k, v in self.WANT.items() if k != "rules"}
+        self.assertFalse(policy_rules.published({"data": {"revision_id": "d1", **partial}}, "d1", self.WANT))
+        self.assertTrue(policy_rules.published({"data": {"revision_id": "d1", **self.WANT}}, "d1", self.WANT))
+
+    def test_a_create_reply_without_rules_is_read_back_before_the_assign(self) -> None:
+        plan_ = policy_rules.Plan({"agent_id": "a1"}, None, "none:a1", "x", [], {"recourse": "deny"}, [], "d", None,
+                                  "p", True, [], [])
+        created = {k: v for k, v in self.WANT.items() if k != "rules"}
+        http, calls = self.http({
+            ("POST", "/policy"): (201, {"data": {"policy_id": "p9", **created}}),
+            ("GET", "/policy/p9"): (200, {"data": {"policy_id": "p9", **self.WANT, "rules": [
+                {"rule_id": "x", "definition": {"recourse": "allow", "tool": {"op": "eq", "value": "Bash"}}}]}}),
+        })
+        with self.assertRaises(policy_rules.Refused) as caught:
+            policy_rules.create_and_assign(http, plan_, "SHOW")
+        self.assertIn("its rules differ from this plan", str(caught.exception))
+        self.assertNotIn("PUT", [method for method, _ in calls])
+
+    def test_a_revision_without_its_parent_is_not_certified(self) -> None:
+        # A policy never published has parent "none", which a revision with no parent field must not match.
+        revision = {"revision_id": "d1", **{k: v for k, v in self.WANT.items() if k != "hitl_approval_channels"}}
+        policy = (200, {"data": {"policy_id": "p1", "revision_id": "d1", **self.WANT}})
+        http, _ = self.http({("GET", "/policy/p1/revision/d1"): (200, {"data": revision}), ("GET", "/policy/p1"): policy})
+        with self.assertRaises(policy_rules.Refused) as caught:
+            policy_rules.settle_accept(http, "none", "/policy/p1", "d1", self.WANT, "SHOW")
+        self.assertIn("parent", str(caught.exception))
+        http, _ = self.http({("GET", "/policy/p1/revision/d1"): (200, {"data": {**revision, "parent_revision_id": None}}),
+                             ("GET", "/policy/p1"): policy})
+        self.assertEqual(policy_rules.settle_accept(http, "none", "/policy/p1", "d1", self.WANT, "SHOW"),
+                         "accepted (checked revision d1)")
+
+    def test_a_read_back_without_its_draft_or_revision_claims_no_delete(self) -> None:
+        for parent, policy in (("r1", {"policy_id": "p1", "revision_id": "r1", "rules": []}),
+                               ("none", {"policy_id": "p1", "draft": None, "rules": []})):
+            with self.subTest(policy=policy):
+                http, _ = self.http({("GET", "/policy/p1"): (200, {"data": policy})})
+                text = policy_rules.standing(http, parent, "/policy/p1", "d1", "SHOW")
+                self.assertNotIn("deleted the draft", text)
+                self.assertNotIn("unchanged", text)
+                self.assertIn("may be open. Run SHOW", text)
+        http, _ = self.http({("GET", "/policy/p1"): (200, {"data": {"policy_id": "p1", "revision_id": "r1",
+                                                                     "draft": None, "rules": []}})})
+        self.assertEqual(policy_rules.standing(http, "r1", "/policy/p1", "d1", "SHOW"),
+                         "deleted the draft. The published policy is unchanged")
+
+    def test_an_opened_draft_without_its_base_revision_is_deleted_unwritten(self) -> None:
+        http, calls = self.http({
+            ("POST", "/policy/p1/draft"): (201, {"data": {"draft_id": "d1", "name": "p", "rules": []}}),
+            ("DELETE", "/policy/p1/draft/d1"): (204, {}),
+            ("GET", "/policy/p1"): (200, {"data": {"policy_id": "p1", "revision_id": None, "draft": None, "rules": []}}),
+        })
+        plan_ = policy_rules.Plan({"agent_id": "a1"}, {"policy_id": "p1", "name": "p"}, "none", "x", [],
+                                  {"recourse": "deny"}, [], None, None, "p", True, [], [])
+        with self.assertRaises(policy_rules.Refused) as caught:
+            policy_rules.through_draft(http, plan_, "SHOW")
+        self.assertIn("base_revision_id", str(caught.exception))
+        self.assertNotIn("PUT", [method for method, _ in calls])
+        self.assertIn(("DELETE", "/policy/p1/draft/d1"), calls)
 
 class ServerReplyTests(RulesCase):
     """A server reply of another shape stops the run by its field, before any write, never a crash."""

@@ -658,6 +658,9 @@ def saved_key_state() -> Optional[bool]:
     if r.returncode != 0 or not isinstance(report, dict) or report.get("configured") is None \
             or report.get("plugin_error"):
         return None
+    # Without a key it always sends switched_off: a report without it, or of another shape, proves no key gone.
+    if report.get("configured") is not True and not isinstance(report.get("switched_off"), bool):
+        return None
     ledger = report.get("ledger") if isinstance(report.get("ledger"), dict) else {}
     return bool(report.get("configured") or report.get("switched_off") or ledger.get("source"))
 

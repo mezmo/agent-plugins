@@ -252,7 +252,8 @@ def plugin_options(claude: ClaudeRunner, plugin_id: str) -> Optional[Dict[str, A
             raise ValueError()
     except ValueError:
         raise RuntimeError("Claude Code returned invalid plugin configuration JSON.")
-    configured = data.get("configured") or []
+    # The CLI always sends the configured list: one missing or null is no proof that no key is saved.
+    configured = data.get("configured")
     inputs = data.get("inputs") or {}
     if not isinstance(configured, list) or not isinstance(inputs, dict):
         raise RuntimeError("Claude Code returned invalid plugin configuration fields.")
