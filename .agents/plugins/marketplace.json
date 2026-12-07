@@ -7,7 +7,7 @@
     {
       "name": "mezmo-governance",
       "source": "./codex",
-      "description": "Ask Mezmo Governance before each tool call runs; block it on deny"
+      "description": "Govern every Codex action with your Mezmo policies, keep a shared activity record across agents, and draw on memory of past investigations when Codex works an incident."
     }
   ]
 }
