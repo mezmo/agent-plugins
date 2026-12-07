@@ -672,6 +672,12 @@ def mezmo_setup_state(report: Report, agent: str, mcp: Any, fix: str) -> MezmoSe
             report.line("info", f"{agent} {KEY_NAMES[kind]}", f"saved for {host} in {store_shown(key.source, kind, host)} (not shown)")
         else:
             report.line("info", f"{agent} {KEY_NAMES[kind]}", codex_settings.missing_key_reason(kind, host))
+    if ledger:
+        with contextlib.redirect_stderr(io.StringIO()):
+            widened = codex_settings.keeps_outside_default()
+            line = codex_settings.keep_output_line()
+        report.line("warn" if widened else "info", f"{agent} ledger output", line,
+                    "whatever those tools print is stored in the ledger, on your responsibility" if widened else "")
     if not governance:
         report.line("info", f"{agent} governance", "off (the default), so the hooks let every call run without asking Mezmo")
     elif saved[codex_settings.GOVERNANCE]:

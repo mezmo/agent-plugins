@@ -302,6 +302,9 @@ class LedgerTestCase(unittest.TestCase):
         self.ledger = True
         self.pat: Optional[str] = LEDGER_KEY
         self.governance_key: Optional[str] = "sts_test"
+        # Every tool's output, as before the allowlist: these tests are about how output is recorded.
+        # AllowlistTests covers the default.
+        self.keep_output_for: Optional[list] = ["*"]
         self.save_settings()
         environment = patch.dict(os.environ, self.env, clear=True)
         environment.start()
@@ -322,7 +325,7 @@ class LedgerTestCase(unittest.TestCase):
         """Write config.json and the keys for self.host the way /mezmo:setup does."""
         mezmo_env.write_settings(
             str(self.dir), governance=self.governance, ledger=self.ledger, pat=self.pat,
-            governance_key=self.governance_key, host=self.host,
+            governance_key=self.governance_key, host=self.host, keep_output_for=self.keep_output_for,
         )
 
     def use_governance(self) -> None:
@@ -1462,6 +1465,58 @@ class ReferenceTests(LedgerTestCase):
                 self.assertEqual(ledger.merge_references(existing=existing, new=[]), expected)
 
 
+class AllowlistTests(LedgerTestCase):
+    """Output is recorded only for the tools setup lists: by default, the Mezmo MCP server's."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.keep_output_for = None
+        self.save_settings()
+
+    def ended(self, event: Dict[str, Any]) -> Dict[str, Any]:
+        config = ledger.load_ledger_config()
+        kind, exit_status = ledger.ledger_result(hook_input=event)
+        found = ledger.ledger_event(config=config, exit_status=exit_status, hook_input=event, kind=kind)
+        assert found is not None
+        return found
+
+    def test_by_default_bash_is_recorded_without_its_output(self) -> None:
+        for event in (
+            hook_input("PostToolUse", tool_response={"stdout": "SECRET-OUTPUT", "stderr": ""}),
+            hook_input("PostToolUseFailure", error="Exit code 2\nSECRET-OUTPUT"),
+        ):
+            with self.subTest(event=event["hook_event_name"]):
+                ended = self.ended(event)
+                self.assertNotIn("output", ended["extra"])
+                self.assertNotIn("SECRET-OUTPUT", json.dumps(ended))
+                self.assertIn("exit_status", ended["extra"])
+
+    def test_by_default_the_mezmo_servers_output_is_recorded(self) -> None:
+        for tool_name in ("mcp__plugin_mezmo_mezmo__list_pipelines", "mcp__mezmo__list_pipelines"):
+            with self.subTest(tool_name=tool_name):
+                ended = self.ended(mcp_input("PostToolUse", tool_name=tool_name))
+                self.assertIn("pod deleted", ended["extra"]["output"])
+        self.assertNotIn("output", self.ended(mcp_input("PostToolUse"))["extra"])
+
+    def test_listed_tools_record_their_output(self) -> None:
+        for listed, event, recorded in (
+            (["mezmo", "Bash"], hook_input("PostToolUse", tool_response={"stdout": "hello", "stderr": ""}), True),
+            (["mcp__kubernetes_demo__*"], mcp_input("PostToolUse"), True),
+            (["kubernetes_demo"], mcp_input("PostToolUse"), True),
+            (["mezmo"], mcp_input("PostToolUse", tool_name="mcp__kubernetes_demo__mezmo"), False),
+            (["Bash"], mcp_input("PostToolUse", tool_name="mcp__kubernetes_demo__Bash"), False),
+            ([], mcp_input("PostToolUse", tool_name="mcp__plugin_mezmo_mezmo__x"), False),
+        ):
+            with self.subTest(listed=listed):
+                self.keep_output_for = listed
+                self.save_settings()
+                self.assertEqual("output" in self.ended(event)["extra"], recorded)
+
+    def test_a_refusal_keeps_its_reason(self) -> None:
+        not_run = self.build("not_run")
+        self.assertIn("output", not_run["extra"])
+
+
 class PersonTests(LedgerTestCase):
     def test_no_event_says_who_the_person_is(self) -> None:
         # The ledger takes the person from the key; nothing the client sends names one.
@@ -2541,7 +2596,7 @@ class EndToEndTests(unittest.TestCase):
 
     def test_started_and_ran_reach_the_server(self) -> None:
         for name in ("PreToolUse", "PostToolUse"):
-            result = self.run_hook(hook_input(name))
+            result = self.run_hook(hook_input(name, tool_response={"stdout": "SECRET-STDOUT", "stderr": ""}))
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout, "")
         for request in self.recorder.requests:
@@ -2550,6 +2605,9 @@ class EndToEndTests(unittest.TestCase):
         started, ran = self.events()
         self.assertEqual((started["event"], ran["event"]), ("agent.tool_call.started", "agent.tool_call.ran"))
         self.assertEqual(started["extra"]["call_id"], ran["extra"]["call_id"])
+        # The default config: Bash's output stays off the ledger.
+        self.assertNotIn("output", ran["extra"])
+        self.assertNotIn("SECRET-STDOUT", json.dumps(ran))
         self.assertFalse(self.spool.exists())
 
     def test_events_saved_on_a_503_are_delivered_by_a_later_run(self) -> None:

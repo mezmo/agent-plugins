@@ -8,8 +8,9 @@ description: Set up, reconfigure or check Mezmo for Codex - the Mezmo ledger and
 A **personal access token** turns on the ledger and the Mezmo MCP, and an optional **service token**
 turns on governance:
 
-- **The ledger**: a hook records each tool call, with its arguments and output, in the Mezmo ledger,
-  as the person the token belongs to.
+- **The ledger**: a hook records each tool call, with its arguments, in the Mezmo ledger, as the
+  person the token belongs to. Only the Mezmo MCP server's tools keep their output unless setup
+  adds more.
 - **The Mezmo MCP**: Codex connects to Mezmo's MCP server as `mezmo`, so an investigation can read
   the ledger (`get_ledger_investigation`, `list_ledger_entries`).
 - **Governance**, off unless turned on: before each tool call, a hook asks Mezmo Governance whether
@@ -52,8 +53,13 @@ yes, add `--replace-mcp` to the command in step 4.
 
 Tell the user, briefly:
 
-- The Mezmo ledger records every tool call, with its arguments and output, as the person the token
-  belongs to. `--no-ledger` turns it off.
+- The Mezmo ledger records every tool call, with its arguments, as the person the token belongs
+  to. `--no-ledger` turns it off. Only the Mezmo MCP server's tools keep their output: shell
+  commands and other tools are recorded without it, because output can hold secrets or customer
+  data. They can add tools with `--keep-output-for "mezmo,Bash"` (a server's name, a tool or a
+  pattern such as `mcp__github__*`). If they do, tell them that whatever those tools print is then
+  stored in the ledger on their responsibility, and get a yes first. `--keep-output-for default`
+  goes back.
 - The Mezmo MCP server is added as `mezmo` with only its two ledger read tools turned on, and
   those run without asking. Codex reads the token from where setup saved it each time it connects;
   `config.toml` never holds it.
@@ -92,7 +98,8 @@ for next time.
 
 Add `--ledger off` if they want the ledger off (`--ledger on` turns it back on; otherwise it stays as saved), `--keep-key` to keep a saved token, `--governance on`
 or `--governance off` if they said, `--mcp-url <url>` only for another environment they named, and
-`--replace-mcp` if they agreed in step 1. Add nothing else: the command asks for the rest.
+`--replace-mcp` if they agreed in step 1, `--keep-output-for <list>` only if they asked for it in
+step 2. Add nothing else: the command asks for the rest.
 
 Once Codex setup has run, a run with only `--governance off` or `--ledger off` just saves that switch:
 it asks for no token, sends nothing to Mezmo and changes nothing else. To replace a token too, run

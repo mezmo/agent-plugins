@@ -1326,14 +1326,18 @@ def ledger_event(
     elif kind in ("failed", "ran"):
         error = hook_input.get("error") if kind == "failed" else None
         # Nor its result or error, which can quote a file (an Edit's can echo the text it tried to
-        # replace). The call still ends failed.
-        if error is not None and not limited:
+        # replace). The call still ends failed. Output, an error included, is whatever the system returned,
+        # so it is kept only for the tools setup lists (mezmo_settings.keep_output_for).
+        shown = not limited and mezmo_settings.keeps_output(
+            tool.namespace, tool.name, str(hook_input.get("tool_name") or ""), builtin=tool.namespace == AGENT,
+        )
+        if error is not None and shown:
             extra["output"] = ledger_json(error)
-        elif "tool_response" in hook_input and not limited:
+        elif "tool_response" in hook_input and shown:
             extra["output"] = ledger_json(hook_input["tool_response"])
-        if not limited and hook_input.get("hook_event_name") == "PostToolUseFailure" and isinstance(error, str):
+        if shown and hook_input.get("hook_event_name") == "PostToolUseFailure" and isinstance(error, str):
             line = _first_line(_skip_exit_code(error))
-        elif not limited:
+        elif shown:
             line = _first_line(_output_text(error if error is not None else hook_input.get("tool_response")))
 
     if "references" in context:

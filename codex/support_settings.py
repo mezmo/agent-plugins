@@ -87,15 +87,20 @@ def set_up(
     ledger: Optional[bool] = False,
     pat: Optional[str] = "sta_test",
     governance_key: Optional[str] = "sts_test",
+    keep_output_for: Optional[list] = None,
 ) -> None:
-    """Save it all. governance and ledger both None leave config.json out: never set up."""
+    """Save it all. governance and ledger both None leave config.json out: never set up. keep_output_for None
+    leaves it out of config.json, so the default applies."""
     settings_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     write_codex_mcp(codex_home, mcp_url)
     config = settings_dir / "config.json"
     if governance is None and ledger is None:
         config.unlink(missing_ok=True)
     else:
-        config.write_text(json.dumps({"governance": bool(governance), "ledger": bool(ledger), "key_store": "file"}))
+        data = {"governance": bool(governance), "ledger": bool(ledger), "key_store": "file"}
+        if keep_output_for is not None:
+            data["keep_output_for"] = keep_output_for
+        config.write_text(json.dumps(data))
     host = mezmo_settings.api_host(mcp_url or mezmo_settings.PRODUCTION_MCP_URL)
     save_key(settings_dir, mezmo_settings.PAT, pat, host)
     save_key(settings_dir, mezmo_settings.GOVERNANCE, governance_key, host)

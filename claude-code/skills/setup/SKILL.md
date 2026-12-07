@@ -105,6 +105,26 @@ Mezmo MCP:
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" set --ledger on
 ```
 
+### Which tools' output is recorded
+
+Every tool call is recorded, but only the output of the tools on a list is kept: by default the
+Mezmo MCP server's. Other calls, Bash included, are recorded without their output, because output
+is whatever the system returned and can hold secrets or customer data. Read the `Output kept
+for:` line step 3's status printed, tell the user what it says (the Codex plugin shares the list),
+and ask whether to keep it as it is (recommended). If they want a change, take a comma-separated
+list: `mezmo` for the Mezmo MCP server, a Claude Code tool (`Bash`) or a pattern on the full tool
+name (`mcp__github__*`; another plugin's server is `mcp__plugin_<plugin>_<server>__*`). Read,
+Edit, Grep, WebFetch and the like never send output, listed or not. Keep `mezmo` in
+it unless they say otherwise. Before saving, tell them that whatever those tools print is then
+stored in the ledger and that this is their responsibility, and get a yes:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" set --keep-output-for "mezmo,Bash"
+```
+
+`--keep-output-for default` goes back to the default. The list is in `~/.mezmo/config.json`, which
+the Codex plugin shares.
+
 ## 5. Governance: service token
 
 Skip this section unless the user chose Governance. Explain first that once it is on, every Bash and

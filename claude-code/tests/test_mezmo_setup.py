@@ -160,6 +160,36 @@ class CheckAndStatusTests(SetupTestCase):
         self.assertIn("Not set up: run /mezmo:setup.", out)
 
 
+class KeepOutputForTests(SetupTestCase):
+    def test_set_saves_resets_and_warns(self) -> None:
+        code, out, err = self.run_setup("set", "--keep-output-for", "mezmo,Bash")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(ms.read_config()["keep_output_for"], ["mezmo", "Bash"])
+        self.assertIn("Output kept for: mezmo, Bash", out)
+        self.assertIn("your responsibility", out)
+        # Changing another switch keeps the list, without warning again; so does saving a key.
+        code, out, err = self.run_setup("set", "--governance", "off")
+        self.assertEqual(ms.read_config()["keep_output_for"], ["mezmo", "Bash"])
+        self.assertNotIn("your responsibility", out)
+        with patch.object(ms, "write_key"):
+            self.run_setup("save-key", "--kind", "pat", "--key-file", ReviewFixTests.key_file(self),
+                           "--delete-key-file", send=FakeSend((202, '{"accepted": 0}')))
+        self.assertEqual(ms.read_config()["keep_output_for"], ["mezmo", "Bash"])
+        code, out, err = self.run_setup("set", "--keep-output-for", "")
+        self.assertEqual(ms.read_config()["keep_output_for"], [])
+        self.assertIn("no tool", out)
+        code, out, err = self.run_setup("set", "--keep-output-for", "default")
+        self.assertNotIn("keep_output_for", ms.read_config())
+        self.assertIn("mezmo (the default)", out)
+        self.assertNotIn("your responsibility", out)
+
+    def test_status_shows_the_list(self) -> None:
+        ms.write_config({"ledger": True, "governance": False, "key_store": ms.KEY_FILE, "keep_output_for": ["Bash"]})
+        code, out, err = self.run_setup("status")
+        self.assertIn("Output kept for: Bash;", out)
+        self.assertIn("your responsibility", out)
+
+
 class ReviewFixTests(SetupTestCase):
     """What the independent review found, kept found."""
 
@@ -185,7 +215,7 @@ class ReviewFixTests(SetupTestCase):
 
         def send(method, url, headers, body=None, timeout=None):  # type: ignore[no-untyped-def]
             # The Codex plugin's setup writes while this one checks the token.
-            ms.write_config({**ms.read_config(), "ledger": False})
+            ms.write_config({**ms.read_config(), "ledger": False, "keep_output_for": ["Bash"]})
             return 202, '{"accepted": 0}'
 
         with patch.object(ms, "write_key"):
@@ -193,6 +223,7 @@ class ReviewFixTests(SetupTestCase):
                                             "--delete-key-file", send=send)
         self.assertEqual(code, 0, err)
         self.assertIs(ms.read_config()["ledger"], False)
+        self.assertEqual(ms.read_config()["keep_output_for"], ["Bash"])
 
     def test_an_unreadable_config_is_never_replaced(self) -> None:
         ms.private_dir()

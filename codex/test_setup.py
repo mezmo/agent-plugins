@@ -548,6 +548,31 @@ class ReviewFixTests(NonInteractiveCase):
         self.assertEqual({key for _, key in sent}, {"Token sts_test"})
 
 
+class KeepOutputForTests(NonInteractiveCase):
+    def test_keep_output_for_is_set_kept_on_a_rerun_and_reset(self) -> None:
+        code, text = self.main("--key-file", str(self.key_file()), "--keep-output-for", "mezmo, Bash")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(mezmo_settings.read_config()["keep_output_for"], ["mezmo", "Bash"])
+        self.assertIn("Output kept for: mezmo, Bash", text)
+        self.assertIn("your responsibility", text)
+        # A rerun that changes something else keeps the list, and warns no more.
+        code, text = self.main("--keep-key", "--ledger", "on")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(mezmo_settings.read_config()["keep_output_for"], ["mezmo", "Bash"])
+        self.assertNotIn("your responsibility", text)
+        code, text = self.main("--status")
+        self.assertIn("Output kept for: mezmo, Bash", text)
+        self.assertIn("your responsibility", text)
+        # default drops the list, so the default applies.
+        code, text = self.main("--keep-key", "--keep-output-for", "default")
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("keep_output_for", mezmo_settings.read_config())
+        self.assertIn("Output kept for: mezmo (the default)", text)
+        code, text = self.main("--keep-key", "--keep-output-for", "")
+        self.assertEqual(mezmo_settings.read_config()["keep_output_for"], [])
+        self.assertIn("no tool", text)
+
+
 class SwitchOffTests(NonInteractiveCase):
     """Turning governance or the ledger off needs no token and no request: a rejected token or an outage can't
     keep governance on, blocking every call."""
@@ -555,7 +580,7 @@ class SwitchOffTests(NonInteractiveCase):
     def setUp(self) -> None:
         super().setUp()
         code, text = self.main("--key-file", str(self.key_file()), "--governance-key-file",
-                               str(self.key_file(GOVERNANCE_KEY)), "--governance", "on")
+                               str(self.key_file(GOVERNANCE_KEY)), "--governance", "on", "--keep-output-for", "mezmo,Bash")
         self.assertEqual(code, 0, text)
         self.saved = self.config()
         # From here Mezmo rejects every token.
@@ -573,7 +598,7 @@ class SwitchOffTests(NonInteractiveCase):
         self.assertEqual(self.sent, [])
 
     def test_anything_more_than_switching_off_still_checks_the_token(self) -> None:
-        for extra in (["--keep-key"], ["--governance", "on"], ["--ledger", "on"]):
+        for extra in (["--keep-key"], ["--governance", "on"], ["--ledger", "on"], ["--keep-output-for", "mezmo"]):
             with self.subTest(extra=extra):
                 code, text = self.main("--ledger", "off", *extra)
                 self.assertEqual(code, 1, text)
@@ -605,7 +630,7 @@ class ConcurrentChangeTests(NonInteractiveCase):
         super().setUp()
         code, text = self.main("--key-file", str(self.key_file()), "--ledger", "on")
         self.assertEqual(code, 0, text)
-        changed = {**self.config(), "ledger": False}
+        changed = {**self.config(), "ledger": False, "keep_output_for": ["mezmo", "Bash"]}
         ok = self.answers()
 
         def send(method: str, url: str, key: str, body: Any) -> tuple:
@@ -619,12 +644,14 @@ class ConcurrentChangeTests(NonInteractiveCase):
         code, text = self.main("--keep-key")
         self.assertEqual(code, 0, text)
         self.assertIs(self.config()["ledger"], False)
+        self.assertEqual(self.config()["keep_output_for"], ["mezmo", "Bash"])
         self.assertIn("the ledger is off", text)
 
     def test_what_this_run_was_told_wins(self) -> None:
-        code, text = self.main("--keep-key", "--ledger", "on")
+        code, text = self.main("--keep-key", "--ledger", "on", "--keep-output-for", "default")
         self.assertEqual(code, 0, text)
         self.assertIs(self.config()["ledger"], True)
+        self.assertNotIn("keep_output_for", self.config())
 
 
 class EveryRequestFollowsTheMcpUrlTests(SettingsCase):

@@ -276,7 +276,8 @@ tool call is requested and one when it ends. That covers built-in tools such as 
 Grep and WebFetch, which governance leaves alone, as well as Bash and MCP calls. The Claude desktop
 app's own servers (`ccd_*`) aren't recorded.
 
-Bash and MCP calls are recorded with their arguments and result. For the built-in tools governance
+Bash and MCP calls are recorded with their arguments. Their result is kept only for the tools in
+the [output allowlist](#which-tools-output-is-recorded): by default the Mezmo MCP server's. For the built-in tools governance
 leaves alone, only what a call is about leaves the machine: the tool, its file path, search path,
 URL host, description or subagent type, and whether it worked. Nothing else they're given or return is sent: not a
 file's contents, a Grep pattern, a search query, a subagent's prompt or answer, or an error or an
@@ -287,6 +288,28 @@ The ledger is on once `/mezmo:setup` saves a personal access token, and sends to
 `<API>/v1/audit/events` with it, where `<API>` comes from the [MCP URL](#mezmo-mcp). The ledger
 service takes the account and the person from the token, so there is nothing else to set.
 `/mezmo:setup ledger` turns it off or on. It works with governance off.
+
+### Which tools' output is recorded
+
+A tool's output is whatever the system returned, and can hold secrets or customer data, so the
+ledger keeps it only for the tools listed in `keep_output_for` in `~/.mezmo/config.json`. The default
+is the Mezmo MCP server (`mezmo`). Every other call is still recorded, with its arguments, exit
+status and duration, but without its output or the first line of it. A denied call keeps its
+reason.
+
+An entry is the Mezmo MCP server's name (`mezmo`, in any case), a Claude Code tool (`Bash`) or a
+pattern on the full tool name (`mcp__github__*`; another plugin's server is
+`mcp__plugin_<plugin>_<server>__*`). A bare name never matches another server's tool. Built-in
+tools governance leaves alone (Read, Edit, Grep, WebFetch and the like) never send output, listed or
+not. `/mezmo:setup ledger` changes the list, or:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" set --keep-output-for "mezmo,Bash"
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" set --keep-output-for default
+```
+
+Adding a tool makes whatever it prints part of the ledger. That is the user's responsibility. The
+list is shared with the Codex plugin.
 
 The ledger has its own hook script, `scripts/ledger_hook.py`, in a hook group of its own that
 matches every tool. For Bash and MCP calls Claude Code runs it beside the governance hook, in
@@ -305,8 +328,9 @@ runs no hook then.
 
 Each record carries the session id, a call id shared by its start and end, and the tool's name.
 For Bash and MCP calls, `started` also carries the tool's arguments, `ran` and `failed` carry the
-result or error, the exit status and how long the tool took, and `not_run` carries why the call
-didn't run. Those arguments and results are cut at 4,096 characters and are not redacted. A
+result or error (for [listed tools](#which-tools-output-is-recorded) only), the exit status and how
+long the tool took, and `not_run` carries why the call didn't run. Those arguments and results are
+cut at 4,096 characters and are not redacted. A
 built-in call governance leaves alone carries only what the section above lists: no result, error
 or reason, and a call id made from the session and tool-use ids, not from the input.
 

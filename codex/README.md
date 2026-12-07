@@ -460,6 +460,17 @@ second handler of each event. Codex runs it at the same time as the
 governance hook. After a deny Codex runs no `PostToolUse` hook, so the
 governance hook reports that call to the ledger itself.
 
+A tool's output is kept only for the tools listed in `keep_output_for` in
+`~/.mezmo/config.json`, by default the Mezmo MCP server (`mezmo`). Every other
+call, shell commands and `apply_patch` included, is recorded with its
+arguments and exit status but without its output, which can hold secrets or
+customer data. An entry is an MCP server's name (in any case), a Codex tool
+(`Bash`, `apply_patch`) or a pattern on the full tool name (`mcp__github__*`);
+a bare name never matches an MCP server's tool; `mezmo-setup --keep-output-for "mezmo,Bash"` sets it and
+`--keep-output-for default` goes back. Adding a tool makes whatever it prints
+part of the ledger, on your responsibility. The list is shared with the Claude
+Code plugin.
+
 | Event | When |
 | --- | --- |
 | `agent.tool_call.failed` | A tool result states a failure. Codex 0.167.0 sends none; see [What Codex does not report](#what-codex-does-not-report) |

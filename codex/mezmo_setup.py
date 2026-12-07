@@ -375,10 +375,13 @@ class Choices:
 
     def __init__(self, mcp_url: Optional[str] = None, key_file: Optional[Path] = None, keep_key: bool = False,
                  governance: Optional[bool] = None, governance_key_file: Optional[Path] = None,
-                 replace_mcp: bool = False, ledger: Optional[bool] = None) -> None:
+                 replace_mcp: bool = False, ledger: Optional[bool] = None,
+                 keep_output_for: Optional[str] = None) -> None:
         self.mcp_url, self.key_file, self.keep_key = mcp_url, key_file, keep_key
         self.governance, self.governance_key_file, self.replace_mcp = governance, governance_key_file, replace_mcp
         self.ledger = ledger
+        # setup's --keep-output-for text: None keeps what is saved.
+        self.keep_output_for = keep_output_for
 
 
 def read_key(path: Path) -> str:
@@ -457,7 +460,8 @@ def switches_off_only(choices: Choices) -> bool:
     expired token or an outage can't keep governance on."""
     told = (choices.governance, choices.ledger)
     return False in told and True not in told and choices.key_file is None and not choices.keep_key \
-        and choices.governance_key_file is None and not choices.mcp_url and not choices.replace_mcp
+        and choices.governance_key_file is None and not choices.mcp_url and not choices.replace_mcp \
+        and choices.keep_output_for is None
 
 
 def switch_off(old: dict, choices: Choices) -> int:
@@ -546,6 +550,12 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
         config["ledger"] = ledger
     if choices.governance is not None or ask or "governance" not in config:
         config["governance"] = governance
+    if choices.keep_output_for is not None:
+        listed = mezmo_settings.parse_keep_output_for(choices.keep_output_for)
+        if listed is None:
+            config.pop("keep_output_for", None)
+        else:
+            config["keep_output_for"] = listed
     ledger, governance = config["ledger"] is not False, config["governance"] is True
     try:
         mezmo_settings.write_config(config)
@@ -555,6 +565,9 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
     print(f"saved the keys for {host} in {store_name(config['key_store'])}, and the settings in {mezmo_settings.config_path()}")
     print(f"ok    the ledger is {'on' if ledger else 'off'}, Mezmo Governance is {'on' if governance else 'off'}"
           " (shared with the Claude Code plugin)")
+    print(f"ok    {mezmo_settings.keep_output_line()}")
+    if choices.keep_output_for is not None and mezmo_settings.keeps_outside_default():
+        print(f"warn  {mezmo_settings.KEEP_OUTPUT_WARNING}", file=sys.stderr)
     try:
         launcher = mezmo_settings.install_launcher()
     except OSError as error:
@@ -604,6 +617,10 @@ def status(platform: Optional[str] = None) -> int:
         return 1
     print(f"Mezmo API: {mezmo_settings.api_base(url.value or '')}")
     print(f"ledger: {'on' if mezmo_settings.ledger_enabled() else 'off'}")
+    if mezmo_settings.ledger_enabled():
+        print(mezmo_settings.keep_output_line())
+        if mezmo_settings.keeps_outside_default():
+            print(f"  warning: {mezmo_settings.KEEP_OUTPUT_WARNING}")
     print(f"governance: {'on' if mezmo_settings.governance_enabled() else 'off'}")
     store = config.get("key_store")
     for kind, name, where in (
@@ -669,6 +686,11 @@ def main(argv: Optional[list] = None) -> int:
     parser.add_argument("--status", action="store_true", help="show what is saved, never a key")
     parser.add_argument("--ledger", choices=("on", "off"), help="turn the ledger on or off (default: as saved, else on)")
     parser.add_argument("--no-ledger", action="store_true", help="the same as --ledger off")
+    parser.add_argument(
+        "--keep-output-for", metavar="TOOLS",
+        help="comma-separated tools whose output the ledger records: an MCP server's name (mezmo), a tool (Bash) or a"
+        " pattern (mcp__github__*); 'default' records only the Mezmo MCP server's, '' none (default: as saved)",
+    )
     parser.add_argument("--mcp-url", help="the Mezmo MCP URL (default: the one Codex uses now, else production's)")
     key = parser.add_mutually_exclusive_group()
     key.add_argument("--key-file", type=Path, help="read the personal access token from this private 0600 file")
@@ -689,7 +711,7 @@ def main(argv: Optional[list] = None) -> int:
         governance = None if args.governance is None else args.governance == "on"
         ledger = False if args.no_ledger else None if args.ledger is None else args.ledger == "on"
         choices = Choices(args.mcp_url, args.key_file, args.keep_key, governance, args.governance_key_file,
-                          args.replace_mcp, ledger)
+                          args.replace_mcp, ledger, args.keep_output_for)
         return setup(choices=choices)
     except (EOFError, KeyboardInterrupt):
         print("\nstopped; nothing was saved", file=sys.stderr)

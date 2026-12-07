@@ -46,6 +46,8 @@ Arguments: $ARGUMENTS
    | `FAIL: Ledger: last send ..., HTTP 401` (or `403`) | The ledger rejected the token. Records wait in the retry file and are resent once a working token is saved. |
    | `FAIL: Ledger: last send ... failed` | The hook couldn't reach Mezmo. Check the proxy, VPN or firewall. |
    | `Ledger: no send recorded yet` | In a new session, ask Claude to run `printf 'mezmo-onboarding-test\n'`, then run `/mezmo:test` again. |
+   | `Output kept for: mezmo (the default)` | Every call is recorded; only the Mezmo MCP server's tools keep their output. Bash and other tools are recorded without it. `/mezmo:setup ledger` can add tools. |
+   | `Output kept for: ...` with a warning | Say it plainly: the user added tools, so whatever they print, secrets included, is stored in the ledger, on the user's responsibility. `set --keep-output-for default` undoes it. |
    | `Governance: off` | Bash and MCP tool calls run without a check. `/mezmo:setup governance` turns it on. |
    | `governance is on, but no service token is saved` | Every Bash and MCP call is blocked. Claude can't run `/mezmo:setup` either, so tell the user to type `/mezmo:governance-off`, create the service account's token in Mezmo under **Organization > API Keys**, then run `/mezmo:setup governance`. |
    | `rejected the service token` | The service token is wrong or revoked, so every Bash and MCP call is blocked, `/mezmo:setup` included. Tell the user to type `/mezmo:governance-off`, then run `/mezmo:setup governance` with a current one from **Organization > API Keys**. |

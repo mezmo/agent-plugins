@@ -1142,9 +1142,14 @@ def ledger_event(
         extra["output"] = ledger_json(result)
         line = detail
     elif kind in ("failed", "ran"):
-        if "tool_response" in hook_input:
-            extra["output"] = ledger_json(hook_input["tool_response"])
-        line = _first_line(_output_text(hook_input.get("tool_response")))
+        # Output is whatever the system returned, so it is kept only for the tools setup lists
+        # (mezmo_settings.keep_output_for).
+        if mezmo_settings.keeps_output(
+            tool.namespace, tool.name, str(hook_input.get("tool_name") or ""), builtin=tool.namespace == AGENT,
+        ):
+            if "tool_response" in hook_input:
+                extra["output"] = ledger_json(hook_input["tool_response"])
+            line = _first_line(_output_text(hook_input.get("tool_response")))
 
     if "references" in context:
         extra["references"] = context["references"]

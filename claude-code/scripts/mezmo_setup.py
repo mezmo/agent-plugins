@@ -362,6 +362,10 @@ def status(claude: ClaudeRunner = mc.run_claude, cwd: Optional[pathlib.Path] = N
     if ledger_on and pat.value:
         worked, line = describe_last_send(latest_ledger_send(state_dir()))
         print(("FAIL: " if worked is False else "") + f"Ledger: {line}")
+    if ledger_on:
+        print(ms.keep_output_line())
+        if ms.keeps_outside_default():
+            print(f"  Warning: {ms.KEEP_OUTPUT_WARNING}")
     print(f"Governance: {'on' if governance_on else 'off'}")
     if governance_on:
         if governance_key.value:
@@ -455,6 +459,11 @@ def _parser() -> argparse.ArgumentParser:
     toggle = sub.add_parser("set", help="Turn the ledger or governance on or off")
     toggle.add_argument("--ledger", choices=("on", "off"))
     toggle.add_argument("--governance", choices=("on", "off"))
+    toggle.add_argument(
+        "--keep-output-for", metavar="TOOLS",
+        help="Comma-separated tools whose output the ledger records: an MCP server's name (mezmo), a tool (Bash) or "
+        "a pattern (mcp__github__*). 'default' records only the Mezmo MCP server's; '' records none.",
+    )
     for name, text in (("status", "Show the settings in effect, never a key"),
                        ("check", "Ask Mezmo whether it accepts the saved keys; records nothing")):
         sub.add_parser(name, help=text, allow_abbrev=False).add_argument(
@@ -495,8 +504,17 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
                 value = getattr(args, name)
                 if value is not None:
                     data[name] = value == "on"
+            if args.keep_output_for is not None:
+                listed = ms.parse_keep_output_for(args.keep_output_for)
+                if listed is None:
+                    data.pop("keep_output_for", None)
+                else:
+                    data["keep_output_for"] = listed
             ms.write_config(data)
             print(f"ok    ledger {'on' if data.get('ledger', True) else 'off'}, governance {'on' if data.get('governance') else 'off'}")
+            print(f"ok    {ms.keep_output_line()}")
+            if args.keep_output_for is not None and ms.keeps_outside_default():
+                print(f"Warning: {ms.KEEP_OUTPUT_WARNING}")
             return 0
         if args.command == "status":
             return status(claude, cwd, args.mcp_url)

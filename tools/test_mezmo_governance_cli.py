@@ -1183,6 +1183,10 @@ class CommandTests(CliTestCase):
         for args in (("setup", "codex", "--mcp-url"), ("setup", "codex", "--status=yes"), ("setup", "codex", "--key", "x")):
             with self.subTest(args=args):
                 self.assertEqual(self.cli(*args).returncode, 2)
+        for options in (["--keep-output-for", "mezmo,Bash", "--keep-key"], ["--ledger=off", "--status"]):
+            with self.subTest(options=options):
+                import mezmo_governance_cli as cli
+                self.assertEqual(cli.setup_args(["codex", *options]), options)
         # --remove touches only the temp HOME and CODEX_HOME: config.json names the file store, and the keys
         # are this MCP URL's.
         home = self.tmp / "home"
