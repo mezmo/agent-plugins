@@ -1851,12 +1851,16 @@ def policy(action: str, names: list, yes: bool, url: Optional[str], chosen_agent
     show = policy_show_line(url, chosen_agent)
     try:
         base = policy_base(url)
+        # From here each stop's policy show pins the base this run read: without --url, MEZMO_GOVERNANCE_URL
+        # may name another environment by the time a person runs it.
+        pinned = url or base
+        show = policy_show_line(pinned, chosen_agent)
         key = admin_key(show)
         if rules and rules["path"]:
             return apply_rules(base, key, yes, rules, show)
         if action == "propose":
             # Its stops list the agents, so their policy show names no --agent.
-            return propose_rules(base, key, chosen_agent or "", policy_show_line(url, None))
+            return propose_rules(base, key, chosen_agent or "", policy_show_line(pinned, None))
         records = shaped_list("read agents", policy_rules.server_agent, listed(base, key, "/agent", "read agents"))
         policies = shaped_list("read policies", policy_rules.server_policy, listed(base, key, "/policy", "read policies"))
         fixed = mezmo_agent(records, chosen_agent)
@@ -1915,7 +1919,13 @@ def json_default(verb: str, args: Sequence[str] = ()) -> setup_output.Stop:
             parsed = policy_args(list(args))
         except Usage:
             parsed = ("", [], False, None, None, None)
-        return policy_stop(Failure("policy failed"), policy_show_line(parsed[3], parsed[4]))
+        url = parsed[3]
+        try:
+            # The base the run reads, from the same MEZMO_GOVERNANCE_URL, as policy pins it in each stop.
+            url = url or policy_base(url)
+        except (Failure, ValueError):
+            pass  # the run stops on that URL itself, and its own stop names the show
+        return policy_stop(Failure("policy failed"), policy_show_line(url, parsed[4]))
     if verb == "mock":
         return setup_output.Stop("mock stopped; its error is on stderr", "the mock's options corrected, as its help shows",
                                  setup_output.WHO_YOU, command_line("mock", "--help"))

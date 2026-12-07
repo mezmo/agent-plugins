@@ -1073,6 +1073,22 @@ class ShowLineTests(RulesCase):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn(f"{self.show}, and delete an open draft", result.stdout)
 
+    def test_a_run_from_the_environment_names_the_show_for_its_url(self) -> None:
+        # No --url: the run read MEZMO_GOVERNANCE_URL, which may name another environment by the time a person
+        # runs the stop's policy show, so the stop pins the base this run wrote to.
+        hook_url = self.base[: -len(mock_governance.API)] + mock_governance.PATH
+        token = self.token(self.path)
+        self.governance["fail"]["POST"] = 502
+        result = self.cli("policy", "apply", "--rules", self.path, "--yes", "--expect-revision", token, stdin="",
+                          MEZMO_GOVERNANCE_URL=hook_url)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f"{self.show}, and delete an open draft", result.stdout)
+        # Under --json the stop object's nextStep, made from the FAIL line, pins the same base.
+        result = self.cli("policy", "apply", "--rules", self.path, "--yes", "--expect-revision", token, "--json",
+                          stdin="", MEZMO_GOVERNANCE_URL=hook_url)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(json.loads(result.stdout)["nextStep"], self.show)
+
     def test_an_unreadable_standing_names_the_show_for_the_url(self) -> None:
         self.governance["fail"]["PUT"] = 400
         self.governance["raw"][("GET", self.root)] = (500, {"code": "EMOCK"})
