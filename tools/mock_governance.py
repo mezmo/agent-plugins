@@ -284,10 +284,9 @@ def make_handler(deny: list[str], hold: list[str], governance: dict | None = Non
                 return 400, {"code": "EINVAL", "message": "name and service_account_id are required; no other fields"}
             if body.get("policy_id") and not any(item["policy_id"] == body["policy_id"] for item in state["policies"]):
                 return 400, {"code": "EINVAL", "message": "no such policy"}
-            # Like a full replace: a field the body leaves out is cleared.
-            for key in AGENT_FIELDS - {"name", "service_account_id"}:
-                found[key] = body.get(key)
-            found.update(name=body["name"], service_account_id=body["service_account_id"])
+            # Like Mezmo's (ai-governance-service lib/agent/update.js): a field the body leaves out is kept,
+            # and one it sends as null is cleared.
+            found.update(body)
             return 200, {"data": found}
 
         def create(self, body: object) -> tuple:

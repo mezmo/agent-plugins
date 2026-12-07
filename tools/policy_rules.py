@@ -751,7 +751,12 @@ def assign(http: Http, plan_: Plan, policy_id: str, show: str = "policy show") -
         raise Refused(f"agent {safe(agent.get('name'))} was assigned a policy since the plan ({safe(agent.get('policy_id'))});"
                       f" policy {safe(policy_id)} stays unassigned. Run the plan again")
     fields = ("name", "description", "version", "runtime_name", "endpoint_url", "healthcheck_url", "documentation_url", "service_account_id")
-    # A PUT replaces the agent, so it carries every field the read gave.
+    # Mezmo's PUT keeps a field its body leaves out, so one the read omits stays as it is. The body carries
+    # every field the read gave, the two the PUT requires among them, and the read-back proves each kept.
+    for field in ("name", "service_account_id"):
+        if not isinstance(agent.get(field), str) or not agent.get(field):
+            raise Refused(f"Mezmo's agent read has no data.{field}, which the assign must send; nothing was written."
+                          f" Run {show}")
     body = {key: agent[key] for key in fields if agent.get(key) is not None}
     body["policy_id"] = policy_id
     rerun = (f"policy {safe(policy_id)} exists unassigned: preview again, with a key that may update agents if this"
@@ -773,6 +778,10 @@ def assign(http: Http, plan_: Plan, policy_id: str, show: str = "policy show") -
     if agent.get("policy_id") != policy_id:
         raise Refused(f"agent {safe(agent.get('name'))} reads back policy {safe(agent.get('policy_id'))}, not {safe(policy_id)};"
                       f" run {show}")
+    changed = [key for key in body if key != "policy_id" and agent.get(key) != body[key]]
+    if changed:
+        raise Refused(f"agent {safe(agent.get('name'))} has policy {safe(policy_id)} but reads back a changed"
+                      f" {', '.join(changed)}; run {show}")
 
 
 def create_and_assign(http: Http, plan_: Plan, show: str = "policy show") -> str:
@@ -960,6 +969,10 @@ def through_draft(http: Http, plan_: Plan, show: str = "policy show") -> str:
                           f" the plan's revision {safe(plan_.revision)}")
         if str(draft.get("base_revision_id") or "none") != plan_.revision:
             raise Refused(f"someone published revision {safe(draft.get('base_revision_id'))} since the plan read {safe(plan_.revision)}")
+        if not plan_.description and not policy.get("description") and draft.get("description"):
+            # Mezmo clears a description the write leaves out: one the plan's read omitted was never shown to clear.
+            raise Refused("the policy read showed no description, but the draft opened from it holds one; the write"
+                          " would clear its description, which the plan never showed. Preview again")
         content = {"name": draft.get("name") or policy.get("name"), "default_action": plan_.default, "rules": plan_.rules,
                    "hitl_approval_channels": plan_.channels}
         if plan_.description:

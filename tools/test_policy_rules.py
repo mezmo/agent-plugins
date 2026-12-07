@@ -657,6 +657,31 @@ class FreshAgentTests(RulesCase):
         self.assertEqual(self.agent["policy_id"], created["policy_id"])
         self.assertIn("approval notices show each held call's arguments", result.stdout)
 
+    def test_a_partial_agent_read_keeps_the_fields_it_left_out(self) -> None:
+        # Mezmo's agent PUT keeps a field its body leaves out; a read that omits fields must not erase them.
+        kept = {"endpoint_url": "https://agent.example.test/run", "version": "1.2.0",
+                "healthcheck_url": "https://agent.example.test/health"}
+        self.agent.update(kept)
+        agent_path = f"/v3/governance/agent/{self.agent['agent_id']}"
+        partial = {key: self.agent[key] for key in ("agent_id", "name", "service_account_id", "status", "policy_id")}
+        self.governance["raw"][("GET", agent_path)] = (200, {"data": partial})
+        self.governance["on"][("PUT", agent_path)] = lambda state: state["raw"].pop(("GET", agent_path))
+        result = self.apply_yes(self.path, "--channel", "hook-example-1")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        (put,) = self.bodies("PUT")
+        self.assertNotIn("endpoint_url", put)
+        self.assertEqual({key: self.agent.get(key) for key in kept}, kept)
+        self.assertEqual(self.agent["description"], "A stand-in agent")
+
+    def test_an_assign_that_reads_back_a_changed_field_stops(self) -> None:
+        # The read-back proves the PUT kept each field it carried, not only the policy.
+        agent_path = f"/v3/governance/agent/{self.agent['agent_id']}"
+        self.governance["on"][("PUT", agent_path)] = lambda state: state["agents"][0].update(description=None)
+        result = self.apply_yes(self.path, "--channel", "hook-example-1")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("reads back a changed description", result.stdout)
+        self.assertIn("policy show", result.stdout)
+
     def test_the_plan_names_the_policy_it_would_create(self) -> None:
         result = self.apply("--rules", self.path, "--channel", "hook-example-1")
         self.assertEqual(result.returncode, 0, result.stdout)
@@ -1200,6 +1225,32 @@ class UnexpectedStopTests(unittest.TestCase):
         message, calls = self.run_draft("GET")
         self.assertNotIn("DELETE", [method for method, _ in calls])
         self.assertIn("may be open or published. Run SHOW", message)
+
+
+class PartialPolicyReadTests(unittest.TestCase):
+    """A draft write clears a description it leaves out: a plan read that showed none must not clear one."""
+
+    def test_a_draft_holding_a_description_the_plan_read_omitted_is_never_written(self) -> None:
+        calls: list = []
+        draft = {"draft_id": "d1", "base_revision_id": "r1", "name": "p", "rules": [], "default_action": {"recourse": "deny"},
+                 "hitl_approval_channels": [], "description": "kept by Mezmo"}
+
+        def call(what: str, method: str, path: str, body: object = None) -> tuple:
+            calls.append((method, path))
+            if method == "POST":
+                return 201, {"data": draft}
+            if method == "GET":
+                return 200, {"data": {"policy_id": "p1", "revision_id": "r1", "rules": [], "draft": None,
+                                      "description": "kept by Mezmo"}}
+            return 200, {"data": draft}
+        # The plan read the policy without its description, and the file sets none.
+        plan_ = policy_rules.Plan({"agent_id": "a1"}, {"policy_id": "p1", "name": "p"}, "r1", "x", [], {"recourse": "deny"},
+                                  [], None, None, "p", True, [], [])
+        with self.assertRaises(policy_rules.Refused) as caught:
+            policy_rules.through_draft(policy_rules.Http(call, lambda path, what: []), plan_, "SHOW")
+        self.assertIn("would clear its description", str(caught.exception))
+        self.assertNotIn("PUT", [method for method, _ in calls])
+        self.assertIn(("DELETE", "/policy/p1/draft/d1"), calls)
 
 
 class PartialReplyTests(unittest.TestCase):
