@@ -583,6 +583,18 @@ class CliTest(CliCase):
                 self.assertIn(f"Warning: {name} in the env of user settings", warnings[0])
                 self.assertNotIn(KEY, warnings[0])
 
+    def test_configure_saves_a_pasted_scheme_prefix_off_the_plugin_key(self):
+        # plugin.json sends the MCP header as "Bearer ${governance_access_key}": a saved "Bearer <key>"
+        # would reach Mezmo MCP as "Bearer Bearer <key>".
+        for pasted in ("Bearer " + KEY, "token " + KEY, "  Bearer  " + KEY + "\n"):
+            with self.subTest(pasted=pasted):
+                claude, http = FakeClaude(), FakeHttp()
+                code, _, err = self.run_cli("configure", "--key", pasted, claude=claude, http=http)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(json.loads(saved(claude))["governance_access_key"], KEY)
+                # Each check sends the header the saved key gives.
+                self.assertEqual({call["headers"]["Authorization"] for call in http.calls}, {f"Token {KEY}", f"Bearer {KEY}"})
+
     def test_configure_takes_a_key_sent_as_the_same_header_as_no_override(self):
         # The hooks send a key as "Token <key>" unless it names its scheme, so "Token <key>" is the
         # header the saved key gives: setup_notice.read_as says so, and configure must agree.

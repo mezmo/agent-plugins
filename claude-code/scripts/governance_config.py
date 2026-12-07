@@ -812,6 +812,10 @@ def main(
             if not key:
                 print("Error: no service account token. Pass --key or set MEZMO_GOVERNANCE_ACCESS_KEY.", file=sys.stderr)
                 return EXIT_USAGE
+            if args.store == "plugin":
+                # plugin.json sends the MCP header as "Bearer <option>": a pasted "Bearer " or "Token " saved
+                # with the key would double it. The bare key the hooks send as "Token <key>" is checked here too.
+                key = mcp_config.clean_key(key)
             options = plugin_options(claude, args.plugin_id) if args.store == "plugin" else None
             legacy = (options or {}).get("legacy_url") or legacy_url_option(cco.read_settings(settings_file), args.plugin_id)
             api = api_base(args.api_url or legacy or DEFAULT_API_URL)
