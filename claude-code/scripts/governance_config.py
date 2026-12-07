@@ -244,8 +244,8 @@ def check_agent(key: str, url: str, send: Transport = mc.http_request) -> CheckR
 
 
 def plugin_options(claude: ClaudeRunner, plugin_id: str) -> Optional[Dict[str, Any]]:
-    """{'key_set', 'enabled', 'api_url', 'ledger_enabled', 'legacy_url'} from `claude plugin configure --json`,
-    or None if not installed. `legacy_url` is a governance_url an older release saved, when the CLI still shows it."""
+    """{'key_set', 'enabled', 'api_url', 'ledger_enabled', 'legacy_url', 'mcp_url'} from
+    `claude plugin configure --json`, or None if not installed. `legacy_url` is a governance_url an older release saved, when the CLI still shows it."""
     code, output = claude(["plugin", "configure", plugin_id, "--json"], None)
     if code != 0:
         if "No installed plugin" in output:
@@ -279,7 +279,15 @@ def plugin_options(claude: ClaudeRunner, plugin_id: str) -> Optional[Dict[str, A
         "api_url": text(API_URL_OPTION),
         "ledger_enabled": switch(LEDGER_ENABLED_OPTION),
         "legacy_url": text(LEGACY_URL_OPTION),
+        "mcp_url": text(MCP_URL_OPTION),
     }
+
+
+def removal_left(options: Optional[Mapping[str, Any]]) -> bool:
+    """Whether the options are what remove saves: the CLI hides the key, so only this shape tells its
+    placeholder from a real key. With every switch off and MCP off, no hook or server reads the key."""
+    return bool(options and options.get("key_set") and not options.get("enabled") and not options.get("api_url")
+                and not options.get("ledger_enabled") and options.get("mcp_url") == MCP_OFF)
 
 
 def available_plugin_options(claude: ClaudeRunner, plugin_id: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
@@ -475,8 +483,10 @@ def resolve(sources: Sequence[Tuple[str, Mapping[str, str]]], options: Optional[
     if found:
         report.update(configured=True, source=found[0], url=url, key=mc.mask(found[1]), readable_key=found[1])
         return report
-    report["switched_off"] = bool(options and options.get("key_set") and not options.get("enabled"))
-    if options and options.get("key_set"):
+    # The placeholder remove saves is no key: a switched-off one would read as saved to signup (sd:12819).
+    held = bool(options and options.get("key_set")) and not removal_left(options)
+    report["switched_off"] = held and not options.get("enabled")
+    if held:
         # Switched off, the saved key and URL still show: guided setup's G3 reads them after sign-up.
         report.update(configured=bool(options.get("enabled")), source="plugin options", url=url, key=OPTION_KEY)
     return report

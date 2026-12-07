@@ -59,6 +59,8 @@ class FakeClaude:
         self.legacy_url = legacy_url
         # The MCP server called mezmo: {"scope", "url"}, or None.
         self.mcp = None
+        # The plugin's mcp_url option, or None when never saved.
+        self.mcp_url = None
 
     def __call__(self, args, stdin=None):
         self.calls.append({"args": list(args), "stdin": stdin})
@@ -89,12 +91,15 @@ class FakeClaude:
                 self.enabled = values["governance_enabled"] == "true"
             if "ledger_enabled" in values:
                 self.ledger_enabled = values["ledger_enabled"] == "true"
+            if "mcp_url" in values:
+                self.mcp_url = values["mcp_url"]
             return 0, json.dumps({"saved": sorted(values)})
         configured = ((["governance_access_key"] if self.key_set else [])
                       + (["api_url"] if self.saved_url else [])
                       + (["governance_enabled"] if self.enabled is not None else [])
                       + (["ledger_enabled"] if self.ledger_enabled is not None else [])
-                      + (["governance_url"] if self.legacy_url else []))
+                      + (["governance_url"] if self.legacy_url else [])
+                      + (["mcp_url"] if self.mcp_url is not None else []))
         inputs = {
             "governance_enabled": True if self.enabled is None else self.enabled,
             "ledger_enabled": True if self.ledger_enabled is None else self.ledger_enabled,
@@ -103,6 +108,8 @@ class FakeClaude:
             inputs["api_url"] = self.saved_url
         if self.legacy_url:
             inputs["governance_url"] = self.legacy_url
+        if self.mcp_url is not None:
+            inputs["mcp_url"] = self.mcp_url
         names = ("governance_access_key", "api_url", "governance_enabled", "ledger_enabled")
         return 0, json.dumps({
             "configured": configured,
@@ -666,6 +673,25 @@ class CliTest(CliCase):
         code, out, _ = self.run_cli("status", "--json", claude=claude)
         self.assertFalse(json.loads(out)["configured"])
         self.assertFalse(json.loads(out)["ledger"]["on"])
+
+    def test_status_after_remove_shows_no_saved_key(self):
+        # remove leaves the "off" placeholder in the key option, which no hook reads: status must not
+        # call it a key switched off, or signup takes it for a saved key and refuses (sd:12819).
+        claude = FakeClaude(key_set=True)
+        code, _, err = self.run_cli("remove", claude=claude)
+        self.assertEqual(code, 0, err)
+        code, out, _ = self.run_cli("status", "--json", claude=claude)
+        report = json.loads(out)
+        self.assertIs(report["configured"], False)
+        self.assertIs(report["switched_off"], False)
+        self.assertIsNone(report["source"])
+        self.assertIsNone(report["ledger"]["source"])
+        # A key the person saved again over the placeholder, with one switch on, is a saved key again.
+        claude.enabled = True
+        report = json.loads(self.run_cli("status", "--json", claude=claude)[1])
+        self.assertEqual(report["source"], "plugin options")
+        claude.enabled, claude.mcp_url = False, None
+        self.assertIs(json.loads(self.run_cli("status", "--json", claude=claude)[1])["switched_off"], True)
 
     def test_remove_mcp_only_turns_off_the_plugins_server_and_an_earlier_one(self):
         claude = FakeClaude(key_set=True)
