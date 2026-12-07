@@ -1496,7 +1496,10 @@ def shaped_list(what: str, check: Callable[[str, Any], dict], items: list) -> li
 
 
 def listed(base: str, key: str, path: str, what: str, detail: bool = True) -> list:
-    """Every item of a list, following meta.page.next. A link it cannot follow leaves the list unknown."""
+    """Every item of a list, following meta.page.next. A link it cannot follow leaves the list unknown.
+
+    A stop names our path, never the server's link or cursor: a link can carry a signed query, userinfo
+    or a fragment, and a cursor is opaque."""
     items = []
     url = f"{base}{path}?limit={PAGE_LIMIT}" if path == "/policy" else base + path
     seen: set = set()
@@ -1512,11 +1515,12 @@ def listed(base: str, key: str, path: str, what: str, detail: bool = True) -> li
             after = parse_qs(urlparse(link).query).get("after")
         except ValueError:
             # Such as an unclosed bracket: by type only, as the link is a server's text.
-            raise Failure(f"{what}: the next page link cannot be read as a URL, so the list is incomplete") from None
+            raise Failure(f"{what}: the next page link for {path} cannot be read as a URL,"
+                          " so the list is incomplete") from None
         if not after:
-            raise Failure(f"{what}: the next page link {link!r} has no after cursor, so the list is incomplete")
+            raise Failure(f"{what}: the next page link for {path} has no usable after cursor, so the list is incomplete")
         if after[0] in seen:
-            raise Failure(f"{what}: the next page link repeats cursor {after[0]}, so the list is incomplete")
+            raise Failure(f"{what}: the next page link for {path} repeats an earlier cursor, so the list is incomplete")
         seen.add(after[0])
         url = f"{base}{path}?limit={PAGE_LIMIT}&after={quote(after[0])}"
 

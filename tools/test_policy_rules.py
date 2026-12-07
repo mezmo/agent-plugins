@@ -1553,6 +1553,32 @@ class SecretEchoTests(RulesCase):
             with self.subTest(key=key):
                 self.assertNotIn(key, result.stdout + result.stderr + offered.stdout + offered.stderr)
 
+    def test_a_channel_page_link_or_cursor_never_reaches_the_output(self) -> None:
+        # A next link can carry a signed query, userinfo or fragment, and a cursor is opaque: a stop names
+        # the path it read and says the link or cursor was unusable, in the text and the --json output.
+        sig, cursor = "example-sensitive-signature", "example-opaque-cursor"
+        route = mock_governance.API + "/hitl/channel"
+        cases = (
+            (f"https://api.example.test{route}?sig={sig}&expires=1", "has no usable after cursor"),
+            (f"https://user:{sig}@api.example.test{route}?page=2", "has no usable after cursor"),
+            (f"{route}?page=2#{sig}", "has no usable after cursor"),
+            (f"{route}?limit=50&after={cursor}&sig={sig}", "repeats an earlier cursor"),
+        )
+        path = self.file(self.with_probe(rule("deny")))
+        for link, words in cases:
+            for json_flag in ((), ("--json",)):
+                with self.subTest(link=link, json=bool(json_flag)):
+                    self.governance["raw"] = {("GET", route): (200, {"data": [], "meta": {"page": {"next": link}}})}
+                    result = self.apply("--rules", path, *json_flag)
+                    said = result.stdout + result.stderr
+                    self.assertEqual(result.returncode, 1, said)
+                    self.assertIn("read approval channels", said)
+                    self.assertIn("/hitl/channel", said)
+                    self.assertIn(words, said)
+                    for secret in (sig, cursor, "expires=", "page=2"):
+                        self.assertNotIn(secret, said)
+                    self.assertEqual(self.writes(), [])
+
     def test_a_key_shaped_error_code_is_masked(self) -> None:
         import policy_rules
 

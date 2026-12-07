@@ -2302,8 +2302,9 @@ class PolicyTests(CliTestCase):
         import mezmo_governance_cli as cli
 
         for pages, words in (
-            ([{"meta": {"page": {"next": "/v3/governance/policy?limit=50&after=a"}}, "data": [{}]}] * 2, "repeats cursor a"),
-            ([{"meta": {"page": {"next": "/v3/governance/policy?page=2"}}, "data": [{}]}], "no after cursor"),
+            ([{"meta": {"page": {"next": "/v3/governance/policy?limit=50&after=a"}}, "data": [{}]}] * 2,
+             "/policy repeats an earlier cursor"),
+            ([{"meta": {"page": {"next": "/v3/governance/policy?page=2"}}, "data": [{}]}], "/policy has no usable after"),
             # urlparse raises ValueError on a bracket it cannot close: the list is unknown, not a crash.
             ([{"meta": {"page": {"next": "http://[::1/v3/governance/policy?after=a"}}, "data": [{}]}], "cannot be read"),
             ([{"meta": {"page": {"next": 7}}, "data": [{}]}], "meta.page is malformed"),
@@ -2317,6 +2318,32 @@ class PolicyTests(CliTestCase):
             with self.subTest(words=words), mock.patch.object(cli, "api", side_effect=[(200, page) for page in pages]):
                 with self.assertRaisesRegex(cli.Failure, words):
                     cli.listed("https://example.test/v3/governance", ADMIN, "/policy", "read policies")
+
+    def test_a_page_error_never_names_the_link_or_cursor(self) -> None:
+        # A server's next link can carry a signed query, userinfo or fragment, and a cursor is opaque: an
+        # error from listed, and the rules wrapper's Refused, name the path only.
+        import mezmo_governance_cli as cli
+
+        sig, cursor = "example-sensitive-signature", "example-opaque-cursor"
+        for link in (f"https://api.example.test/v3/governance/hitl/channel?sig={sig}",
+                     f"https://user:{sig}@api.example.test/v3/governance/hitl/channel",
+                     f"/v3/governance/hitl/channel#{sig}",
+                     f"/v3/governance/hitl/channel?after={cursor}&sig={sig}"):
+            pages = [(200, {"meta": {"page": {"next": link}}, "data": [{}]})] * 2
+            for call in ("listed", "wrapper"):
+                with self.subTest(link=link, call=call), mock.patch.object(cli, "api", side_effect=pages):
+                    if call == "listed":
+                        with self.assertRaises(cli.Failure) as caught:
+                            cli.listed("https://example.test/v3/governance", ADMIN, "/hitl/channel",
+                                       "read approval channels")
+                    else:
+                        with self.assertRaises(cli.policy_rules.Refused) as caught:
+                            cli.rules_http("https://example.test/v3/governance", ADMIN).listed(
+                                "/hitl/channel", "read approval channels")
+                    text = str(caught.exception)
+                    self.assertIn("read approval channels: the next page link for /hitl/channel", text)
+                    self.assertNotIn(sig, text)
+                    self.assertNotIn(cursor, text)
 
     def test_a_policy_or_agent_of_another_shape_stops_show_and_apply(self) -> None:
         self.cli("install", "claude-code")
