@@ -527,6 +527,10 @@ It also fails, as `--check smoke` does, when any line of its agent
 failed, such as `disableAllHooks`, a disabled plugin or a managed switch,
 or the shell settings line names that agent: the smoke runs the script
 by hand, so it passes while the agent never runs the hook.
+A shell settings line that skips because the Claude Code plugin keeps
+the key, and the `mezmo` check that then skips, fail under `--check`
+when a Claude Code line failed, such as a disabled plugin or its
+switch off, as the full report fails.
 When the doctor could not read the script or tell its agent, the smoke
 gives a `warn`.
 `--json` prints the lines as one object, `{"ok": ..., "checks": [...]}`,
