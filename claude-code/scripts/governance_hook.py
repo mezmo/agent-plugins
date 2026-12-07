@@ -1107,6 +1107,11 @@ def record_pending(event: Mapping[str, Any], decision_id: str, reason: Optional[
     update_session_state(event, lambda state: state["pending"].__setitem__(decision_id, entry))
 
 
+# The most calls whose answer (a person decided it or not) the session state keeps, newest last, for the
+# ledger's ran record: ledger.decided_by_person reads it by decision_id.
+MAX_DECIDED = 200
+
+
 def record_result(
     event: Mapping[str, Any], decision_id: Optional[str], outcome: str, detail: Optional[str], by_person: bool
 ) -> None:
@@ -1116,6 +1121,11 @@ def record_result(
     def change(state: Dict[str, Any]) -> None:
         if decision_id:
             state["pending"].pop(decision_id, None)
+            decided = state.get("decided")
+            decided = dict(decided) if isinstance(decided, dict) else {}
+            decided.pop(decision_id, None)
+            decided[decision_id] = by_person
+            state["decided"] = dict(list(decided.items())[-MAX_DECIDED:])
         counter = outcome if outcome in ("allowed", "denied", "expired") else "errors"
         state["counts"][counter] = state["counts"].get(counter, 0) + 1
         state["last"] = {
