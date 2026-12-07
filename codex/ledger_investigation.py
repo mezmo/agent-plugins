@@ -150,13 +150,13 @@ def _send_opened(*, config: Any, incident_key: str, ledger: Any, service: Option
             warn(f"Mezmo ledger did not deliver {OPENED_EVENT}; saving it for retry")
             ledger.save_ledger_events(config=config, events=save)
         ledger.print_ledger_messages()
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         warn(f"Mezmo ledger could not send {OPENED_EVENT}: {str(error) or type(error).__name__}")
         try:
             if event is not None:
                 ledger.save_ledger_events(config=config, events=[event])
             ledger.print_ledger_messages()
-        except Exception:
+        except Exception:  # noqa: BLE001, S110
             pass
 
 
@@ -168,7 +168,7 @@ def launch(*, command: Sequence[str], incident_key: str, service: Optional[str] 
     try:
         ledger = _ledger_module()
         config = ledger.load_ledger_config()
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         warn(f"could not load the Mezmo ledger beside this file: {str(error) or type(error).__name__}")
         return USAGE_ERROR
     if config is None:

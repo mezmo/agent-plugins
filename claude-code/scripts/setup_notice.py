@@ -217,7 +217,7 @@ def notice(*, cwd: str, environ: Mapping[str, str]) -> Optional[str]:
         missing = _missing(cwd=cwd, environ=environ)
         found = [missing, _environment_overrides(environ, named=missing or "")]
         return " ".join(message for message in found if message) or None
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -271,7 +271,7 @@ def first_time(session_id: Any) -> bool:
 def main() -> int:
     try:
         event = json.load(sys.stdin)
-    except Exception:
+    except Exception:  # noqa: BLE001
         event = {}
     event = event if isinstance(event, dict) else {}
     cwd = event.get("cwd")

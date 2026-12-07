@@ -182,7 +182,7 @@ def create_pre_tool_use(
                 http=http or transport,
                 url=endpoint,
             )
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001
             return deny_output(
                 "Mezmo Governance could not authorize this exact tool call, so "
                 f"the Claude Agent SDK blocked it: {error}"
@@ -204,7 +204,7 @@ async def post_tool_use(
         if not isinstance(input_data, Mapping):
             raise GovernanceError("hook input must be a JSON object")
         append_audit(audit_record(input_data, tool_use_id))
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         print(
             f"Mezmo Governance could not write the local audit log: {error}",
             file=sys.stderr,

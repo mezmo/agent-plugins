@@ -618,7 +618,7 @@ def bash_items(
         return None
     try:
         parts = split_command(command)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
     if not parts or len(parts) > MAX_BASH_PARTS:
         return None
@@ -1028,7 +1028,7 @@ def handle_event(
     if event_name == "PreToolUse":
         try:
             return handle_pre_tool_use(event_name, event, http, clock, sleep)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001
             return deny_output(
                 "Mezmo Governance could not authorize this exact tool call, so "
                 f"Antigravity CLI blocked it: {error}"
@@ -1036,7 +1036,7 @@ def handle_event(
     if event_name == "PostToolUse":
         try:
             handle_post_tool_use(event)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001
             print(
                 f"Mezmo Governance could not write the local audit log: {error}",
                 file=sys.stderr,
@@ -1052,7 +1052,7 @@ def main() -> int:
             raise HookContractError("hook input must be a JSON object")
         # The payload names no event, so the hooks.json command passes it.
         output = handle_event(sys.argv[1] if len(sys.argv) > 1 else None, event)
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         # Any failure blocks, such as a RecursionError on deeply nested input.
         reason = f"Mezmo Governance blocked this tool call: {str(error) or type(error).__name__}"
         try:

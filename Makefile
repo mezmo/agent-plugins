@@ -1,7 +1,14 @@
-.PHONY: test test-codex test-claude-code test-claude-code-mod test-cursor test-gemini-cli test-copilot test-goose test-droid test-windsurf test-antigravity test-pi test-opencode test-langchain test-openai-agents test-mastra test-claude-agent-sdk test-tools
+.PHONY: check lint test test-codex test-claude-code test-claude-code-mod test-cursor test-gemini-cli test-copilot test-goose test-droid test-windsurf test-antigravity test-pi test-opencode test-langchain test-openai-agents test-mastra test-claude-agent-sdk test-tools
 
 PYTHON ?= python3
 NODE ?= node
+RUFF ?= ruff
+
+# The local gate runs `make check`.
+check: lint test
+
+lint:
+	$(RUFF) check .
 
 test: test-codex test-claude-code test-cursor test-gemini-cli test-copilot test-goose test-droid test-windsurf test-antigravity test-pi test-opencode test-langchain test-openai-agents test-mastra test-claude-agent-sdk test-tools
 
