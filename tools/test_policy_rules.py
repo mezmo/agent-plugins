@@ -1231,8 +1231,10 @@ class UnexpectedStopTests(unittest.TestCase):
             if method == "PUT":
                 return 200, {"data": draft}  # the reply shows the written draft: no read-back
             return 200, {}
-        plan_ = policy_rules.Plan({"agent_id": "a1"}, {"policy_id": "p1", "name": "p"}, "r1", "x", [], {"recourse": "deny"},
-                                  [], "d", None, "p", True, [], [])
+        # The plan read the default and channels the draft opens with.
+        held = {"default_action": {"recourse": "deny"}, "hitl_approval_channels": []}
+        plan_ = policy_rules.Plan({"agent_id": "a1"}, {"policy_id": "p1", "name": "p", **held}, "r1", "x", [],
+                                  {"recourse": "deny"}, [], "d", None, "p", True, [], [])
         with self.assertRaises(policy_rules.Refused) as caught:
             policy_rules.through_draft(policy_rules.Http(call, lambda path, what: []), plan_, "SHOW")
         return str(caught.exception), calls
@@ -1585,6 +1587,95 @@ class SecretEchoTests(RulesCase):
         text = policy_rules.checked_text(500, {"code": "sts_" + "codedummykey"}, "read the policy")
         self.assertNotIn("codedummykey", text)
         self.assertTrue(text.startswith("read the policy: HTTP 500"), text)
+
+
+class ListOmitsFieldsTests(RulesCase):
+    """A policy list reply can leave out approval channels and the default action: a field it omits is
+    unknown, never empty, so the write keeps what the policy holds or the run stops before any write."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.governance["channels"].append({"type": "slack", "hook_id": "hook-new", "private": False, "channel": "new"})
+        self.mock_policy["default_action"]["code"] = "existing"
+        self.path = self.file(self.with_probe())
+        self.root = f"/v3/governance/policy/{self.mock_policy['policy_id']}"
+        partial = {k: v for k, v in self.mock_policy.items() if k not in ("hitl_approval_channels", "default_action")}
+        self.governance["raw"][("GET", "/v3/governance/policy")] = (200, {"meta": {"page": {"next": None}}, "data": [partial]})
+
+    def preview_token(self) -> str:
+        shown = self.apply("--rules", self.path, "--channel", "hook-new")
+        found = re.search(r"--expect-revision (\S+)", shown.stdout)
+        return found.group(1) if found else f"{self.revision()}@unreviewed"
+
+    def test_a_list_without_channels_or_default_keeps_the_stored_ones(self) -> None:
+        token = self.preview_token()
+        result = self.apply("--rules", self.path, "--yes", "--expect-revision", token, "--channel", "hook-new")
+        # The plan reads the policy on its own, which shows both, and the write keeps them.
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn(("GET", self.root), [(method, path) for method, path, _, _ in self.governance["calls"]])
+        puts = self.bodies("PUT")
+        self.assertEqual(len(puts), 1, result.stdout)
+        hooks = sorted(channel.get("hook_id") for channel in puts[0]["hitl_approval_channels"])
+        self.assertEqual(hooks, ["hook-example-1", "hook-new"])
+        self.assertEqual(puts[0]["default_action"].get("code"), "existing")
+
+    def test_a_full_read_without_them_stops_before_any_write(self) -> None:
+        for field in ("hitl_approval_channels", "default_action"):
+            with self.subTest(field=field):
+                partial = {k: v for k, v in self.mock_policy.items() if k != field}
+                self.governance["raw"][("GET", self.root)] = (200, {"data": partial})
+                result = self.apply("--rules", self.path, "--channel", "hook-new")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(field, result.stdout)
+                self.assertNotIn("--expect-revision", result.stdout)
+                self.assertEqual(self.writes(), [])
+
+
+class DraftBaseTests(unittest.TestCase):
+    """The write is built from what the plan read: a draft that opens with other approval channels or another
+    default action than the plan read, or with one the plan never saw, is deleted unwritten."""
+
+    def run_draft(self, policy: dict) -> tuple:
+        calls: list = []
+        draft = {"draft_id": "d1", "base_revision_id": "r1", "name": "p", "rules": [], "description": "d",
+                 "default_action": {"recourse": "deny", "code": "existing"},
+                 "hitl_approval_channels": [{"type": "slack", "hook_id": "current"}]}
+        written: dict = {}
+
+        def call(what: str, method: str, path: str, body: object = None) -> tuple:
+            calls.append((method, path))
+            if method == "POST":
+                return 201, {"data": draft}
+            if method == "GET":
+                return 200, {"data": {"policy_id": "p1", "revision_id": "r1", "rules": [], "draft": None}}
+            if method == "PUT":
+                written.update(body)
+                return 200, {"data": {"draft_id": "d1", **body}}
+            return 200, {"data": {"revision_id": "d1", **written}}
+        plan_ = policy_rules.Plan({"agent_id": "a1"}, {"policy_id": "p1", "name": "p", **policy}, "r1", "x", [],
+                                  {"recourse": "deny", "code": "existing"},
+                                  [{"type": "slack", "hook_id": "current"}, {"type": "slack", "hook_id": "new"}],
+                                  "d", None, "p", True, [], [])
+        try:
+            policy_rules.through_draft(policy_rules.Http(call, lambda path, what: []), plan_, "SHOW")
+        except policy_rules.Refused as error:
+            return str(error), calls
+        return "", calls
+
+    def test_a_draft_holding_what_the_plan_never_read_is_not_written(self) -> None:
+        held = {"default_action": {"recourse": "deny", "code": "existing"},
+                "hitl_approval_channels": [{"type": "slack", "hook_id": "current"}]}
+        for field in held:
+            for policy in ({k: v for k, v in held.items() if k != field},
+                           {**held, field: {"default_action": {"recourse": "deny"}, "hitl_approval_channels": []}[field]}):
+                with self.subTest(policy=policy):
+                    message, calls = self.run_draft(policy)
+                    self.assertIn(field, message)
+                    self.assertNotIn("PUT", [method for method, _ in calls])
+                    self.assertIn(("DELETE", "/policy/p1/draft/d1"), calls)
+        message, calls = self.run_draft(held)
+        self.assertEqual(message, "")
+        self.assertIn("PUT", [method for method, _ in calls])
 
 
 if __name__ == "__main__":

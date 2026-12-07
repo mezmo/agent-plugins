@@ -1684,6 +1684,12 @@ def write_rules(base: str, key: str, policy: dict, names: list, show: str = "./m
             rules = policy_rules.server_content("data", draft).get("rules")
         except policy_rules.Refused as error:
             raise Failure(f"open a draft: {error}") from error
+        # The write sends the draft's default action and name: one its reply leaves out is unknown, never none.
+        missing = [field for field, kind in (("default_action", dict), ("name", str)) if not isinstance(draft.get(field), kind)
+                   or not draft.get(field)]
+        if missing:
+            raise Failure(f"open a draft: Mezmo's reply shows no {' or '.join(missing)}, so the write would replace"
+                          " the policy's unseen")
         kept = [{**as_dict(rule.get("definition")), "rule_id": rule.get("rule_id")} for rule in map(as_dict, rules)]
         added = starter_rules(rules, names)
         content = {"name": draft.get("name"), "default_action": draft.get("default_action"), "rules": kept + added}

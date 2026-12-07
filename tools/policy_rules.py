@@ -567,6 +567,37 @@ def pick_channels(data: dict, policy: Optional[dict], available: list, picked: l
     return selected
 
 
+# The policy fields a write keeps unless the file replaces them, with the shape a read must show each in.
+HELD = {"default_action": dict, "hitl_approval_channels": list}
+
+
+def unread(record: dict) -> list:
+    """The HELD fields a read of a policy or draft does not show: a list reply can leave them out, and a field
+    left out is unknown, never empty."""
+    return [field for field, kind in HELD.items() if not isinstance(record.get(field), kind)]
+
+
+def held_value(field: str, value: Any) -> Any:
+    """A HELD field's value for comparing: the default action without empty fields, channels by key in order."""
+    if field == "default_action":
+        return merged_default(value, {})
+    return sorted(channel_key(as_dict(channel)) for channel in value)
+
+
+def whole_policy(http: Http, listed: dict) -> dict:
+    """The policy read on its own, for a list reply that left out a HELD field. Refused when that read leaves
+    one out too: a write from it would replace what the policy holds, unseen."""
+    root = f"/policy/{quote(str(listed.get('policy_id')), safe='')}"
+    policy = server_policy("data", checked(http.call("read the policy", "GET", root), (200,), "read the policy").get("data"))
+    if policy.get("policy_id") != listed.get("policy_id"):
+        raise Refused(f"read the policy: Mezmo sent policy {safe(policy.get('policy_id'))}, not {safe(listed.get('policy_id'))}")
+    missing = unread(policy)
+    if missing:
+        raise Refused(f"Mezmo's reply shows no {' or '.join(missing)} for policy {safe(listed.get('policy_id'))}, so a"
+                      " write would replace what the policy holds unseen; the run stops rather than guess")
+    return policy
+
+
 def plan(path: str, http: Http, picked: list, drops: list, no_channel: bool) -> Plan:
     data = read_file(path)
     agents = server_list(server_agent, http.listed("/agent", "read agents"))
@@ -575,6 +606,8 @@ def plan(path: str, http: Http, picked: list, drops: list, no_channel: bool) -> 
     policy = next((item for item in map(as_dict, policies) if agent.get("policy_id") and item.get("policy_id") == agent.get("policy_id")), None)
     if agent.get("policy_id") and policy is None:
         raise Refused(f"agent {safe(agent.get('name'))} has policy {safe(agent.get('policy_id'))}, which this key cannot read")
+    if policy is not None and unread(policy):
+        policy = whole_policy(http, policy)
     lines: list = []
     refusals: list = []
     default = merged_default((policy or {}).get("default_action"), data["default_action"])
@@ -989,6 +1022,12 @@ def through_draft(http: Http, plan_: Plan, show: str = "policy show") -> str:
             # Mezmo clears a description the write leaves out: one the plan's read omitted was never shown to clear.
             raise Refused("the policy read showed no description, but the draft opened from it holds one; the write"
                           " would clear its description, which the plan never showed. Preview again")
+        for field in HELD:
+            # The write replaces each: a draft holding another value than the plan read, or a plan that read
+            # none, would lose what the draft holds unseen.
+            if field in unread(policy) or field in unread(draft) or held_value(field, policy[field]) != held_value(field, draft[field]):
+                raise Refused(f"the draft opened with {field} other than the plan read, so the write would replace"
+                              " them unseen. Preview again")
         content = {"name": draft.get("name") or policy.get("name"), "default_action": plan_.default, "rules": plan_.rules,
                    "hitl_approval_channels": plan_.channels}
         if plan_.description:

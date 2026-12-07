@@ -2403,6 +2403,22 @@ class PolicyTests(CliTestCase):
                 self.assertIn("data.rules", result.stdout)
                 self.assertEqual([method for method, _ in self.writes()], ["POST", "DELETE"])
 
+    def test_a_draft_reply_without_its_default_or_name_is_deleted_never_written(self) -> None:
+        # The write sends the draft's default action and name: one the reply leaves out is unknown, so a write
+        # would replace the policy's unseen.
+        self.cli("install", "claude-code")
+        root = f"/v3/governance/policy/{self.mock_policy['policy_id']}"
+        whole = {"draft_id": "d1", "name": "Mock policy", "rules": [], "default_action": {"recourse": "deny"}}
+        for field in ("default_action", "name"):
+            with self.subTest(field=field):
+                self.governance["calls"].clear()
+                draft = {key: value for key, value in whole.items() if key != field}
+                self.governance["raw"] = {("POST", f"{root}/draft"): (201, {"data": draft})}
+                result = self.policy("apply", "--yes")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(field, result.stdout)
+                self.assertEqual([method for method, _ in self.writes()], ["POST", "DELETE"])
+
     def test_the_admin_key_is_sent_and_never_the_hook_token(self) -> None:
         self.cli("install", "claude-code")
         self.policy("apply", "--yes")
