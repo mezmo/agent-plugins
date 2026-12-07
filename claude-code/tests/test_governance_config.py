@@ -166,6 +166,9 @@ class CheckTest(unittest.TestCase):
         for answer, expected in (
             ((401, '{"code":"EAUTH"}'), "rejected"),
             ((202, '{"accepted":1}'), "Unexpected"),
+            # False == 0 and 0.0 == 0 in Python; only the number 0 says the ledger took the key.
+            ((202, '{"accepted":false}'), "Unexpected"),
+            ((202, '{"accepted":0.0}'), "Unexpected"),
             ((202, "not json"), "Unexpected"),
             ((404, "{}"), "HTTP 404"),
         ):
@@ -1041,6 +1044,15 @@ class SetupConnectsMcpTest(CliCase):
             with self.subTest(args=args):
                 self.assertEqual(self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp", *args)[0],
                                  gc.EXIT_USAGE)
+
+    def test_governance_off_saves_nothing_when_the_ledger_answers_accepted_false(self):
+        # The ledger is the sole check with governance off: a boolean is no proof it took the key.
+        claude = FakeClaude()
+        http = FakeHttp(ledger=(202, '{"accepted":false}'))
+        code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp", claude=claude, http=http)
+        self.assertEqual(code, gc.EXIT_REJECTED, out)
+        self.assertIn("Not saved. Unexpected answer from the Mezmo ledger", err)
+        self.assertEqual([call for call in claude.calls if "--values-stdin" in call["args"]], [])
 
     def test_governance_off_stops_while_an_env_key_keeps_the_check_on(self):
         # The hook takes a key from its environment, which a settings env block feeds, before it reads

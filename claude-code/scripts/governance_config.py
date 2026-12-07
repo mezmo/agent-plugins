@@ -163,7 +163,8 @@ def check_ledger(key: Optional[str], url: str, send: Transport = mc.http_request
         accepted = json.loads(body).get("accepted")
     except (ValueError, AttributeError):
         accepted = None
-    if status == 202 and accepted == 0:
+    # The number 0 only: in Python false == 0 and 0.0 == 0, and neither is how the ledger answers.
+    if status == 202 and type(accepted) is int and accepted == 0:
         return CheckResult(True, status, "The Mezmo ledger accepted the service account token. Nothing was recorded.")
     if status in (401, 403):
         return CheckResult(False, status, f"The Mezmo ledger rejected the service account token (HTTP {status}).")
