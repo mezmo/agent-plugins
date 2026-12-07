@@ -552,6 +552,19 @@ class MaskTests(ProposeCase):
         self.assertNotIn(CANARY, "\n".join(self.lines))
         self.assertFalse(any(f"then: {policy_rules.LAUNCHER} policy apply" in line for line in self.lines))
         self.assertIn("the command is not shown", "\n".join(self.lines))
+        self.assertIn("its URL holds", "\n".join(self.lines))
+
+    def test_a_rules_path_shaped_like_a_key_blames_the_path_not_the_url(self) -> None:
+        folder = self.dir / CANARY
+        folder.mkdir()
+        path = policy_propose.propose(AGENT_ID, lambda path, what: self.agents, Ledger(page()), folder,
+                                      self.lines.append, now=NOW, base="https://api.example.test/v3/governance")
+        self.assertTrue(path.exists())
+        shown = "\n".join(self.lines)
+        self.assertNotIn(CANARY, shown)
+        self.assertIn("the command is not shown", shown)
+        self.assertIn("the rules file's path holds", shown)
+        self.assertNotIn("its URL holds", shown)
 
     def test_an_mcp_name_shaped_like_a_key_is_masked_and_never_written(self) -> None:
         self.servers = ["kubernetes"]

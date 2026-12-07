@@ -403,8 +403,11 @@ def propose(agent_id: str, listed: Callable[[str, str], list], get: AuditGet, ou
     command = (f"{policy_rules.LAUNCHER} policy apply" + (f" --url {shlex.quote(base)}" if base else "")
                + f" --rules {shlex.quote(str(path.resolve()))}")
     if policy_rules.safe(command) != command:
+        # Name the part the mask would change: the URL this run was given, or the rules file's path.
+        where = ("its URL holds" if base and policy_rules.safe(base) != base
+                 else "the rules file's path holds")
         say("next  read it, edit it, then apply it with policy apply --url and --rules; the command is not shown:"
-            " its URL holds text shaped like a Mezmo key, or a control character")
+            f" {where} text shaped like a Mezmo key, or a control character")
     else:
         say(f"next  read it, edit it, then: {command}")
     return path
