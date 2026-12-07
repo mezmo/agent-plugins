@@ -1311,6 +1311,18 @@ class PartialReplyTests(unittest.TestCase):
             return replies[(method, path)]
         return policy_rules.Http(call, lambda path, what: []), calls
 
+    def test_a_channel_id_of_another_json_type_differs(self) -> None:
+        # The plan sends each id as text; a draft or policy that holds 1 for "1" holds another channel.
+        want = {"hitl_approval_channels": [{"type": "slack", "hook_id": "1"}]}
+        for held in (1, 1.0, True, ["1"], None):
+            with self.subTest(held=held):
+                record = {"hitl_approval_channels": [{"type": "slack", "hook_id": held}]}
+                self.assertEqual(policy_rules.differences(record, want), ["hitl_approval_channels"])
+        teams = {"hitl_approval_channels": [{"type": "teams", "team_id": "t1", "channel_id": "2"}]}
+        record = {"hitl_approval_channels": [{"type": "teams", "team_id": "t1", "channel_id": 2}]}
+        self.assertEqual(policy_rules.differences(record, teams), ["hitl_approval_channels"])
+        self.assertEqual(policy_rules.differences(want, want), [])
+
     def test_a_reply_without_a_list_field_differs_from_an_empty_one(self) -> None:
         # A reviewed ruleset or channel list of [] is matched only by a list the record holds.
         for field in ("rules", "hitl_approval_channels"):

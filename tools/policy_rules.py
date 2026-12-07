@@ -474,7 +474,9 @@ def channel_fields(kind: Any) -> tuple:
 
 
 def channel_key(channel: dict) -> tuple:
-    return (str(channel.get("type")),) + tuple(str(channel.get(field)) for field in channel_fields(channel.get("type")))
+    """A channel by its type and ids, each as its JSON text: an id of 1 is not the channel "1" names."""
+    return tuple(json.dumps(channel.get(field), sort_keys=True, default=str)
+                 for field in ("type", *channel_fields(channel.get("type"))))
 
 
 def channel_text(channel: dict) -> str:
