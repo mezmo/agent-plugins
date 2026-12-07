@@ -542,8 +542,9 @@ entries don't change. The key stays a sensitive plugin option; nothing is writte
 For another Mezmo environment, set `mcp_url` to its MCP URL in the options dialog
 (`/plugin configure mezmo@mezmo`, then `/reload-plugins`), or with `/mezmo:setup`. For MCP without
 governance, `/mezmo:setup mcp` saves the key with governance and the ledger turned off. Setup also
-removes a user-scope `mezmo` server an earlier release added with `claude mcp add`, since the
-plugin's own duplicates it. Without a key, the server can't connect (Mezmo answers 401), and the
+removes a user-scope `mezmo` server an earlier release added with `claude mcp add` at the same MCP
+URL, since the plugin's own duplicates it. One at another URL stays, and setup names the command
+that removes it. Without a key, the server can't connect (Mezmo answers 401), and the
 plugin says how to add one.
 
 ### One environment per directory

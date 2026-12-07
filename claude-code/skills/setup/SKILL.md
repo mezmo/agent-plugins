@@ -304,7 +304,7 @@ Before saving, tell the user what changes:
 - If Mezmo Governance can't be reached, calls are blocked.
 - Mezmo Governance rejects argument names that aren't plain identifiers, such as `max-results`, so an MCP tool with one is blocked until the service accepts it.
 - The Mezmo ledger records each tool call under the token's account: Bash and MCP calls with their arguments and output, other built-in tools (Read, Edit, Grep, WebFetch...) with only their path, URL host, description or subagent type and whether they worked. The plugin's `ledger_enabled` option turns it off (`/plugin configure mezmo@mezmo`).
-- Just me: the plugin's `mezmo` MCP server connects to Mezmo MCP with the same token, which stays a sensitive option. Setup removes a user-scope server called `mezmo` that an earlier setup added, since the plugin brings its own. Some of the server's tools change pipelines; see [Mezmo MCP](#5-mezmo-mcp).
+- Just me: the plugin's `mezmo` MCP server connects to Mezmo MCP with the same token, which stays a sensitive option. Setup removes a user-scope server called `mezmo` that an earlier setup added at the same MCP URL, since the plugin brings its own; one at another URL stays. Some of the server's tools change pipelines; see [Mezmo MCP](#5-mezmo-mcp).
 
 ### Just me
 
@@ -312,7 +312,7 @@ Before saving, tell the user what changes:
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_config.py" configure --key-file "<KEY_FILE>" --delete-key-file --api-url <API URL> --mcp-url <MCP URL>
 ```
 
-Leave out `--api-url` and `--mcp-url` for production. The script checks prerequisites, validates the token against Mezmo Governance without recording a decision, and sends the ledger an empty batch, which records nothing. It sends Mezmo Governance one test call, `doctor:probe`, which Mezmo logs, and warns when the key has no agent or the agent no policy (`ENOAGENT`, `EAGENTINACTIVE`, `EPOLICYUNASSIGNED`): the key is still saved, but every Bash and MCP call is blocked until an administrator fixes it. Report that warning and its fix first. It then saves the API URL, the MCP URL and the token as plugin options and says what it turned on. Last, it checks the token against the MCP URL, and removes a user-scope `mezmo` server an earlier setup added. If the MCP check fails, everything is still saved: report the warning. Claude Code keeps the token as a sensitive option: in the macOS Keychain, or, if the Keychain refuses it and on Linux and Windows, in `~/.claude/.credentials.json`. A failed ledger check doesn't stop the save: report its message, and that records wait in the retry file until the ledger takes them.
+Leave out `--api-url` and `--mcp-url` for production. The script checks prerequisites, validates the token against Mezmo Governance without recording a decision, and sends the ledger an empty batch, which records nothing. It sends Mezmo Governance one test call, `doctor:probe`, which Mezmo logs, and warns when the key has no agent or the agent no policy (`ENOAGENT`, `EAGENTINACTIVE`, `EPOLICYUNASSIGNED`): the key is still saved, but every Bash and MCP call is blocked until an administrator fixes it. Report that warning and its fix first. It then saves the API URL, the MCP URL and the token as plugin options and says what it turned on. Last, it checks the token against the MCP URL, and removes a user-scope `mezmo` server an earlier setup added at the same MCP URL. One at another URL, such as a dev server, stays: report the line that names it and its remove command. If the MCP check fails, everything is still saved: report the warning. Claude Code keeps the token as a sensitive option: in the macOS Keychain, or, if the Keychain refuses it and on Linux and Windows, in `~/.claude/.credentials.json`. A failed ledger check doesn't stop the save: report its message, and that records wait in the retry file until the ledger takes them.
 
 What each exit code means:
 
@@ -424,7 +424,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_config.py" configure --mcp-onl
 
 With the Codex key, use `--use-saved-key` in place of `--key-file "<KEY_FILE>" --delete-key-file`.
 It checks the key against the MCP URL, saves it, and removes a user-scope `mezmo` server an
-earlier setup added. Report what it printed, and end with its last line: "Run /reload-plugins (or
+earlier setup added at the same URL; one at another URL stays. Report what it printed, and end with its last line: "Run /reload-plugins (or
 start a new Claude Code session) to apply it."
 
 ## 6. Deploying the managed-settings file

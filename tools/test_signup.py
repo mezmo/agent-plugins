@@ -528,6 +528,54 @@ class NewTrialTests(SignupCase):
         command = self.wired[0][0]
         self.assertEqual(Path(command[command.index("--key-file") + 1]).read_text(), KEY + "\n")
 
+    def test_a_production_signup_keeps_a_user_scope_mcp_server_at_another_url(self) -> None:
+        # sd:12857: the operator's dev mezmo server is no earlier setup of production's URL. The real
+        # configure runs in-process on signup's own command, with a stand-in claude CLI and network.
+        sys.path.insert(0, str(signup.CONFIG_SCRIPT.parent))
+        self.addCleanup(sys.path.remove, str(signup.CONFIG_SCRIPT.parent))
+        import governance_config as gc  # noqa: E402: the plugin's script, as signup runs it
+
+        dev = "https://mcp.dev.example.test/mcp"
+        servers = {"mezmo": {"scope": "user", "url": dev}}
+
+        def claude(args: list, stdin: object = None) -> tuple:
+            if args == ["--version"]:
+                return 0, "2.1.301 (Claude Code)"
+            if args[:2] == ["mcp", "get"]:
+                found = servers.get(args[2])
+                return (0, f"mezmo:\n  Scope: {found['scope']} config\n  Status: ok\n  URL: {found['url']}\n"
+                        ) if found else (1, "No MCP server found")
+            if args[:2] == ["mcp", "remove"]:
+                servers.pop(args[2], None)
+                return 0, "Removed"
+            if "--values-stdin" in args:
+                return 0, json.dumps({"saved": sorted(json.loads(str(stdin)))})
+            return 0, json.dumps({"configured": [], "inputs": {}})
+
+        def send(method: str, url: str, headers: dict, body: object = None, timeout: float = 15.0) -> tuple:
+            return (200, "{}") if url.endswith("/mcp") else (202, '{"accepted":0}')
+
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        printed = io.StringIO()
+
+        def runner(command: list) -> int:
+            SignupCase.runner(self, command)
+            with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
+                return gc.main(["--settings-file", str(folder / "settings.json"), *command[2:]], environ={},
+                               send=send, claude=claude, managed_files=[], project_dir=folder)
+
+        self.runner = runner
+        real = signup.Session
+        with mock.patch.object(signup, "Session", lambda app: real(self.origin)):
+            code, _, err = self.signup("--email", "operator@example.test", env={})
+        self.assertEqual(code, 0, err + printed.getvalue())
+        command = self.wired[0][0]
+        self.assertEqual(command[command.index("--api-url") + 1], signup.PROD_API)
+        self.assertEqual(servers, {"mezmo": {"scope": "user", "url": dev}})
+        self.assertIn(f"Kept the user-scope mezmo MCP server at {dev}", printed.getvalue())
+        self.assertIn("claude mcp remove mezmo -s user", printed.getvalue())
+
     def real_wiring(self, project_env: dict, shell_env: dict) -> tuple:
         """The real configure, with a stand-in claude CLI, run in a new project folder with this env."""
         folder = Path(tempfile.mkdtemp())

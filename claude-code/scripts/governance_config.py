@@ -765,6 +765,13 @@ def _remove_user_server(claude: ClaudeRunner, existing: Mapping[str, Any]) -> bo
     return code == 0 and (after is None or after.get("scope") != "user")
 
 
+def _kept_other_server(existing: Mapping[str, Any], mcp_url: str, aside: str) -> str:
+    """The line that says a user-scope mezmo server at another URL stays, and how to remove it."""
+    return (f"Kept the user-scope {mcp_config.SERVER} MCP server at {existing.get('url')}: it connects to another "
+            f"Mezmo MCP than {mcp_url}, so this setup leaves it. {aside}If you no longer use it, remove it: "
+            f"claude mcp remove {mcp_config.SERVER} -s user")
+
+
 def _codex_api_url(environ: Mapping[str, str]) -> Optional[str]:
     """The api_url the Codex setup saved in ~/.mezmo/codex.json, or None for production or no file."""
     home = environ.get("HOME") or str(pathlib.Path.home())
@@ -949,7 +956,10 @@ def main(
                     if not mcp_ok:
                         print(f"Warning: Mezmo MCP at {mcp_url} didn't accept the key: {mcp_check.detail}")
                 existing = mcp_config.server_info(claude)
-                if existing is not None and existing.get("scope") == "user" and not mcp_ok:
+                if existing is not None and existing.get("scope") == "user" and not mcp_config.same_url(existing, mcp_url):
+                    # Another URL may be another environment, such as a dev server the person uses: never remove it.
+                    print(_kept_other_server(existing, mcp_url, "Its tools sit beside the plugin's. "))
+                elif existing is not None and existing.get("scope") == "user" and not mcp_ok:
                     # The plugin's server isn't proven to work, so keep the one that may still work.
                     print(f"Kept the user-scope {mcp_config.SERVER} MCP server an earlier setup added "
                           f"({existing.get('url')}), as the MCP check failed. Once the plugin's server connects, "
@@ -968,7 +978,12 @@ def main(
                 print("Run /reload-plugins (or start a new Claude Code session) to apply it.")
                 return 0
             connected = False
-            if mcp_url:
+            existing = mcp_config.server_info(claude) if mcp_url else None
+            if mcp_url and existing is not None and existing.get("scope") == "user" \
+                    and not mcp_config.same_url(existing, mcp_url):
+                print(f"Warning: {_kept_other_server(existing, mcp_url, '')}, then run /mezmo:setup mcp to connect "
+                      f"{mcp_url}.")
+            elif mcp_url:
                 connected = mcp_config.connect(mcp_config.clean_key(key), mcp_url, claude, send,
                                                force=True, check=not args.skip_check, restart=False) == 0
                 if not connected:

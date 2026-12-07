@@ -1087,6 +1087,47 @@ class SetupConnectsMcpTest(CliCase):
         self.assertEqual((code, self.mcp_calls(claude, "remove")), (0, []), err)
         self.assertIn("Remove it there to avoid duplicate tools", out)
 
+    def test_a_user_scope_server_at_another_url_is_never_removed(self):
+        # sd:12857: a dev server the person uses is no earlier setup of this URL; signup runs the
+        # --governance-off form, so both forms keep it, and name it with the command that removes it.
+        dev = "https://mcp.dev.example.test/mcp"
+        for args in ((), ("--governance-off",)):
+            with self.subTest(args=args):
+                claude = FakeClaude()
+                claude.mcp = {"scope": "user", "url": dev}
+                code, out, err = self.run_cli("configure", "--key", KEY, *args, claude=claude)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.mcp_calls(claude, "remove"), [])
+                self.assertEqual(claude.mcp, {"scope": "user", "url": dev})
+                self.assertIn(f"Kept the user-scope mezmo MCP server at {dev}: it connects to another "
+                              f"Mezmo MCP than {PROD_MCP_URL}", out)
+                self.assertIn("claude mcp remove mezmo -s user", out)
+                self.assertNotIn("Removed the user-scope", out)
+        # The same URL, case and a trailing slash aside, is the earlier setup's and still goes.
+        claude = FakeClaude()
+        claude.mcp = {"scope": "user", "url": PROD_MCP_URL.upper() + "/"}
+        code, out, err = self.run_cli("configure", "--key", KEY, claude=claude)
+        self.assertEqual((code, claude.mcp), (0, None), err)
+        self.assertIn("Removed the user-scope mezmo MCP server", out)
+
+    def test_the_settings_store_never_replaces_a_user_scope_server_at_another_url(self):
+        dev = "https://mcp.dev.example.test/mcp"
+        claude = FakeClaude()
+        claude.mcp = {"scope": "user", "url": dev}
+        code, out, err = self.run_cli("configure", "--key", KEY, "--store", "settings", claude=claude)
+        self.assertEqual(code, 0, err)
+        self.assertEqual((self.mcp_calls(claude, "remove"), self.mcp_calls(claude, "add")), ([], []))
+        self.assertEqual(claude.mcp, {"scope": "user", "url": dev})
+        self.assertIn(f"Warning: Kept the user-scope mezmo MCP server at {dev}", out)
+        self.assertIn(f"then run /mezmo:setup mcp to connect {PROD_MCP_URL}", out)
+        # One at this run's URL is replaced, so it carries the new key.
+        claude = FakeClaude()
+        claude.mcp = {"scope": "user", "url": PROD_MCP_URL}
+        code, out, err = self.run_cli("configure", "--key", KEY, "--store", "settings", claude=claude)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.mcp_calls(claude, "add")), 1)
+        self.assertEqual(claude.mcp, {"scope": "user", "url": PROD_MCP_URL})
+
     def test_a_failed_mcp_check_keeps_the_earlier_user_scope_server(self):
         # The plugin's server is not proven to work, so the one that may still work stays.
         def cut_off(method, url, headers, body=None, timeout=15.0):

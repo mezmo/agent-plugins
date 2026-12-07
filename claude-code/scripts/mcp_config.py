@@ -129,6 +129,12 @@ def server_info(claude: ClaudeRunner, name: str = SERVER) -> Optional[Dict[str, 
     return parse_get(output) if code == 0 else None
 
 
+def same_url(info: Mapping[str, Any], url: str) -> bool:
+    """Whether the server connects to url, case and a trailing slash aside. A setup removes or replaces
+    a user-scope mezmo server only then: one at another URL may be another environment the person uses."""
+    return (info.get("url") or "").rstrip("/").lower() == url.rstrip("/").lower()
+
+
 def _is_mezmo(info: Mapping[str, Any], url: str = MCP_URL) -> bool:
     return (info.get("url") or "").rstrip("/").lower() in (MCP_URL, url.rstrip("/").lower())
 
