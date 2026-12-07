@@ -662,13 +662,32 @@ class FreshAgentTests(RulesCase):
         command = ("--rules", self.path, "--yes", "--expect-revision", token, "--channel", "hook-example-1")
         result = self.apply(*command)
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn("run the same command again", result.stdout)
+        self.assertIn("preview again", result.stdout)
         self.governance["calls"].clear()
-        # The same command, token and all: the policy it finds is the plan's, so the token still holds.
+        # The same token: it was for a plan that creates a policy, and this one assigns an existing one.
         result = self.apply(*command)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("the plan differs from the one reviewed", result.stdout)
+        self.assertEqual(self.writes(), [])
+        # A new preview names the earlier run's policy, and its token assigns that one.
+        self.assertIn("an earlier run's", self.apply("--rules", self.path, "--channel", "hook-example-1").stdout)
+        result = self.apply_yes(self.path, "--channel", "hook-example-1")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.writes(), [("PUT", f"/v3/governance/agent/{self.agent['agent_id']}")])
         self.assertEqual(len(self.ours()), 1)
+
+    def test_a_token_to_assign_an_earlier_policy_never_creates_one(self) -> None:
+        self.governance["lose"].add("POST")
+        self.apply_yes(self.path, "--channel", "hook-example-1")
+        self.governance["lose"].discard("POST")
+        token = self.token(self.path, "--channel", "hook-example-1")
+        # The earlier run's policy goes before --yes: the plan would now create one, which no person reviewed.
+        self.governance["policies"].remove(self.ours()[0])
+        self.governance["calls"].clear()
+        result = self.apply("--rules", self.path, "--yes", "--expect-revision", token, "--channel", "hook-example-1")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("the plan differs from the one reviewed", result.stdout)
+        self.assertEqual(self.writes(), [])
 
     def test_a_lost_assign_answer_reruns_with_no_write(self) -> None:
         self.governance["lose"].add("PUT")
@@ -730,7 +749,7 @@ class FreshAgentTests(RulesCase):
         result = self.apply_yes(self.path, "--channel", "hook-example-1")
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("HTTP 403", result.stdout)
-        self.assertIn("run the same command again", result.stdout)
+        self.assertIn("preview again", result.stdout)
         del self.governance["fail"]["PUT"]
         self.governance["calls"].clear()
         self.assertEqual(self.apply_yes(self.path, "--channel", "hook-example-1").returncode, 0)
@@ -740,7 +759,7 @@ class FreshAgentTests(RulesCase):
         self.governance["land"]["POST"] = 502
         result = self.apply_yes(self.path, "--channel", "hook-example-1")
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn("it finds a policy it created by its content", result.stdout)
+        self.assertIn("the plan finds a policy it created by its content", result.stdout)
         self.assertNotIn("unchanged", result.stdout)
         self.governance["calls"].clear()
         self.assertEqual(self.apply_yes(self.path, "--channel", "hook-example-1").returncode, 0)
@@ -761,7 +780,7 @@ class FreshAgentTests(RulesCase):
                 self.governance["fail"]["PUT"] = fail
                 result = self.apply_yes(self.path, "--channel", "hook-example-1")
                 self.assertEqual(result.returncode, 1, result.stdout)
-                self.assertIn("exists unassigned: run the same command again", result.stdout)
+                self.assertIn("exists unassigned: preview again", result.stdout)
                 self.assertIsNone(self.agent.get("policy_id"))
 
 

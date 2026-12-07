@@ -340,16 +340,18 @@ The plan ends with the command to apply it, with `--url` set to the API it
 read and `--yes --expect-revision <revision>@<plan digest>`; for an agent
 with no policy the revision is `none:<agent_id>`. The digest covers the
 whole plan: the revision, the file, the target agent, the rules, default
-action, description, approval channels and drops. Apply refuses before any
+action, description, approval channels, drops, and for an agent with no
+policy whether apply creates one or assigns an earlier run's. Apply
+refuses before any
 write, and before it reports a policy already in place, when the policy
 has moved to another revision, or the plan differs from the one
 previewed, as with another `--channel`, `--no-channel` or `--drop`.
 To check a policy holds the file, preview it again. An agent with no
 policy, as on a fresh trial, gets a new policy named
 `<file name> apply <id>` with the file's rules, then is assigned it.
-If that stops halfway, run the same command again: it finds the
-unassigned policy by its name, `<file name> apply <8 hex digits>`, its
-content and no approver role, and assigns it. An agent with a policy gets
+If that stops halfway, preview again: the plan finds the unassigned
+policy by its name, `<file name> apply <8 hex digits>`, its content and
+no approver role, and its command assigns it. An agent with a policy gets
 the file through a draft opened on the planned revision; a rule the policy
 already has keeps its `rule_id`, so applying the same file twice changes
 nothing. If a write gets no answer or a 5xx, such as a gateway's 502, apply

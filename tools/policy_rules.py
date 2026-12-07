@@ -658,22 +658,24 @@ def plan(path: str, http: Http, picked: list, drops: list, no_channel: bool) -> 
         lines.append("  describe " + ("replaced from the file" if description else "cleared"))
     # The write would hold the same rules, default, channels and description: nothing to change.
     changes = policy is None or bool(differences(policy, {**want, "description": description}))
-    digest = plan_digest(revision, data["digest"], agent, shared, rules, default, channels, description, drops)
+    digest = plan_digest(revision, data["digest"], agent, shared, rules, default, channels, description, drops,
+                         str(reuse.get("policy_id")) if reuse else None)
     return Plan(agent, policy, revision, digest, rules, default, channels, description, reuse, name, changes, lines, refusals)
 
 
 def plan_digest(revision: str, file_digest: str, agent: dict, shared: list, rules: list, default: dict,
-                channels: list, description: Optional[str], drops: list) -> str:
+                channels: list, description: Optional[str], drops: list, reuse: Optional[str] = None) -> str:
     """The digest --expect-revision carries: of the whole plan a review saw and a write would send.
 
     The base revision, the file's bytes, the target agent, the other agents the policy governs, the rules with
-    their rule_ids, the default action, the approval channels, the description and the drops: a flag or a
-    server change that moves any of them makes another plan, which the token does not cover. A new policy's
-    name is left out: each run draws a new one, and a rerun finds the earlier run's policy by its content.
+    their rule_ids, the default action, the approval channels, the description, the drops, and for an agent
+    with no policy the earlier run's policy it assigns, or none when it creates one: a flag or a server
+    change that moves any of them makes another plan, which the token does not cover. A new policy's name
+    is left out: each run draws a new one.
     """
     content = {"revision": revision, "file": file_digest, "agent": agent.get("agent_id"), "shared": shared, "rules": rules,
                "default_action": default, "hitl_approval_channels": channels, "description": description,
-               "drops": sorted(set(drops))}
+               "drops": sorted(set(drops)), "reuse": reuse}
     text = json.dumps(content, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
@@ -740,8 +742,8 @@ def assign(http: Http, plan_: Plan, policy_id: str, show: str = "policy show") -
     # A PUT replaces the agent, so it carries every field the read gave.
     body = {key: agent[key] for key in fields if agent.get(key) is not None}
     body["policy_id"] = policy_id
-    rerun = (f"policy {safe(policy_id)} exists unassigned: run the same command again, with a key that may update agents"
-             " if this one may not, and it assigns that policy")
+    rerun = (f"policy {safe(policy_id)} exists unassigned: preview again, with a key that may update agents if this"
+             " one may not, and the plan it prints assigns that policy")
     status, reply, lost = sent(http, "assign the policy", "PUT", path, body)
     failed = unknown_text(status, reply, lost, "assign the policy")
     if status != 200 and settled(status, (200,)):
@@ -772,10 +774,10 @@ def create_and_assign(http: Http, plan_: Plan, show: str = "policy show") -> str
         try:
             created = checked(http.call("create the policy", "POST", "/policy", body), (201,), "create the policy")
         except Refused as error:
-            raise Refused(f"{error}; run the same command again: it finds a policy it created by its content") from error
+            raise Refused(f"{error}; preview again: the plan finds a policy it created by its content") from error
         data = as_dict(created.get("data"))
         if data.get("policy_id") is None:
-            raise Refused("Mezmo created the policy but sent no policy_id; run the same command again")
+            raise Refused("Mezmo created the policy but sent no policy_id; preview again: the plan finds it by its content")
         policy_id = shaped("data.policy_id", data.get("policy_id"), str, True)
     assign(http, plan_, policy_id, show)
     return policy_id
