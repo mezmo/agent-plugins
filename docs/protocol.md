@@ -212,7 +212,8 @@ stays byte for byte; its own `response_type` is dropped and
    env, or transport error: deny. The tool does not run. On a 4xx, the deny
    reason adds Mezmo's `code` and `message`, each on one line and cut at 200
    characters, such as `Mezmo Governance returned HTTP 403 ENOAGENT: no agent
-   is registered for these credentials`. Nothing else from the reply is shown.
+   is registered for these credentials`. Nothing else from the reply is shown,
+   and a key the reply echoes shows as `<redacted>`.
 10. No client follows a redirect, on the `POST` or the poll `GET`. A 3xx is
     a deny, so the token never follows a redirect to a second URL.
 
