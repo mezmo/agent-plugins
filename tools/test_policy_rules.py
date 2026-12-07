@@ -1421,10 +1421,39 @@ class PartialReplyTests(unittest.TestCase):
         policy_rules.confirm_draft(http, "/policy/p1", "d1", self.WANT, {"data": {"draft_id": "d1", **self.WANT}})
         self.assertEqual(calls, [])
 
+    def test_a_read_back_of_another_policy_proves_nothing(self) -> None:
+        # Each read-back names the resource it read: another id, or none, is no proof of the one asked for.
+        other = {"policy_id": "p2", "revision_id": "d1", "draft": None, **self.WANT}
+        http, _ = self.http({("GET", "/policy/p9"): (200, {"data": {**other, "policy_id": "different-policy"}})})
+        with self.assertRaises(policy_rules.Refused) as caught:
+            policy_rules.confirm_created(http, "p9", self.WANT, "SHOW")
+        self.assertIn("/policy/p9", str(caught.exception))
+        self.assertIn("stays unassigned", str(caught.exception))
+        revision = {"revision_id": "d1", "policy_id": "p1", "parent_revision_id": None,
+                    **{k: v for k, v in self.WANT.items() if k != "hitl_approval_channels"}}
+        policy = {"policy_id": "p1", "revision_id": "d1", **self.WANT}
+        for label, revision_, policy_ in (("revision of p2", {**revision, "policy_id": "p2"}, policy),
+                                          ("revision without policy_id", {k: v for k, v in revision.items() if k != "policy_id"}, policy),
+                                          ("revision d2", {**revision, "revision_id": "d2"}, policy),
+                                          ("policy p2", revision, {**policy, "policy_id": "p2"})):
+            with self.subTest(label=label):
+                http, _ = self.http({("GET", "/policy/p1/revision/d1"): (200, {"data": revision_}),
+                                     ("GET", "/policy/p1"): (200, {"data": policy_})})
+                with self.assertRaises(policy_rules.Refused) as caught:
+                    policy_rules.settle_accept(http, "none", "/policy/p1", "d1", self.WANT, "SHOW")
+                self.assertIn("/policy/p1", str(caught.exception))
+        http, _ = self.http({("GET", "/policy/p1"): (200, {"data": {**other, "revision_id": "r1"}})})
+        text = policy_rules.standing(http, "r1", "/policy/p1", "d1", "SHOW")
+        self.assertNotIn("deleted the draft", text)
+        self.assertIn("may be open. Run SHOW", text)
+        self.assertFalse(policy_rules.published({"data": {"revision_id": "d1", "policy_id": "p2", **self.WANT}}, "d1",
+                                                self.WANT, "p1"))
+        self.assertFalse(policy_rules.published({"data": {"revision_id": "d1", **self.WANT}}, "d1", self.WANT, "p1"))
+
     def test_an_accept_reply_without_rules_is_not_published(self) -> None:
         partial = {k: v for k, v in self.WANT.items() if k != "rules"}
-        self.assertFalse(policy_rules.published({"data": {"revision_id": "d1", **partial}}, "d1", self.WANT))
-        self.assertTrue(policy_rules.published({"data": {"revision_id": "d1", **self.WANT}}, "d1", self.WANT))
+        self.assertFalse(policy_rules.published({"data": {"revision_id": "d1", "policy_id": "p1", **partial}}, "d1", self.WANT, "p1"))
+        self.assertTrue(policy_rules.published({"data": {"revision_id": "d1", "policy_id": "p1", **self.WANT}}, "d1", self.WANT, "p1"))
 
     def test_a_create_reply_without_rules_is_read_back_before_the_assign(self) -> None:
         plan_ = policy_rules.Plan({"agent_id": "a1"}, None, "none:a1", "x", [], {"recourse": "deny"}, [], "d", None,
@@ -1442,7 +1471,7 @@ class PartialReplyTests(unittest.TestCase):
 
     def test_a_revision_without_its_parent_is_not_certified(self) -> None:
         # A policy never published has parent "none", which a revision with no parent field must not match.
-        revision = {"revision_id": "d1", **{k: v for k, v in self.WANT.items() if k != "hitl_approval_channels"}}
+        revision = {"revision_id": "d1", "policy_id": "p1", **{k: v for k, v in self.WANT.items() if k != "hitl_approval_channels"}}
         policy = (200, {"data": {"policy_id": "p1", "revision_id": "d1", **self.WANT}})
         http, _ = self.http({("GET", "/policy/p1/revision/d1"): (200, {"data": revision}), ("GET", "/policy/p1"): policy})
         with self.assertRaises(policy_rules.Refused) as caught:
@@ -1741,7 +1770,7 @@ class DraftBaseTests(unittest.TestCase):
             if method == "PUT":
                 written.update(body)
                 return 200, {"data": {"draft_id": "d1", **body}}
-            return 200, {"data": {"revision_id": "d1", **written}}
+            return 200, {"data": {"revision_id": "d1", "policy_id": "p1", **written}}
         plan_ = policy_rules.Plan({"agent_id": "a1"}, {"policy_id": "p1", "name": "p", **policy}, "r1", "x", [],
                                   {"recourse": "deny", "code": "existing"},
                                   [{"type": "slack", "hook_id": "current"}, {"type": "slack", "hook_id": "new"}],

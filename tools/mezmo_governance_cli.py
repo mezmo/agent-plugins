@@ -1714,7 +1714,7 @@ def write_rules(base: str, key: str, policy: dict, names: list, show: str = "./m
         # A 200 that shows no policy at the draft's revision holding the written content is read back like no
         # answer at all: the revision id alone does not show the rules Mezmo kept.
         unknown = not policy_rules.settled(status, (200,)) or (
-            status == 200 and not policy_rules.published(body, draft_id, content))
+            status == 200 and not policy_rules.published(body, draft_id, content, str(policy.get("policy_id"))))
         if not unknown:
             answer((status, as_dict(body)), 200, "accept the draft")
     except Exception as error:
