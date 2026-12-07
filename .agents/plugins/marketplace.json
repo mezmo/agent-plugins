@@ -7,7 +7,7 @@
     {
       "name": "mezmo-governance",
       "source": "./codex",
-      "description": "Govern every Codex action with your Mezmo policies, keep a shared activity record across agents, and draw on memory of past investigations when Codex works an incident."
+      "description": "Govern Codex's local tool calls with your Mezmo policies, keep a shared activity record across agents, and draw on memory of past investigations when Codex works an incident."
     }
   ]
 }

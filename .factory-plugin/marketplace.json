@@ -7,7 +7,7 @@
     {
       "name": "mezmo-governance",
       "source": "./droid",
-      "description": "Govern every Droid action with your Mezmo policies, so each tool call is allowed, blocked or sent for approval before it runs."
+      "description": "Govern Droid's tool calls with your Mezmo policies, so they're allowed, blocked or sent for approval before they run."
     }
   ]
 }
