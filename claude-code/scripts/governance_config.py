@@ -400,6 +400,21 @@ def settings_overrides(
     return warnings
 
 
+def winning_values(sources: Sequence[Tuple[str, Mapping[str, Any]]], names: Sequence[str]) -> List[Tuple[str, Dict[str, Any]]]:
+    """Each source, highest precedence first, with only those of `names` it sets before any higher one.
+
+    Claude Code takes each env name from the highest source that sets it, so a value there, even "",
+    hides the name in every lower source. A null sets nothing.
+    """
+    taken: set = set()
+    found = []
+    for source, env in sources:
+        mine = {name: env[name] for name in names if name not in taken and env.get(name) is not None}
+        taken.update(mine)
+        found.append((source, mine))
+    return found
+
+
 def keys_in_effect(sources: Sequence[Tuple[str, Mapping[str, Any]]]) -> List[str]:
     """Per source, the governance key variables set in it, which the hook reads before the plugin's switch.
 
@@ -789,7 +804,9 @@ def main(
                 settings = settings_envs(cco.read_settings(settings_file), managed_files,
                                          f"user settings ({settings_file})", unread=managed_unread)
                 project, unread = project_settings_envs(project_dir or pathlib.Path.cwd())
-                sources_off = settings[:-1] + project + settings[-1:] + [("the environment", environment)]
+                # Only the value Claude Code applies counts: a project "" drops a user settings key.
+                sources_off = winning_values(settings[:-1] + project + settings[-1:] + [("the environment", environment)],
+                                             KEY_ENVS + (REQUIRED_ENV,))
                 held = managed_unread + unread + keys_in_effect(sources_off)
                 required = required_in_effect(sources_off)
                 if held:
