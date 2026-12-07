@@ -981,6 +981,8 @@ class ClaudeCodeTests(DoctorTestCase):
             ({}, {}, None, "ok", "accepted an empty batch"),
             ({}, {}, (401, {"code": "EAUTH"}), "FAIL", "rejected the key (HTTP 401)"),
             ({}, {}, (404, {}), "FAIL", "HTTP 404, not 202"),
+            # False == 0 in Python; only the number 0 says the ledger took the key.
+            ({}, {}, (202, {"accepted": False}), "FAIL", "HTTP 202, not 202 with accepted 0"),
             ({"ledger_enabled": False}, {"MEZMO_LEDGER_URL": None}, None, "ok", "ledger_enabled option is off"),
             # The switch wins over MEZMO_LEDGER_URL, as in ledger.py: the key goes nowhere.
             ({"ledger_enabled": False}, {}, None, "ok", "ledger_enabled option is off"),

@@ -255,7 +255,9 @@ class LedgerCheckTests(unittest.TestCase):
         with patch.dict(os.environ, {"NO_PROXY": "*"}):
             mezmo_setup.check_ledger(self.serve((202, {"accepted": 0})) + "/v1/audit/events", KEY)
             self.assertEqual(self.server.requests, [("/v1/audit/events", f"Token {KEY}", b"[]")])
-            for answer in ((200, {"accepted": 0}), (202, {"accepted": 1}), (404, {}), (401, {})):
+            # False == 0 and 0.0 == 0 in Python; only the number 0 says the ledger took the key.
+            for answer in ((200, {"accepted": 0}), (202, {"accepted": 1}), (202, {"accepted": False}),
+                           (202, {"accepted": 0.0}), (404, {}), (401, {})):
                 with self.subTest(answer=answer), self.assertRaises(mezmo_setup.SetupError) as raised:
                     mezmo_setup.check_ledger(self.serve(answer) + "/v1/audit/events", KEY)
                 self.assertNotIn(KEY, str(raised.exception))

@@ -889,7 +889,8 @@ def claude_ledger(report: Report, plugin: str, settings: dict) -> bool:
         accepted = json.loads(body).get("accepted")
     except (ValueError, AttributeError):
         accepted = None
-    if status == 202 and accepted == 0:
+    # The number 0 only: in Python false == 0 and 0.0 == 0, and neither is how the ledger answers.
+    if status == 202 and type(accepted) is int and accepted == 0:
         report.line("ok", "Claude Code ledger", f"{shown_url(url)} accepted an empty batch with this key; nothing was recorded")
     elif status in (401, 403):
         report.line("FAIL", "Claude Code ledger", f"{shown_url(url)} rejected the key (HTTP {status})",

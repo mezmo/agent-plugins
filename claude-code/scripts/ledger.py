@@ -1536,7 +1536,8 @@ def _ledger_statuses(body: Any) -> Optional[Dict[int, str]]:
         return None
     statuses: Dict[int, str] = {}
     for entry in entries:
-        if isinstance(entry, dict) and isinstance(entry.get("index"), int) and isinstance(entry.get("status"), str):
+        # An int index only: true == 1 in Python, and would mark another event delivered.
+        if isinstance(entry, dict) and type(entry.get("index")) is int and isinstance(entry.get("status"), str):
             statuses[entry["index"]] = entry["status"]
     return statuses or None
 
