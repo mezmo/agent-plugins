@@ -56,6 +56,7 @@ ADMIN_KEY = "MEZMO_GOVERNANCE_ADMIN_KEY"
 SETUP_OPTIONS = {
     "--status": False, "--remove": False, "--no-ledger": False, "--keep-key": False, "--replace-mcp": False,
     "--delete-key-file": False, "--mcp-url": True, "--key-file": True, "--governance": True, "--governance-key-file": True,
+    "--ledger": True, "--keep-output-for": True,
 }
 
 

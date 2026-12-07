@@ -12,7 +12,9 @@ error, never a quiet production default.
   Codex can't expand variables there, so the entry Codex connects to is the one source.
 
 ~/.mezmo/config.json, written by setup, says what is on: {"ledger": true, "governance": false,
-"key_store": "keychain"}. It never holds a key. Keys are saved per API host and kind (the personal
+"key_store": "keychain", "keep_output_for": ["mezmo"]}. It never holds a key. keep_output_for names the tools
+whose output the ledger records: an MCP server's name, or a tool name with shell wildcards. Every other
+call is recorded without its output, which is whatever the system returned and can hold anything. Keys are saved per API host and kind (the personal
 access token, `pat`, and the governance service token, `governance`) in the macOS Keychain, the
 Linux keyring (secret-tool), or ~/.mezmo/keys/ (0600). A key is only looked up for the host the call
 goes to, so a key saved for one environment can't be sent to another.
@@ -23,6 +25,7 @@ test checks they still match.
 
 from __future__ import annotations
 
+import fnmatch
 import functools
 import ipaddress
 import json
@@ -118,6 +121,63 @@ def read_config() -> Optional[dict]:
         warn(f"ignoring {path}: not a JSON object")
         return {"unreadable": True}
     return data
+
+
+# The Mezmo MCP server's tools: their output is Mezmo's own data.
+DEFAULT_KEEP_OUTPUT_FOR = ("mezmo",)
+
+
+def keep_output_for() -> tuple:
+    """The tools whose output the ledger records, as setup saved them, else the Mezmo MCP server's."""
+    saved = (read_config() or {}).get("keep_output_for")
+    if _valid_keep_output_for(saved):
+        return tuple(dict.fromkeys(entry.strip() for entry in saved if entry.strip()))
+    return DEFAULT_KEEP_OUTPUT_FOR
+
+
+def _valid_keep_output_for(saved: object) -> bool:
+    return isinstance(saved, list) and all(isinstance(entry, str) for entry in saved)
+
+
+def keeps_output(namespace: str, name: str, tool_name: str = "", builtin: bool = False) -> bool:
+    """Whether the ledger records this call's output: its MCP server or its full tool name is listed, or for one of
+    the agent's own tools (builtin), its name. A bare name never matches an MCP tool, so the default "mezmo" never
+    covers a tool named mezmo on another server."""
+    for entry in keep_output_for():
+        # A server's name in any case, as people type it; a tool's name exactly, as the agent sends it.
+        if (builtin and fnmatch.fnmatchcase(name, entry)) or (not builtin and entry.lower() == namespace.lower()) \
+                or (tool_name and fnmatch.fnmatchcase(tool_name, entry)):
+            return True
+    return False
+
+
+KEEP_OUTPUT_WARNING = (
+    "the ledger now records the output of tools outside Mezmo's own MCP server. Whatever they print, secrets "
+    "and customer data included, is stored in the ledger: making sure that is acceptable is your responsibility."
+)
+
+
+def parse_keep_output_for(text: str) -> Optional[list]:
+    """Setup's comma-separated list to save; None for 'default', which drops the saved list."""
+    if text.strip().lower() == "default":
+        return None
+    return list(dict.fromkeys(entry.strip() for entry in text.split(",") if entry.strip()))
+
+
+def keeps_outside_default() -> bool:
+    return any(entry.lower() not in DEFAULT_KEEP_OUTPUT_FOR for entry in keep_output_for())
+
+
+def keep_output_line() -> str:
+    saved = (read_config() or {}).get("keep_output_for")
+    ignored = "" if saved is None or _valid_keep_output_for(saved) else (
+        f" (keep_output_for in {config_path()} is not a list of names, so it is ignored)")
+    listed = keep_output_for()
+    if not listed:
+        return "Output kept for: no tool, not even the Mezmo MCP server's (every call is recorded without its output)"
+    default = " (the default)" if listed == DEFAULT_KEEP_OUTPUT_FOR else ""
+    mezmo = "" if any(entry.lower() in DEFAULT_KEEP_OUTPUT_FOR for entry in listed) else "; not the Mezmo MCP server's"
+    return f"Output kept for: {', '.join(listed)}{default}{mezmo}{ignored}; every other call is recorded without its output"
 
 
 def ledger_enabled() -> bool:

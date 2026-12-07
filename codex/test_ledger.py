@@ -330,6 +330,9 @@ class LedgerTestCase(unittest.TestCase):
         self.ledger = True
         self.pat: str | None = LEDGER_KEY
         self.governance_key: str | None = "sts_test"
+        # Every tool's output, as before the allowlist: these tests are about how output is recorded.
+        # AllowlistTests covers the default.
+        self.keep_output_for: list | None = ["*"]
         # The defaults are bound from the real home at import. Point them into the temp folder,
         # so a test that unsets a setting still can't touch ~/.mezmo.
         self.default_spool = self.dir / "home" / ".mezmo" / "ledger-spool.jsonl"
@@ -358,7 +361,7 @@ class LedgerTestCase(unittest.TestCase):
         """Write Codex's MCP entry, config.json and the keys the way Mezmo setup does."""
         support_settings.set_up(
             self.dir / ".mezmo", self.dir / ".codex", mcp_url=self.mcp_url, governance=self.governance,
-            ledger=self.ledger, pat=self.pat, governance_key=self.governance_key,
+            ledger=self.ledger, pat=self.pat, governance_key=self.governance_key, keep_output_for=self.keep_output_for,
         )
 
     def use_governance(self, url: str | None = None) -> None:
@@ -1281,6 +1284,16 @@ class RolloutTests(LedgerTestCase):
         pending = json.loads(ledger.session_state_path("session-1").read_text())[ledger.PENDING_CALLS_FIELD]
         self.assertEqual(sorted(pending), ["tool-use-2", "tool-use-3"])
 
+    def test_by_default_a_failed_mcp_calls_error_from_the_rollout_is_dropped(self) -> None:
+        self.keep_output_for = None
+        self.save_settings()
+        self.sent(self.mcp())
+        self.append(self.failed())
+        ended = self.sent(hook_input(tool_use_id="tool-use-2", transcript_path=str(self.rollout)))[0]
+        self.assertEqual(ended["event"], "agent.tool_call.failed")
+        self.assertNotIn("output", ended["extra"])
+        self.assertNotIn("Access Denied", json.dumps(ended))
+
     def test_a_call_that_reported_back_is_never_ended_twice(self) -> None:
         self.sent(self.mcp())
         self.append({**self.failed(), "status": "completed"})
@@ -1594,6 +1607,54 @@ class ReferenceTests(LedgerTestCase):
         for item in references:
             with self.subTest(item=item):
                 self.assertEqual(set(item), allowed[item["type"]])
+
+
+class AllowlistTests(LedgerTestCase):
+    """Output is recorded only for the tools setup lists: by default, the Mezmo MCP server's."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.keep_output_for = None
+        self.save_settings()
+
+    def ended(self, event: dict[str, Any]) -> dict[str, Any]:
+        config = ledger.load_ledger_config()
+        assert config is not None
+        kind, exit_status = ledger.ledger_result(hook_input=event)
+        found = ledger.ledger_event(config=config, exit_status=exit_status, hook_input=event, kind=kind)
+        assert found is not None
+        return found
+
+    def test_by_default_a_shell_call_is_recorded_without_its_output(self) -> None:
+        for response in ({"exit_code": 0, "stdout": "SECRET-OUTPUT"}, {"exit_code": 2, "stdout": "SECRET-OUTPUT"}):
+            with self.subTest(response=response):
+                ended = self.ended(hook_input("PostToolUse", tool_response=response))
+                self.assertNotIn("output", ended["extra"])
+                self.assertNotIn("SECRET-OUTPUT", json.dumps(ended))
+                self.assertEqual(ended["extra"]["exit_status"], response["exit_code"])
+
+    def test_by_default_the_mezmo_servers_output_is_recorded(self) -> None:
+        ended = self.ended(mcp_input("PostToolUse", tool_name="mcp__mezmo__list_pipelines"))
+        self.assertIn("pod deleted", ended["extra"]["output"])
+        self.assertNotIn("output", self.ended(mcp_input("PostToolUse"))["extra"])
+        self.assertNotIn("output", self.ended(patch_input("PostToolUse"))["extra"])
+
+    def test_listed_tools_record_their_output(self) -> None:
+        for listed, event, recorded in (
+            (["mezmo", "Bash"], hook_input("PostToolUse", tool_response={"exit_code": 0, "stdout": "hi"}), True),
+            (["mcp__kubernetes_demo__*"], mcp_input("PostToolUse"), True),
+            (["kubernetes_demo"], mcp_input("PostToolUse"), True),
+            (["mezmo"], mcp_input("PostToolUse", tool_name="mcp__kubernetes_demo__mezmo"), False),
+            (["Bash"], mcp_input("PostToolUse", tool_name="mcp__kubernetes_demo__Bash"), False),
+            ([], mcp_input("PostToolUse", tool_name="mcp__mezmo__x"), False),
+        ):
+            with self.subTest(listed=listed):
+                self.keep_output_for = listed
+                self.save_settings()
+                self.assertEqual("output" in self.ended(event)["extra"], recorded)
+
+    def test_a_refusal_keeps_its_reason(self) -> None:
+        self.assertIn("output", self.build("not_run", reason="denied by policy")["extra"])
 
 
 class PersonTests(LedgerTestCase):
@@ -2701,6 +2762,8 @@ class EndToEndTests(ScriptTestCase):
         self.assertEqual([event["extra"].get("exit_status") for event in events], [None, None, None, 0, None, 0])
         for started, ran in zip(events[::2], events[1::2]):
             self.assertEqual(started["extra"]["call_id"], ran["extra"]["call_id"])
+        # The default config: none of these is the Mezmo MCP server, so no output is recorded.
+        self.assertEqual([event for event in events if "output" in event["extra"]], [])
         self.assertFalse(self.spool.exists())
         # The state file gets only the last send: HTTP 202 for one event, and nothing secret.
         states = list((self.dir / "codex-sessions").glob("*.json"))

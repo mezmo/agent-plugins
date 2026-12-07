@@ -73,14 +73,19 @@ def write_settings(
     pat: Optional[str] = "sta_test",
     governance_key: Optional[str] = "sts_test",
     host: str = API_HOST,
+    keep_output_for: Optional[list] = None,
 ) -> None:
+    """keep_output_for None leaves it out of config.json, so the default applies."""
     folder = pathlib.Path(home) / ".mezmo"
     folder.mkdir(mode=0o700, exist_ok=True)
     config = folder / "config.json"
     if governance is None and ledger is None:
         config.unlink(missing_ok=True)
     else:
-        config.write_text(json.dumps({"governance": bool(governance), "ledger": bool(ledger), "key_store": "file"}))
+        data = {"governance": bool(governance), "ledger": bool(ledger), "key_store": "file"}
+        if keep_output_for is not None:
+            data["keep_output_for"] = keep_output_for
+        config.write_text(json.dumps(data))
     for kind, key in ((mezmo_settings.PAT, pat), (mezmo_settings.GOVERNANCE, governance_key)):
         save_key(home, kind, key, host)
     mezmo_settings._cached_key.cache_clear()

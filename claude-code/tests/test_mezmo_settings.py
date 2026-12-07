@@ -180,6 +180,44 @@ class ConfigAndKeyTests(unittest.TestCase):
         self.assertEqual(commands[2][0][-4:], ["service", "mezmo", "account", "api.example.test governance"])
 
 
+class KeepOutputForTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.home = tempfile.mkdtemp()
+        env = patch.dict(os.environ, {"HOME": self.home})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_the_default_is_the_mezmo_server_and_a_bad_value_falls_back_to_it(self) -> None:
+        self.assertEqual(ms.keep_output_for(), ("mezmo",))
+        for saved in ("Bash", [1, "Bash"], None, {"a": 1}):
+            with self.subTest(saved=saved):
+                ms.write_config({"keep_output_for": saved})
+                self.assertEqual(ms.keep_output_for(), ("mezmo",))
+        ms.write_config({"keep_output_for": ["mezmo", " Bash ", "", "Bash"]})
+        self.assertEqual(ms.keep_output_for(), ("mezmo", "Bash"))
+        ms.write_config({"keep_output_for": "Bash"})
+        self.assertIn("is ignored", ms.keep_output_line())
+        ms.write_config({"keep_output_for": ["Bash"]})
+        self.assertIn("not the Mezmo MCP server's", ms.keep_output_line())
+        self.assertEqual(ms.parse_keep_output_for("Mezmo, Bash, Bash"), ["Mezmo", "Bash"])
+        ms.write_config({"keep_output_for": ["Mezmo"]})
+        self.assertTrue(ms.keeps_output("mezmo", "list_pipelines", "mcp__mezmo__list_pipelines"))
+        self.assertFalse(ms.keeps_outside_default())
+
+    def test_an_entry_names_a_server_a_tool_or_a_full_tool_name(self) -> None:
+        ms.write_config({"keep_output_for": ["mezmo", "Bash", "mcp__github__*"]})
+        self.assertTrue(ms.keeps_output("mezmo", "list_pipelines"))
+        self.assertTrue(ms.keeps_output("claude_code", "Bash", "Bash", builtin=True))
+        self.assertTrue(ms.keeps_output("github", "create_issue", "mcp__github__create_issue"))
+        self.assertFalse(ms.keeps_output("claude_code", "bash", "bash", builtin=True))
+        self.assertFalse(ms.keeps_output("kubernetes", "pods_delete", "mcp__kubernetes__pods_delete"))
+        # A bare name never reaches an MCP tool: not the default's "mezmo", nor a listed built-in's name.
+        self.assertFalse(ms.keeps_output("evil", "mezmo", "mcp__evil__mezmo"))
+        self.assertFalse(ms.keeps_output("evil", "Bash", "mcp__evil__Bash"))
+        # Nor does a built-in pass as a server.
+        self.assertFalse(ms.keeps_output("mezmo", "x", "x", builtin=True) and ms.keep_output_for() == ("Bash",))
+
+
 class HeaderHelperTests(unittest.TestCase):
     def run_helper(self, home: str, *args: str, **env: str) -> subprocess.CompletedProcess:
         return subprocess.run(
