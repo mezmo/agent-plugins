@@ -105,7 +105,8 @@ def _post(signal: str, key: str, payload: Mapping[str, Any], step: str, send: Tr
         return Result(signal, step, None, False, f"Network error: {err}")
     expected = 207 if step == "connection" else 200
     ok = status == expected or (step == "record" and 200 <= status < 300)
-    return Result(signal, step, status, ok, explain(status, body))
+    # A server or proxy may echo the key in its body: masked before explain cuts it, so no prefix shows.
+    return Result(signal, step, status, ok, explain(status, mc.redact(body, key)))
 
 
 def run(key: str, check_only: bool = False, send: Transport = mc.http_request, run_id: Optional[str] = None, signals: Sequence[str] = mc.SIGNALS) -> List[Result]:

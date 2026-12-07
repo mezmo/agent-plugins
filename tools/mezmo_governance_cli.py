@@ -2100,7 +2100,7 @@ def main(argv: Optional[list] = None) -> int:
     if as_json:
         # Progress goes to stderr: stdout is one object, the stop or ok, whatever the command prints.
         return run_json(command, handler, json_default(verb, given), again, extra)
-    return handler()
+    return setup_output.run_text(handler)
 
 
 # The setup's line once the key is in its store: a later step's failure leaves it saved.

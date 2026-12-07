@@ -56,6 +56,18 @@ class PayloadTest(unittest.TestCase):
         self.assertEqual(metric["gauge"]["dataPoints"][0]["asInt"], "1")
 
 
+class EchoedKeyTest(unittest.TestCase):
+    def test_a_reply_that_quotes_the_key_is_masked(self):
+        # A server or proxy may echo the ingestion key in its error body: the detail shows it masked.
+        for status in (400, 418):
+            with self.subTest(status=status):
+                def send(method, url, headers, body=None, timeout=15.0):
+                    return status, f"bad key {KEY} sent"
+                (result, *_) = check.run(KEY, check_only=True, send=send, signals=["logs"])
+                self.assertNotIn(KEY, result.detail)
+                self.assertIn("bad key", result.detail)
+
+
 class RunTest(unittest.TestCase):
     def test_checks_and_records_for_every_signal(self):
         transport = FakeTransport()

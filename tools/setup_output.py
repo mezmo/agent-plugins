@@ -194,6 +194,20 @@ def run_json(command: str, handler: Callable[[], int], default: Stop, extra: Opt
     return code
 
 
+def run_text(handler: Callable[[], int]) -> int:
+    """Run HANDLER with each line it prints on stdout masked, as run_json masks them for --json: a line can
+    quote a server's name, rule or error text, which can echo a key. A child process writes to fd 1 itself."""
+    sys.stdout.flush()
+    real, capture = sys.stdout, Capture(sys.stdout)
+    sys.stdout = capture  # type: ignore[assignment]
+    try:
+        return handler()
+    finally:
+        capture.close_line()
+        sys.stdout = real
+        real.flush()
+
+
 def emit_stop(stop: Stop, command: str, as_json: bool, out: Optional[TextIO] = None) -> None:
     """Print STOP: JSON to stdout with --json, else four labelled lines."""
     if as_json:

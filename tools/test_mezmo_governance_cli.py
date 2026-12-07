@@ -2417,6 +2417,34 @@ class PolicyTests(CliTestCase):
         self.assertEqual(puts[0].get("description"), "Guards the shell")
         self.assertEqual(self.mock_policy["description"], "Guards the shell")
 
+    def test_a_draft_write_or_accept_error_quoting_the_key_is_masked(self) -> None:
+        # policy apply --yes prints a policy's FAIL line in text mode: a server's error text that quotes the
+        # key must reach it masked, as it does in a --json stop.
+        for method in ("PUT", "PATCH"):
+            with self.subTest(method=method):
+                self.setUp()
+                self.cli("install", "claude-code")
+                root = f"/v3/governance/policy/{self.mock_policy['policy_id']}"
+
+                def quoting(state: dict, method: str = method, root: str = root) -> None:
+                    (draft_id,) = state["drafts"]
+                    path = f"{root}/draft/{draft_id}" if method == "PUT" else root
+                    state["raw"][(method, path)] = (400, {"code": "EINVAL", "message": f"bad key {ADMIN}"})
+                self.governance["on"][("POST", f"{root}/draft")] = quoting
+                result = self.policy("apply", "--yes")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("bad key ***", result.stdout)
+
+    def test_text_mode_masks_server_text_in_every_policy_line(self) -> None:
+        # policy show, apply and propose print names, rules and stops a server sent: each line is masked in
+        # text mode as a --json run masks it on stderr, whatever path printed it.
+        self.cli("install", "claude-code")
+        self.mock_policy["name"] = f"named {ADMIN}"
+        for args in (("show",), ("apply",), ("apply", "--yes")):
+            with self.subTest(args=args):
+                result = self.policy(*args)
+                self.assertIn("named ***", result.stdout)
+
     def test_a_draft_without_its_description_on_a_later_revision_is_not_written(self) -> None:
         # The list's description is the draft's only when the draft opened on the revision the list read: on a
         # later one, the description may have changed since, so the write would replace it unseen.
