@@ -254,6 +254,22 @@ def read_file(path: str) -> dict:
 # --- rule comparison ------------------------------------------------------------
 
 
+def by_value(value: Any) -> Any:
+    """value with each number as Mezmo's service reads it, a JavaScript number: a whole one as an int, so 1, 1.0
+    and -0.0, 0 compare as one at any depth. true and false stay booleans, never 1 and 0."""
+    if isinstance(value, list):
+        return [by_value(item) for item in value]
+    if isinstance(value, dict):
+        return {key: by_value(item) for key, item in value.items()}
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return value
+    try:
+        number = float(value)
+    except OverflowError:
+        return value
+    return int(number) if number.is_integer() else number
+
+
 def normal(definition: dict) -> dict:
     """A rule definition with the service's defaults filled and empty fields left out, for comparing."""
     out: dict = {}
@@ -264,8 +280,8 @@ def normal(definition: dict) -> dict:
         if key in ("tool", "namespace") and isinstance(value, dict):
             value = {"op": value.get("op", "eq"), "value": value.get("value")}
         if key == "args" and isinstance(value, list):
-            value = [{"field": arg.get("field"), "op": arg.get("op", "eq"), "value": arg.get("value")} if isinstance(arg, dict) else arg
-                     for arg in value]
+            value = [{"field": arg.get("field"), "op": arg.get("op", "eq"), "value": by_value(arg.get("value"))}
+                     if isinstance(arg, dict) else arg for arg in value]
         out[key] = value
     return out
 
@@ -333,15 +349,34 @@ def within(inner: Optional[Names], outer: Optional[Names]) -> bool:
     return outer.negative and outer.names <= inner.names
 
 
+def loose(value: Any) -> Any:
+    """A value's key in a loose form, wider than the service's equality, never narrower: text without case,
+    a number by value (1, 1.0, -0.0 and 0 as Mezmo reads JSON; "1" and 1 one key too), a list as a set and an
+    object as a record at any depth. true and false stay apart from 1 and 0, as Mezmo's Cedar keeps them."""
+    if isinstance(value, list):
+        return ("set", frozenset(map(loose, value)))
+    if isinstance(value, dict):
+        return ("record", frozenset((str(key).lower(), loose(item)) for key, item in value.items()))
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            number = float(value)
+        except OverflowError:
+            # A JavaScript number has no larger value: past the largest float it reads as infinity.
+            number = math.inf if value > 0 else -math.inf
+        return str(int(number)) if number.is_integer() else str(number)
+    return str(value).lower()
+
+
 def chosen_values(args: Any) -> dict:
-    """Each field an eq or in check of args names, with the values it allows, in a loose form: 1, "1" and
-    true are one value, so two rules are apart only when no comparison could match both."""
+    """Each field an eq or in check of args names, with the values it allows, by loose key, so two rules are
+    apart only when no comparison could match both. A list value allows itself, as a set, and each of its
+    items: eq of a list is a set's equality and in takes any item, and both keys only widen the match."""
     found: dict = {}
     for arg in args if isinstance(args, list) else []:
         arg = as_dict(arg)
         if arg.get("op", "eq") in ("eq", "in"):
             value = arg.get("value")
-            values = {str(item).lower() for item in (value if isinstance(value, list) else [value])}
+            values = {loose(value)} | ({loose(item) for item in value} if isinstance(value, list) else set())
             field = str(arg.get("field"))
             # The service joins a rule's checks with and: two checks of one field allow only what both do.
             found[field] = found[field] & values if field in found else values
@@ -387,7 +422,8 @@ def rule_outcomes(kept: dict, file_rules: list) -> tuple:
         if overlap(tool, rule_tool) and overlap(space, rule_space) and not apart(kept.get("args"), rule.get("args")):
             found.add(rule["recourse"])
             # A rule with the kept one's own argument checks, or none, matches every call the kept one does.
-            same_args = normal({"args": rule.get("args")}) == normal({"args": kept.get("args")})
+            # By canonical text, not ==: Python's == takes true for 1, which Mezmo does not.
+            same_args = canonical({"args": rule.get("args")}) == canonical({"args": kept.get("args")})
             if (not rule.get("args") or same_args) and within(tool, rule_tool) and within(space, rule_space):
                 covered = True
     return found, covered

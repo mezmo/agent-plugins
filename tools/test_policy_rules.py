@@ -1678,5 +1678,57 @@ class DraftBaseTests(unittest.TestCase):
         self.assertIn("PUT", [method for method, _ in calls])
 
 
+def arg(value: object, op: str = "eq") -> list:
+    return [{"field": "count", "op": op, "value": value}]
+
+
+class ArgumentValueTests(unittest.TestCase):
+    """Argument values compare as Mezmo's Cedar compares them: numbers by value, so 1 and 1.0 are one, while
+    true is not 1; a list is a set and an object a record, at any depth."""
+
+    def test_equal_numbers_overlap_so_a_kept_deny_is_a_conflict(self) -> None:
+        for op, mine, theirs in (("eq", 1, 1.0), ("in", [1], [1.0])):
+            with self.subTest(op=op):
+                kept = rule("deny", args=arg(mine, op))
+                found = [rule("allow", args=arg(theirs, op))]
+                self.assertFalse(policy_rules.apart(kept["args"], found[0]["args"]))
+                self.assertTrue(policy_rules.changes_a_decision(kept, found, "deny"))
+
+    def test_a_stored_rule_with_an_equal_number_is_the_same_rule(self) -> None:
+        stored = {"rules": [{"rule_id": "x", "definition": rule("deny", args=arg(1))}]}
+        self.assertEqual(policy_rules.differences(stored, {"rules": [rule("deny", args=arg(1.0))]}), [])
+        self.assertEqual(policy_rules.differences(stored, {"rules": [rule("deny", args=arg(True))]}), ["rules"])
+
+    def test_extremes(self) -> None:
+        # Property-style: over every pair of extreme values, equal ones are never apart, apart is symmetric,
+        # nothing crashes, and true stays distinct from 1 and false from 0.
+        big = 10 ** 400
+        values = [0, -0.0, 0.0, 1, 1.0, -1, True, False, None, "1", "x", 1e308, -1e308, int(1e308), 5e-324,
+                  2 ** 53, 2 ** 53 + 1, float(2 ** 53), big, -big, float("inf"), float("-inf"), float("nan"),
+                  [], [1, 2], [2.0, 1], [[1], [2]], [[1.0], [2.0]], [True], {"a": 1}, {"a": 1.0}, {"a": [1, {"b": 2}]},
+                  {"a": [1.0, {"b": 2.0}]}, [[[[[0]]]]], [[[[[-0.0]]]]]]
+        for op in ("eq", "in"):
+            for a in values:
+                for b in values:
+                    mine, theirs = arg(a if op == "eq" else [a], op), arg(b if op == "eq" else [b], op)
+                    apart = policy_rules.apart(mine, theirs)
+                    self.assertEqual(apart, policy_rules.apart(theirs, mine), (op, a, b))
+                    scalar = not isinstance(a, (list, dict)) and not isinstance(b, (list, dict))
+                    if a is b or (scalar and a == b and isinstance(a, bool) == isinstance(b, bool)):
+                        self.assertFalse(apart, (op, a, b))
+        pairs = ((1, 1.0), (0, -0.0), (int(1e308), 1e308), (2 ** 53 + 1, float(2 ** 53)), (big, big),
+                 ([1, 2], [2.0, 1]), ({"a": [1, {"b": 2}]}, {"a": [1.0, {"b": 2.0}]}), ([[[[[0]]]]], [[[[[-0.0]]]]]),
+                 (float("nan"), float("nan")))
+        for a, b in pairs:
+            with self.subTest(a=a, b=b):
+                self.assertFalse(policy_rules.apart(arg(a), arg(b)))
+                self.assertFalse(policy_rules.apart(arg([a], "in"), arg([b], "in")))
+        for a, b in ((True, 1), (False, 0), ([True], [1]), ({"a": True}, {"a": 1}), (1, 2), (0, 5e-324), (1e308, -1e308)):
+            with self.subTest(a=a, b=b):
+                self.assertTrue(policy_rules.apart(arg(a), arg(b)))
+        # An eq list is one set value, and an in list's member may be a list: the same set either way.
+        self.assertFalse(policy_rules.apart(arg([1, 2]), arg([[2.0, 1]], "in")))
+
+
 if __name__ == "__main__":
     unittest.main()
