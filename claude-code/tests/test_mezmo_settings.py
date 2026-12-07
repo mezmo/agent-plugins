@@ -203,6 +203,11 @@ class KeepOutputForTests(unittest.TestCase):
         ms.write_config({"keep_output_for": ["Mezmo"]})
         self.assertTrue(ms.keeps_output("mezmo", "list_pipelines", "mcp__mezmo__list_pipelines"))
         self.assertFalse(ms.keeps_outside_default())
+        # Only the Mezmo server's name ignores case: a built-in's name never covers a server named like it.
+        ms.write_config({"keep_output_for": ["mezmo", "Bash", "GitHub"]})
+        self.assertTrue(ms.keeps_output("claude_code", "Bash", "Bash", builtin=True))
+        self.assertFalse(ms.keeps_output("bash", "run", "mcp__bash__run"))
+        self.assertFalse(ms.keeps_output("github", "create_issue", "mcp__github__create_issue"))
 
     def test_an_entry_names_a_server_a_tool_or_a_full_tool_name(self) -> None:
         ms.write_config({"keep_output_for": ["mezmo", "Bash", "mcp__github__*"]})
