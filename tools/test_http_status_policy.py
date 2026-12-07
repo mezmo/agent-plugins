@@ -22,6 +22,8 @@ from types import ModuleType
 from typing import Any, Dict, List, Tuple
 from unittest import mock
 
+from test_canary import python_unmet
+
 REPO = Path(__file__).resolve().parents[1]
 TABLE = json.loads((REPO / "docs" / "http-status-policy.json").read_text(encoding="utf-8"))["statuses"]
 HOOKS = (
@@ -167,6 +169,11 @@ class StatusPolicyTests(unittest.TestCase):
 
     def test_each_sdk_client_follows_the_table(self) -> None:
         for path in SDK_CLIENTS:
+            unmet = python_unmet(path)
+            if unmet:
+                with self.subTest(client=path):
+                    self.skipTest(unmet)
+                continue
             client = load(path)
             for stage, status, want in self.rows():
                 with self.subTest(client=path, stage=stage, status=status):

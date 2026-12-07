@@ -15,6 +15,7 @@ import asyncio
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -37,6 +38,30 @@ SDK_CLIENTS = (
     "openai-agents/mezmo_governance_openai_agents/client.py",
     "claude-agent-sdk/python/mezmo_governance_claude_agent_sdk/client.py",
 )
+REQUIRES = re.compile(r'^requires-python\s*=\s*["\']([^"\']+)["\']', re.M)
+OPS = {">=": lambda a, b: a >= b, ">": lambda a, b: a > b, "<=": lambda a, b: a <= b, "<": lambda a, b: a < b,
+       "==": lambda a, b: a == b, "!=": lambda a, b: a != b}
+
+
+def python_unmet(path: str, running: Tuple[int, int] = sys.version_info[:2]) -> str:
+    """Why a client cannot load on the running Python, from requires-python in its own nearest pyproject.toml,
+    or "" when it can. Each clause is major.minor; one this reads no operator of counts as met, so the test runs."""
+    folder = (REPO / path).parent
+    while folder != REPO and not (folder / "pyproject.toml").is_file():
+        folder = folder.parent
+    found = REQUIRES.search((folder / "pyproject.toml").read_text()) if (folder / "pyproject.toml").is_file() else None
+    if not found:
+        return ""
+    for clause in found.group(1).split(","):
+        clause = clause.strip()
+        op = next((op for op in sorted(OPS, key=len, reverse=True) if clause.startswith(op)), None)
+        numbers = re.fullmatch(r"(\d+)\.(\d+)(?:\.[\d*]+)?", clause[len(op):].strip()) if op else None
+        if numbers and not OPS[op](running, (int(numbers.group(1)), int(numbers.group(2)))):
+            where = (folder / "pyproject.toml").relative_to(REPO)
+            return f"{path} needs Python {found.group(1)} ({where} requires-python); this is {running[0]}.{running[1]}"
+    return ""
+
+
 TS_CLIENTS = (
     "pi/client.ts",
     "mastra/client.ts",
@@ -256,8 +281,21 @@ class CanaryKeyTests(unittest.TestCase):
                     result = self.run_hook(script, args, event, home)
                     self.assert_no_canary(result, home, sent)
 
+    def test_a_client_runs_only_on_the_python_its_pyproject_requires(self) -> None:
+        # Each listed client's own pyproject decides: Jenkins runs 3.9, and the SDK clients need 3.10.
+        for path in SDK_CLIENTS:
+            with self.subTest(client=path):
+                self.assertIn("requires-python", python_unmet(path, (3, 9)))
+                self.assertEqual(python_unmet(path, (3, 10)), "")
+                self.assertEqual(python_unmet(path, (3, 13)), "")
+
     def test_no_sdk_client_raises_an_error_that_shows_the_key(self) -> None:
         for path in SDK_CLIENTS:
+            unmet = python_unmet(path)
+            if unmet:
+                with self.subTest(client=path):
+                    self.skipTest(unmet)
+                continue
             spec = importlib.util.spec_from_file_location(f"canary_{Path(path).parent.name}", REPO / path)
             assert spec is not None and spec.loader is not None
             client = importlib.util.module_from_spec(spec)
