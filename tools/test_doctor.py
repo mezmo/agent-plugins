@@ -232,6 +232,9 @@ class SettingsTests(DoctorTestCase):
         cases = [
             ("http://api.example.test/governance/workflow/authorize", "FAIL"),
             ("ftp://api.example.test/authorize", "FAIL"),
+            # A URL urlparse cannot read, or whose port it cannot read, is a FAIL line, not a traceback.
+            ("https://[::1/governance/workflow/authorize", "FAIL"),
+            ("https://api.example.test:99999/governance/workflow/authorize", "FAIL"),
             (f"https://127.0.0.1:{closed_port()}/governance/workflow/authorize", "ok"),
             (self.stub.url, "ok"),
         ]
@@ -239,6 +242,18 @@ class SettingsTests(DoctorTestCase):
             with self.subTest(url=url):
                 result = self.doctor(MEZMO_GOVERNANCE_URL=url)
                 self.assertStatus(result, "MEZMO_GOVERNANCE_URL", status)
+                self.assertNotIn("Traceback", result.stderr)
+
+    def test_a_url_that_cannot_be_read_is_named_not_raised(self) -> None:
+        # sd:12822: urlparse raises ValueError on an unclosed IPv6 bracket, and .port on a bad port.
+        sys.path.insert(0, str(DOCTOR.parent))
+        import doctor
+
+        for url in ("https://[::1/x", "https://]x/", "https://api.example.test:99999/x", "https://h:abc/x"):
+            with self.subTest(url=url):
+                self.assertEqual(doctor.url_problem(url), doctor.URL_UNREADABLE)
+                self.assertEqual(doctor.shown_url(url), doctor.UNREADABLE_SHOWN)
+                self.assertFalse(doctor.local_url(url))
 
     def test_seconds_follow_the_hook_rules(self) -> None:
         cases = [

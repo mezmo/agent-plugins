@@ -238,8 +238,9 @@ def _missing(*, cwd: str, environ: Mapping[str, str]) -> Optional[str]:
     if scope:
         return OLD_SERVER.format(scope=scope)
     api = (environ.get(governance_hook.API_URL_OPTION) or "").strip()
-    mcp_host = urlparse(mcp_url).hostname if mcp_url else PRODUCTION_MCP_HOST
-    if api and urlparse(api).hostname not in (None, PRODUCTION_API_HOST) and mcp_host == PRODUCTION_MCP_HOST:
+    # _host reads a URL urlparse cannot, such as an unclosed IPv6 bracket, as no host, not a crash.
+    mcp_host = _host(mcp_url) if mcp_url else PRODUCTION_MCP_HOST
+    if api and _host(api) not in (None, PRODUCTION_API_HOST) and mcp_host == PRODUCTION_MCP_HOST:
         return OTHER_API.format(api=api.rstrip("/"))
     return key_mismatch(environ=environ, plugin_key=plugin_key)
 

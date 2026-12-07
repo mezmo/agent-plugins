@@ -272,6 +272,16 @@ class LedgerCheckTests(unittest.TestCase):
         self.assertEqual(self.server.requests, [])
 
 
+class UrlTests(unittest.TestCase):
+    def test_a_url_that_cannot_be_read_is_a_setup_error(self) -> None:
+        # sd:12822: urlparse raises ValueError on an unclosed IPv6 bracket, and .port on a bad port.
+        for url in ("https://[::1/x", "https://api.example.test:99999/x", "https://h:abc/x"):
+            with self.subTest(url=url):
+                self.assertEqual(mezmo_setup.shown_url(url), "(a URL that cannot be read)")
+                with self.assertRaisesRegex(mezmo_setup.SetupError, "cannot be read as a URL"):
+                    mezmo_setup.check_url(url)
+
+
 class SetupTests(SettingsCase):
     def answers(self, governance: int = 404, ledger: tuple = (202, {"accepted": 0})) -> Any:
         self.sent: list[tuple] = []

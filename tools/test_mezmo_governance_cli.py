@@ -2413,6 +2413,10 @@ class PolicyTests(CliTestCase):
         for url, env, said in (
             ("http://example.test/v3/governance", {}, "uses http"),
             (None, {"MEZMO_GOVERNANCE_URL": "https://api.example.test/other"}, "pass --url"),
+            # sd:12822: a URL urlparse cannot read is a Failure line, not a traceback.
+            (None, {"MEZMO_GOVERNANCE_URL": "https://[::1/governance/workflow/authorize"}, "cannot be read"),
+            ("https://[::1/v3/governance", {}, "cannot be read"),
+            ("https://example.test:99999/v3/governance", {}, "cannot be read"),
         ):
             with self.subTest(url=url, env=env), mock.patch.dict(os.environ, {"MEZMO_GOVERNANCE_URL": "", **env}):
                 with self.assertRaisesRegex(cli.Failure, said):

@@ -247,6 +247,15 @@ class SetupNoticeTests(unittest.TestCase):
         self.assertIsNone(self.run_hook({**other, "CLAUDE_PLUGIN_OPTION_MCP_URL": "https://mcp.example.test/mcp"}))
         self.assertIsNone(self.run_hook({**self.keyed(), "CLAUDE_PLUGIN_OPTION_API_URL": "https://api.mezmo.com"}))
 
+    def test_a_url_that_cannot_be_read_silences_no_other_notice(self) -> None:
+        # sd:12822: urlparse raises ValueError on an unclosed IPv6 bracket. The notice read it as a crash
+        # and said nothing at all; it reads it as no host and still names an overriding variable.
+        shell = {**self.keyed(), "MEZMO_GOVERNANCE_URL": "https://api.example-shell.test/governance/workflow/authorize"}
+        for name in ("CLAUDE_PLUGIN_OPTION_API_URL", "CLAUDE_PLUGIN_OPTION_MCP_URL"):
+            with self.subTest(name=name):
+                self.assert_says(self.run_hook({**shell, name: "https://[::1/x"}),
+                                 OVERRIDE.format(names="MEZMO_GOVERNANCE_URL"))
+
     def test_environment_variables_that_override_the_plugin_are_named_not_shown(self) -> None:
         secret_url = "https://api.example-shell.test/governance/workflow/authorize"
         shell = {**self.keyed(), "MEZMO_GOVERNANCE_TOKEN": "sts_shell-admin-key", "MEZMO_GOVERNANCE_URL": secret_url}

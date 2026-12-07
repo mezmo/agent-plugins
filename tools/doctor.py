@@ -35,7 +35,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NamedTuple, Optional
 from urllib.error import HTTPError
-from urllib.parse import urlparse, urlsplit
+from urllib.parse import ParseResult, urlparse, urlsplit
 from urllib.request import Request, build_opener
 
 REPO = Path(__file__).resolve().parent.parent
@@ -540,9 +540,25 @@ def binary_version(path: str) -> Optional[tuple]:
 
 
 def local_url(url: str) -> bool:
-    """An http URL on this machine, such as the mock's."""
-    parsed = urlparse(url)
-    return parsed.scheme == "http" and parsed.hostname in LOCAL_HOSTS
+    """An http URL on this machine, such as the mock's; one that cannot be read is none."""
+    parsed = readable_url(url)
+    return parsed is not None and parsed.scheme == "http" and parsed.hostname in LOCAL_HOSTS
+
+
+# urlparse raises ValueError on an unclosed IPv6 bracket, and .port on a port it cannot read: such a URL
+# gets a FAIL or warning line with these words, never a traceback.
+URL_UNREADABLE = "cannot be read as a URL"
+UNREADABLE_SHOWN = "(a URL that cannot be read)"
+
+
+def readable_url(url: str) -> Optional[ParseResult]:
+    """URL parsed, or None when urlparse or its port cannot read it."""
+    try:
+        parsed = urlparse(url)
+        parsed.port  # noqa: B018 - raises ValueError on a port it cannot read
+    except ValueError:
+        return None
+    return parsed
 
 
 # A user, password, query or fragment in a URL may hold a key, and a printed retry or a log line would
@@ -570,9 +586,11 @@ def url_origin(url: str) -> str:
 
 
 def url_problem(url: str) -> Optional[str]:
+    parsed = readable_url(url)
+    if parsed is None:
+        return URL_UNREADABLE
     if url_secret(url):
         return URL_SECRET
-    parsed = urlparse(url)
     if parsed.scheme == "https" and parsed.hostname:
         return None
     if parsed.scheme == "http" and parsed.hostname in LOCAL_HOSTS:
@@ -583,11 +601,10 @@ def url_problem(url: str) -> Optional[str]:
 
 
 def shown_url(url: str) -> str:
-    parsed = urlparse(url)
-    try:
-        port = f":{parsed.port}" if parsed.port else ""
-    except ValueError:
-        port = ""
+    parsed = readable_url(url)
+    if parsed is None:
+        return UNREADABLE_SHOWN
+    port = f":{parsed.port}" if parsed.port else ""
     return f"{parsed.scheme}://{parsed.hostname or ''}{port}{parsed.path}"
 
 

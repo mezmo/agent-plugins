@@ -1419,7 +1419,9 @@ def policy_base(url: Optional[str]) -> str:
     base = url or POLICY_URL
     hook_url = (os.environ.get("MEZMO_GOVERNANCE_URL") or "").strip()
     if not url and hook_url:
-        parsed = urlparse(hook_url)
+        parsed = doctor.readable_url(hook_url)
+        if parsed is None:
+            raise Failure(f"MEZMO_GOVERNANCE_URL {doctor.URL_UNREADABLE}; pass --url BASE")
         if not parsed.path.endswith(mock_governance.PATH):
             raise Failure(f"MEZMO_GOVERNANCE_URL {doctor.shown_url(hook_url)} does not end in {mock_governance.PATH}; pass --url BASE")
         path = parsed.path[: -len(mock_governance.PATH)] + mock_governance.API
