@@ -1747,6 +1747,19 @@ class RetryTests(SignupCase):
         self.assertEqual(re.findall(r"\{AGAIN\}(?! --help\b).{0,40}", source), [])
 
 
+class RunRecordTests(unittest.TestCase):
+    def test_only_this_runs_whole_note_is_its_record(self) -> None:
+        # Teardown deletes only what run_record selects: text around the note, or another run's note, is none.
+        note = signup.agent_note("run1", False, None, "svc000001")
+        self.assertEqual(signup.run_record("run1", note), signup.Record(False, None, "svc000001"))
+        for near in (note + " ", " " + note, note + " (edited)", "x" + note,
+                     signup.agent_note("run10", False, None, "svc000001"),
+                     signup.agent_note("run", False, None, "svc000001"),
+                     signup.agent_note("RUN1", False, None, "svc000001")):
+            with self.subTest(near=near):
+                self.assertIsNone(signup.run_record("run1", near))
+
+
 class SavedKeyStateTests(unittest.TestCase):
     def test_a_status_without_its_switch_field_is_unknown(self) -> None:
         # status --json always sends switched_off: a report without it, or with another shape, shows nothing,
