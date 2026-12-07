@@ -1738,6 +1738,20 @@ class ArgumentValueTests(unittest.TestCase):
                 self.assertFalse(policy_rules.apart(kept["args"], found[0]["args"]))
                 self.assertTrue(policy_rules.changes_a_decision(kept, found, "deny"))
 
+    def test_a_kept_rule_a_stricter_covering_file_rule_outranks_changes_nothing(self) -> None:
+        # Mezmo takes the strictest rule a call matches: a file rule that matches every call the kept one does,
+        # at least as strict, decides each of them with or without it, whatever looser rules overlap.
+        cases = (
+            (rule("approval_required"), [rule("allow"), rule("deny")], False),
+            (rule("deny", name="old"), [rule("deny", name="renamed"), rule("allow")], False),
+            (rule("deny"), [rule("approval_required"), rule("allow")], True),
+            (rule("deny", args=arg(1)), [rule("deny", args=arg(2)), rule("allow")], True),
+            (rule("deny"), [rule("deny", args=arg(1)), rule("allow")], True),
+        )
+        for kept, found, changes in cases:
+            with self.subTest(kept=kept, found=found):
+                self.assertEqual(policy_rules.changes_a_decision(kept, found, "allow"), changes)
+
     def test_a_stored_rule_with_an_equal_number_is_the_same_rule(self) -> None:
         stored = {"rules": [{"rule_id": "x", "definition": rule("deny", args=arg(1))}]}
         self.assertEqual(policy_rules.differences(stored, {"rules": [rule("deny", args=arg(1.0))]}), [])

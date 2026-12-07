@@ -397,27 +397,30 @@ def outcomes(kept: dict, file_rules: list, default: str) -> set:
 
     Ignoring an argument check can only list more outcomes, never fewer.
     """
-    found, covered = rule_outcomes(kept, file_rules)
-    return found if covered else found | {default}
+    found, covering = rule_outcomes(kept, file_rules)
+    return found if covering else found | {default}
 
 
 def changes_a_decision(kept: dict, file_rules: list, default: str) -> bool:
     """Whether keeping the rule can give some call another outcome than the file alone. Mezmo takes the most
     restrictive recourse of the rules a call matches, and the default only when it matches none: a call a
     file rule matches changes only when the kept rule is stricter than that rule, and a call left to the
-    default changes when the kept rule differs from the default."""
-    found, covered = rule_outcomes(kept, file_rules)
+    default changes when the kept rule differs from the default. A file rule that matches every call the
+    kept rule does, and is at least as strict, decides each of those calls either way."""
+    found, covering = rule_outcomes(kept, file_rules)
     rank = RECOURSES.index(kept.get("recourse")) if kept.get("recourse") in RECOURSES else len(RECOURSES)
+    if any(rank <= RECOURSES.index(recourse) for recourse in covering):
+        return False
     stricter = any(rank > RECOURSES.index(recourse) for recourse in found)
-    return stricter or (not covered and kept.get("recourse") != default)
+    return stricter or (not covering and kept.get("recourse") != default)
 
 
 def rule_outcomes(kept: dict, file_rules: list) -> tuple:
-    """The recourses of the file's rules that may match a call the kept rule matches, and whether one of
-    them surely matches every such call, so no call is left to the default."""
+    """The recourses of the file's rules that may match a call the kept rule matches, and those of the rules
+    that surely match every such call; when there is one, no call is left to the default."""
     tool, space = names_of(kept.get("tool")), names_of(kept.get("namespace"))
     found = set()
-    covered = False
+    covering = set()
     for rule in file_rules:
         rule_tool, rule_space = names_of(rule.get("tool")), names_of(rule.get("namespace"))
         if overlap(tool, rule_tool) and overlap(space, rule_space) and not apart(kept.get("args"), rule.get("args")):
@@ -426,8 +429,8 @@ def rule_outcomes(kept: dict, file_rules: list) -> tuple:
             # By canonical text, not ==: Python's == takes true for 1, which Mezmo does not.
             same_args = canonical({"args": rule.get("args")}) == canonical({"args": kept.get("args")})
             if (not rule.get("args") or same_args) and within(tool, rule_tool) and within(space, rule_space):
-                covered = True
-    return found, covered
+                covering.add(rule["recourse"])
+    return found, covering
 
 
 # --- what the plan shows ---------------------------------------------------------
