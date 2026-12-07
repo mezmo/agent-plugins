@@ -389,7 +389,8 @@ class NewTrialTests(SignupCase):
     def test_an_outage_that_names_an_existing_account_is_a_stop_not_a_sign_in(self) -> None:
         # Only a refusal says the address has an account: a 5xx is an outage, whatever its text says.
         self.app.users["operator@example.test"] = (PASSWORD, OLD_ACCT)
-        for status in (500, 502, 503):
+        # A rate limit or a timeout is no refusal of the address either.
+        for status in (500, 502, 503, 429, 408):
             with self.subTest(status=status):
                 self.app.calls.clear()
                 self.app.signup_reply = (status, {"error": "could not check if you already have an account"})
