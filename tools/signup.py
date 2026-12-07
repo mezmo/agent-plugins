@@ -574,10 +574,12 @@ def verify(s: Session, prompt: Prompt, email: str, environ: Mapping[str, str], o
                so.WHO_YOU, AGAIN)
 
 
-def make_service_account(s: Session, name: str, account: Optional[str], out: Output) -> Tuple[int, bytes]:
-    """POST the readonly service account; retry only a 403, which makes nothing. No answer is never
-    retried: the account may exist, and a second POST would make another."""
-    tries = SVC_RETRY_S // SVC_RETRY_WAIT_S + 1
+def make_service_account(s: Session, name: str, account: Optional[str], out: Output,
+                         trial: bool) -> Tuple[int, bytes]:
+    """POST the readonly service account; in a TRIAL the run just activated, retry a 403, which makes
+    nothing while the new owner's rights lag. In an existing account a 403 is a refusal, answered at
+    once. No answer is never retried: the account may exist, and a second POST would make another."""
+    tries = SVC_RETRY_S // SVC_RETRY_WAIT_S + 1 if trial else 1
     for i in range(tries):
         status, _, raw = s.call("POST", "/v3/auth/service-account", account=account,
                                 body={"name": name, "roles": ["readonly"],
@@ -701,7 +703,7 @@ def make_key(s: Session, run: str, account: str, out: Output, trial: bool,
     look = (f"; before the retry, service account {name} removed from account {account} in the Mezmo web app if "
             "it is listed")
     try:
-        status, raw = make_service_account(s, name, account, out)
+        status, raw = make_service_account(s, name, account, out, trial)
     except Stop as e:
         raise Stop(e.stop.failed + maybe, e.stop.need + look, e.stop.who, e.stop.next_step) from None
     if status != 201:
@@ -949,7 +951,8 @@ def new_account(s: Session, email: str, password: str, run: str, prompt: Prompt,
                 out: Output) -> Optional[Made]:
     """Sign up and make the trial; None when the address already has an account."""
     status, _, raw = s.call("POST", "/ext/account-signup/log-analysis", body={"email": email, "password": password})
-    if status != 200 and EXISTS in why(raw):
+    # Only a refusal says the address has an account: a 5xx is an outage, whatever its text says.
+    if 400 <= status < 500 and EXISTS in why(raw):
         return None
     if status != 200:
         raise Stop(f"sign up {email}: HTTP {status}{why(raw)}", "the Mezmo web app to take the sign-up",
@@ -1452,7 +1455,9 @@ def kept_report(made: Made, run: str, app: str, api: str, mcp_url: Optional[str]
         "userMessage": (f"Mezmo account {made.account} has agent {so.run_tag(run)} and its key, but Claude Code "
                         "already holds a key (or that could not be checked), so this test run did not replace it. "
                         f"This run's key waits in {made.key_file}; the next step saves it instead. The run's "
-                        "teardown deletes it once the plugin holds a key other than this run's."),
+                        "teardown deletes the key once the plugin holds a key other than this run's, but not "
+                        "its file, which it has no record of: after that teardown, remove the file with "
+                        f"rm -r {shlex.quote(str(made.key_file.parent))}"),
     }
 
 

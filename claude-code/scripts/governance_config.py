@@ -163,7 +163,8 @@ def check_ledger(key: Optional[str], url: str, send: Transport = mc.http_request
         accepted = json.loads(body).get("accepted")
     except (ValueError, AttributeError):
         accepted = None
-    if status == 202 and accepted == 0:
+    # The number 0 only: in Python false == 0 and 0.0 == 0, and neither is how the ledger answers.
+    if status == 202 and type(accepted) is int and accepted == 0:
         return CheckResult(True, status, "The Mezmo ledger accepted the service account token. Nothing was recorded.")
     if status in (401, 403):
         return CheckResult(False, status, f"The Mezmo ledger rejected the service account token (HTTP {status}).")
@@ -397,6 +398,21 @@ def settings_overrides(
                else 'Remove them there, or set each to "", then start a new session.')
         warnings.append(f"{listed} in the env of {source} override the key or URL just saved. {fix}")
     return warnings
+
+
+def winning_values(sources: Sequence[Tuple[str, Mapping[str, Any]]], names: Sequence[str]) -> List[Tuple[str, Dict[str, Any]]]:
+    """Each source, highest precedence first, with only those of `names` it sets before any higher one.
+
+    Claude Code takes each env name from the highest source that sets it, so a value there, even "",
+    hides the name in every lower source. A null sets nothing.
+    """
+    taken: set = set()
+    found = []
+    for source, env in sources:
+        mine = {name: env[name] for name in names if name not in taken and env.get(name) is not None}
+        taken.update(mine)
+        found.append((source, mine))
+    return found
 
 
 def keys_in_effect(sources: Sequence[Tuple[str, Mapping[str, Any]]]) -> List[str]:
@@ -788,7 +804,9 @@ def main(
                 settings = settings_envs(cco.read_settings(settings_file), managed_files,
                                          f"user settings ({settings_file})", unread=managed_unread)
                 project, unread = project_settings_envs(project_dir or pathlib.Path.cwd())
-                sources_off = settings[:-1] + project + settings[-1:] + [("the environment", environment)]
+                # Only the value Claude Code applies counts: a project "" drops a user settings key.
+                sources_off = winning_values(settings[:-1] + project + settings[-1:] + [("the environment", environment)],
+                                             KEY_ENVS + (REQUIRED_ENV,))
                 held = managed_unread + unread + keys_in_effect(sources_off)
                 required = required_in_effect(sources_off)
                 if held:

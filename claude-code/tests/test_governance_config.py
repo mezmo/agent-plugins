@@ -166,6 +166,9 @@ class CheckTest(unittest.TestCase):
         for answer, expected in (
             ((401, '{"code":"EAUTH"}'), "rejected"),
             ((202, '{"accepted":1}'), "Unexpected"),
+            # False == 0 and 0.0 == 0 in Python; only the number 0 says the ledger took the key.
+            ((202, '{"accepted":false}'), "Unexpected"),
+            ((202, '{"accepted":0.0}'), "Unexpected"),
             ((202, "not json"), "Unexpected"),
             ((404, "{}"), "HTTP 404"),
         ):
@@ -1042,6 +1045,15 @@ class SetupConnectsMcpTest(CliCase):
                 self.assertEqual(self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp", *args)[0],
                                  gc.EXIT_USAGE)
 
+    def test_governance_off_saves_nothing_when_the_ledger_answers_accepted_false(self):
+        # The ledger is the sole check with governance off: a boolean is no proof it took the key.
+        claude = FakeClaude()
+        http = FakeHttp(ledger=(202, '{"accepted":false}'))
+        code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp", claude=claude, http=http)
+        self.assertEqual(code, gc.EXIT_REJECTED, out)
+        self.assertIn("Not saved. Unexpected answer from the Mezmo ledger", err)
+        self.assertEqual([call for call in claude.calls if "--values-stdin" in call["args"]], [])
+
     def test_governance_off_stops_while_an_env_key_keeps_the_check_on(self):
         # The hook takes a key from its environment, which a settings env block feeds, before it reads
         # the plugin's switch: with one in effect, the switch turns nothing off, so nothing is saved.
@@ -1133,6 +1145,36 @@ class SetupConnectsMcpTest(CliCase):
                     expected = gc.gh.governance_required()
                 self.assertEqual(gc.required_on(value), expected)
                 self.assertEqual(bool(gc.is_required([("here", {"MEZMO_GOVERNANCE_REQUIRED": value})])), expected)
+
+    def test_governance_off_saves_when_a_higher_source_drops_a_lower_ones_value(self):
+        # Claude Code takes each env name from its highest source: managed, local project, project,
+        # user settings, then the shell. "" there drops a lower key, and "0" a lower requirement, so
+        # only the winning value keeps the check on.
+        expired = "sts_" + "expiredkeydummy000000"
+        managed = self.dir / "managed-settings.json"
+        managed.write_text("{}")
+        folder = self.dir / "project"
+        project = folder / ".claude"
+        project.mkdir(parents=True)
+        local = project / "settings.local.json"
+        self.settings.write_text(json.dumps({"env": {"MEZMO_GOVERNANCE_TOKEN": expired,
+                                                     "MEZMO_GOVERNANCE_REQUIRED": "1",
+                                                     "MEZMO_GOVERNANCE_ACCESS_KEY": ""}}))
+        local.write_text(json.dumps({"env": {"MEZMO_GOVERNANCE_TOKEN": "", "MEZMO_GOVERNANCE_REQUIRED": "0"}}))
+        claude = FakeClaude()
+        code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp",
+                                      environ={"MEZMO_GOVERNANCE_ACCESS_KEY": expired}, claude=claude,
+                                      http=FakeHttp(status=403), managed_files=[managed], project_dir=folder)
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(json.loads(saved(claude))["governance_enabled"], "false")
+        # A key in a source above the one that drops it still wins.
+        managed.write_text(json.dumps({"env": {"MEZMO_GOVERNANCE_TOKEN": expired}}))
+        code, out, err = self.run_cli("configure", "--key", KEY, "--governance-off", "--no-mcp",
+                                      http=FakeHttp(status=403), managed_files=[managed], project_dir=folder)
+        self.assertEqual(code, gc.EXIT_KEY_IN_EFFECT, out + err)
+        self.assertIn(f"MEZMO_GOVERNANCE_TOKEN in managed settings ({managed})", err)
+        self.assertNotIn("user settings", err)
+        self.assertNotIn(expired, out + err)
 
     def test_governance_off_stops_on_a_key_in_the_project_settings(self):
         # Claude Code started in this folder puts the project's settings env in the hook's

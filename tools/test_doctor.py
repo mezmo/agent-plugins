@@ -391,6 +391,28 @@ class HiddenPrerequisiteTests(DoctorTestCase):
         self.assertStatus(result, "Cursor smoke", "ok")
         self.assertBlocked(result, "smoke", "goose.goose-plugin")
 
+    def test_an_agent_with_no_smoke_test_never_fails_a_passing_smoke_run(self) -> None:
+        # Cursor's smoke runs and passes; Pi and OpenCode have no smoke, so their failed installs stopped none.
+        self.agent("cursor-agent", "2026.10.14-941492e")
+        self.copy_hook("cursor", ".cursor/hooks/mezmo_governance_hook.py")
+        command = 'python3 "${MEZMO_GOVERNANCE_HOOK:-$HOME/.cursor/hooks/mezmo_governance_hook.py}"'
+        self.write(".cursor/hooks.json", {"version": 1, "hooks": {"preToolUse": [{"command": command, "failClosed": True}]}})
+        self.agent("pi", "1.3.0")
+        (self.home / ".pi/agent/extensions/mezmo-governance").mkdir(parents=True)
+        self.agent("opencode", "opencode 1.19.0")
+        self.write(".config/opencode/plugins/mezmo-governance.ts", "")
+        full = self.doctor()
+        self.assertTrue(self.lines(full, "Pi extension")[0].startswith("FAIL"), full.stdout)
+        self.assertTrue(self.lines(full, "OpenCode plugin")[0].startswith("FAIL"), full.stdout)
+        result = self.doctor("--check", "smoke")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertStatus(result, "Cursor smoke", "ok")
+        self.assertEqual(self.lines(result, "smoke"), [])
+        # With no smoke at all, their failures stopped no smoke either: nothing ran, so a skip.
+        (self.home / ".cursor/hooks.json").unlink()
+        result = self.doctor("--check", "smoke")
+        self.assertIn("no such check ran", self.assertStatus(result, "smoke", "skip"))
+
     def test_smoke_group_warns_when_a_warning_kept_one_agents_smoke_from_running(self) -> None:
         # Droid's smoke runs and passes; Cursor's never runs, because its config could not be read.
         self.agent("droid", "0.244.0")
@@ -959,6 +981,8 @@ class ClaudeCodeTests(DoctorTestCase):
             ({}, {}, None, "ok", "accepted an empty batch"),
             ({}, {}, (401, {"code": "EAUTH"}), "FAIL", "rejected the key (HTTP 401)"),
             ({}, {}, (404, {}), "FAIL", "HTTP 404, not 202"),
+            # False == 0 in Python; only the number 0 says the ledger took the key.
+            ({}, {}, (202, {"accepted": False}), "FAIL", "HTTP 202, not 202 with accepted 0"),
             ({"ledger_enabled": False}, {"MEZMO_LEDGER_URL": None}, None, "ok", "ledger_enabled option is off"),
             # The switch wins over MEZMO_LEDGER_URL, as in ledger.py: the key goes nowhere.
             ({"ledger_enabled": False}, {}, None, "ok", "ledger_enabled option is off"),

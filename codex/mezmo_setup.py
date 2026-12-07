@@ -148,7 +148,9 @@ def check_governance(api_url: str, key: str, send: Http = http) -> None:
 def check_ledger(url: str, key: str, send: Http = http) -> None:
     """An empty batch to the ledger URL: the ledger takes it with 202 {"accepted": 0} and records nothing."""
     status, body = send("POST", url, key, b"[]")
-    if status == 202 and isinstance(body, dict) and body.get("accepted") == 0:
+    accepted = body.get("accepted") if isinstance(body, dict) else None
+    # The number 0 only: in Python false == 0 and 0.0 == 0, and neither is how the ledger answers.
+    if status == 202 and type(accepted) is int and accepted == 0:
         return
     if status in (401, 403):
         raise SetupError(f"the ledger refused the key (HTTP {status})")

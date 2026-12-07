@@ -1931,6 +1931,14 @@ class RetryFileTests(LedgerTestCase):
                 self.assertEqual(self.spool_lines(), lines[10:])
                 self.assertIn(f"HTTP {status}", self.stderr)
 
+    def test_a_207_index_of_true_finishes_no_line(self) -> None:
+        # True == 1 in Python: {"index": true} must not mark the second line delivered and drop it.
+        lines = [self.spool_line() for _ in range(3)]
+        self.write_spool(lines)
+        body = json.dumps({"events": [{"index": 0, "status": "accepted"}, {"index": True, "status": "accepted"}]}).encode()
+        ledger.drain_ledger_spool(config=ledger.load_ledger_config(), ledger_http=self.fake((207, body)))
+        self.assertEqual(self.spool_lines(), lines[1:])
+
     def test_a_207_on_the_drain_finishes_only_the_accepted_lines(self) -> None:
         lines = [self.spool_line() for _ in range(3)]
         self.write_spool(lines)
