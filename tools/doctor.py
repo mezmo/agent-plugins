@@ -1347,6 +1347,10 @@ def check_codex(report: Report, version: Optional[tuple]) -> Optional[list]:
 
 def check_codex_governance_off(report: Report) -> None:
     """mezmo_governance_hook.py lets every call run with no key configured, unless MEZMO_GOVERNANCE_REQUIRED=1."""
+    if codex_settings.governance_key().value:
+        # The hook needs only a key: its URL is the shell's, else codex.json's, else production's. A shell
+        # setting kept only in the Claude Code plugin options leaves it governed.
+        report.own_settings.add("Codex")
     if codex_settings.governance_configured():
         return
     fix = "ask Codex to set up Mezmo, or run ~/.mezmo/bin/mezmo-setup in a terminal"

@@ -906,6 +906,33 @@ class ClaudeCodeTests(DoctorTestCase):
                 if status == "FAIL":
                     self.assertIn("settings.shell-settings failed", line)
 
+    def test_a_plugin_key_beside_codex_with_a_key_of_its_own_passes(self) -> None:
+        # The Codex hook needs only a key: with no URL in the shell or codex.json it uses production's.
+        # So a shell URL kept only in the plugin options leaves a keyed Codex governed, and its smoke stands.
+        self.fake_claude()
+        self.install_plugin()
+        hooks = self.write(".codex/hooks.json", {"hooks": {"PreToolUse": [{"matcher": ".*", "hooks": [
+            {"type": "command", "command": CODEX_COMMAND}]}]}})
+        self.write(".codex/config.toml", f'model = "x"\n\n[hooks.state."{hooks}:pre_tool_use:0:0"]\ntrusted_hash = "sha256:00"\n')
+        self.copy_hook("codex", ".codex/hooks/mezmo_governance_hook.py")
+        self.fake_codex([{"key": f"{hooks}:pre_tool_use:0:0", "eventName": "preToolUse", "sourcePath": str(hooks),
+                          "pluginId": None, "command": CODEX_COMMAND, "enabled": True, "trustStatus": "trusted"}])
+        no_url = {"MEZMO_GOVERNANCE_URL": None, "MEZMO_LEDGER_URL": None}
+
+        result = self.doctor(**no_url)
+
+        self.assertStatus(result, "MEZMO_GOVERNANCE_URL", "skip")
+        self.assertEqual(self.lines(result, "shell settings"), [], result.stdout)
+        result = self.doctor("--check", "smoke.codex-smoke", **no_url)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertStatus(result, "Codex smoke", "ok")
+        # With no key of its own either, Codex's hook runs with none, and the shell settings FAIL names it.
+        no_shell = {**no_url, "MEZMO_GOVERNANCE_TOKEN": None}
+        self.assertIn("Codex read them", self.assertStatus(self.doctor(**no_shell), "shell settings", "FAIL"))
+        result = self.doctor("--check", "smoke.codex-smoke", **no_shell)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("settings.shell-settings failed", self.assertStatus(result, "codex-smoke", "FAIL"))
+
     def test_copilot_smoke_id_fails_when_the_shell_gives_its_hook_no_key(self) -> None:
         self.fake_claude()
         self.install_plugin()
