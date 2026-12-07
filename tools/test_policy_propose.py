@@ -241,10 +241,18 @@ class EvidenceTests(ProposeCase):
         self.assertEqual(query["application"], [policy_propose.APPLICATION])
         self.assertEqual(query["from"], ["2026-11-05T17:00:00Z"])
 
-    def test_an_env_key_refuses(self) -> None:
-        # Row 5: an environment key keeps the hook on for an agent the plugin options turned off.
-        reason = self.refused(Ledger(page(*call("ls", 1), *call("ls", 2, key_source="env"))))
+    def test_an_env_key_record_is_skipped_and_the_rest_learned(self) -> None:
+        # Row 5: an environment key keeps the hook on for an agent the plugin options turned off, so its
+        # record is never learned. Once the key moves into the plugin options, the next propose learns the
+        # calls since, while the older env-key records stay in the 30-day window and are skipped.
+        self.assertEqual(self.programs(*call("ls", 1), *call("make deploy", 2, key_source="env")), ["ls"])
+        self.assertIn("  skipped 1: key from an environment variable", self.lines)
+
+    def test_only_env_key_records_refuse(self) -> None:
+        # With nothing else learnable, the run says why, and what to do, instead of writing an empty policy.
+        reason = self.refused(Ledger(page(*call("ls", 1, key_source="env"), *call("ls", 2, key_source=DROP))))
         self.assertIn("1 of the agent's calls ran with a key from an environment variable", reason)
+        self.assertIn("propose again", reason)
 
     def test_an_older_plugins_records_are_not_learned(self) -> None:
         self.assertEqual(self.programs(*call("ls", 1, key_source=DROP)), [])

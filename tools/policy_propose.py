@@ -364,7 +364,9 @@ def propose(agent_id: str, listed: Callable[[str, str], list], get: AuditGet, ou
     }
     events = read_events(get, query, say)
     learned, mcp, skipped = learn(events, subject, servers)
-    if skipped.get("key from an environment variable"):
+    # learn() never takes an env-key record: such a key keeps the hook on whatever the plugin options say. They
+    # stay in the window after the key moves, so the run skips them and refuses only when nothing else is left.
+    if skipped.get("key from an environment variable") and not learned and not mcp:
         raise Refused(f"{skipped['key from an environment variable']} of the agent's calls ran with a key from an "
                       "environment variable, which keeps the hook on whatever the plugin options say; set the key "
                       "only in the plugin options, let it record calls, then propose again; nothing written")
