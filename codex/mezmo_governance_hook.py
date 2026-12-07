@@ -626,7 +626,7 @@ def bash_items(
         return None
     try:
         parts = split_command(command)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
     if not parts or len(parts) > MAX_BASH_PARTS:
         return None
@@ -1076,7 +1076,7 @@ def _tell_ledger(name: str, **details: Any) -> None:
         import mezmo_ledger_hook
 
         getattr(mezmo_ledger_hook, name)(**details)
-    except BaseException:
+    except BaseException:  # noqa: BLE001, S110
         pass
 
 
@@ -1102,7 +1102,7 @@ def handle_event(
     if event_name == "PreToolUse":
         try:
             return handle_pre_tool_use(event, http, clock, sleep, refusal=refusal)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001
             if refusal is not None:
                 refusal.append(("error", str(error)))
             return deny_output(
@@ -1112,7 +1112,7 @@ def handle_event(
     if event_name == "PostToolUse":
         try:
             handle_post_tool_use(event)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001
             print(
                 f"Mezmo Governance could not write the local audit log: {error}",
                 file=sys.stderr,
@@ -1128,7 +1128,7 @@ def main() -> int:
         if not isinstance(event, dict):
             raise HookContractError("hook input must be a JSON object")
         output = handle_event(event, refusal=refusal)
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         # Any failure blocks, such as a RecursionError on deeply nested input.
         reason = f"Mezmo Governance blocked this tool call: {str(error) or type(error).__name__}"
         try:

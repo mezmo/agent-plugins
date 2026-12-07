@@ -611,7 +611,7 @@ def resolve_target(namespace: str, name: str, arguments: Mapping[str, Any]) -> T
         # A reading call never lends its service to a write.
         targets = [_kubectl_target(*call) for call in writes or calls]
         return next((target for target in targets if target), "unknown"), access
-    except Exception:
+    except Exception:  # noqa: BLE001
         return "unknown", access
 
 
@@ -621,7 +621,7 @@ def ledger_json(value: Any, limit: int = MAX_LEDGER_JSON_CHARACTERS) -> str:
         return value[:limit]
     try:
         rendered = json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-    except Exception:
+    except Exception:  # noqa: BLE001
         rendered = str(value)
     return rendered[:limit]
 
@@ -674,7 +674,7 @@ def _is_apply_patch(hook_input: Mapping[str, Any]) -> bool:
     """Whether this call is apply_patch, Codex's built-in tool for editing files."""
     try:
         tool = normalize_tool_call(hook_input)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return False
     return (tool.namespace, tool.name) == (AGENT, "apply_patch")
 
@@ -750,7 +750,7 @@ def _reference(*, item: Any) -> Optional[Dict[str, Any]]:
             if reference_id is None or read_at is None or tool is None:
                 return None
             return {"id": reference_id, "read_at": read_at, "tool": tool, "type": "insights"}
-    except Exception:
+    except Exception:  # noqa: BLE001, S110
         pass
     return None
 
@@ -783,7 +783,7 @@ def _response_object(*, response: Any) -> Optional[Dict[str, Any]]:
             return None
         parsed = json.loads(content)
         return parsed if isinstance(parsed, dict) else None
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -813,7 +813,7 @@ def _insights_id(*, response: Any) -> Optional[str]:
                 stack.extend(reversed(list(islice(value.items(), remaining))))
             elif isinstance(value, list):
                 stack.extend((None, item) for item in reversed(value[:remaining]))
-    except Exception:
+    except Exception:  # noqa: BLE001, S110
         pass
     return next((found[field] for field in INSIGHTS_ID_FIELDS if field in found), None)
 
@@ -844,7 +844,7 @@ def merge_references(*, existing: Any, new: Sequence[Any]) -> List[Dict[str, Any
                 kept.append(reference)
         kept.reverse()
         return kept[-MAX_REFERENCES:]
-    except Exception:
+    except Exception:  # noqa: BLE001
         return []
 
 
@@ -891,7 +891,7 @@ def tool_references(*, hook_input: Mapping[str, Any], read_at: str) -> List[Dict
             reference_id = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
         reference = _reference(item={"id": reference_id, "read_at": read_at, "tool": tool, "type": "insights"})
         return [reference] if reference is not None else []
-    except Exception:
+    except Exception:  # noqa: BLE001
         return []
 
 
@@ -959,7 +959,7 @@ def _session_state(*, hook_input: Mapping[str, Any]) -> Dict[str, Any]:
     if isinstance(session_id, str) and session_id.strip():
         try:
             state = json.loads(session_state_path(session_id.strip()).read_text(encoding="utf-8"))
-        except Exception:
+        except Exception:  # noqa: BLE001
             state = {}
     return state if isinstance(state, dict) else {}
 
@@ -1026,7 +1026,7 @@ def adopt_launched_investigation(
                 " filed under it. Join it to work on it, or unset it where it is set; a long-running process keeps"
                 " the environment it started with."
             )
-    except Exception:
+    except Exception:  # noqa: BLE001, S110
         pass
 
 
@@ -1060,7 +1060,7 @@ def person_email() -> Optional[str]:
             text=True,
             timeout=1,
         )
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
     email = result.stdout.strip() if result.returncode == 0 else ""
     return email or None
@@ -1118,7 +1118,7 @@ def ledger_event(
     try:
         tool = normalize_tool_call(hook_input)
         identity = call_identity(hook_input, tool)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
     target, access = resolve_target(tool.namespace, tool.name, tool.arguments)
     # Codex gives a call no description, so the intent is its name and the start of its command.
@@ -1266,7 +1266,7 @@ def investigation_action(
                     and printed.get("incident_key") == incident_key and printed.get("service") == service:
                 return action, incident_key, service, _closing(printed) if action == "closed" else None
         return None
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -1295,7 +1295,7 @@ def investigation_event(
     """
     try:
         session_id = call_identity(hook_input, normalize_tool_call(hook_input)).session_id
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
     extra = {"agent": AGENT, "incident_key": incident_key, "session_id": session_id}
     if service is not None:
@@ -1341,7 +1341,7 @@ def _ledger_statuses(body: Any) -> Optional[Dict[int, str]]:
     """Each event's status by index from a 207 body, or None when it has no usable list."""
     try:
         parsed = json.loads(body)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
     entries = parsed.get("events") if isinstance(parsed, dict) else None
     if not isinstance(entries, list):
@@ -1419,7 +1419,7 @@ def _spool_ledger_events(*, config: LedgerConfig, events: Sequence[Mapping[str, 
 def save_ledger_events(*, config: LedgerConfig, events: Sequence[Mapping[str, Any]]) -> None:
     try:
         _spool_ledger_events(config=config, events=events)
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         LEDGER_MESSAGES.append(f"Mezmo ledger could not save {len(events)} event(s) for retry: {error}")
 
 
@@ -1461,7 +1461,7 @@ def send_ledger_events(
             return LedgerSendResult(answered=True, save=events)
         LEDGER_MESSAGES.append(f"Mezmo ledger dropped {len(events)} event(s): the ledger service answered HTTP {status}")
         return LedgerSendResult(answered=True, save=[])
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         LEDGER_MESSAGES.append(f"Mezmo ledger dropped {len(events)} event(s): {str(error) or type(error).__name__}")
         return LedgerSendResult(answered=False, save=[])
 
@@ -1595,7 +1595,7 @@ def drain_ledger_spool(*, config: LedgerConfig, ledger_http: LedgerHttp) -> None
                 LEDGER_MESSAGES.append(
                     f"Mezmo ledger dropped {over} saved event(s): the retry file keeps at most {LEDGER_SPOOL_MAX_LINES}"
                 )
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         LEDGER_MESSAGES.append(f"Mezmo ledger could not resend saved events: {str(error) or type(error).__name__}")
 
 
@@ -1609,7 +1609,7 @@ def _resend_ledger_events(
         )
     except OSError:
         return []
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         LEDGER_MESSAGES.append(f"Mezmo ledger could not resend saved events: {str(error) or type(error).__name__}")
         return []
     if status == 207:
@@ -1633,7 +1633,7 @@ def ledger_warn(*, message: str) -> None:
     """Print to stderr. A stderr that fails must not stop the hook, so this never raises."""
     try:
         print(message, file=sys.stderr)
-    except Exception:
+    except Exception:  # noqa: BLE001, S110
         pass
 
 
@@ -1649,7 +1649,7 @@ def start_ledger_thread(*, work: Callable[[], None]) -> threading.Thread:
     def run() -> None:
         try:
             work()
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001
             LEDGER_MESSAGES.append(f"Mezmo ledger failed: {str(error) or type(error).__name__}")
 
     thread = threading.Thread(target=run, name="mezmo-ledger", daemon=True)
@@ -1692,14 +1692,14 @@ def record_governance_refusal(
                 )
             )
             thread.join(max(0.0, deadline - time.monotonic()))
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001
             LEDGER_MESSAGES.append(f"Mezmo ledger could not start: {str(error) or type(error).__name__}")
         # Only this thread saves the event, so it is saved at most once. A request still running
         # may yet deliver it, and that duplicate is accepted.
         result = sent[0] if sent else LedgerSendResult(answered=False, save=[event])
         save_ledger_events(config=config, events=result.save)
         print_ledger_messages()
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         LEDGER_MESSAGES.append(f"Mezmo ledger could not record the refusal: {str(error) or type(error).__name__}")
         print_ledger_messages()
     return thread is not None and thread.is_alive()
@@ -1724,18 +1724,18 @@ def end_governance_refusal(*, hook_input: Mapping[str, Any], outcome: str, reaso
         timer = threading.Timer(LEDGER_REFUSAL_BUDGET_SECONDS, os._exit, args=(0,))
         timer.daemon = True
         timer.start()
-    except Exception:
+    except Exception:  # noqa: BLE001
         # With no timer the ledger's time has no bound, so it is not told.
         return
     try:
         record_governance_refusal(hook_input=hook_input, outcome=outcome, reason=reason)
-    except BaseException:
+    except BaseException:  # noqa: BLE001, S110
         pass
     # The interpreter's exit would flush stderr again and turn a failure there into exit 120,
     # and would wait for any thread the ledger left running.
     try:
         sys.stderr.flush()
-    except Exception:
+    except Exception:  # noqa: BLE001, S110
         pass
     timer.cancel()
     os._exit(0)
@@ -1759,7 +1759,7 @@ def save_start_time(*, decision_id: str) -> None:
         # Wall-clock time: PostToolUse runs in another process, so a monotonic clock can't compare.
         with open(path, "w", encoding="utf-8", opener=private) as handle:
             handle.write(str(time.time()))
-    except Exception:
+    except Exception:  # noqa: BLE001, S110
         pass
 
 
@@ -1796,7 +1796,7 @@ def update_session_state(
                     os.fchmod(handle.fileno(), 0o600)
                 handle.write(json.dumps(state, indent=1) + "\n")
             os.replace(temporary, path)
-    except Exception:
+    except Exception:  # noqa: BLE001, S110
         pass
 
 
@@ -1810,7 +1810,7 @@ def _call_duration_ms(*, hook_input: Mapping[str, Any]) -> Optional[int]:
     try:
         path = start_time_path(call_identity(hook_input, normalize_tool_call(hook_input)).decision_id)
         text = path.read_text(encoding="utf-8")
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
     try:
         path.unlink()
@@ -1844,14 +1844,14 @@ def _remove_old_start_times() -> None:
                             os.unlink(entry.path)
                     except OSError:
                         pass
-        except Exception:
+        except Exception:  # noqa: BLE001, S110
             pass
 
 
 def _is_shell(hook_input: Mapping[str, Any]) -> bool:
     try:
         tool = normalize_tool_call(hook_input)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return False
     return (tool.namespace, tool.name) == (AGENT, "Bash")
 
@@ -1870,7 +1870,7 @@ def _new_event(
     else:
         try:
             kind, exit_status = ledger_result(hook_input=hook_input)
-        except Exception:
+        except Exception:  # noqa: BLE001
             # Codex reports back only on a call that ran, so a result that can't be read is one.
             kind, exit_status = "ran", None
         exit_code = (exits or {}).get(str(hook_input.get("tool_use_id")))
@@ -1879,7 +1879,7 @@ def _new_event(
         fields = {"duration_ms": _call_duration_ms(hook_input=hook_input), "exit_status": exit_status, "kind": kind}
     try:
         return ledger_event(config=config, hook_input=hook_input, **fields)
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         ledger_warn(message=f"Mezmo ledger could not build an event: {str(error) or type(error).__name__}")
         return None
 
@@ -1889,7 +1889,7 @@ def _state_incident_key(*, session_id: str) -> Any:
     try:
         state = json.loads(session_state_path(session_id).read_text(encoding="utf-8"))
         return state["investigation"]["incident_key"]
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -1955,7 +1955,7 @@ def _change_investigation(
                     message=f"Mezmo ledger did not leave investigation {incident_key}: the session state still holds it"
                 )
         return closed
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         ledger_warn(message=f"Mezmo ledger could not record the investigation: {str(error) or type(error).__name__}")
         # A close sends its `closed` even when the state change failed.
         return closed
@@ -1994,7 +1994,7 @@ def _track_pending(
             _set_pending(state, pending)
 
         update(change)
-    except Exception:
+    except Exception:  # noqa: BLE001, S110
         pass
 
 
@@ -2187,7 +2187,7 @@ def _catch_up(
                 if event is not None:
                     events.append(event)
         return events
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         ledger_warn(message=f"Mezmo ledger could not read the session's rollout: {str(error) or type(error).__name__}")
         return []
 
@@ -2211,7 +2211,7 @@ def _record_references(*, deadline: float, hook_input: Mapping[str, Any]) -> Non
             state["references"] = merge_references(existing=state.get("references"), new=references)
 
         update_session_state(change=add, lock_timeout=_lock_timeout(deadline=deadline), session_id=session_id)
-    except Exception:
+    except Exception:  # noqa: BLE001, S110
         pass
 
 
@@ -2230,7 +2230,7 @@ def _record_last_send(
             lock_timeout=LAST_SEND_STATE_TIMEOUT_SECONDS,
             session_id=session_id,
         )
-    except Exception:
+    except Exception:  # noqa: BLE001, S110
         pass
 
 
@@ -2260,7 +2260,7 @@ def handle(event: Mapping[str, Any], *, ledger_http: Optional[LedgerHttp] = None
             return
         try:
             config = load_ledger_config()
-        except Exception:
+        except Exception:  # noqa: BLE001
             return
         if config is None:
             return
@@ -2358,7 +2358,7 @@ def handle(event: Mapping[str, Any], *, ledger_http: Optional[LedgerHttp] = None
                     )
                 )
             threads.append(start_ledger_thread(work=lambda: drain_ledger_spool(config=config, ledger_http=ledger_http)))
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001
             ledger_warn(message=f"Mezmo ledger could not start: {str(error) or type(error).__name__}")
         # Done while the requests run, so the clean-up adds nothing to the wait.
         if event.get("hook_event_name") == "PostToolUse":
@@ -2390,7 +2390,7 @@ def handle(event: Mapping[str, Any], *, ledger_http: Optional[LedgerHttp] = None
             + ([(len(caught_up), dict(outcome_caught_up))] if caught_up else []),
         )
         print_ledger_messages()
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         ledger_warn(message=f"Mezmo ledger failed: {str(error) or type(error).__name__}")
 
 
@@ -2401,7 +2401,7 @@ def main() -> int:
         timer = threading.Timer(LEDGER_TIMEOUT_SECONDS + LEDGER_EXIT_MARGIN_SECONDS, os._exit, args=(0,))
         timer.daemon = True
         timer.start()
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         # With no timer the run's time has no bound, so it sends nothing.
         ledger_warn(message=f"Mezmo ledger skipped this call: {str(error) or type(error).__name__}")
         return 0
@@ -2411,14 +2411,14 @@ def main() -> int:
             handle(event)
         else:
             ledger_warn(message="Mezmo ledger skipped this call: hook input must be a JSON object")
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         # Such as a body that isn't JSON, or a RecursionError on deeply nested input.
         ledger_warn(message=f"Mezmo ledger skipped this call: {str(error) or type(error).__name__}")
     try:
         sys.stdout.flush()
         sys.stderr.flush()
         flushed = True
-    except Exception:
+    except Exception:  # noqa: BLE001
         flushed = False
     timer.cancel()
     # A ledger thread still waiting on the network would hold up the interpreter's exit, and a

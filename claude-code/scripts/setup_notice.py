@@ -126,7 +126,7 @@ def notice(*, cwd: str, environ: Mapping[str, str]) -> Optional[str]:
         if api and urlparse(api).hostname not in (None, PRODUCTION_API_HOST) and mcp_host == PRODUCTION_MCP_HOST:
             return OTHER_API.format(api=api.rstrip("/"))
         return None
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -156,7 +156,7 @@ def first_time(session_id: Any) -> bool:
 def main() -> int:
     try:
         event = json.load(sys.stdin)
-    except Exception:
+    except Exception:  # noqa: BLE001
         event = {}
     event = event if isinstance(event, dict) else {}
     cwd = event.get("cwd")

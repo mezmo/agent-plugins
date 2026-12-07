@@ -396,7 +396,7 @@ def bash_items(
         return None
     try:
         parts = split_command(command)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
     if not parts or len(parts) > MAX_BASH_PARTS:
         return None

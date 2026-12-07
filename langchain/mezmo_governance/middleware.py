@@ -180,7 +180,7 @@ class MezmoGovernanceMiddleware(AgentMiddleware):
                 http=self._transport(),
                 url=self.endpoint,
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             return self._unavailable(request, exc)
         if not decision.approved:
             return self._blocked(
@@ -215,7 +215,7 @@ class MezmoGovernanceMiddleware(AgentMiddleware):
     ) -> ToolMessage | Command:
         try:
             blocked = run_sync(self._check(request))
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             blocked = self._unavailable(request, exc)
         if blocked is not None:
             return blocked

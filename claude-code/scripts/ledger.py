@@ -289,7 +289,7 @@ def ledger_spool_path() -> Path:
 def plugin_version() -> str:
     try:
         version = json.loads(PLUGIN_MANIFEST.read_text(encoding="utf-8")).get("version")
-    except Exception:
+    except Exception:  # noqa: BLE001
         return "unknown"
     version = version.strip() if isinstance(version, str) else ""
     return version or "unknown"
@@ -306,7 +306,7 @@ def person_email() -> Optional[str]:
             text=True,
             timeout=1,
         )
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
     email = result.stdout.strip() if result.returncode == 0 else ""
     return email or None
@@ -594,7 +594,7 @@ def resolve_target(namespace: str, name: str, arguments: Mapping[str, Any]) -> T
         # A reading call never lends its service to a write.
         targets = [_kubectl_target(*call) for call in writes or calls]
         return next((target for target in targets if target), "unknown"), access
-    except Exception:
+    except Exception:  # noqa: BLE001
         return "unknown", access
 
 
@@ -604,7 +604,7 @@ def ledger_json(value: Any, limit: int = MAX_LEDGER_JSON_CHARACTERS) -> str:
         return value[:limit]
     try:
         rendered = json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-    except Exception:
+    except Exception:  # noqa: BLE001
         rendered = str(value)
     return rendered[:limit]
 
@@ -763,7 +763,7 @@ def investigation_action(
             if isinstance(printed, dict) and printed.get("action") == action \
                     and printed.get("incident_key") == incident_key and printed.get("service") == service:
                 return action, incident_key, service, _closing(printed) if action == "closed" else None
-    except Exception:
+    except Exception:  # noqa: BLE001, S110
         pass
     return None
 
@@ -809,7 +809,7 @@ def _reference(*, item: Any) -> Optional[Dict[str, Any]]:
             if reference_id is None or read_at is None or tool is None:
                 return None
             return {"id": reference_id, "read_at": read_at, "tool": tool, "type": "insights"}
-    except Exception:
+    except Exception:  # noqa: BLE001, S110
         pass
     return None
 
@@ -842,7 +842,7 @@ def _response_object(*, response: Any) -> Optional[Dict[str, Any]]:
             return None
         parsed = json.loads(content)
         return parsed if isinstance(parsed, dict) else None
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -872,7 +872,7 @@ def _insights_id(*, response: Any) -> Optional[str]:
                 stack.extend(reversed(list(islice(value.items(), remaining))))
             elif isinstance(value, list):
                 stack.extend((None, item) for item in reversed(value[:remaining]))
-    except Exception:
+    except Exception:  # noqa: BLE001, S110
         pass
     return next((found[field] for field in INSIGHTS_ID_FIELDS if field in found), None)
 
@@ -903,7 +903,7 @@ def merge_references(*, existing: Any, new: Sequence[Any]) -> List[Dict[str, Any
                 kept.append(reference)
         kept.reverse()
         return kept[-MAX_REFERENCES:]
-    except Exception:
+    except Exception:  # noqa: BLE001
         return []
 
 
@@ -950,7 +950,7 @@ def tool_references(*, hook_input: Mapping[str, Any], read_at: str) -> List[Dict
             reference_id = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
         reference = _reference(item={"id": reference_id, "read_at": read_at, "tool": tool, "type": "insights"})
         return [reference] if reference is not None else []
-    except Exception:
+    except Exception:  # noqa: BLE001
         return []
 
 
@@ -1018,7 +1018,7 @@ def _session_state(*, hook_input: Mapping[str, Any]) -> Dict[str, Any]:
     if isinstance(session_id, str) and session_id.strip():
         try:
             state = json.loads(session_state_path(session_id.strip()).read_text(encoding="utf-8"))
-        except Exception:
+        except Exception:  # noqa: BLE001
             state = {}
     return state if isinstance(state, dict) else {}
 
@@ -1085,7 +1085,7 @@ def adopt_launched_investigation(
                 " filed under it. Join it to work on it, or unset it where it is set; a long-running process keeps"
                 " the environment it started with."
             )
-    except Exception:
+    except Exception:  # noqa: BLE001, S110
         pass
 
 
@@ -1301,7 +1301,7 @@ def ledger_event(
         # A built-in governance doesn't decide, such as Read or Grep, is recorded without its contents.
         limited = tool.namespace == AGENT and not governed(hook_input)
         identity = _limited_identity(hook_input) if limited else call_identity(hook_input)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
     target, access = resolve_target(tool.namespace, tool.name, tool.arguments)
     if tool.namespace == AGENT and tool.name in BUILT_IN_WRITE_TOOLS:
@@ -1404,7 +1404,7 @@ def investigation_event(
     """
     try:
         session_id = call_identity(hook_input).session_id
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
     extra = {"agent": AGENT, "incident_key": incident_key, "session_id": session_id}
     if service is not None:
@@ -1450,7 +1450,7 @@ def _ledger_statuses(body: Any) -> Optional[Dict[int, str]]:
     """Each event's status by index from a 207 body, or None when it has no usable list."""
     try:
         parsed = json.loads(body)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
     entries = parsed.get("events") if isinstance(parsed, dict) else None
     if not isinstance(entries, list):
@@ -1528,7 +1528,7 @@ def _spool_ledger_events(*, config: LedgerConfig, events: Sequence[Mapping[str, 
 def save_ledger_events(*, config: LedgerConfig, events: Sequence[Mapping[str, Any]]) -> None:
     try:
         _spool_ledger_events(config=config, events=events)
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         LEDGER_MESSAGES.append(f"Mezmo ledger could not save {len(events)} event(s) for retry: {error}")
 
 
@@ -1570,7 +1570,7 @@ def send_ledger_events(
             return LedgerSendResult(answered=True, save=events)
         LEDGER_MESSAGES.append(f"Mezmo ledger dropped {len(events)} event(s): the ledger service answered HTTP {status}")
         return LedgerSendResult(answered=True, save=[])
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         LEDGER_MESSAGES.append(f"Mezmo ledger dropped {len(events)} event(s): {str(error) or type(error).__name__}")
         return LedgerSendResult(answered=False, save=[])
 
@@ -1704,7 +1704,7 @@ def drain_ledger_spool(*, config: LedgerConfig, ledger_http: LedgerHttp) -> None
                 LEDGER_MESSAGES.append(
                     f"Mezmo ledger dropped {over} saved event(s): the retry file keeps at most {LEDGER_SPOOL_MAX_LINES}"
                 )
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         LEDGER_MESSAGES.append(f"Mezmo ledger could not resend saved events: {str(error) or type(error).__name__}")
 
 
@@ -1718,7 +1718,7 @@ def _resend_ledger_events(
         )
     except OSError:
         return []
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         LEDGER_MESSAGES.append(f"Mezmo ledger could not resend saved events: {str(error) or type(error).__name__}")
         return []
     if status == 207:
@@ -1742,7 +1742,7 @@ def ledger_warn(*, message: str) -> None:
     """Print to stderr. A stderr that fails must not stop the hook, so this never raises."""
     try:
         print(message, file=sys.stderr)
-    except Exception:
+    except Exception:  # noqa: BLE001, S110
         pass
 
 
@@ -1779,6 +1779,6 @@ def record_governance_refusal(
         )
         save_ledger_events(config=config, events=result.save)
         print_ledger_messages()
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         LEDGER_MESSAGES.append(f"Mezmo ledger could not record the refusal: {str(error) or type(error).__name__}")
         print_ledger_messages()

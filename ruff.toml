@@ -1,0 +1,8 @@
+# Ruff for every Python file in the repo; `make lint` runs it.
+# The repo supports Python 3.9 (see the Jenkinsfile's setup check).
+target-version = "py39"
+
+[lint]
+# Ruff's defaults, plus blind `except Exception` and `except: pass`.
+# Existing sites carry a `# noqa` baseline; new code gets neither.
+select = ["E4", "E7", "E9", "F", "BLE001", "S110"]

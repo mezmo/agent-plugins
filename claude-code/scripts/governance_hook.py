@@ -725,7 +725,7 @@ def bash_items(
         return None
     try:
         parts = split_command(command)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
     if not parts or len(parts) > MAX_BASH_PARTS:
         return None
@@ -1089,7 +1089,7 @@ def update_session_state(
             os.replace(temporary, path)
         if is_new:
             _prune_old_state(path.parent)
-    except Exception:
+    except Exception:  # noqa: BLE001, S110
         pass
 
 
@@ -1156,7 +1156,7 @@ def _record_ledger_refusal(*, event: Mapping[str, Any], outcome: str, reason: Op
         import ledger
 
         ledger.record_governance_refusal(hook_input=event, outcome=outcome, reason=reason)
-    except Exception:
+    except Exception:  # noqa: BLE001, S110
         pass
 
 
@@ -1266,14 +1266,14 @@ def handle_event(
             return None
         try:
             return handle_pre_tool_use(event, http, clock, sleep)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001
             return deny_output(f"Mezmo Governance could not authorize this exact tool call, so Claude Code blocked it: {error}")
     if event_name in {"PostToolUse", "PostToolUseFailure"}:
         if not configured:
             return None
         try:
             handle_post_tool_use(event)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001
             print(f"Mezmo Governance could not write the local audit log: {error}", file=sys.stderr)
         return None
     if event_name == "PermissionDenied":
@@ -1281,7 +1281,7 @@ def handle_event(
             return None
         try:
             handle_permission_denied(event)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001
             print(f"Mezmo Governance could not record the auto mode block: {error}", file=sys.stderr)
         return None
     raise HookContractError(f"unsupported hook event: {event_name!r}")
@@ -1293,7 +1293,7 @@ def main() -> int:
         if not isinstance(event, dict):
             raise HookContractError("hook input must be a JSON object")
         output = handle_event(event)
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         # Any failure blocks, such as a RecursionError on deeply nested input.
         reason = f"Mezmo Governance blocked this tool call: {str(error) or type(error).__name__}"
         try:

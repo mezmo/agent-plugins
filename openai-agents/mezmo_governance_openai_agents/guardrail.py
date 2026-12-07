@@ -111,7 +111,7 @@ class MezmoGovernance:
                     http=self._transport(),
                     url=self.endpoint,
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 return ToolGuardrailFunctionOutput.reject_content(
                     "Mezmo Governance could not authorize this tool call, "
                     f"so the OpenAI Agents SDK blocked it: {exc}"
