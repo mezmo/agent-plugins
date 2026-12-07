@@ -1012,8 +1012,13 @@ def main(
         if args.command == "remove" and args.mcp_only:
             failed = []
             try:
-                save_plugin_options(claude, args.plugin_id, {MCP_URL_OPTION: MCP_OFF})
-                print("Turned off the plugin's Mezmo MCP server: its MCP URL is now off, so it connects nowhere.")
+                if removal_left(plugin_options(claude, args.plugin_id)):
+                    # A full remove left its placeholder and marker: MCP_OFF there would make the
+                    # placeholder read as a real key with every switch off.
+                    print("The plugin's Mezmo MCP server is already off: an earlier remove turned it off.")
+                else:
+                    save_plugin_options(claude, args.plugin_id, {MCP_URL_OPTION: MCP_OFF})
+                    print("Turned off the plugin's Mezmo MCP server: its MCP URL is now off, so it connects nowhere.")
             except NotInstalled:
                 # Loaded with --plugin-dir: no options to save, but an earlier server may still need removing.
                 print(f"The plugin {args.plugin_id} isn't installed from a marketplace, so it has no options to turn off.")

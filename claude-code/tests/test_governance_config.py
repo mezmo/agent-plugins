@@ -727,6 +727,23 @@ class CliTest(CliCase):
             with self.assertRaises(signup.Stop):
                 signup.refuse_held_key(signup.Output())
 
+    def test_remove_mcp_only_after_a_full_remove_keeps_the_removed_marker(self):
+        # remove leaves the placeholder key and the removed marker; remove --mcp-only after it must not turn the
+        # marker into off, which would make the placeholder read as a real key with every switch off.
+        claude = FakeClaude()
+        self.assertEqual(self.run_cli("configure", "--key", KEY, claude=claude)[0], 0)
+        self.assertEqual(self.run_cli("remove", claude=claude)[0], 0)
+        before = json.loads(self.run_cli("status", "--json", claude=claude)[1])
+        self.assertIsNone(before["source"])
+        claude.calls.clear()
+        code, out, err = self.run_cli("remove", "--mcp-only", claude=claude)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(claude.mcp_url, gc.MCP_REMOVED)
+        self.assertIn("already off", out)
+        report = json.loads(self.run_cli("status", "--json", claude=claude)[1])
+        self.assertIsNone(report["source"])
+        self.assertIsNone(report["ledger"]["source"])
+
     def test_remove_mcp_only_turns_off_the_plugins_server_and_an_earlier_one(self):
         claude = FakeClaude(key_set=True)
         claude.mcp = {"scope": "user", "url": PROD_MCP_URL}
