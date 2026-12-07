@@ -9,6 +9,8 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.error
+import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -157,6 +159,39 @@ class MockGovernanceTests(unittest.TestCase):
         self.env["MEZMO_GOVERNANCE_REQUIRED"] = "1"
         result = self.run_hook(event("Read", "c6"), KEYED_HOOK)
         self.assertEqual(self.decision(result), "deny")
+
+
+class PolicyCreateTests(unittest.TestCase):
+    def setUp(self) -> None:
+        handler = mock_governance.make_handler([], [], mock_governance.governance_state())
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.url = f"http://127.0.0.1:{server.server_port}{mock_governance.API}/policy"
+
+    def create(self, body: object) -> int:
+        request = urllib.request.Request(
+            self.url, data=json.dumps(body).encode(), method="POST",
+            headers={"Authorization": "Token local-test", "Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=10) as reply:
+                return reply.status
+        except urllib.error.HTTPError as error:
+            return error.code
+
+    def test_malformed_rules_get_a_400_not_a_closed_connection(self) -> None:
+        bodies = {
+            "rules not a list": {"rules": 5},
+            "rules null": {"rules": None},
+            "a tool not an object": {"rules": [{"recourse": "deny", "tool": "Bash"}]},
+            "a namespace not an object": {"rules": [{"recourse": "deny", "namespace": ["x"]}]},
+        }
+        for label, rules in bodies.items():
+            with self.subTest(label):
+                body = {"name": f"starter {label}", "default_action": {"recourse": "deny"}, **rules}
+                self.assertEqual(self.create(body), 400)
 
 
 class CheckScriptTests(unittest.TestCase):

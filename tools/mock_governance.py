@@ -123,16 +123,20 @@ def draft_problem(body: object, draft: dict) -> str | None:
         return "the body has a field a draft does not take"
     if not body.get("name") or not isinstance(body.get("default_action"), dict):
         return "name and default_action are required"
+    if not isinstance(body.get("rules", []), list):
+        return "rules is not a list"
     known = {rule["rule_id"] for rule in draft["rules"]}
     for rule in body.get("rules", []):
         if not isinstance(rule, dict) or set(rule) - RULE_FIELDS:
             return "a rule has a field a rule does not take"
         if rule.get("recourse") not in RECOURSES:
             return "a rule's recourse is not allow, deny or approval_required"
-        if "rule_id" in rule and rule["rule_id"] not in known:
+        if "rule_id" in rule and (not isinstance(rule["rule_id"], str) or rule["rule_id"] not in known):
             return f"rule_id {rule['rule_id']} is not in this draft"
         for field in ("tool", "namespace"):
             condition = rule.get(field, {"value": "x"})
+            if not isinstance(condition, dict):
+                return f"a rule's {field} is not an object"
             op, value = condition.get("op", "eq"), condition.get("value")
             names = isinstance(value, list) and value and all(isinstance(item, str) for item in value)
             if not ((op in ("eq", "neq") and isinstance(value, str)) or (op in ("in", "nin") and names)):
@@ -290,7 +294,8 @@ def make_handler(deny: list[str], hold: list[str], governance: dict | None = Non
             return 200, {"data": found}
 
         def create(self, body: object) -> tuple:
-            if isinstance(body, dict) and any("rule_id" in rule for rule in body.get("rules", []) if isinstance(rule, dict)):
+            rules = body.get("rules", []) if isinstance(body, dict) else []
+            if isinstance(rules, list) and any("rule_id" in rule for rule in rules if isinstance(rule, dict)):
                 return 400, {"code": "EINVAL", "message": "a new policy's rules take no rule_id"}
             problem = draft_problem(body, {"rules": []})
             if problem:
