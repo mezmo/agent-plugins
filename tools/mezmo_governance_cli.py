@@ -2103,6 +2103,8 @@ KEY_SAVED = ("saved the key in ", "kept the key in ")
 # Its FAIL for --keep-key with no key saved: the retry drops --keep-key so the run asks for one.
 NO_KEY_TO_KEEP = "FAIL  no Mezmo key is saved yet"
 ASK_FOR_KEY = "setup codex run again in a plain terminal, where it can ask for the key"
+# Its FAIL with no terminal and no key given: only for that one does a plain terminal fix the run.
+NO_KEY_TO_ASK = "no key to save"
 
 
 def setup_codex(flags: list, as_json: bool) -> int:
@@ -2130,7 +2132,8 @@ def setup_codex(flags: list, as_json: bool) -> int:
 def setup_stop(output: str, flags: Sequence[str] = ()) -> setup_output.Stop:
     """The stop for a failed setup codex: its FAIL lines name the stage; a key it saved is kept by the next run.
     FLAGS, the options given, go into the retry: it is built from them, never from the output."""
-    lines = output.splitlines()
+    # At a terminal, input() writes its prompt with no newline, so a FAIL can follow a prompt on its line.
+    lines = [line[line.find("FAIL  "):] if "FAIL  " in line else line for line in output.splitlines()]
     fails = [line[len("FAIL  "):].strip() for line in lines if line.startswith("FAIL  ")]
     stop = json_default("setup", ["codex", *flags])
     stop = stop._replace(failed="; ".join(fails) or stop.failed)
@@ -2139,6 +2142,10 @@ def setup_stop(output: str, flags: Sequence[str] = ()) -> setup_output.Stop:
                              next_step=setup_line(flags, True))
     if any(line.startswith(NO_KEY_TO_KEEP) for line in lines):
         return stop._replace(need=ASK_FOR_KEY, next_step=setup_line(flags, False))
+    if fails and not any(fail.startswith(NO_KEY_TO_ASK) for fail in fails):
+        # Only a run with no terminal to ask at is fixed by a run at one: any other FAIL comes back on a
+        # retry, there too, until its cause is fixed.
+        return stop._replace(need="the cause the FAIL line names fixed")
     return stop
 
 

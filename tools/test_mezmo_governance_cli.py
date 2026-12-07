@@ -1395,6 +1395,25 @@ class CommandTests(CliTestCase):
                 self.assertIsNone(command_problem(stop.next_step))
         self.assertNotIn("ask for the key", cases[3][0].need)
 
+    def test_an_interactive_setup_stop_names_the_fail_after_a_prompt(self) -> None:
+        # input() writes its prompt to stdout with no newline, so the FAIL that follows shares its line.
+        taken = ("Mezmo API URL [https://api.mezmo.com]: FAIL  /h/.codex/config.toml already has mezmo. Nothing"
+                 " was saved. Remove it, or run setup again with --replace-mcp to replace it\n")
+        refused = "Mezmo API URL [https://api.mezmo.com]: Mezmo MCP URL (blank to skip the MCP): FAIL  bad URL. Nothing was saved.\n"
+        for output, words in ((taken, "run setup again with --replace-mcp"), (refused, "bad URL")):
+            with self.subTest(words=words):
+                stop = cli.setup_stop(output, [])
+                self.assertTrue(stop.failed.startswith(output.split("FAIL  ")[1].split(".")[0]), stop.failed)
+                self.assertIn(words, stop.failed)
+                # The person is at a terminal already: a retry there fails again until the cause is fixed.
+                self.assertNotIn("plain terminal", stop.need)
+                self.assertIn("the cause the FAIL line names fixed", stop.need)
+        # With no terminal to ask at, the retry still asks for one.
+        stop = cli.setup_stop("FAIL  no key to save: run this in a terminal to be asked for it. Nothing was saved.\n", [])
+        self.assertEqual(stop.need, cli.ASK_FOR_KEY)
+        source = (REPO / "codex" / "mezmo_setup.py").read_text(encoding="utf-8")
+        self.assertIn(f'SetupError("{cli.NO_KEY_TO_ASK}:', source)
+
     def test_a_retry_before_the_save_keeps_an_explicit_keep_key(self) -> None:
         # Governance refused the saved key: the retry keeps it, not asking for a new one the user did not choose.
         refused = "FAIL  governance answered HTTP 503. Nothing was saved.\n"
