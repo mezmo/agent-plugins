@@ -704,15 +704,20 @@ def make_key(s: Session, run: str, account: str, out: Output, trial: bool,
     maybe = f"; service account {name} may exist in account {account} all the same"
     look = (f"; before the retry, service account {name} removed from account {account} in the Mezmo web app if "
             "it is listed")
+    # Until the agent's note exists, nothing records that this run made the trial: the retry signs in and adds
+    # its agent to the account, and its note says so. A stop before the note says the account goes by hand.
+    unrecorded = (f"; a teardown cannot close account {account}: no agent records that this run made it, so "
+                  "close it by hand in the Mezmo web app, signed in as its owner, when it is no longer needed"
+                  if trial else "")
     try:
         status, raw = make_service_account(s, name, account, out, trial)
     except Stop as e:
-        raise Stop(e.stop.failed + maybe, e.stop.need + look, e.stop.who, e.stop.next_step) from None
+        raise Stop(e.stop.failed + maybe, e.stop.need + look + unrecorded, e.stop.who, e.stop.next_step) from None
     if status != 201:
         lost = status >= 500
         raise Stop(f"service account: HTTP {status}{why(raw)}{maybe if lost else ''}", "an owner or admin sign-in "
                    f"for this account; signup run again then signs in and adds the key to account {account}"
-                   f"{look if lost else ''}", so.WHO_ADMIN, AGAIN)
+                   f"{look if lost else ''}{unrecorded}", so.WHO_ADMIN, AGAIN)
     key_file: Optional[Path] = None
     svc: Optional[str] = None
 
@@ -723,15 +728,16 @@ def make_key(s: Session, run: str, account: str, out: Output, trial: bool,
         if gone:
             # The key of a deleted service account is dead: its private file goes too.
             kept = drop_key_file(key_file)
-            return Stop(f"{failed}; service account {name} ({svc}) was deleted, so this run left nothing{kept}",
-                        f"{need}, then the run again", who, out.again())
+            left = f"only account {account}" if trial else "nothing"
+            return Stop(f"{failed}; service account {name} ({svc}) was deleted, so this run left {left}{kept}",
+                        f"{need}, then the run again{unrecorded}", who, out.again())
         what = f"service account {name} ({svc})" if svc else f"service account {name}, for which Mezmo returned no id,"
         # The service account lives on, and this file holds the only copy of its key: it stays.
         # A stop line is cut at 300 characters, so the file's place comes right after the account it belongs to.
         kept = f"; the only copy of its key stays in {key_file}" if key_file is not None else ""
         return Stop(f"{failed}; {what} exists in account {account} and could not be deleted{kept}",
                     f"{need}, then {what} and agent {name} if it is listed removed from account {account} in the "
-                    "Mezmo web app, then the run again", who, out.again())
+                    f"Mezmo web app, then the run again{unrecorded}", who, out.again())
 
     try:
         d = answer(raw)

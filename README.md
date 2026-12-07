@@ -586,7 +586,10 @@ if it serves the Mezmo sign-in page; otherwise it stops and asks for
 A URL of another environment stops it, in this terminal or in a
 settings file whose `env` the agent reads (managed, user, or this
 folder's project settings). Each check runs before a password is sent. If it stops after it made the run's service account,
-the key waits in a private file and the stop names the cleanup.
+the key waits in a private file and the stop names the cleanup. The
+agent's note is the one record that a run made its trial: a stop after
+the trial and before the agent leaves none, so the retry adds its agent
+to that account, and the stop says to close the account by hand.
 `--test-run RUN` (address `you+RUN@domain`) and `--teardown ACCOUNT
 --test-run RUN [--keep-account]` are for test runs only. Teardown
 deletes only what the run's agent note records: that agent, and the

@@ -733,6 +733,21 @@ class StrandedKeyTests(SignupCase):
         self.assertEqual((code, result.get("account")), (0, NEW_ACCT), err)
         self.assertEqual(len(self.app.objects[NEW_ACCT]["svc"]), 1)
 
+    def test_a_trial_stop_before_its_agent_says_a_teardown_cannot_close_the_account(self) -> None:
+        # The agent's note is the one record that the run made the trial: with no agent, the retry adds one
+        # to an account it signs in to, and its note says so. The stop says the account then goes by hand,
+        # never that the run left nothing.
+        for agent, svc in (((503, {"error": "try later"}, False), None), (None, (400, {"error": "refused"}, False))):
+            with self.subTest(agent=agent, svc=svc):
+                self.setUp()
+                self.app.agent_reply, self.app.svc_reply = agent, svc
+                code, stop, _ = self.signup("--email", "operator@example.test", "--test-run", "run1")
+                self.assertEqual(code, 1)
+                self.assertNotIn("left nothing", stop["failed"])
+                self.assertIn(f"a teardown cannot close account {NEW_ACCT}", stop["needs"])
+                self.assertIn("in the Mezmo web app", stop["needs"])
+                self.assert_plain_retry(stop, "--test-run", "run1")
+
     def test_a_delete_that_fails_names_the_service_account_for_the_web_app(self) -> None:
         self.app.agent_reply = (503, {"error": "try later"}, False)
         self.app.svc_delete_sticks = True
