@@ -271,7 +271,8 @@ class Session:
             except http.cookies.CookieError:
                 continue
             for name, morsel in jar.items():
-                self.cookies[name] = morsel.value
+                # A session cookie signs every later call: masked now, as a reply may quote it.
+                self.cookies[name] = so.keep_secret(morsel.value) or ""
         return status, hdrs, raw
 
     def same_origin_path(self, location: str) -> Optional[str]:
@@ -303,7 +304,8 @@ class Session:
             if status != 200:
                 raise Stop(f"{label} answered HTTP {status}", "the Mezmo web app to serve its sign-in page",
                            so.WHO_MEZMO)
-            self.csrf = MetaParser.token(raw.decode("utf-8", "replace"))
+            # The CSRF token goes into each write's header: masked now, as a reply may quote it.
+            self.csrf = so.keep_secret(MetaParser.token(raw.decode("utf-8", "replace")))
             return urllib.parse.urlsplit(path).path
         raise Stop(f"{label}: did not end in {MAX_REDIRECTS} redirects", "the right web app origin", so.WHO_YOU,
                    AGAIN)
@@ -481,7 +483,7 @@ class Prompt:
     the environment at once, so no child process inherits it."""
 
     def __init__(self, environ: Dict[str, str]) -> None:
-        self.password = environ.pop(PASSWORD_ENV, "") or None
+        self.password = so.keep_secret(environ.pop(PASSWORD_ENV, "")) or None
 
     def ask(self, text: str, secret: bool = False) -> str:
         if secret and self.password is not None:

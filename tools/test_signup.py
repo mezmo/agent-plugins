@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import http.client
 import io
 import json
 import re
@@ -1904,6 +1905,38 @@ class RetryTests(SignupCase):
         # A site that adds words to AGAIN drops the rest of the options: the retry is built from the args.
         source = Path(signup.__file__).read_text()
         self.assertEqual(re.findall(r"\{AGAIN\}(?! --help\b).{0,40}", source), [])
+
+
+class SessionSecretTests(unittest.TestCase):
+    """Each secret signup holds is masked from the moment it arrives: a reply may quote it in an error."""
+
+    @staticmethod
+    def reply(status: int, body: bytes, headers: list) -> mock.Mock:
+        message = http.client.HTTPMessage()
+        for name, value in headers:
+            message[name] = value
+        return mock.Mock(status=status, headers=message, read=mock.Mock(return_value=body))
+
+    def test_a_session_cookie_is_masked_once_set(self) -> None:
+        s = signup.Session("https://app.example.test")
+        cookie = "example-session-cookie-1"
+        s.opener = mock.Mock(open=mock.Mock(return_value=self.reply(200, b"{}", [("Set-Cookie", f"sid={cookie}; Path=/")])))
+        s.call("GET", "/")
+        self.assertEqual(signup.so.mask(f": request failed (session={cookie})"), ": request failed (session=***)")
+
+    def test_a_csrf_token_is_masked_once_read(self) -> None:
+        s = signup.Session("https://app.example.test")
+        token = "example-csrf-token-1"
+        page = f'<html><head><meta name="csrf-token" content="{token}"></head></html>'.encode()
+        s.opener = mock.Mock(open=mock.Mock(return_value=self.reply(200, page, [])))
+        s.page_csrf("/account/signin", "sign-in page")
+        self.assertEqual(s.csrf, token)
+        self.assertEqual(signup.so.mask(f"bad token {token}"), "bad token ***")
+
+    def test_a_password_from_the_environment_is_masked_once_taken(self) -> None:
+        password = "example-env-password-1"
+        signup.Prompt({signup.PASSWORD_ENV: password})
+        self.assertEqual(signup.so.mask(f"echo {password}"), "echo ***")
 
 
 class RunRecordTests(unittest.TestCase):
