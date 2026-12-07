@@ -135,7 +135,11 @@ deny. `--port` sets the port (default 8787).
    Name one or more agents, or pass `--all` for every agent on your `PATH`.
    The names are `claude-code`, `codex`, `cursor`, `gemini-cli`, `copilot`,
    `goose`, `opencode`, `pi`, `droid`, `windsurf` and `antigravity`.
-   `./mezmo-governance agents` lists them; [the table below](#the-mezmo-governance-command)
+   `./mezmo-governance agents` lists them and marks the one this shell runs
+   in, from the variable that agent sets (`CLAUDECODE`, `GEMINI_CLI`,
+   `CURSOR_AGENT`, `AGENT=goose` or `GOOSE_TERMINAL`, `COPILOT_AGENT_PROMPT`);
+   with no signal, or two, it prints `running in: unknown`, so ask.
+   [The table below](#the-mezmo-governance-command)
    says what `install` does for each.
 6. Check your setup. `doctor` reads the two environment variables, even
    where the agent keeps its own copy, so export them in this shell first:
@@ -243,15 +247,139 @@ gets the deny rule only, and `smoke --live` sends it the shell call only. It lea
 each tool a rule already covers and prints every rule it keeps, with its
 `rule_id`. Without `--yes` it stops there. With `--yes` it opens a draft,
 writes your rules back unchanged plus the new ones, and accepts the draft. If
-the write or the accept fails, it deletes the draft. If the policy already has
+the write fails or Mezmo refuses the accept, it deletes the draft and reads
+the policy back to report it. If the accept gets no answer, a 5xx, or a reply
+without the written rules, it reads the accepted revision, as `--rules` does
+below. If the policy already has
 an open draft, it changes nothing: finish or delete that draft in Mezmo first.
+
+#### Apply a rules file
+
+The shell deny above blocks a coding agent's own work. To publish rules you
+wrote or edited instead, put them in a file and apply it with your admin key:
+
+```json
+{
+  "agent": "Claude Code on example.test",
+  "default_action": {"recourse": "approval_required"},
+  "rules": [
+    {"recourse": "allow", "tool": {"op": "eq", "value": "Bash"},
+     "namespace": {"op": "eq", "value": "claude_code"},
+     "args": [{"field": "program", "op": "eq", "value": "ls"}]}
+  ]
+}
+```
+
+```bash
+./mezmo-governance policy apply --rules starter.json
+```
+
+`agent` is one Mezmo agent, by name or `agent_id`; each rule takes the policy
+API's rule fields, and `hitl_approval_channels` may list approval channels.
+`default_action` needs `recourse`; its `code` and `error_message` keep the
+policy's when the file leaves them out, and `null` or `""` clears one. A
+`description` the file leaves out is kept, and `""` clears it. Without `--yes` the command prints the plan and writes nothing: the target
+agent and its policy's revision, other agents that share that policy, each
+rule it keeps, adds or keeps by `rule_id`, the default, the rule count
+(Mezmo allows 250) and the approval channels. A value you typed in a rule
+shows as its length only. The plan refuses when:
+
+- a rule the policy has and the file does not gives some call another
+  outcome than the file would: add it to the file, or pass `--drop <rule_id>`;
+- a rule has no definition (an old rule): `--drop <rule_id>`;
+- `--drop <rule_id>` names a rule whose definition the file also holds:
+  take it out of the file or out of `--drop`;
+- any text in the file but `agent` looks like a Mezmo key: Mezmo stores and
+  audits every policy, so never put a secret in one;
+- calls can be held for approval and no existing approval channel is selected:
+  `--channel <hook_id or channel_id>` picks one from the account's channels, and
+  `--no-channel` clears every selected channel and holds calls with no notice.
+  Approval notices show each held call's arguments in the channel.
+- the apply command's URL, file path, revision or a flag value holds text
+  shaped like a Mezmo key, or a control character: no line shows it, so
+  the command cannot be printed; rename the file or change that value.
+
+The plan ends with the command to apply it, with `--url` set to the API it
+read and `--yes --expect-revision <revision>@<plan digest>`; for an agent
+with no policy the revision is `none:<agent_id>`. The digest covers the
+whole plan: the revision, the file, the target agent, the rules, default
+action, description, approval channels, drops, and for an agent with no
+policy whether apply creates one or assigns an earlier run's. Apply
+refuses before any
+write, and before it reports a policy already in place, when the policy
+has moved to another revision, or the plan differs from the one
+previewed, as with another `--channel`, `--no-channel` or `--drop`.
+To check a policy holds the file, preview it again. An agent with no
+policy, as on a fresh trial, gets a new policy named
+`<file name> apply <id>` with the file's rules, then is assigned it.
+If that stops halfway, preview again: the plan finds the unassigned
+policy by its name, `<file name> apply <8 hex digits>`, its content and
+no approver role, and its command assigns it. An agent with a policy gets
+the file through a draft opened on the planned revision; a rule the policy
+already has keeps its `rule_id`, so applying the same file twice changes
+nothing. If a write gets no answer or a 5xx, such as a gateway's 502, apply
+reads back what it wrote: the accepted revision tells whether the accept
+landed; when that revision cannot be read, apply says the result is
+unknown and leaves the draft for you to check; the agent tells whether
+the assign landed. A reply is no proof of content: an accept whose reply
+does not show the reviewed rules, default, name, description and
+channels at the draft's revision is read back the same way, and a new
+policy whose reply does not show them is read back before the assign. A
+policy that holds other content stops apply; a new one stays unassigned.
+Mezmo has no call that tells a key's own rights, so a key that may create
+policies but not update agents leaves the new policy unassigned: rerun with a
+key that may, and it reuses that policy.
+
+#### Propose a rules file from the Ledger
+
+```bash
+./mezmo-governance policy propose --agent <agent_id> [--mcp-server <name>]...
+```
+
+`propose` writes a rules file for `policy apply --rules` from what a Claude
+Code agent did in the last 30 days: one allow rule per Bash program it ran,
+and `approval_required` for everything else. It reads the agent's records in
+the Ledger, matched to the agent by the service account the Mezmo gateway
+stamps on each one, so two Claude Code agents in one account stay apart. A
+call counts only when it ran with exit status 0, no person answered a
+Governance hold for it, its whole command was recorded, and that command is
+the one that ran, not one another hook rewrote it to. The command must be
+one simple command: with `;`, `&&`, `||`, `|`, `&`, a newline, a subshell or
+a substitution its exit status need not be the first program's.
+It learns only programs on a fixed list that read or print and run nothing
+they are given, such as `ls`, `cat`, `grep` and `jq`. No list of programs to
+refuse can be complete: `make` runs a Makefile, `pytest` a `conftest.py`,
+and `git` its hooks and aliases, so a rule on any of them would allow code
+the records never showed. The name must match exactly, so `RM`, `Make`, a
+path such as `./ls` and a wrapper such as `sudo` are not learned. Records
+from a plugin older than the one-token setup are skipped. The file is new each
+run, `propose-<agent_id>-<time>.json` in this folder, and never replaces a
+file. Read and edit it, then apply it.
+
+By default `propose` learns no MCP tools: for each MCP server the records
+show, it prints how many calls it skipped. Name a server with
+`--mcp-server <name>`, as many times as you like, to learn its read tools
+as one allow rule: the server as the namespace and the tools it learned,
+with no argument checks. The name is the server's as the Ledger records
+it, such as `kubernetes`; Mezmo's own server is `mezmo`, and it too is
+learned only when named. A tool counts only when its name's first word is
+`get`, `list`, `search`, `read`, `describe` or `show`, and no word in it
+writes, such as `create`, `delete`, `update` or `set`: `get_pods`,
+`getPods` and `get-pods` count, `get_or_create_pod` does not. `fetch`,
+`query`, `watch` and `find` never count. Words split at `_`, `-`, `.` and
+a change to upper case. An MCP call needs the same evidence as a Bash
+call. A call whose result was an error is recorded as failed and is
+never learned. A name is only a name: read each tool the file lists
+before you apply it.
 
 `policy` reads the key from `MEZMO_GOVERNANCE_ADMIN_KEY`, or asks for it in a
 terminal, and never prints it. It never uses `MEZMO_GOVERNANCE_TOKEN`: every
 governed agent can read that token, and an agent holding policy rights could
 remove its own rules. Keep the admin key out of the shell that starts your
 agents. The API is `https://api.mezmo.com/v3/governance`, or the host of
-`MEZMO_GOVERNANCE_URL`, or `--url <base>`.
+`MEZMO_GOVERNANCE_URL`, or `--url <base>`. A URL with a user, password,
+query or fragment is refused before any request: a printed retry would
+copy it.
 
 ## Install options
 
@@ -261,14 +389,25 @@ agents. The API is `https://api.mezmo.com/v3/governance`, or the host of
 `uninstall`, `doctor`, `mock`, `smoke` and `policy`. It needs Python 3.9 or later, and
 Node 22.18+ for the OpenCode and Pi smoke tests.
 
-For other programs, such as `mzm plugin list`, `agents --json` and
-`doctor --json` print one JSON document on stdout instead of lines. Read
-these rather than parsing the text, which can change. Both carry
-`"schema": 1`, a number that goes up only when a field is removed or changes
-meaning. The exit codes are the same as without `--json`.
+Every stop prints what failed, what is needed, who can give it and the
+next step (`FAIL`, `need`, `who`, `next`). `install` and `setup` first
+print a short notice of what leaves the machine and why
+([below](#what-leaves-your-machine)).
 
-- `agents --json` (or `status --json`) prints `{"schema": 1, "agents": [...]}`
-  with one entry per agent, in the same order as the lines. Each entry has:
+#### JSON output
+
+For other programs, such as an agent running setup or `mzm plugin list`,
+`--json` on any command makes stdout one JSON object and sends the rest to
+stderr. Read it rather than parsing the text, which can change. The exit
+codes are the same as without `--json`. Every string in it is masked like
+the text: a key never shows.
+
+- Every object has `ok` and `command`. A stop has `ok` false plus `failed`,
+  `needs`, `who`, `nextStep` and `userMessage`, so an agent can tell its
+  person what to do.
+- `agents --json` (or `status --json`) adds `"schema": 1`, `running_in`
+  (the agent this shell runs in, or `null` when unknown) and `agents`, one
+  entry per agent in the same order as the lines. Each entry has:
   - `agent`, the adapter name such as `codex`;
   - `name`, the display name;
   - `binary`, and `path` and `version`, which are `null` when the binary is not
@@ -279,16 +418,20 @@ meaning. The exit codes are the same as without `--json`.
   - `fails_closed`: `true`, `false`, or `null` when it does not apply or the
     plugin is not installed;
   - `problems`, the number of `FAIL` checks; `doctor <agent>` shows them.
-- `doctor --json` prints `{"schema": 1, "ok": ..., "checks": [...]}` with one
-  check for each line the text would show, in order. Each check has:
+- `doctor --json` adds `"schema": 1` and `checks`, one check for each line
+  the text shows, in order. `tools/doctor.py --json` prints
+  `{"schema": 1, "ok": ..., "checks": [...]}` alone. Each check has:
+  - `id`, its stable `<group>.<subject>` id, and `group` (see `--check`
+    [below](#doctor));
   - `status`: `ok`, `warn`, `fail`, `skip` or `info`;
   - `subject`;
-  - `agent`, the adapter name, or `null` for the settings, Mezmo, `python3`
-    and libraries checks;
+  - `agent`, the adapter name, or `null` for the settings, Mezmo, `mws`,
+    `python3` and libraries checks;
   - `detail`;
   - `fix`, or `null`.
 
-  The key is redacted as in the text.
+`schema` goes up only when a field is removed or changes meaning; a new
+field does not change it.
 
 `install` writes into each agent's user config folder and honors the agent's
 own override: `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`,
@@ -354,6 +497,42 @@ and changes nothing. `info` lines give the add-agent form values from
 step 1 of [Connect to Mezmo](#connect-to-mezmo). A key can pass the key check
 and still belong to no agent. Add `--probe` to send Mezmo one test call for
 the tool `doctor:probe`, which shows up in Mezmo like any other call.
+The World Simulator (mws) is an extra the setup agent may offer: without
+`--mws` the doctor prints `skip  mws: not chosen`, which is not a failure;
+with it, the doctor runs `fabric doctor`.
+
+Each line belongs to a check group: `settings`, `mezmo`, one per agent
+(`codex`, `claude-code`, ...), `mws`, `smoke`, `forms` and `libraries`;
+`--list-checks` prints them. A line's id is its group, a dot and its
+subject in lower case with dashes, such as `codex.codex-hooks`. `--check`
+takes a group or an id, repeats, and shows only those lines; it keeps the
+agents you name. A `--check` that matched no line prints a `skip` line,
+or a `FAIL` naming the check that stopped it: an earlier one in its group,
+the settings for `mezmo`, or the agent's install for `smoke`, whether or
+not `--check` shows that check. A failure after which the doctor still
+runs every later check, such as a bad timeout, `disableAllHooks` or a hook
+without its fail-closed setting, is never named as that cause.
+`--check smoke` also fails when an agent
+with a failed install has no smoke line, and warns when a warning, such
+as a config it could not read, kept an agent's smoke from running. A
+warning that stopped a check gives a `warn` naming it. A `skip` a check gives as its own answer, such
+as `claude-code.claude-code-ledger` when Mezmo is not set up, stays a `skip`; a later
+failure never counts as its cause. An agent's smoke, such as
+`smoke.droid-smoke`, fails even when it denied, if its hook script is for
+another agent or `python3` failed: those lines judge what the smoke ran.
+It also fails, as `--check smoke` does, when any line of its agent
+failed, such as `disableAllHooks`, a disabled plugin or a managed switch,
+or the shell settings line names that agent: the smoke runs the script
+by hand, so it passes while the agent never runs the hook.
+When the doctor could not read the script or tell its agent, the smoke
+gives a `warn`.
+`--json` prints the lines shown as checks, as [JSON output](#json-output)
+lists them; a check that `--check` found stopped keeps only the line
+naming the cause. The
+doctor exits 1 when a line shown is `FAIL`; `warn`, `skip` and `info` pass.
+An unknown group, or an id whose subject is not lower case with dashes,
+exits 2 from both `doctor` and `tools/doctor.py`; a well-formed id that
+matched no line is the `skip` above, which passes.
 
 #### smoke
 
