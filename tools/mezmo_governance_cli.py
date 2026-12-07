@@ -76,7 +76,7 @@ Usage: ./mezmo-governance <command> [agent...] [options]
 Commands:
   help                     show this text (also -h, --help, or no command)
   agents                   one line per agent: binary, version, installed, fails closed (also: status),
-                           and the agent this shell runs in, or unknown
+                           and the agent this shell runs in, or unknown; --json adds them as agents
   install <agent...>|--all add the Mezmo hook to each agent's user config; --dry-run shows the changes only
   uninstall <agent...>|--all
                            remove only what install added; --dry-run shows the changes only
@@ -119,6 +119,7 @@ Output for agents:
   Every stop names what failed, what is needed and who can give it (FAIL, need, who, next).
   --json, on any command, makes stdout one JSON object and sends the rest to stderr: a stop
   has ok false, command, failed, needs, who, nextStep, userMessage; a success is ok true.
+  agents, status and doctor add schema and their agents or checks, as the README lists them.
   install and setup first print, on stderr, what leaves this machine and why.
 
 Agents: {', '.join(agent.readme for agent in doctor.AGENTS)}
@@ -129,6 +130,7 @@ Examples:
   ./mezmo-governance install claude-code codex
   ./mezmo-governance setup codex
   ./mezmo-governance doctor --probe
+  ./mezmo-governance agents --json
   ./mezmo-governance smoke
   ./mezmo-governance smoke --live codex
   ./mezmo-governance mock --deny Bash
@@ -1109,37 +1111,78 @@ def running_harness(env: Any) -> list:
     return [name for name in AGENTS if name in found]
 
 
-def agents(names: list) -> int:
+# The version of the JSON that agents --json prints; doctor --json prints doctor.Report.SCHEMA.
+AGENTS_SCHEMA = 1
+
+
+def agent_status(name: str) -> dict:
+    """What agents shows for one agent, as values: the text line and the --json entry both come from it."""
+    agent = AGENTS[name]
+    path = shutil.which(agent.binary)
+    version = doctor.binary_version(path) if path else None
+    status = {
+        "agent": name, "name": agent.name, "binary": agent.binary, "path": path,
+        "version": doctor.dotted(version) if version else None,
+        "installed": None, "installed_at": None, "fails_closed": None, "problems": 0, "error": None,
+    }
+    report = Quiet()
+    try:
+        agent.check(report, version)
+        where = INSTALLERS[name].installed()
+    except doctor.Unknown as error:
+        status["error"] = str(error)
+        status["problems"] = sum(level == "FAIL" for level, _ in report.lines)
+        return status
+    status["installed"] = bool(where)
+    status["installed_at"] = where or None
+    lines = report.lines
+    if any(level == "FAIL" and ("lets the tool run" in detail or doctor.UNGOVERNED in detail) for level, detail in lines):
+        closed: Optional[bool] = False
+    elif any(level == "ok" and "fails closed" in detail for level, detail in lines):
+        closed = True
+    else:
+        closed = None
+    status["fails_closed"] = closed if where else None
+    status["problems"] = sum(level == "FAIL" for level, _ in lines)
+    return status
+
+
+def agent_line(status: dict, here: Optional[str] = None) -> str:
+    """The text line for one agent_status; HERE, the agent this shell runs in, gets a mark."""
+    name = status["agent"]
+    if status["path"]:
+        binary = f"{status['binary']} {status['version'] or '?'}"
+    else:
+        binary = f"{status['binary']} not found"
+    if status["error"] is not None:
+        return f"{name:<12} {binary:<24} installed: unknown ({status['error']})"
+    where = status["installed_at"]
+    state = f"yes ({where})" if where else "no"
+    if not where:
+        closed = "-"
+    else:
+        closed = {True: "yes", False: "no", None: "n/a"}[status["fails_closed"]]
+    problems = status["problems"]
+    extra = f"  problems: {problems}, run {LAUNCHER} doctor {name}" if problems and where else ""
+    mark = "  running here" if name == here else ""
+    return f"{name:<12} {binary:<24} installed: {state}  fails closed: {closed}{extra}{mark}"
+
+
+def agents(names: list, document: Optional[dict] = None) -> int:
+    """One line per agent, then the agent this shell runs in. Under --json, DOCUMENT gets the same values:
+    schema, agents (one agent_status each) and running_in, null when unknown."""
     running = running_harness(os.environ)
     here = running[0] if len(running) == 1 else None
-    for name in names:
-        agent = AGENTS[name]
-        path = shutil.which(agent.binary)
-        version = doctor.binary_version(path) if path else None
-        binary = f"{agent.binary} {doctor.dotted(version) if version else '?'}" if path else f"{agent.binary} not found"
-        report = Quiet()
-        try:
-            agent.check(report, version)
-            where = installed_at(name)
-        except doctor.Unknown as error:
-            print(f"{name:<12} {binary:<24} installed: unknown ({error})", flush=True)
-            continue
-        if any(status == "FAIL" and ("lets the tool run" in detail or doctor.UNGOVERNED in detail) for status, detail in report.lines):
-            closed = "no"
-        elif any(status == "ok" and "fails closed" in detail for status, detail in report.lines):
-            closed = "yes"
-        else:
-            closed = "n/a"
-        problems = sum(status == "FAIL" for status, _ in report.lines)
-        state = f"yes ({where})" if where else "no"
-        extra = f"  problems: {problems}, run {LAUNCHER} doctor {name}" if problems and where else ""
-        mark = "  running here" if name == here else ""
-        print(f"{name:<12} {binary:<24} installed: {state}  fails closed: {closed if where else '-'}{extra}{mark}", flush=True)
+    statuses = [agent_status(name) for name in names]
+    for status in statuses:
+        print(agent_line(status, here), flush=True)
     if here:
         print(f"running in: {here}", flush=True)
     else:
         claims = f"{', '.join(running)} all claim this session" if running else "no harness signal in this shell"
         print(f"running in: unknown ({claims}); ask the person which agent this is, then name it", flush=True)
+    if document is not None:
+        document.update({"schema": AGENTS_SCHEMA, "agents": statuses, "running_in": here})
     return 0
 
 
@@ -2100,13 +2143,15 @@ def setup_stop(output: str, flags: Sequence[str] = ()) -> setup_output.Stop:
 
 def run_verb(verb: str, chosen: list, flags: list, checks: Sequence[str] = (), extra: Optional[dict] = None) -> int:
     if verb in ("agents", "status"):
-        return agents(chosen)
+        return agents(chosen, extra)
     if verb == "setup":
         return setup_codex(flags, extra is not None)
     if verb == "doctor":
         if "--list-checks" in flags:
             return doctor.list_checks(tuple(AGENTS[name] for name in chosen))
         # Under --json the doctor's lines join the one object as its checks, beside the stop or ok.
+        if extra is not None:
+            extra["schema"] = doctor.Report.SCHEMA
         shown = extra.setdefault("checks", []) if extra is not None else None
         return doctor.run(tuple(AGENTS[name] for name in chosen), "--probe" in flags, tuple(dict.fromkeys(checks)),
                           mws="--mws" in flags, shown_checks=shown)
