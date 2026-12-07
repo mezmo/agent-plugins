@@ -136,11 +136,11 @@ class EvidenceTests(ProposeCase):
         self.assertIn("  skipped 1: not on the learnable list", self.lines)
 
     # Only programs that read or print and run nothing they are given. Left out on doubt: sort
-    # (--compress-program), rg (--pre), yq, file (-z), uniq (writes its output file), hostname (sets it).
+    # (--compress-program), rg (--pre), yq, file (-z), uniq (writes its output file), hostname (sets it),
+    # diff (--output writes a file), date (-s sets the clock).
     LEARNABLE = {
-        "basename", "cat", "cmp", "cut", "date", "df", "diff", "dirname", "du", "echo", "egrep", "fgrep", "grep",
-        "head", "id", "jq", "ls", "printf", "pwd", "realpath", "stat", "tail", "tr", "uname", "wc", "which",
-        "whoami",
+        "basename", "cat", "cmp", "cut", "df", "dirname", "du", "echo", "egrep", "fgrep", "grep", "head", "id",
+        "jq", "ls", "printf", "pwd", "realpath", "stat", "tail", "tr", "uname", "wc", "which", "whoami",
     }
 
     def test_the_learnable_list_is_pinned(self) -> None:
@@ -153,7 +153,7 @@ class EvidenceTests(ProposeCase):
         # A name in another case is another program on a case-sensitive disk, and on macOS it runs rm or
         # make; a path names a file the evidence did not pin.
         programs = ["pytest", "git", "tar", "sed", "awk", "less", "more", "sort", "rg", "yq", "file", "uniq",
-                    "hostname", "make", "python3.12", "npm", "sh", "find", "true", "false", "RM", "Make", "LS",
+                    "hostname", "diff", "date", "make", "python3.12", "npm", "sh", "find", "true", "false", "RM", "Make", "LS",
                     "Cat", "/usr/bin/ls", "./ls", "~/bin/cat"]
         records = [record for n, program in enumerate(programs) for record in call(f"{program} x", n)]
         self.assertEqual(self.programs(*records), [])
