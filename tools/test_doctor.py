@@ -16,7 +16,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable, Union
+from typing import Any, Callable, Optional, Union
 from unittest import mock
 
 DOCTOR = Path(__file__).resolve().with_name("doctor.py")
@@ -766,11 +766,13 @@ class ClaudeCodeTests(DoctorTestCase):
         self.write(".claude/settings.json", {"enabledPlugins": {f"{name}@mezmo": enabled}})
         return folder
 
-    def fake_claude(self, key_set: bool = True, enabled: bool = True, ledger_enabled: bool = True) -> None:
+    def fake_claude(
+        self, key_set: bool = True, enabled: bool = True, ledger_enabled: bool = True, mcp_url: Optional[str] = None
+    ) -> None:
         """A claude whose `plugin configure --json` answers as the real one: option names, never the key."""
         options = {
-            "configured": ["governance_access_key"] if key_set else [],
-            "inputs": {"governance_enabled": enabled, "ledger_enabled": ledger_enabled},
+            "configured": (["governance_access_key"] if key_set else []) + (["mcp_url"] if mcp_url else []),
+            "inputs": {"governance_enabled": enabled, "ledger_enabled": ledger_enabled, "mcp_url": mcp_url or ""},
         }
         fake = self.bin / "claude"
         fake.write_text(
@@ -812,6 +814,26 @@ class ClaudeCodeTests(DoctorTestCase):
                                   and "Claude Code key" not in line and "MEZMO_GOVERNANCE_" not in line], [])
                 self.assertEqual(self.stub.requests, [])
                 self.assertEqual(self.lines(result, "shell settings"), [])
+
+    def test_the_placeholder_remove_saves_is_no_plugin_key(self) -> None:
+        # governance_config.py remove saves "off" over the key, both switches off and mcp_url "removed".
+        # The CLI names the key option as configured all the same: the doctor must not call it a saved
+        # key, or the shell lines skip on a plugin that holds none (sd:12834).
+        no_shell = {"MEZMO_GOVERNANCE_URL": None, "MEZMO_GOVERNANCE_TOKEN": None, "MEZMO_LEDGER_URL": None}
+        removed = {"enabled": False, "ledger_enabled": False}
+        cases = (("removed", "FAIL", "no key is saved"), ("off", "skip", "the plugin's governance switch is off"))
+        for mcp_url, shell_status, why in cases:
+            with self.subTest(mcp_url=mcp_url):
+                shutil.rmtree(self.home / ".claude", ignore_errors=True)
+                self.fake_claude(mcp_url=mcp_url, **removed)
+                self.install_plugin()
+
+                result = self.doctor(**no_shell)
+
+                self.assertEqual(result.returncode, 1, result.stdout)
+                for name in ("MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN"):
+                    self.assertStatus(result, name, shell_status)
+                self.assertIn(why, self.assertStatus(result, "Claude Code key", "FAIL"))
 
     def test_a_targeted_credential_check_fails_where_the_plugin_that_keeps_the_key_is_off(self) -> None:
         # The shell lines skip because the Claude Code plugin keeps its own key, and leave the plugin to the

@@ -294,6 +294,11 @@ def removal_left(options: Optional[Mapping[str, Any]]) -> bool:
                 and not options.get("ledger_enabled") and options.get("mcp_url") == MCP_REMOVED)
 
 
+def holds_key(options: Optional[Mapping[str, Any]]) -> bool:
+    """Whether the plugin options hold a saved key: the placeholder remove saves is none (sd:12834)."""
+    return bool(options and options.get("key_set")) and not removal_left(options)
+
+
 def available_plugin_options(claude: ClaudeRunner, plugin_id: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     try:
         return plugin_options(claude, plugin_id), None
@@ -488,7 +493,7 @@ def resolve(sources: Sequence[Tuple[str, Mapping[str, str]]], options: Optional[
         report.update(configured=True, source=found[0], url=url, key=mc.mask(found[1]), readable_key=found[1])
         return report
     # The placeholder remove saves is no key: a switched-off one would read as saved to signup (sd:12819).
-    held = bool(options and options.get("key_set")) and not removal_left(options)
+    held = holds_key(options)
     report["switched_off"] = held and not options.get("enabled")
     if held:
         # Switched off, the saved key and URL still show: guided setup's G3 reads them after sign-up.
@@ -517,7 +522,7 @@ def ledger_report(
     found = _first(sources, (LEDGER_KEY_ENV,)) or _first(sources, KEY_ENVS)
     if found:
         report.update(source=found[0], key=mc.mask(found[1]), readable_key=found[1])
-    elif options and options.get("key_set"):
+    elif holds_key(options):
         report.update(source="plugin options", key=OPTION_KEY)
     else:
         report["why"] = "no service account token is configured"
@@ -1140,7 +1145,7 @@ def main(
                     print(f"Cannot check the token: {plugin_error} Supply --key-file or a configured environment token.", file=sys.stderr)
                     return EXIT_ERROR
                 # A key saved with the switch off (--governance-off, --mcp-only) is still a saved key.
-                if report["configured"] or (options and options.get("key_set")):
+                if report["configured"] or holds_key(options):
                     # Not a failure: /mezmo:test runs check, and a failed exit would land in the ledger.
                     print("skip  the service account token is a sensitive plugin option, which this script can't "
                           "read. status shows the hooks' last result; pass --key-file to check the token itself.")

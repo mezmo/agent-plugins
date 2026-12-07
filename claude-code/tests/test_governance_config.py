@@ -948,6 +948,25 @@ class CliTest(CliCase):
         self.assertIn("skip  the service account token is a sensitive plugin option", out)
         self.assertEqual(http.calls, [])
 
+    def test_check_after_remove_reports_no_saved_key(self):
+        # remove saves the "off" placeholder over the key; check must not take it for a key kept as a
+        # sensitive option and skip, as status already doesn't (sd:12834).
+        claude, http = FakeClaude(key_set=True), FakeHttp()
+        self.assertEqual(self.run_cli("remove", claude=claude)[0], 0)
+        code, out, err = self.run_cli("check", claude=claude, http=http)
+        self.assertEqual(code, gc.EXIT_USAGE, out)
+        self.assertNotIn("sensitive plugin option", out)
+        self.assertIn("isn't configured", err)
+        self.assertEqual(http.calls, [])
+        # A real key with every switch off and MCP off, from configure --mcp-only then remove --mcp-only,
+        # is still a saved key.
+        claude = FakeClaude()
+        self.assertEqual(self.run_cli("configure", "--key", KEY, "--mcp-only", claude=claude)[0], 0)
+        self.assertEqual(self.run_cli("remove", "--mcp-only", claude=claude)[0], 0)
+        code, out, err = self.run_cli("check", claude=claude, http=http)
+        self.assertEqual(code, 0, err)
+        self.assertIn("skip  the service account token is a sensitive plugin option", out)
+
     def test_check_without_any_key_still_fails(self):
         code, _, err = self.run_cli("check")
         self.assertEqual(code, gc.EXIT_USAGE)

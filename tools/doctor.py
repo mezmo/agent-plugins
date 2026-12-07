@@ -50,6 +50,8 @@ DEFAULT_API_URL = "https://api.mezmo.com"
 DEFAULT_URL = DEFAULT_API_URL + "/governance/workflow/authorize"
 # The Claude Code plugin's ledger: the API URL plus this path, unless MEZMO_LEDGER_URL is set.
 LEDGER_PATH = "/v1/audit/events"
+# The mcp_url governance_config.py remove saves to mark its placeholder key (its MCP_REMOVED).
+MCP_REMOVED = "removed"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 REQUEST_SECONDS = 15.0
 APP_SERVER_SECONDS = 10.0
@@ -867,6 +869,7 @@ def claude_options(plugin: str) -> Optional[dict]:
     """The plugin's saved option names, API URL and switches, from `claude plugin configure --json`, or None when unknown.
 
     Its JSON holds no sensitive value: Claude Code keeps the key out of it (claude-code/scripts/governance_config.py).
+    "key" is False for the placeholder governance_config.py remove saves, which the JSON lists as configured.
     """
     binary = shutil.which("claude")
     if binary is None:
@@ -888,13 +891,21 @@ def claude_options(plugin: str) -> Optional[dict]:
         value = inputs.get(name, True)
         return value.strip().lower() not in ("0", "false", "no", "off") if isinstance(value, str) else bool(value)
 
-    api_url = inputs.get("api_url") if "api_url" in configured else None
-    return {
+    def text(name: str) -> Optional[str]:
+        value = inputs.get(name) if name in configured else None
+        return value.strip() or None if isinstance(value, str) else None
+
+    options = {
         "key": "governance_access_key" in configured,
         "enabled": switch("governance_enabled"),
-        "api_url": api_url.strip() if isinstance(api_url, str) and api_url.strip() else None,
+        "api_url": text("api_url"),
         "ledger_enabled": switch("ledger_enabled"),
     }
+    # governance_config.py remove saves a placeholder over the key, which the CLI still lists as configured:
+    # only its mcp_url marker, with every switch off, tells it from a real key (governance_config.removal_left).
+    switched_off = not (options["enabled"] or options["api_url"] or options["ledger_enabled"])
+    removed = switched_off and text("mcp_url") == MCP_REMOVED
+    return {**options, "key": options["key"] and not removed}
 
 
 def claude_ledger(report: Report, plugin: str, settings: dict) -> bool:
