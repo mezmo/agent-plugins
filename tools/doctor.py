@@ -884,7 +884,12 @@ def mezmo_setup_state(report: Report, agent: str, mcp: Any, fix: str) -> MezmoSe
     # The hooks' "ignoring config.json" warning would repeat on every read: the report says it once below.
     with contextlib.redirect_stderr(io.StringIO()):
         config = codex_settings.read_config()
-        governance = codex_settings.governance_enabled()
+        try:
+            known: Optional[str] = codex_settings.api_host(mcp.value or "")
+        except codex_settings.SettingsError:
+            known = None
+        # Per environment; an unknown one counts as on when governance is on anywhere, as in the hooks.
+        governance = codex_settings.governance_on_for(known)
     try:
         api = codex_settings.api_base(mcp.value or "")
         host = codex_settings.api_host(mcp.value or "")
@@ -1332,7 +1337,7 @@ def codex_mcp_setting(report: Report) -> Optional[Any]:
         return found if found.source == "default" else found._replace(source=shown(Path(found.source)))
     except codex_settings.SettingsError as error:
         with contextlib.redirect_stderr(io.StringIO()):
-            governance = codex_settings.governance_enabled()
+            governance = codex_settings.governance_on_for(None)
         if governance:
             report.line("FAIL", "Codex Mezmo", f"{error}, so with governance on the Codex hooks block every call", CODEX_SETUP_FIX)
         else:

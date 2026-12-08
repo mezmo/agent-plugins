@@ -137,12 +137,20 @@ agent, and the agent must have a policy; until then every call is refused with `
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" save-key --kind governance --key-file "<KEY_FILE>" --delete-key-file [--mcp-url <url>]
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" set --governance on
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" set --governance on [--mcp-url <url>]
 ```
 
+Give `set` the same `--mcp-url` as `save-key` when there is one, so governance goes on for the
+environment the token was saved for. `set --governance on` refuses an environment with no governance
+token.
+
 `save-key` checks that Mezmo Governance accepts the token, and records nothing. To turn governance
-off again: `set --governance off`. The ledger and governance switches are in `~/.mezmo/config.json`,
-which the Codex plugin shares, so they apply to Codex on this machine too: tell the user.
+off again: `set --governance off`. Governance is on or off per Mezmo environment, like its token:
+`set` changes only one environment: `--mcp-url`'s, else this session's (it refuses `on` when the
+settings files name another), so tell the user that
+other environments keep their own setting, and that turning it on in another one needs that
+environment's token too. The switches are in `~/.mezmo/config.json`, which the Codex plugin shares,
+so they apply to Codex's environment of the same name too: tell the user.
 
 ## 6. Telemetry
 

@@ -193,7 +193,7 @@ def config() -> Dict[str, Any]:
     that can't be read, rather than replace it and lose what it said."""
     current = ms.read_config()
     if current is None:
-        return {"ledger": True, "governance": False}
+        return {"ledger": True}
     if current.get("unreadable"):
         raise SetupError(f"{ms.config_path()} can't be read. Fix or delete it, then run setup again.")
     return dict(current)
@@ -250,6 +250,9 @@ def save_key(kind: str, key: str, url: str, send: Transport = mc.http_request, p
         store = ms.KEY_FILE
         ms.write_key(store, kind, host, key)
     data["key_store"] = store
+    if kind == ms.PAT:
+        # Setting up an environment records its governance off, unless it is already on or off for it.
+        data = ms.with_governance_decided(data, host)
     ms.write_config(data)
     print(f"ok    saved the {'personal access token' if kind == ms.PAT else 'governance service token'} "
           f"{mc.mask(key)} for {host} ({store})")
@@ -351,7 +354,7 @@ def status(claude: ClaudeRunner = mc.run_claude, cwd: Optional[pathlib.Path] = N
     if incident and not (os.environ.get("MEZMO_LEDGER_LAUNCHED") or "").strip():
         print(f"Warning: MEZMO_LEDGER_INCIDENT_KEY={incident} is set, but not by ledger_investigation.py launch, so "
               "the ledger hooks ignore it. Remove it where it's set, then restart Claude Code.")
-    ledger_on, governance_on = ms.ledger_enabled(), ms.governance_enabled()
+    ledger_on, governance_on = ms.ledger_enabled(), ms.governance_on_for(host)
     pat = ms.saved_key(ms.PAT, host)
     governance_key = ms.saved_key(ms.GOVERNANCE, host)
     store = f" ({pat.source})" if pat.source else ""
@@ -366,7 +369,10 @@ def status(claude: ClaudeRunner = mc.run_claude, cwd: Optional[pathlib.Path] = N
         print(ms.keep_output_line())
         if ms.keeps_outside_default():
             print(f"  Warning: {ms.KEEP_OUTPUT_WARNING}")
-    print(f"Governance: {'on' if governance_on else 'off'}")
+    print(f"Governance for {host}: {'on' if governance_on else 'off'}")
+    elsewhere = ms.governance_elsewhere(current, host)
+    if elsewhere:
+        print(f"  Also on for: {', '.join(elsewhere)}")
     if governance_on:
         if governance_key.value:
             print(f"Governance service token for {host}: {mc.mask(governance_key.value)}")
@@ -398,7 +404,7 @@ def check(send: Transport = mc.http_request, cwd: Optional[pathlib.Path] = None,
         print(f"FAIL: {error}")
         return 1
     failed = False
-    kinds = [ms.PAT] + ([ms.GOVERNANCE] if ms.governance_enabled() else [])
+    kinds = [ms.PAT] + ([ms.GOVERNANCE] if ms.governance_on_for(host) else [])
     for kind in kinds:
         key = ms.saved_key(kind, host).value
         if not key:
@@ -458,7 +464,8 @@ def _parser() -> argparse.ArgumentParser:
     save.add_argument("--mcp-url", help="save it for this MCP URL's environment instead of the current one")
     toggle = sub.add_parser("set", help="Turn the ledger or governance on or off")
     toggle.add_argument("--ledger", choices=("on", "off"))
-    toggle.add_argument("--governance", choices=("on", "off"))
+    toggle.add_argument("--governance", choices=("on", "off"), help="for this Mezmo environment only")
+    toggle.add_argument("--mcp-url", help="the environment --governance is for, instead of the one the settings files name")
     toggle.add_argument(
         "--keep-output-for", metavar="TOOLS",
         help="Comma-separated tools whose output the ledger records: an MCP server's name (mezmo), a tool (Bash) or "
@@ -500,10 +507,36 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
             return 0
         if args.command == "set":
             data = config()
-            for name in ("ledger", "governance"):
-                value = getattr(args, name)
-                if value is not None:
-                    data[name] = value == "on"
+            if args.ledger is not None:
+                data["ledger"] = args.ledger == "on"
+            host = None
+            if args.governance is not None:
+                # Per environment, like its keys: on for dev changes nothing for prod. Without --mcp-url, the one
+                # this session's hooks check: MEZMO_MCP_URL, else production.
+                url = args.mcp_url or ms.mcp_url(ms.CLAUDE_CODE).value or ""
+                try:
+                    host = ms.api_host(url)
+                except ms.SettingsError:
+                    if args.governance == "on":
+                        raise
+                    host = None
+                if args.governance == "on" and not args.mcp_url:
+                    # save-key saved for the URL the settings files name, which the next session uses: on must not
+                    # land on another environment.
+                    try:
+                        named = ms.api_host(current_url(None, cwd)[0])
+                    except ms.SettingsError:
+                        named = host
+                    if ms.governance_host(named) != ms.governance_host(host):
+                        raise SetupError(
+                            f"this session uses {host}, but the settings files name {named}, which a new session will"
+                            " use: give --mcp-url for the one to govern. Nothing was saved."
+                        )
+                if args.governance == "on" and host is not None and not ms.saved_key(ms.GOVERNANCE, host).value:
+                    # On without a token blocks every call there, this setup's included.
+                    raise SetupError(f"{ms.missing_key_reason(ms.GOVERNANCE, host)}: save one with save-key --kind"
+                                     " governance first. Nothing was saved.")
+                data = ms.with_governance(data, host, args.governance == "on")
             if args.keep_output_for is not None:
                 listed = ms.parse_keep_output_for(args.keep_output_for)
                 if listed is None:
@@ -511,7 +544,12 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
                 else:
                     data["keep_output_for"] = listed
             ms.write_config(data)
-            print(f"ok    ledger {'on' if data.get('ledger', True) else 'off'}, governance {'on' if data.get('governance') else 'off'}")
+            print(f"ok    ledger {'on' if data.get('ledger', True) else 'off'}")
+            if host is not None:
+                print(f"ok    governance {args.governance} for {host}; other Mezmo environments are as they were")
+            elif args.governance == "off":
+                print("ok    governance off for every Mezmo environment: this session's MCP URL leads to none, so it"
+                      " can't be turned off for one")
             print(f"ok    {ms.keep_output_line()}")
             if args.keep_output_for is not None and ms.keeps_outside_default():
                 print(f"Warning: {ms.KEEP_OUTPUT_WARNING}")

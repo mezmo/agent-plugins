@@ -11,8 +11,10 @@ error, never a quiet production default.
 - Codex: the MCP URL is the `url` of `[mcp_servers.mezmo]` in Codex's config.toml, which setup writes.
   Codex can't expand variables there, so the entry Codex connects to is the one source.
 
-~/.mezmo/config.json, written by setup, says what is on: {"ledger": true, "governance": false,
-"key_store": "keychain", "keep_output_for": ["mezmo"]}. It never holds a key. keep_output_for names the tools
+~/.mezmo/config.json, written by setup, says what is on: {"ledger": true, "governance":
+{"api.use.dev.mezmo.it": true}, "key_store": "keychain", "keep_output_for": ["mezmo"]}. It never holds a key.
+Governance is on or off per Mezmo API host, like the keys: "*" covers every host not named, and an older setup's
+"governance": true means on for every host. keep_output_for names the tools
 whose output the ledger records: an MCP server's name, or a tool name with shell wildcards. Every other
 call is recorded without its output, which is whatever the system returned and can hold anything. Keys are saved per API host and kind (the personal
 access token, `pat`, and the governance service token, `governance`) in the macOS Keychain, the
@@ -36,7 +38,7 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, NamedTuple, Optional, Tuple
+from typing import Dict, List, NamedTuple, Optional, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
 try:
@@ -187,11 +189,76 @@ def ledger_enabled() -> bool:
     return config is not None and not config.get("unreadable") and config.get("ledger", True) is not False
 
 
-def governance_enabled() -> bool:
+def governance_host(host: str) -> str:
+    """The key a host's governance switch is saved under: lowercase, without https's default port."""
+    host = host.strip().lower()
+    return host[:-len(":443")] if host.endswith(":443") else host
+
+
+def governance_hosts(config: Optional[dict]) -> Dict[str, bool]:
+    """config.json's governance switches by API host. An older setup's true or false covers every host ("*")."""
+    value = (config or {}).get("governance")
+    if isinstance(value, bool):
+        return {"*": value}
+    if isinstance(value, dict):
+        return {(name if name == "*" else governance_host(str(name))): on
+                for name, on in value.items() if isinstance(on, bool)}
+    return {}
+
+
+def governance_decided(config: Optional[dict], host: str) -> Optional[bool]:
+    """This host's own switch, else "*", else None: not decided."""
+    hosts = governance_hosts(config)
+    return hosts.get(governance_host(host), hosts.get("*"))
+
+
+def governance_on_for(host: Optional[str]) -> bool:
+    """Whether governance is on for this API host: its own switch, else "*", else off, so turning it on for one
+    environment changes no other. Fails closed: an unreadable config.json is on, and so is an MCP URL with no
+    Mezmo API (host None) while governance is on for any host, since it can't name its environment."""
     config = read_config()
     if config is None:
         return False
-    return bool(config.get("unreadable")) or config.get("governance") is True
+    if config.get("unreadable"):
+        return True
+    if host is None:
+        return any(governance_hosts(config).values())
+    return governance_decided(config, host) is True
+
+
+def client_api_host(client: str) -> Optional[str]:
+    """The API host this client's MCP URL leads to, or None when it can't be read or has no API."""
+    try:
+        return api_host(mcp_url(client).value or "")
+    except SettingsError:
+        return None
+
+
+def governance_enabled(client: str) -> bool:
+    """Whether governance is on for the environment this client's MCP URL leads to."""
+    return governance_on_for(client_api_host(client))
+
+
+def with_governance(config: dict, host: Optional[str], on: bool) -> dict:
+    """config with governance turned on or off for host only; with host None, off for every host."""
+    hosts = governance_hosts(config)
+    if host is None:
+        hosts = {name: False for name in hosts} or {"*": False}
+    else:
+        hosts[governance_host(host)] = on
+    return {**config, "governance": hosts}
+
+
+def governance_elsewhere(config: Optional[dict], host: str) -> List[str]:
+    """The other hosts governance is on for, for status."""
+    hosts = governance_hosts(config)
+    names = sorted(name for name, on in hosts.items() if on and name not in (governance_host(host), "*"))
+    return (["every environment not named (an older setup's switch)"] if hosts.get("*") else []) + names
+
+
+def with_governance_decided(config: dict, host: str) -> dict:
+    """config with governance recorded off for host, unless something already decides it."""
+    return config if governance_decided(config, host) is not None else with_governance(config, host, False)
 
 
 def write_config(data: dict) -> None:

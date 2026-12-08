@@ -200,7 +200,7 @@ class SetupTests(SettingsCase):
         code, text = self.run_setup("darwin", lambda name: f"/usr/bin/{name}", fake)
         self.assertEqual(code, 0, text)
         self.assertEqual(fake.keys, {f"{PRODUCTION_HOST} pat": KEY})
-        self.assertEqual(self.config(), {"governance": False, "key_store": "keychain", "ledger": True})
+        self.assertEqual(self.config(), {"governance": {"api.mezmo.com": False}, "key_store": "keychain", "ledger": True})
         self.assertEqual(stat.S_IMODE((self.dir / "config.json").stat().st_mode), 0o600)
         # It never asks which environment: only the token, and whether to turn governance on.
         self.assertFalse(any("URL" in prompt for prompt in self.prompts))
@@ -374,7 +374,7 @@ class NonInteractiveTests(NonInteractiveCase):
         self.assertEqual(code, 0, text)
         self.assertIn("MCP URL: https://mcp.mezmo.com/mcp", text)
         self.assertIn(f"personal access token for {PRODUCTION_HOST}: saved", text)
-        self.assertIn("governance: off", text)
+        self.assertIn("governance for api.mezmo.com: off", text)
 
     def test_status_before_setup(self) -> None:
         code, text = self.main("--status")
@@ -595,6 +595,46 @@ class KeepOutputForTests(NonInteractiveCase):
         self.assertIn("no tool", text)
 
 
+class PerEnvironmentGovernanceTests(NonInteractiveCase):
+    """Governance is on or off per Mezmo environment, like the keys."""
+
+    def test_setup_for_dev_leaves_prod_as_it_was(self) -> None:
+        mezmo_settings.write_config({"ledger": True, "governance": {"api.mezmo.com": True}, "key_store": "file"})
+        code, text = self.main("--key-file", str(self.key_file()), "--governance-key-file", str(self.key_file(GOVERNANCE_KEY)),
+                               "--governance", "on", "--mcp-url", DEV_MCP)
+        self.assertEqual(code, 0, text)
+        self.assertIn(f"Mezmo Governance is on for {DEV_HOST}", text)
+        self.assertEqual(self.config()["governance"], {"api.mezmo.com": True, DEV_HOST: True})
+        code, text = self.main("--governance", "off")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.config()["governance"], {"api.mezmo.com": True, DEV_HOST: False})
+
+    def test_a_rerun_on_another_spelling_of_the_url_keeps_its_switch(self) -> None:
+        # https's default port names the same environment: a rerun must not record governance off for it.
+        mezmo_settings.write_config({"ledger": True, "governance": {"api.mezmo.com": True}, "key_store": "file"})
+        code, text = self.main("--key-file", str(self.key_file()), "--governance-key-file",
+                               str(self.key_file(GOVERNANCE_KEY)), "--mcp-url", "https://mcp.mezmo.com:443/mcp")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.config()["governance"], {"api.mezmo.com": True})
+        self.assertIn("Mezmo Governance is on for", text)
+
+    def test_the_hooks_follow_the_entrys_environment(self) -> None:
+        import support_settings
+
+        support_settings.set_up(self.dir, self.codex, mcp_url=DEV_MCP, governance=None, ledger=None)
+        # Prod on says nothing about dev: off until turned on for dev.
+        mezmo_settings.write_config({"ledger": False, "governance": {"api.mezmo.com": True}, "key_store": "file"})
+        self.assertFalse(mezmo_settings.governance_enabled(mezmo_settings.CODEX))
+        mezmo_settings.write_config({"ledger": False, "governance": {"api.mezmo.com": True, DEV_HOST: False},
+                                     "key_store": "file"})
+        self.assertFalse(mezmo_settings.governance_enabled(mezmo_settings.CODEX))
+        mezmo_settings.write_config({"ledger": False, "governance": {DEV_HOST: True}, "key_store": "file"})
+        self.assertTrue(mezmo_settings.governance_enabled(mezmo_settings.CODEX))
+        # An older setup's switch covers every environment.
+        mezmo_settings.write_config({"ledger": False, "governance": True, "key_store": "file"})
+        self.assertTrue(mezmo_settings.governance_enabled(mezmo_settings.CODEX))
+
+
 class SwitchOffTests(NonInteractiveCase):
     """Turning governance or the ledger off needs no token and no request: a rejected token or an outage can't
     keep governance on, blocking every call."""
@@ -612,11 +652,12 @@ class SwitchOffTests(NonInteractiveCase):
     def test_governance_off_saves_with_the_token_rejected(self) -> None:
         code, text = self.main("--governance", "off")
         self.assertEqual(code, 0, text)
-        self.assertEqual(self.config(), {**self.saved, "governance": False})
+        self.assertEqual(self.config(), {**self.saved, "governance": {"api.mezmo.com": False}})
+        self.assertIn("off for api.mezmo.com", text)
         self.assertEqual(self.sent, [])
         code, text = self.main("--ledger", "off")
         self.assertEqual(code, 0, text)
-        self.assertEqual(self.config(), {**self.saved, "governance": False, "ledger": False})
+        self.assertEqual(self.config(), {**self.saved, "governance": {"api.mezmo.com": False}, "ledger": False})
         self.assertEqual(self.sent, [])
 
     def test_anything_more_than_switching_off_still_checks_the_token(self) -> None:

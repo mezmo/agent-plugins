@@ -121,7 +121,7 @@ MAX_REFERENCES = 20
 MEMORY_BRIEF_TOOL_NAME = "mezmo_memory_brief"
 # For application.version. A file install has no manifest beside the script, so this is a
 # constant, and test_ledger.py checks it against .codex-plugin/plugin.json.
-LEDGER_VERSION = "0.12.2"
+LEDGER_VERSION = "0.12.3"
 # The socket timeout of each request this hook makes, and the deadline its main thread waits for
 # its ledger threads from when they start. A socket timeout alone bounds neither DNS nor the whole
 # request, hence the threads. Read at call time, so a test can patch it.
@@ -311,7 +311,7 @@ def _locked(path: Path, timeout: Optional[float] = None) -> Iterator[None]:
 
 def governance_configured() -> bool:
     """Whether governance is on and can reach the service, so this call has a decision there."""
-    if not mezmo_settings.governance_enabled():
+    if not mezmo_settings.governance_enabled(mezmo_settings.CODEX):
         return False
     try:
         return mezmo_settings.key_for(mezmo_settings.GOVERNANCE, mezmo_settings.CODEX).value is not None

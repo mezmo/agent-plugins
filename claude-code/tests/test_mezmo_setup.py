@@ -110,11 +110,99 @@ class UrlTests(SetupTestCase):
 class SetTests(SetupTestCase):
     def test_a_first_setup_starts_with_the_ledger_on_and_governance_off(self) -> None:
         self.assertEqual(self.run_setup("set", "--ledger", "on")[0], 0)
-        self.assertEqual(ms.read_config(), {"ledger": True, "governance": False})
-        self.run_setup("set", "--governance", "on")
-        self.assertTrue(ms.governance_enabled())
+        self.assertEqual(ms.read_config(), {"ledger": True})
+        self.assertFalse(ms.governance_on_for("api.mezmo.com"))
+        # On needs that environment's governance token first.
+        code, out, err = self.run_setup("set", "--governance", "on")
+        self.assertEqual(code, 1, out)
+        self.assertIn("save-key --kind governance", err)
+        self.assertFalse(ms.governance_on_for("api.mezmo.com"))
+        ms.write_config({**ms.read_config(), "key_store": ms.KEY_FILE})
+        mezmo_env.save_key(str(self.home), ms.GOVERNANCE, "sts_prod", "api.mezmo.com")
+        code, out, _ = self.run_setup("set", "--governance", "on")
+        self.assertIn("governance on for api.mezmo.com", out)
+        self.assertTrue(ms.governance_on_for("api.mezmo.com"))
         self.run_setup("set", "--ledger", "off", "--governance", "off")
-        self.assertEqual((ms.ledger_enabled(), ms.governance_enabled()), (False, False))
+        self.assertEqual((ms.ledger_enabled(), ms.governance_on_for("api.mezmo.com")), (False, False))
+
+    def test_governance_is_per_environment(self) -> None:
+        # Prod was set up: saving its token decided governance off for it.
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
+        with patch.object(ms, "write_key"):
+            self.run_setup("save-key", "--kind", "pat", "--key-file", ReviewFixTests.key_file(self), "--delete-key-file",
+                           "--mcp-url", "https://mcp.mezmo.com/mcp", send=FakeSend((202, '{"accepted": 0}')))
+        self.assertEqual(ms.read_config()["governance"], {"api.mezmo.com": False})
+        # On for dev, from a dev directory, changes nothing for prod.
+        for host in ("api.mezmo.com", "api.use.dev.mezmo.it"):
+            mezmo_env.save_key(str(self.home), ms.GOVERNANCE, "sts_" + host, host)
+        self.run_setup("url", "--mcp-url", DEV, "--here")
+        code, out, _ = self.run_setup("set", "--governance", "on", "--mcp-url", DEV)
+        self.assertIn("governance on for api.use.dev.mezmo.it", out)
+        self.assertEqual(ms.read_config()["governance"], {"api.mezmo.com": False, "api.use.dev.mezmo.it": True})
+        self.assertFalse(ms.governance_on_for("api.mezmo.com"))
+        # Any other environment with no switch of its own stays off, token saved or not.
+        self.assertFalse(ms.governance_on_for("api.use.int.logdna.net"))
+        mezmo_env.save_key(str(self.home), ms.PAT, "sta_int", "api.use.int.logdna.net")
+        self.assertFalse(ms.governance_on_for("api.use.int.logdna.net"))
+        self.run_setup("set", "--governance", "on", "--mcp-url", "https://mcp.mezmo.com/mcp")
+        self.run_setup("set", "--governance", "off", "--mcp-url", DEV)
+        self.assertEqual(ms.read_config()["governance"], {"api.use.dev.mezmo.it": False, "api.mezmo.com": True})
+        code, out, _ = self.run_setup("status")
+        self.assertIn("Governance for api.use.dev.mezmo.it: off", out)
+        self.assertIn("Also on for: api.mezmo.com", out)
+
+    def test_on_refuses_when_the_session_and_the_settings_files_disagree(self) -> None:
+        # The session runs prod, but `url --here` just pointed this directory at dev: save-key saved dev's token, so
+        # on must not quietly land on prod. Off still acts on the session's, the way out of a blocked session.
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
+        for host in ("api.mezmo.com", "api.use.dev.mezmo.it"):
+            mezmo_env.save_key(str(self.home), ms.GOVERNANCE, "sts_" + host, host)
+        self.run_setup("url", "--mcp-url", DEV, "--here")
+        code, out, err = self.run_setup("set", "--governance", "on")
+        self.assertEqual(code, 1, out)
+        self.assertIn("give --mcp-url", err)
+        self.assertNotIn("governance", ms.read_config())
+        code, out, _ = self.run_setup("set", "--governance", "on", "--mcp-url", DEV)
+        self.assertIn("governance on for api.use.dev.mezmo.it", out)
+        code, out, _ = self.run_setup("set", "--governance", "off")
+        self.assertEqual(code, 0)
+        self.assertIn("governance off for api.mezmo.com", out)
+
+    def test_set_follows_the_sessions_url_the_hooks_check(self) -> None:
+        # The settings files say prod, but this session runs dev: the hooks check dev, so set does too.
+        user = self.home / ".claude" / "settings.json"
+        user.parent.mkdir(exist_ok=True)
+        user.write_text(json.dumps({"env": {"MEZMO_MCP_URL": "https://mcp.mezmo.com/mcp"}}))
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
+        mezmo_env.save_key(str(self.home), ms.GOVERNANCE, "sts_dev", "api.use.dev.mezmo.it")
+        with patch.dict(os.environ, {"MEZMO_MCP_URL": DEV}):
+            # They disagree, so on needs --mcp-url; off acts on the session's, which the hooks check.
+            self.assertEqual(self.run_setup("set", "--governance", "on")[0], 1)
+            code, out, _ = self.run_setup("set", "--governance", "on", "--mcp-url", DEV)
+            self.assertIn("governance on for api.use.dev.mezmo.it", out)
+            code, out, _ = self.run_setup("set", "--governance", "off")
+        self.assertIn("governance off for api.use.dev.mezmo.it", out)
+
+    def test_governance_off_with_no_environment_turns_it_off_everywhere(self) -> None:
+        # A session whose MCP URL leads to no Mezmo API is blocked while governance is on anywhere: the way out
+        # can't name one environment, so it turns governance off for all of them.
+        ms.write_config({"ledger": True, "governance": {"api.mezmo.com": True, "api.use.dev.mezmo.it": True}})
+        with patch.dict(os.environ, {"MEZMO_MCP_URL": "https://mcp2.example.test/mcp"}):
+            code, out, _ = self.run_setup("set", "--governance", "off")
+            self.assertEqual(code, 0)
+            self.assertIn("off for every Mezmo environment", out)
+            self.assertFalse(ms.governance_enabled(ms.CLAUDE_CODE))
+            code, _, err = self.run_setup("set", "--governance", "on")
+            self.assertEqual(code, 1, err)
+
+    def test_an_older_setups_switch_stays_on_everywhere_until_changed(self) -> None:
+        ms.write_config({"ledger": True, "governance": True, "key_store": ms.KEY_FILE})
+        self.assertTrue(ms.governance_on_for("api.use.dev.mezmo.it"))
+        self.run_setup("set", "--governance", "off", "--mcp-url", DEV)
+        # Off for dev only: every other environment keeps the older setup's on.
+        self.assertEqual(ms.read_config()["governance"], {"*": True, "api.use.dev.mezmo.it": False})
+        self.assertFalse(ms.governance_on_for("api.use.dev.mezmo.it"))
+        self.assertTrue(ms.governance_on_for("api.mezmo.com"))
 
 
 class CheckAndStatusTests(SetupTestCase):
@@ -149,7 +237,7 @@ class CheckAndStatusTests(SetupTestCase):
         self.assertEqual(code, 0)
         self.assertIn(f"MCP URL:    {DEV} ({local})", out)
         self.assertIn("Mezmo API:  https://api.use.dev.mezmo.it", out)
-        self.assertIn("Governance: off", out)
+        self.assertIn("Governance for api.use.dev.mezmo.it: off", out)
         self.assertIn("Mezmo MCP:  connected", out)
         self.assertNotIn("sta_status_secret_value", out)
 

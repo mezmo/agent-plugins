@@ -142,8 +142,9 @@ def _setting(*names: str) -> Optional[str]:
 
 
 def enabled() -> bool:
-    """Whether /mezmo:setup turned governance on. Off until then, so tool calls run unchecked."""
-    return mezmo_settings.governance_enabled()
+    """Whether /mezmo:setup turned governance on for this session's Mezmo environment. Off until then, so tool
+    calls run unchecked."""
+    return mezmo_settings.governance_enabled(mezmo_settings.CLAUDE_CODE)
 
 
 def load_config() -> Optional[Config]:
