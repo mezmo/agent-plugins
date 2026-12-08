@@ -2948,6 +2948,16 @@ class UrlSecretTests(RecordingServerCase):
                                           MEZMO_GOVERNANCE_ADMIN_KEY=ADMIN)
                         self.assert_refused(result, url)
 
+    def test_a_setup_mcp_url_with_a_secret_is_refused_before_setup_starts(self) -> None:
+        # setup codex refuses the URL itself, but a retry or Ctrl-C line built from argv would copy it.
+        for url in self.secret_urls("/mcp") + ["https://example.test/mcp?token=example-only"]:
+            for form in (("--mcp-url", url), (f"--mcp-url={url}",)):
+                for json_flag in ((), ("--json",)):
+                    with self.subTest(url=url, form=form[0][:10], json=bool(json_flag)):
+                        result = self.cli("setup", "codex", *form, "--keep-key", *json_flag, stdin="")
+                        self.assert_refused(result, url)
+                        self.assertNotIn("example-only", result.stdout + result.stderr)
+
     def test_a_url_variable_with_a_secret_is_refused_by_every_verb(self) -> None:
         # setup codex is not here: it reads no URL variable, only the MCP URL Codex keeps.
         verbs = (("agents",), ("status",), ("install", "--dry-run", "claude-code"),

@@ -176,11 +176,11 @@ class Usage(Exception):
 URL_ENVS = ("MEZMO_GOVERNANCE_URL", "MEZMO_LEDGER_URL")
 
 
-def url_inputs(url: Optional[str]) -> None:
-    """Refuse, before any request, a --url or URL variable with a user, password, query or fragment: a
-    printed retry would copy it. The refusal names only its scheme and host."""
-    given = [("--url", url)] if url else []
-    for label, value in given + [(name, os.environ.get(name) or "") for name in URL_ENVS]:
+def url_inputs(url: Optional[str], label: str = "--url", envs: Sequence[str] = URL_ENVS) -> None:
+    """Refuse, before any request, a --url (or LABEL) or URL variable with a user, password, query or
+    fragment: a printed retry would copy it. The refusal names only its scheme and host."""
+    given = [(label, url)] if url else []
+    for label, value in given + [(name, os.environ.get(name) or "") for name in envs]:
         if value.strip() and doctor.url_secret(value):
             raise Usage(f"{label} {doctor.url_origin(value)} {doctor.URL_SECRET}",
                         f"{label} set to the URL with no user, password, query or fragment")
@@ -2088,6 +2088,10 @@ def setup_args(args: list) -> list:
             i += 1
         elif given and not SETUP_OPTIONS[name]:
             raise Usage(f"setup codex: {name} takes no value")
+        if name == "--mcp-url":
+            # Setup refuses it too, but the retry and Ctrl-C lines are built from argv: refuse it first.
+            # Setup reads no URL variable, so only the option is checked.
+            url_inputs(options[i].split("=", 1)[1] if given else options[i], "--mcp-url", ())
         i += 1
     return options
 def mock_main(args: list) -> int:
