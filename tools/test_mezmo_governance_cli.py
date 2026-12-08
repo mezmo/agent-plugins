@@ -1547,7 +1547,7 @@ class CommandTests(CliTestCase):
                   " the settings are unchanged.\n")
         given = ["--governance", "on", "--key-file", "/tmp/pat", "--governance-key-file", "/tmp/gov", "--delete-key-file"]
         stop = cli.setup_stop(output, given)
-        self.assertEqual(stop.next_step, f"{LAUNCHER} setup codex --governance on --governance-key-file /tmp/gov"
+        self.assertEqual(stop.next_step, f"{LAUNCHER} setup codex --governance on --governance-key-file FILE"
                                          " --delete-key-file --keep-key")
         self.assertIn("the personal access token is saved", stop.need)
         self.assertIn("the governance service token is not", stop.need)
@@ -1558,6 +1558,35 @@ class CommandTests(CliTestCase):
         self.assertEqual(stop.next_step, f"{LAUNCHER} setup codex --governance on --keep-key")
         self.assertIn("--governance-key-file", stop.need)
         self.assertIsNone(command_problem(stop.next_step))
+
+    def test_no_retry_names_a_key_file_setup_deleted(self) -> None:
+        # --delete-key-file deletes the files on failure too. Each retry keeps a saved key with --keep-key and
+        # names the option of a key not saved with FILE, for the person to write again: never the deleted path,
+        # and never a bare run, which off a terminal would take an older saved key.
+        pat, gov = ["--key-file", "/tmp/pat"], ["--governance-key-file", "/tmp/gov"]
+        token_only = "FAIL  x. Only the personal access token was saved; the settings are unchanged.\n"
+        no_key = "FAIL  no personal access token is saved for api.example.test, so there is none to keep\n"
+        before_save = "FAIL  Mezmo did not accept the personal access token (HTTP 401). Nothing was saved.\n"
+        saved = "saved the keys for api.example.test in /h/.mezmo/config.json\nFAIL  the Mezmo MCP was not set up: x\n"
+        cases = (
+            (cli.setup_stop(token_only, [*pat, *gov, "--delete-key-file"]),
+             "--governance-key-file FILE --delete-key-file --keep-key"),
+            (cli.setup_stop(no_key, ["--keep-key", *gov, "--delete-key-file"]),
+             "--governance-key-file FILE --delete-key-file"),
+            (cli.setup_stop(before_save, [*pat, *gov, "--delete-key-file"]),
+             "--key-file FILE --governance-key-file FILE --delete-key-file"),
+            (cli.setup_stop(before_save, ["--key-file=/tmp/pat", "--delete-key-file"]), "--key-file FILE --delete-key-file"),
+            (cli.setup_stop("", [*pat, "--delete-key-file"]), "--key-file FILE --delete-key-file"),
+            (cli.setup_stop(saved, [*pat, *gov, "--delete-key-file"]), "--keep-key"),
+            # Without --delete-key-file the files are still there: the retry names them.
+            (cli.setup_stop(before_save, [*pat, *gov]), "--key-file /tmp/pat --governance-key-file /tmp/gov"),
+        )
+        for stop, tail in cases:
+            with self.subTest(tail=tail):
+                self.assertEqual(stop.next_step, f"{LAUNCHER} setup codex {tail}")
+                self.assertIsNone(command_problem(stop.next_step))
+                if "FILE" in tail:
+                    self.assertIn("FILE", stop.need)
 
     def test_a_retry_after_the_keys_were_saved_and_the_settings_were_not_keeps_them(self) -> None:
         # Both keys were stored, then config.json could not be written. --delete-key-file deleted the files, so
