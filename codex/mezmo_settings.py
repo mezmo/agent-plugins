@@ -1,58 +1,91 @@
 #!/usr/bin/env python3
-"""Where the Codex hooks find the Mezmo API URL and key.
+"""Where the Mezmo plugins send their calls, which key they send, and what is turned on.
 
-Each value comes from the first of:
+One MCP URL decides every destination. The Mezmo API host is derived from it (`mcp.<rest>` becomes
+`api.<rest>`), and governance, the ledger, setup's checks and the MCP connection all use that host.
+Production is used only when no MCP URL is set at all; a URL whose API host can't be derived is an
+error, never a quiet production default.
 
-1. the environment (MEZMO_GOVERNANCE_URL, MEZMO_GOVERNANCE_TOKEN, MEZMO_LEDGER_URL, MEZMO_LEDGER_KEY);
-2. ~/.mezmo/codex.json, written by mezmo_setup.py, plus the key store it names;
-3. the production API, https://api.mezmo.com.
+- Claude Code: the MCP URL is MEZMO_MCP_URL, from Claude Code's settings (a user's or a directory's
+  `env`), else production. plugin.json expands the same variable, so the hooks and the MCP server agree.
+- Codex: the MCP URL is the `url` of `[mcp_servers.mezmo]` in Codex's config.toml, which setup writes.
+  Codex can't expand variables there, so the entry Codex connects to is the one source.
 
-codex.json holds api_url, ledger_enabled and key_store, never the key. The key is in the macOS
-Keychain, the Linux keyring (secret-tool), or ~/.mezmo/codex-key (0600). A key read from a store is
-kept in memory for this process only. A store that cannot be read warns once and counts as no key.
+~/.mezmo/config.json, written by setup, says what is on: {"ledger": true, "governance": false,
+"key_store": "keychain", "keep_output_for": ["mezmo"]}. It never holds a key. keep_output_for names the tools
+whose output the ledger records: an MCP server's name, or a tool name with shell wildcards. Every other
+call is recorded without its output, which is whatever the system returned and can hold anything. Keys are saved per API host and kind (the personal
+access token, `pat`, and the governance service token, `governance`) in the macOS Keychain, the
+Linux keyring (secret-tool), or ~/.mezmo/keys/ (0600). A key is only looked up for the host the call
+goes to, so a key saved for one environment can't be sent to another.
 
-It must be in the same folder as both hooks and mezmo_setup.py, which import it.
+This file is the same, byte for byte, in the Claude Code plugin (scripts/) and the Codex plugin. A
+test checks they still match.
 """
 
 from __future__ import annotations
 
+import fnmatch
 import functools
+import ipaddress
 import json
 import os
+import re
+import shutil
 import stat
 import subprocess
 import sys
 from pathlib import Path
-from typing import NamedTuple, Optional
+from typing import Dict, NamedTuple, Optional, Tuple
+from urllib.parse import urlsplit, urlunsplit
 
-DEFAULT_API_URL = "https://api.mezmo.com"
+try:
+    import tomllib  # Python 3.11+
+except ImportError:  # pragma: no cover
+    tomllib = None  # type: ignore[assignment]
+
+# The one place production is named.
+PRODUCTION_MCP_URL = "https://mcp.mezmo.com/mcp"
+MCP_URL_ENV = "MEZMO_MCP_URL"
 GOVERNANCE_PATH = "/governance/workflow/authorize"
 LEDGER_PATH = "/v1/audit/events"
-KEYCHAIN_SERVICE = "mezmo-ai-governance"
-KEYCHAIN_ACCOUNT = "codex"
+
+CLAUDE_CODE = "claude-code"
+CODEX = "codex"
+
+PAT = "pat"
+GOVERNANCE = "governance"
+KINDS = (PAT, GOVERNANCE)
+
+# Where in the Mezmo web app each key is made, for every message about a missing one.
+PAT_WHERE = "create one in Mezmo under User Preferences > Access Tokens"
+GOVERNANCE_WHERE = "create one in Mezmo under Organization > API Keys, for the service account bound to your agent"
+
+KEYCHAIN_SERVICE = "mezmo"
 KEYCHAIN = "keychain"
 SECRET_TOOL = "secret-tool"
 KEY_FILE = "file"
 KEY_STORES = (KEYCHAIN, SECRET_TOOL, KEY_FILE)
 STORE_SECONDS = 5.0
 
+CODEX_MCP_TABLE = re.compile(r"""^\s*\[\s*mcp_servers\s*\.\s*(?:mezmo|"mezmo"|'mezmo')\s*\]\s*(?:#.*)?$""")
+TOML_TABLE = re.compile(r"^\s*\[")
+TOML_URL = re.compile(r"""^\s*url\s*=\s*("(?:[^"\\]|\\.)*"|'[^']*')\s*(?:#.*)?$""")
+# Another form of the mezmo server's entry: a dotted key, or a quoted table name. Not mezmo-dev.
+CODEX_MCP_DOTTED = re.compile(r"""\bmcp_servers\s*\.\s*["']?mezmo["']?\s*[\].=]""")
+# `mezmo = ...` inside [mcp_servers]: an inline table.
+CODEX_MCP_INLINE = re.compile(r"""^\s*["']?mezmo["']?\s*=""")
+CODEX_SERVERS_TABLE = re.compile(r"""^\s*\[\s*mcp_servers\s*\]""")
+
+
+class SettingsError(ValueError):
+    """A setting that can't be used. Its message says how to fix it and never holds a key."""
+
 
 class Setting(NamedTuple):
     value: Optional[str]
-    # Where the value came from, for doctor and setup: "env NAME", "codex.json", "default", a key store, or "".
+    # Where the value came from, for status and setup: "env MEZMO_MCP_URL", a file, "default", a store, or "".
     source: str
-
-
-def settings_dir() -> Path:
-    return Path.home() / ".mezmo"
-
-
-def config_path() -> Path:
-    return settings_dir() / "codex.json"
-
-
-def key_path() -> Path:
-    return settings_dir() / "codex-key"
 
 
 def warn(message: str) -> None:
@@ -62,111 +95,291 @@ def warn(message: str) -> None:
         pass
 
 
-def _env(name: str) -> Optional[str]:
-    value = os.environ.get(name, "").strip()
-    return value or None
+# --- what is on ----------------------------------------------------------------------------------
 
 
-def read_config() -> dict:
-    """codex.json as a dict; {} when it is missing or unreadable (with a warning)."""
+def settings_dir() -> Path:
+    return Path.home() / ".mezmo"
+
+
+def config_path() -> Path:
+    return settings_dir() / "config.json"
+
+
+def read_config() -> Optional[dict]:
+    """config.json as a dict; None when it is missing (never set up). An unreadable one warns and reads
+    as {"unreadable": True}: set up, ledger off, governance on, so governance fails closed."""
     path = config_path()
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {}
+        return None
     except (OSError, ValueError) as error:
         warn(f"ignoring {path}: {error}")
-        return {}
+        return {"unreadable": True}
     if not isinstance(data, dict):
         warn(f"ignoring {path}: not a JSON object")
-        return {}
+        return {"unreadable": True}
     return data
 
 
-def api_url() -> Setting:
-    configured = read_config().get("api_url")
-    if isinstance(configured, str) and configured.strip():
-        return Setting(configured.strip().rstrip("/"), "codex.json")
-    return Setting(DEFAULT_API_URL, "default")
+# The Mezmo MCP server's tools: their output is Mezmo's own data.
+DEFAULT_KEEP_OUTPUT_FOR = ("mezmo",)
+
+
+def keep_output_for() -> tuple:
+    """The tools whose output the ledger records, as setup saved them, else the Mezmo MCP server's."""
+    saved = (read_config() or {}).get("keep_output_for")
+    if _valid_keep_output_for(saved):
+        return tuple(dict.fromkeys(entry.strip() for entry in saved if entry.strip()))
+    return DEFAULT_KEEP_OUTPUT_FOR
+
+
+def _valid_keep_output_for(saved: object) -> bool:
+    return isinstance(saved, list) and all(isinstance(entry, str) for entry in saved)
+
+
+def keeps_output(namespace: str, name: str, tool_name: str = "", builtin: bool = False) -> bool:
+    """Whether the ledger records this call's output: its MCP server or its full tool name is listed, or for one of
+    the agent's own tools (builtin), its name. A bare name never matches an MCP tool, so the default "mezmo" never
+    covers a tool named mezmo on another server."""
+    for entry in keep_output_for():
+        # A server's name in any case, as people type it; a tool's name exactly, as the agent sends it.
+        if (builtin and fnmatch.fnmatchcase(name, entry)) or (not builtin and entry.lower() == namespace.lower()) \
+                or (tool_name and fnmatch.fnmatchcase(tool_name, entry)):
+            return True
+    return False
+
+
+KEEP_OUTPUT_WARNING = (
+    "the ledger now records the output of tools outside Mezmo's own MCP server. Whatever they print, secrets "
+    "and customer data included, is stored in the ledger: making sure that is acceptable is your responsibility."
+)
+
+
+def parse_keep_output_for(text: str) -> Optional[list]:
+    """Setup's comma-separated list to save; None for 'default', which drops the saved list."""
+    if text.strip().lower() == "default":
+        return None
+    return list(dict.fromkeys(entry.strip() for entry in text.split(",") if entry.strip()))
+
+
+def keeps_outside_default() -> bool:
+    return any(entry.lower() not in DEFAULT_KEEP_OUTPUT_FOR for entry in keep_output_for())
+
+
+def keep_output_line() -> str:
+    saved = (read_config() or {}).get("keep_output_for")
+    ignored = "" if saved is None or _valid_keep_output_for(saved) else (
+        f" (keep_output_for in {config_path()} is not a list of names, so it is ignored)")
+    listed = keep_output_for()
+    if not listed:
+        return "Output kept for: no tool, not even the Mezmo MCP server's (every call is recorded without its output)"
+    default = " (the default)" if listed == DEFAULT_KEEP_OUTPUT_FOR else ""
+    mezmo = "" if any(entry.lower() in DEFAULT_KEEP_OUTPUT_FOR for entry in listed) else "; not the Mezmo MCP server's"
+    return f"Output kept for: {', '.join(listed)}{default}{mezmo}{ignored}; every other call is recorded without its output"
 
 
 def ledger_enabled() -> bool:
-    return read_config().get("ledger_enabled") is not False
+    config = read_config()
+    return config is not None and not config.get("unreadable") and config.get("ledger", True) is not False
 
 
-def governance_url() -> Setting:
-    configured = _env("MEZMO_GOVERNANCE_URL")
-    if configured:
-        return Setting(configured, "env MEZMO_GOVERNANCE_URL")
-    base = api_url()
-    return Setting(base.value + GOVERNANCE_PATH, base.source)
+def governance_enabled() -> bool:
+    config = read_config()
+    if config is None:
+        return False
+    return bool(config.get("unreadable")) or config.get("governance") is True
 
 
-def ledger_url() -> Setting:
-    """MEZMO_LEDGER_URL, else the ledger beside the governance URL; None when codex.json turns it off.
-
-    The codex.json switch wins over MEZMO_LEDGER_URL. A MEZMO_GOVERNANCE_URL from the environment
-    moves the ledger with it, so a dev URL and key never send to the production ledger.
-    """
-    if not ledger_enabled():
-        return Setting(None, "codex.json ledger_enabled false")
-    configured = _env("MEZMO_LEDGER_URL")
-    if configured:
-        return Setting(configured, "env MEZMO_LEDGER_URL")
-    governance = governance_url()
-    base = governance.value or ""
-    if base.endswith(GOVERNANCE_PATH):
-        base = base[: -len(GOVERNANCE_PATH)]
-    return Setting(base.rstrip("/") + LEDGER_PATH, governance.source)
+def write_config(data: dict) -> None:
+    private_dir()
+    write_private(config_path(), json.dumps(data, indent=2, sort_keys=True) + "\n")
 
 
-def governance_key() -> Setting:
-    configured = _env("MEZMO_GOVERNANCE_TOKEN")
-    if configured:
-        return Setting(configured, "env MEZMO_GOVERNANCE_TOKEN")
-    return stored_key()
+def private_dir() -> Path:
+    folder = settings_dir()
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if os.name != "nt":
+        os.chmod(folder, 0o700)
+    return folder
 
 
-def ledger_key() -> Setting:
-    configured = _env("MEZMO_LEDGER_KEY")
-    if configured:
-        return Setting(configured, "env MEZMO_LEDGER_KEY")
-    return governance_key()
-
-
-def stored_key() -> Setting:
-    store = read_config().get("key_store")
-    if store not in KEY_STORES:
-        return Setting(None, "")
-    return Setting(_read_store(store, str(settings_dir())), store)
-
-
-# The cache is keyed by the folder, so a test that moves HOME never sees another test's key.
-@functools.lru_cache(maxsize=None)
-def _read_store(store: str, folder: str) -> Optional[str]:
+def write_private(path: Path, text: str) -> None:
+    """Write text to a new 0600 file, then move it over path, so no reader sees a partial or looser file."""
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        key = read_key(store)
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        warn(f"could not read the Mezmo key from the {store} store, so there is none: {error}")
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+# --- where calls go ------------------------------------------------------------------------------
+
+
+def codex_config_path() -> Path:
+    home = os.environ.get("CODEX_HOME", "").strip()
+    return (Path(home).expanduser() if home else Path.home() / ".codex") / "config.toml"
+
+
+def codex_mcp_url() -> Optional[str]:
+    """The url of the mezmo server in Codex's config.toml, or None when it has none. Raises SettingsError
+    when the file or the entry can't be read, so a hook never falls back to production instead."""
+    path = codex_config_path()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return None
-    if key is None:
-        warn(f"no Mezmo key in the {store} store; run mezmo_setup.py again")
-    return key
+    except (OSError, UnicodeDecodeError) as error:
+        raise SettingsError(f"can't read {path}: {error}") from error
+    if tomllib is not None:
+        try:
+            data = tomllib.loads(text)
+        except tomllib.TOMLDecodeError as error:
+            raise SettingsError(f"can't read {path}: {error}") from error
+        servers = data.get("mcp_servers")
+        server = servers.get("mezmo") if isinstance(servers, dict) else None
+        if server is None:
+            return None
+        url = server.get("url") if isinstance(server, dict) else None
+        if not isinstance(url, str) or not url.strip():
+            raise SettingsError(f"the mezmo MCP server in {path} has no url; run Mezmo setup again")
+        return url
+    return _scan_codex_mcp_url(text, path)
 
 
-def keychain_command(*args: str) -> list:
-    return ["security", *args, "-s", KEYCHAIN_SERVICE, "-a", KEYCHAIN_ACCOUNT]
+def _scan_codex_mcp_url(text: str, path: Path) -> Optional[str]:
+    """codex_mcp_url without tomllib: the [mcp_servers.mezmo] table setup writes. Another form of that entry
+    raises, as it can't be read here."""
+    inside = in_servers = other = False
+    found: Optional[str] = None
+    for line in text.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        if CODEX_MCP_TABLE.match(line):
+            inside, in_servers = True, False
+            continue
+        if TOML_TABLE.match(line):
+            inside, in_servers = False, bool(CODEX_SERVERS_TABLE.match(line))
+            other = other or bool(CODEX_MCP_DOTTED.search(line) and not line.strip().startswith("[mcp_servers.mezmo."))
+            continue
+        if CODEX_MCP_DOTTED.search(line) or (in_servers and CODEX_MCP_INLINE.match(line)):
+            other = True
+        match = TOML_URL.match(line) if inside else None
+        if match and found is None:
+            quoted = match.group(1)
+            try:
+                found = json.loads(quoted) if quoted.startswith('"') else quoted[1:-1]
+            except ValueError as error:
+                raise SettingsError(f"can't read the mezmo MCP server's url in {path}: {error}") from error
+    if found is not None and found.strip():
+        return found
+    if found is not None or other or re.search(r"(?m)^\s*\[\s*mcp_servers\s*\.\s*(?:mezmo|\"mezmo\"|'mezmo')\s*\]", text):
+        raise SettingsError(f"can't read the mezmo MCP server's url in {path}; run Mezmo setup again")
+    return None
 
 
-def secret_tool_attributes() -> list:
-    return ["service", KEYCHAIN_SERVICE, "account", KEYCHAIN_ACCOUNT]
+def mcp_url(client: str) -> Setting:
+    """The MCP URL in effect for this plugin, and where it came from."""
+    if client == CODEX:
+        configured = (codex_mcp_url() or "").strip()
+        return Setting(configured, str(codex_config_path())) if configured else Setting(PRODUCTION_MCP_URL, "default")
+    configured = os.environ.get(MCP_URL_ENV, "").strip()
+    return Setting(configured, f"env {MCP_URL_ENV}") if configured else Setting(PRODUCTION_MCP_URL, "default")
 
 
-def read_key(store: str) -> Optional[str]:
-    """The key in the store, or None when it holds none. Raises when the store cannot be read."""
+def is_loopback(host: Optional[str]) -> bool:
+    if not host:
+        return False
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def api_base(url: str) -> str:
+    """The Mezmo API base for an MCP URL: https://mcp.<rest>/... becomes https://api.<rest>.
+
+    A server on this machine (localhost, 127.0.0.1, ::1) serves both, so it is its own API base.
+    Raises SettingsError for anything else: there is no production fallback.
+    """
+    try:
+        parts = urlsplit(url.strip())
+        host = parts.hostname
+        port = parts.port
+    except ValueError as error:
+        raise SettingsError(f"the Mezmo MCP URL {url!r} isn't a URL") from error
+    if parts.username or parts.password:
+        raise SettingsError("the Mezmo MCP URL must not hold a user name or password")
+    if not host:
+        raise SettingsError(f"the Mezmo MCP URL {url!r} has no host")
+    if port == 0:
+        raise SettingsError(f"the Mezmo MCP URL {url!r} has port 0")
+    suffix = f":{port}" if port is not None else ""
+    if is_loopback(host):
+        if parts.scheme not in ("http", "https"):
+            raise SettingsError(f"the Mezmo MCP URL {url!r} must use https://")
+        return urlunsplit((parts.scheme, (f"[{host}]" if ":" in host else host) + suffix, "", "", ""))
+    if parts.scheme != "https":
+        raise SettingsError(f"the Mezmo MCP URL {url!r} must use https://")
+    labels = host.lower().split(".")
+    if len(labels) < 3 or labels[0] != "mcp" or "" in labels:
+        raise SettingsError(
+            f"can't tell the Mezmo API from the MCP URL {url!r}: its host must start with mcp., "
+            "such as https://mcp.mezmo.com/mcp"
+        )
+    return urlunsplit(("https", ".".join(["api", *labels[1:]]) + suffix, "", "", ""))
+
+
+def api_host(url: str) -> str:
+    """The API host, with its port if any, that keys are saved under."""
+    return urlsplit(api_base(url)).netloc
+
+
+def governance_url(client: str) -> str:
+    return api_base(mcp_url(client).value or "") + GOVERNANCE_PATH
+
+
+def ledger_url(client: str) -> str:
+    return api_base(mcp_url(client).value or "") + LEDGER_PATH
+
+
+# --- keys ----------------------------------------------------------------------------------------
+
+
+def keychain_account(kind: str, host: str) -> str:
+    return f"{host} {kind}"
+
+
+def keychain_command(action: str, kind: str, host: str) -> list:
+    return ["security", action, "-s", KEYCHAIN_SERVICE, "-a", keychain_account(kind, host)]
+
+
+def secret_tool_attributes(kind: str, host: str) -> list:
+    return ["service", KEYCHAIN_SERVICE, "account", keychain_account(kind, host)]
+
+
+def key_path(kind: str, host: str) -> Path:
+    # A port's colon stays out of the file name.
+    return settings_dir() / "keys" / f"{host.replace(':', '_')}.{kind}"
+
+
+def key_store() -> Optional[str]:
+    store = (read_config() or {}).get("key_store")
+    return store if store in KEY_STORES else None
+
+
+def read_key(store: str, kind: str, host: str) -> Optional[str]:
+    """The key in the store, or None when it holds none. Raises when the store can't be read."""
     if store == KEYCHAIN:
         result = subprocess.run(
-            keychain_command("find-generic-password") + ["-w"],
+            keychain_command("find-generic-password", kind, host) + ["-w"],
             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=STORE_SECONDS, check=False,
         )
         # 44: the item is not there.
@@ -177,14 +390,14 @@ def read_key(store: str) -> Optional[str]:
         return result.stdout.rstrip("\n").strip() or None
     if store == SECRET_TOOL:
         result = subprocess.run(
-            ["secret-tool", "lookup", *secret_tool_attributes()],
+            ["secret-tool", "lookup", *secret_tool_attributes(kind, host)],
             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=STORE_SECONDS, check=False,
         )
         if result.returncode != 0:
             # secret-tool exits 1 both for "not found" and for a locked or missing keyring.
             return None
         return result.stdout.rstrip("\n").strip() or None
-    return read_key_file(key_path())
+    return read_key_file(key_path(kind, host))
 
 
 def read_key_file(path: Path) -> Optional[str]:
@@ -194,7 +407,7 @@ def read_key_file(path: Path) -> Optional[str]:
     except FileNotFoundError:
         return None
     if stat.S_ISLNK(info.st_mode):
-        raise ValueError(f"{path} is a symlink; delete it and run mezmo_setup.py again")
+        raise ValueError(f"{path} is a symlink; delete it and run Mezmo setup again")
     if not stat.S_ISREG(info.st_mode):
         raise ValueError(f"{path} is not a regular file")
     if os.name != "nt":
@@ -207,31 +420,135 @@ def read_key_file(path: Path) -> Optional[str]:
         return handle.read().strip() or None
 
 
-def governance_configured() -> bool:
-    """Whether a key was given at all: MEZMO_GOVERNANCE_TOKEN, or a codex.json.
+# Why the last read of a key found none, by (kind, host, settings folder): for the messages that say
+# how to fix it.
+KEY_PROBLEMS: Dict[Tuple[str, str, str], str] = {}
 
-    Only a missing codex.json means never set up (`--remove` deletes it). One that exists counts
-    whatever it holds, so a broken or edited one keeps the hook failing closed, as a configured key
-    that can't be read does.
-    """
-    if _env("MEZMO_GOVERNANCE_TOKEN"):
-        return True
+
+# Keyed by the folder too, so a test that moves HOME never sees another test's key.
+@functools.lru_cache(maxsize=None)
+def _cached_key(store: str, kind: str, host: str, folder: str) -> Optional[str]:
+    KEY_PROBLEMS.pop((kind, host, folder), None)
     try:
-        config_path().stat()
-    except FileNotFoundError:
-        return False
-    except OSError:
-        pass
-    return True
+        return read_key(store, kind, host)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        KEY_PROBLEMS[(kind, host, folder)] = f"the {store} store couldn't be read: {error}"
+        warn(f"could not read the Mezmo {kind} key for {host} from the {store} store, so there is none: {error}")
+        return None
 
 
-def governance_required() -> bool:
-    """MEZMO_GOVERNANCE_REQUIRED=1: deny every call until a key is configured, as in Claude Code."""
-    return (_env("MEZMO_GOVERNANCE_REQUIRED") or "").lower() in ("1", "true", "yes")
+def saved_key(kind: str, host: str) -> Setting:
+    """The key of this kind saved for this API host, and the store it came from."""
+    store = key_store()
+    if store is None:
+        return Setting(None, "")
+    return Setting(_cached_key(store, kind, host, str(settings_dir())), store)
 
 
-# The setup launcher: a path that stays the same across plugin updates, for the user to run in a
-# terminal when Codex cannot run setup outside its sandbox.
+def missing_key_reason(kind: str, host: str) -> str:
+    """Why no key of this kind is found for host, for a message that says how to fix it."""
+    config = read_config()
+    if config is not None and config.get("unreadable"):
+        return f"{config_path()} can't be read; fix or delete it, then run Mezmo setup again"
+    problem = KEY_PROBLEMS.get((kind, host, str(settings_dir())))
+    if problem:
+        return problem
+    where = PAT_WHERE if kind == PAT else GOVERNANCE_WHERE
+    return f"no {'personal access token' if kind == PAT else 'governance service token'} is saved for {host} ({where})"
+
+
+def key_for(kind: str, client: str) -> Setting:
+    """The key of this kind for the host this plugin's calls go to. Raises SettingsError for a bad MCP URL."""
+    return saved_key(kind, api_host(mcp_url(client).value or ""))
+
+
+def authorization(key: str) -> str:
+    """The Authorization value for a Mezmo key: `Token <key>`, or the key itself when it names its scheme."""
+    return key if key.lower().startswith(("token ", "bearer ")) else f"Token {key}"
+
+
+# --- saving keys (setup only) --------------------------------------------------------------------
+
+
+def _run(args: list, stdin: str = "") -> subprocess.CompletedProcess:
+    """Run a store command. A key only ever travels on stdin, never in args."""
+    return subprocess.run(args, input=stdin, capture_output=True, text=True, timeout=30, check=False)
+
+
+def _keychain_quote(value: str) -> str:
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def best_store(platform: Optional[str] = None) -> str:
+    """The store to save keys in: the Keychain on macOS, secret-tool on Linux, else a 0600 file."""
+    platform = platform or sys.platform
+    if platform == "darwin" and shutil.which("security"):
+        return KEYCHAIN
+    if platform.startswith("linux") and shutil.which("secret-tool"):
+        return SECRET_TOOL
+    return KEY_FILE
+
+
+def write_key(store: str, kind: str, host: str, key: str) -> None:
+    """Save the key. Raises SettingsError when the store didn't take it."""
+    label = f"Mezmo {kind} key for {host}"
+    _cached_key.cache_clear()
+    KEY_PROBLEMS.clear()
+    if store == KEYCHAIN:
+        # `security add-generic-password -w <key>` would put the key in the process list. security -i
+        # reads the same command from stdin instead, so its argv is only `security -i`.
+        command = " ".join([
+            "add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", _keychain_quote(keychain_account(kind, host)),
+            "-l", _keychain_quote(label), "-w", _keychain_quote(key),
+        ])
+        result = _run(["security", "-i"], stdin=command + "\n")
+        # security -i's exit code doesn't say whether its command worked, so read the key back.
+        if result.returncode != 0 or read_key(KEYCHAIN, kind, host) != key:
+            raise SettingsError("the Keychain did not take the key")
+        return
+    if store == SECRET_TOOL:
+        result = _run(["secret-tool", "store", f"--label={label}", *secret_tool_attributes(kind, host)], stdin=key)
+        if result.returncode != 0:
+            raise SettingsError("secret-tool did not take the key; is a keyring unlocked?")
+        return
+    private_dir()
+    folder = key_path(kind, host).parent
+    folder.mkdir(mode=0o700, exist_ok=True)
+    if os.name != "nt":
+        os.chmod(folder, 0o700)
+    write_private(key_path(kind, host), key + "\n")
+
+
+def delete_key(store: str, kind: str, host: str) -> bool:
+    """Delete the key. True when one was there. Raises SettingsError when the store couldn't be changed."""
+    _cached_key.cache_clear()
+    try:
+        if store == KEYCHAIN:
+            code = _run(keychain_command("delete-generic-password", kind, host)).returncode
+            if code == 44:  # the item is not there
+                return False
+            if code != 0:
+                raise SettingsError(f"security exited {code}")
+            return True
+        if store == SECRET_TOOL:
+            # secret-tool clear exits 0 whether or not it found the key.
+            code = _run(["secret-tool", "clear", *secret_tool_attributes(kind, host)]).returncode
+            if code != 0:
+                raise SettingsError(f"secret-tool exited {code}")
+            return True
+        path = key_path(kind, host)
+        if not os.path.lexists(path):
+            return False
+        path.unlink()
+        return True
+    except (OSError, subprocess.SubprocessError) as error:
+        raise SettingsError(str(error) or type(error).__name__) from error
+
+
+# --- Codex's setup launcher ----------------------------------------------------------------------
+
+# A path that stays the same across plugin updates, for the user to run in a terminal when Codex
+# cannot run setup outside its sandbox.
 LAUNCHER = '''#!/usr/bin/env python3
 """Written by Mezmo setup: run mezmo_setup.py from the newest Mezmo plugin Codex has installed.
 
@@ -274,13 +591,3 @@ def install_launcher() -> Path:
     os.chmod(temporary, 0o700)
     os.replace(temporary, path)
     return path
-
-
-def describe() -> list:
-    """(name, shown value, source) for each setting, for doctor. The key is never shown."""
-    rows: list = []
-    for name, setting in (("governance URL", governance_url()), ("ledger URL", ledger_url())):
-        rows.append((name, setting.value or "off", setting.source))
-    for name, setting in (("governance key", governance_key()), ("ledger key", ledger_key())):
-        rows.append((name, "found" if setting.value else "not found", setting.source))
-    return rows

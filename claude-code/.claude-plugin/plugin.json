@@ -1,7 +1,7 @@
 {
   "name": "mezmo",
   "displayName": "Mezmo",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "Check Claude Code's Bash and MCP tool calls with Mezmo Governance, record them in the Mezmo ledger, connect Claude to Mezmo MCP, and send Claude Code telemetry to Mezmo.",
   "author": {
     "name": "Mezmo",
@@ -20,44 +20,11 @@
     "mcp"
   ],
   "types": "./hooks/state.d.ts",
-  "userConfig": {
-    "governance_access_key": {
-      "type": "string",
-      "title": "Mezmo service key",
-      "description": "A standard Mezmo service key: the token of the service account registered for Claude Code in Mezmo Governance. It turns on all three: every Bash and MCP tool call is checked by Mezmo Governance, every tool call is recorded in the Mezmo ledger (Bash and MCP calls with their arguments and result; other built-in tools with only their tool, path, URL host or description and whether they worked), and Claude connects to Mezmo MCP to read the ledger. Leave it empty and none of them work.",
-      "sensitive": true
-    },
-    "api_url": {
-      "type": "string",
-      "title": "Mezmo API URL",
-      "description": "Leave empty for production, https://api.mezmo.com. For another Mezmo environment, its API URL, such as https://api.example.test."
-    },
-    "mcp_url": {
-      "type": "string",
-      "title": "Mezmo MCP URL",
-      "description": "Leave as is for production. For another Mezmo environment, its MCP URL, such as https://mcp.example.test/mcp.",
-      "default": "https://mcp.mezmo.com/mcp"
-    },
-    "governance_enabled": {
-      "type": "boolean",
-      "title": "Check tool calls with Mezmo Governance",
-      "description": "Turn off to let tool calls run without a governance check. Governance from managed settings still applies.",
-      "default": true
-    },
-    "ledger_enabled": {
-      "type": "boolean",
-      "title": "Record tool calls in the Mezmo ledger",
-      "description": "Turn off to stop sending tool calls to the Mezmo ledger. A ledger URL from managed settings still applies.",
-      "default": true
-    }
-  },
   "mcpServers": {
     "mezmo": {
       "type": "http",
-      "url": "${MEZMO_MCP_URL:-${user_config.mcp_url}}",
-      "headers": {
-        "Authorization": "Bearer ${MEZMO_MCP_KEY:-${user_config.governance_access_key}}"
-      }
+      "url": "${MEZMO_MCP_URL:-https://mcp.mezmo.com/mcp}",
+      "headersHelper": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_mcp_headers.py\" claude-code"
     }
   }
 }

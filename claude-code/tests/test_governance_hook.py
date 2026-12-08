@@ -19,55 +19,54 @@ import unittest
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import StringIO
-from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
+from contextlib import contextmanager
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple, Union
 from unittest.mock import patch
+from urllib.parse import urlparse
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
 
 import governance_hook as hook  # noqa: E402
+import mezmo_env  # noqa: E402
+import mezmo_settings  # noqa: E402
 
-AUTHORIZE_URL = "https://api.example.test/governance/workflow/authorize"
+AUTHORIZE_URL = mezmo_env.AUTHORIZE_URL
 ENV = {
-    "MEZMO_GOVERNANCE_URL": AUTHORIZE_URL,
-    "MEZMO_GOVERNANCE_ACCESS_KEY": "sts_test",
     "MEZMO_GOVERNANCE_TIMEOUT_SECONDS": "30",
     "MEZMO_GOVERNANCE_POLL_INTERVAL_SECONDS": "1",
 }
-GOVERNANCE_VARS = (
-    "MEZMO_GOVERNANCE_URL",
-    "MEZMO_GOVERNANCE_ACCESS_KEY",
-    "MEZMO_GOVERNANCE_TOKEN",
-    "MEZMO_GOVERNANCE_REQUIRED",
-    "MEZMO_GOVERNANCE_TIMEOUT_SECONDS",
-    "MEZMO_GOVERNANCE_POLL_INTERVAL_SECONDS",
-    "MEZMO_GOVERNANCE_AUDIT_LOG",
-    "MEZMO_GOVERNANCE_STATE_DIR",
-    "CLAUDE_PLUGIN_OPTION_API_URL",
-    "CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY",
-    "CLAUDE_PLUGIN_OPTION_GOVERNANCE_ENABLED",
-    "CLAUDE_PLUGIN_OPTION_LEDGER_ENABLED",
-    "CLAUDE_PLUGIN_DATA",
-    "MEZMO_LEDGER_INCIDENT_KEY",
-    "MEZMO_LEDGER_INVESTIGATION_ID",
-    "MEZMO_LEDGER_KEY",
-    "MEZMO_LEDGER_SPOOL",
-    "MEZMO_LEDGER_URL",
-)
-
 
 # Status files and the audit log go here, never to the real ~/.mezmo.
 SCRATCH = tempfile.TemporaryDirectory()
+# Governance on with the service token sts_test saved for api.example.test. The ledger is off: these
+# tests are about governance alone.
+HOME = mezmo_env.make_home(governance=True, ledger=False)
 
 
-def environment(**values: str) -> Dict[str, str]:
-    """os.environ without any governance setting from the machine running the tests."""
-    env = {k: v for k, v in os.environ.items() if k not in GOVERNANCE_VARS}
+def environment(home: str = HOME, **values: str) -> Dict[str, str]:
+    """os.environ without any Mezmo setting from the machine running the tests, set up in home."""
+    env = mezmo_env.clean_environment(home)
     env["MEZMO_GOVERNANCE_STATE_DIR"] = os.path.join(SCRATCH.name, "sessions")
     env["MEZMO_GOVERNANCE_AUDIT_LOG"] = os.path.join(SCRATCH.name, "audit.jsonl")
-    # The ledger is on wherever governance has a key; these tests are about governance alone.
-    env["CLAUDE_PLUGIN_OPTION_LEDGER_ENABLED"] = "false"
     env.update(values)
     return env
+
+
+@contextmanager
+def governance_key(key: Optional[str], home: str = HOME) -> Iterator[None]:
+    """The governance service token saved in home for the test host, put back afterwards."""
+    mezmo_env.save_key(home, mezmo_settings.GOVERNANCE, key)
+    try:
+        yield
+    finally:
+        mezmo_env.save_key(home, mezmo_settings.GOVERNANCE, "sts_test")
+
+
+def local_environment(url: str, **values: str) -> Dict[str, str]:
+    """environment() pointed at a server on this machine, with the service token saved for it."""
+    parsed = urlparse(url)
+    mezmo_env.save_key(HOME, mezmo_settings.GOVERNANCE, "sts_test", host=parsed.netloc)
+    return environment(MEZMO_MCP_URL=f"{parsed.scheme}://{parsed.netloc}/mcp", **values)
 
 
 def hook_event(name: str) -> Dict[str, Any]:
@@ -222,7 +221,7 @@ class AdapterContractTests(unittest.TestCase):
 
     def test_authorization_header_prefixes_token(self) -> None:
         self.assertEqual(hook.authorization_header(key=hook.required_config().access_key), "Token sts_test")
-        with patch.dict(os.environ, {"MEZMO_GOVERNANCE_ACCESS_KEY": "Token sts_test"}):
+        with governance_key("Token sts_test"):
             self.assertEqual(hook.authorization_header(key=hook.required_config().access_key), "Token sts_test")
 
 
@@ -243,9 +242,7 @@ class ServiceProtocolTests(unittest.TestCase):
             (f"{AUTHORIZE_URL}?response%5Ftype=sync&a=1", f"{AUTHORIZE_URL}?a=1&response_type=poll"),
             (f"{AUTHORIZE_URL}?response_type=sync", f"{AUTHORIZE_URL}?response_type=poll"),
         ):
-            with self.subTest(configured=configured), patch.dict(
-                os.environ, {**ENV, "MEZMO_GOVERNANCE_URL": configured}
-            ):
+            with self.subTest(configured=configured), patch.object(hook, "authorize_url", return_value=configured):
                 http = FakeHttp([(200, {"approved": True})])
                 hook.authorize({"decision_id": "decision-1"}, http=http)
                 self.assertEqual((http.calls[0][0], http.calls[0][1]), ("POST", sent))
@@ -293,9 +290,8 @@ class ServiceProtocolTests(unittest.TestCase):
     def test_rejected_key(self) -> None:
         body = {"status": 401, "code": "EAUTH", "message": "Unauthorized"}
         output = hook.handle_event(hook_event("PreToolUse"), http=FakeHttp([(401, body)]))
-        self.assertIn("access key", reason_of(output))
-        # A session whose plugin was reinstalled keeps sending a key that's gone: say how to recover.
-        self.assertIn("/reload-plugins", reason_of(output))
+        self.assertIn("service token", reason_of(output))
+        self.assertIn("Organization > API Keys", reason_of(output))
         self.assertIn("/mezmo:setup governance", reason_of(output))
 
     def test_argument_name_the_service_rejects(self) -> None:
@@ -357,80 +353,111 @@ class ServiceProtocolTests(unittest.TestCase):
         self.assertNotIn("/items/0/tool_name", reason)
 
     def test_bearer_key_is_sent_unchanged(self) -> None:
-        with patch.dict(os.environ, {"MEZMO_GOVERNANCE_ACCESS_KEY": "Bearer sts_test"}):
+        with governance_key("Bearer sts_test"):
             self.assertEqual(hook.authorization_header(key=hook.required_config().access_key), "Bearer sts_test")
 
 
 class ConfigurationTests(unittest.TestCase):
-    def test_unconfigured_allows_without_calling_the_service(self) -> None:
-        http = FakeHttp([])
-        with patch.dict(os.environ, environment(), clear=True):
-            self.assertIsNone(hook.handle_event(hook_event("PreToolUse"), http=http))
+    """Governance is off until setup turns it on, then fails closed. Its URL and key follow the MCP URL."""
+
+    def run_hook(self, home: str, **values: str) -> Tuple[Optional[Dict[str, Any]], FakeHttp]:
+        http = FakeHttp([(200, {"approved": True})])
+        with patch.dict(os.environ, environment(home, **values), clear=True):
+            output = hook.handle_event(hook_event("PreToolUse"), http=http)
+        return output, http
+
+    def test_not_set_up_allows_without_calling_the_service(self) -> None:
+        output, http = self.run_hook(mezmo_env.make_home(governance=None, ledger=None, pat=None, governance_key=None))
+        self.assertIsNone(output)
         self.assertEqual(http.calls, [])
 
-    def test_unconfigured_writes_no_audit_record(self) -> None:
+    def test_governance_off_allows_without_calling_the_service(self) -> None:
+        output, http = self.run_hook(mezmo_env.make_home(governance=False, ledger=True))
+        self.assertIsNone(output)
+        self.assertEqual(http.calls, [])
+
+    def test_governance_off_writes_no_audit_record(self) -> None:
+        home = mezmo_env.make_home(governance=False, ledger=True)
         with tempfile.TemporaryDirectory() as tmp:
             log_path = pathlib.Path(tmp) / "audit.jsonl"
-            with patch.dict(os.environ, environment(MEZMO_GOVERNANCE_AUDIT_LOG=str(log_path)), clear=True):
+            with patch.dict(os.environ, environment(home, MEZMO_GOVERNANCE_AUDIT_LOG=str(log_path)), clear=True):
                 hook.handle_event(hook_event("PostToolUse"))
             self.assertFalse(log_path.exists())
 
-    def test_required_but_unconfigured_denies(self) -> None:
-        with patch.dict(os.environ, environment(MEZMO_GOVERNANCE_REQUIRED="1"), clear=True):
-            output = hook.handle_event(hook_event("PreToolUse"), http=FakeHttp([]))
+    def test_on_without_a_service_token_denies_and_says_where_to_make_one(self) -> None:
+        output, http = self.run_hook(mezmo_env.make_home(governance=True, governance_key=None))
         self.assertEqual(decision_of(output), "deny")
-        self.assertIn("required", reason_of(output))
+        self.assertIn("no governance service token is saved for api.example.test", reason_of(output))
+        self.assertIn("Organization > API Keys", reason_of(output))
+        self.assertIn("/mezmo:setup governance", reason_of(output))
+        self.assertEqual(http.calls, [])
 
-    def test_plugin_option_key_with_the_default_url(self) -> None:
+    def test_on_with_an_unreadable_config_denies(self) -> None:
+        home = mezmo_env.make_home(governance=True)
+        (pathlib.Path(home) / ".mezmo" / "config.json").write_text("{not json")
+        with patch.object(sys, "stderr", StringIO()):
+            output, http = self.run_hook(home)
+        self.assertEqual(decision_of(output), "deny")
+        self.assertEqual(http.calls, [])
+        self.assertIn("config.json can't be read", reason_of(output))
+
+    def test_a_key_file_others_can_read_denies_with_the_reason(self) -> None:
+        home = mezmo_env.make_home(governance=True)
+        (pathlib.Path(home) / ".mezmo" / "keys" / "api.example.test.governance").chmod(0o644)
+        with patch.object(sys, "stderr", StringIO()):
+            output, http = self.run_hook(home)
+        self.assertEqual(decision_of(output), "deny")
+        self.assertIn("chmod 600", reason_of(output))
+        self.assertEqual(http.calls, [])
+
+    def test_a_403_says_how_to_fix_it(self) -> None:
+        output, _ = self.run_hook(HOME)
+        http = FakeHttp([(403, {"code": "EFORBIDDEN", "message": "Forbidden"})])
+        with patch.dict(os.environ, environment(HOME), clear=True):
+            output = hook.handle_event(hook_event("PreToolUse"), http=http)
+        self.assertIn("Organization > API Keys", reason_of(output))
+
+    def test_the_authorize_url_follows_the_mcp_url(self) -> None:
+        home = mezmo_env.make_home(governance=True, host="api.use.dev.mezmo.it")
+        output, http = self.run_hook(home, MEZMO_MCP_URL="https://mcp.use.dev.mezmo.it/mcp")
+        self.assertIsNone(output)
+        self.assertEqual(http.calls[0][1], "https://api.use.dev.mezmo.it/governance/workflow/authorize?response_type=poll")
+
+    def test_production_only_without_an_mcp_url(self) -> None:
+        home = mezmo_env.make_home(governance=True, host="api.mezmo.com")
         http = FakeHttp([(200, {"approved": True})])
-        with patch.dict(os.environ, environment(CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY="sts_opt"), clear=True):
+        with patch.dict(os.environ, mezmo_env.clean_environment(home, mcp_url=None), clear=True):
             self.assertIsNone(hook.handle_event(hook_event("PreToolUse"), http=http))
-            self.assertEqual(hook.authorization_header(key=hook.required_config().access_key), "Token sts_opt")
         self.assertEqual(http.calls[0][1], "https://api.mezmo.com/governance/workflow/authorize?response_type=poll")
 
-    def test_the_authorize_url_is_derived_from_the_api_url_option(self) -> None:
-        for api_url in ("https://api.example.test", "https://api.example.test/", " https://api.example.test "):
-            values = {"CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY": "sts_opt", "CLAUDE_PLUGIN_OPTION_API_URL": api_url}
-            with self.subTest(api_url=api_url), patch.dict(os.environ, environment(**values), clear=True):
-                self.assertEqual(hook.load_config().url, "https://api.example.test/governance/workflow/authorize")
+    def test_a_key_saved_for_another_environment_is_never_sent(self) -> None:
+        # Saved for api.example.test only; this directory points at dev.
+        output, http = self.run_hook(HOME, MEZMO_MCP_URL="https://mcp.use.dev.mezmo.it/mcp")
+        self.assertEqual(decision_of(output), "deny")
+        self.assertIn("api.use.dev.mezmo.it", reason_of(output))
+        self.assertEqual(http.calls, [])
 
-    def test_an_older_governance_url_option_is_not_read(self) -> None:
-        values = {"CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY": "sts_opt",
-                  "CLAUDE_PLUGIN_OPTION_GOVERNANCE_URL": "https://old.example.test/governance/workflow/authorize"}
-        with patch.dict(os.environ, environment(**values), clear=True):
-            self.assertEqual(hook.load_config().url, hook.DEFAULT_URL)
+    def test_an_mcp_url_with_no_api_to_derive_denies(self) -> None:
+        output, http = self.run_hook(HOME, MEZMO_MCP_URL="https://mcp2.use.dev.mezmo.it/mcp")
+        self.assertEqual(decision_of(output), "deny")
+        self.assertIn("must start with mcp.", reason_of(output))
+        self.assertEqual(http.calls, [])
 
-    def test_environment_wins_over_plugin_options(self) -> None:
-        values = {"CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY": "sts_opt",
-                  "CLAUDE_PLUGIN_OPTION_API_URL": "https://opt.example.test",
-                  "MEZMO_GOVERNANCE_ACCESS_KEY": "sts_env",
-                  "MEZMO_GOVERNANCE_URL": "https://env.example.test/authorize"}
-        with patch.dict(os.environ, environment(**values), clear=True):
+    def test_the_old_settings_are_not_read(self) -> None:
+        old = {
+            "MEZMO_GOVERNANCE_URL": "https://old.example.test/authorize",
+            "MEZMO_GOVERNANCE_ACCESS_KEY": "sts_env",
+            "MEZMO_GOVERNANCE_TOKEN": "sts_aura",
+            "MEZMO_GOVERNANCE_REQUIRED": "1",
+            "CLAUDE_PLUGIN_OPTION_API_URL": "https://opt.example.test",
+            "CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY": "sts_opt",
+        }
+        output, http = self.run_hook(mezmo_env.make_home(governance=False, ledger=True), **old)
+        self.assertIsNone(output)
+        self.assertEqual(http.calls, [])
+        with patch.dict(os.environ, environment(HOME, **old), clear=True):
             config = hook.load_config()
-        self.assertEqual((config.url, config.access_key), ("https://env.example.test/authorize", "sts_env"))
-
-    def test_aura_token_variable_is_accepted(self) -> None:
-        with patch.dict(os.environ, environment(MEZMO_GOVERNANCE_TOKEN="sts_aura"), clear=True):
-            self.assertEqual(hook.load_config().access_key, "sts_aura")
-
-    def test_switched_off_plugin_option_turns_governance_off(self) -> None:
-        values = {"CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY": "sts_opt", "CLAUDE_PLUGIN_OPTION_GOVERNANCE_ENABLED": "false"}
-        with patch.dict(os.environ, environment(**values), clear=True):
-            self.assertIsNone(hook.load_config())
-
-    def test_placeholder_key_left_by_remove_is_unset(self) -> None:
-        with patch.dict(os.environ, environment(CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY="off"), clear=True):
-            self.assertIsNone(hook.load_config())
-
-    def test_managed_key_ignores_the_plugin_switch(self) -> None:
-        values = {"MEZMO_GOVERNANCE_ACCESS_KEY": "sts_env", "CLAUDE_PLUGIN_OPTION_GOVERNANCE_ENABLED": "false"}
-        with patch.dict(os.environ, environment(**values), clear=True):
-            self.assertEqual(hook.load_config().access_key, "sts_env")
-
-    def test_blank_values_count_as_unset(self) -> None:
-        values = {"CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY": "  ", "MEZMO_GOVERNANCE_ACCESS_KEY": ""}
-        with patch.dict(os.environ, environment(**values), clear=True):
-            self.assertIsNone(hook.load_config())
+        self.assertEqual((config.url, config.access_key), (AUTHORIZE_URL, "sts_test"))
 
 
 class SessionStateTests(unittest.TestCase):
@@ -538,8 +565,9 @@ class SessionStateTests(unittest.TestCase):
             thread.join()
         self.assertEqual(self.read()["counts"]["allowed"], 12)
 
-    def test_unconfigured_writes_nothing(self) -> None:
-        with patch.dict(os.environ, {"MEZMO_GOVERNANCE_ACCESS_KEY": "", "MEZMO_GOVERNANCE_URL": ""}):
+    def test_governance_off_writes_nothing(self) -> None:
+        home = mezmo_env.make_home(governance=False, ledger=True)
+        with patch.dict(os.environ, {"HOME": home}):
             hook.handle_event(hook_event("PreToolUse"), http=FakeHttp([]))
         self.assertFalse(self.state.exists())
 
@@ -561,7 +589,8 @@ class SessionStateTests(unittest.TestCase):
 
     def test_defaults_to_the_home_directory(self) -> None:
         os.environ.pop("MEZMO_GOVERNANCE_STATE_DIR")
-        self.assertEqual(hook.session_state_path("abc"), pathlib.Path.home() / ".mezmo" / "governance" / "sessions" / "abc.json")
+        self.assertEqual(hook.session_state_path("abc"), hook.DEFAULT_STATE_DIR / "abc.json")
+        self.assertEqual(hook.DEFAULT_STATE_DIR.parts[-3:], (".mezmo", "governance", "sessions"))
 
 
 
@@ -621,7 +650,7 @@ class RedirectTests(unittest.TestCase):
         target = f"http://127.0.0.1:{servers[0].server_port}/elsewhere"
         url = f"http://127.0.0.1:{servers[1].server_port}/governance/workflow/authorize"
 
-        with patch.dict(os.environ, environment(**dict(ENV, MEZMO_GOVERNANCE_URL=url)), clear=True):
+        with patch.dict(os.environ, local_environment(url, **ENV), clear=True):
             output = hook.handle_event(hook_event("PreToolUse"))
 
         self.assertEqual(seen, [])
@@ -663,7 +692,7 @@ class UnreadableReplyTests(unittest.TestCase):
             threading.Thread(target=server.serve_forever, daemon=True).start()
             url = f"http://127.0.0.1:{server.server_port}/governance/workflow/authorize"
             try:
-                with self.subTest(answers=answers), patch.dict(os.environ, environment(**dict(ENV, MEZMO_GOVERNANCE_URL=url)), clear=True):
+                with self.subTest(answers=answers), patch.dict(os.environ, local_environment(url, **ENV), clear=True):
                     output = hook.handle_event(hook_event("PreToolUse"))
                     self.assertEqual(decision_of(output), "deny")
                     self.assertIn(message, reason_of(output))
@@ -767,8 +796,8 @@ class AuditLogTests(unittest.TestCase):
 @patch.dict(os.environ, environment(**ENV), clear=True)
 class ExposedTokenTests(unittest.TestCase):
     def test_a_url_that_is_not_https_denies_without_a_request(self) -> None:
-        for url in ("http://api.example.test/authorize", "ftp://api.example.test/authorize"):
-            with self.subTest(url=url), patch.dict(os.environ, {"MEZMO_GOVERNANCE_URL": url}), \
+        for url in ("http://mcp.example.test/mcp", "ftp://mcp.example.test/mcp"):
+            with self.subTest(url=url), patch.dict(os.environ, {"MEZMO_MCP_URL": url}), \
                     patch.object(hook, "build_opener") as opener:
                 output = hook.handle_event(hook_event("PreToolUse"))
                 self.assertEqual(decision_of(output), "deny")
@@ -776,8 +805,8 @@ class ExposedTokenTests(unittest.TestCase):
                 opener.assert_not_called()
 
     def test_a_url_with_credentials_denies_without_quoting_them(self) -> None:
-        url = "https://user:url-secret@api.example.test/authorize"
-        with patch.dict(os.environ, {"MEZMO_GOVERNANCE_URL": url}):
+        url = "https://user:url-secret@mcp.example.test/mcp"
+        with patch.dict(os.environ, {"MEZMO_MCP_URL": url}):
             output = hook.handle_event(hook_event("PreToolUse"))
         self.assertEqual(decision_of(output), "deny")
         self.assertIn("must not hold a user name or password", reason_of(output))
@@ -785,7 +814,7 @@ class ExposedTokenTests(unittest.TestCase):
 
     def test_a_token_a_header_cannot_carry_denies_without_quoting_it(self) -> None:
         for token in ("sts_te\nst-secret", "sts_t\u00e9st-secret"):
-            with self.subTest(token=token), patch.dict(os.environ, {"MEZMO_GOVERNANCE_ACCESS_KEY": token}):
+            with self.subTest(token=token), governance_key(token):
                 output = hook.handle_event(hook_event("PreToolUse"))
                 self.assertEqual(decision_of(output), "deny")
                 self.assertIn("an HTTP header cannot carry", reason_of(output))
@@ -1086,7 +1115,7 @@ class AutoModeBlockTests(unittest.TestCase):
         self.assertEqual(self.state()["counts"]["auto_mode_blocked"], 1)
 
     def test_nothing_is_recorded_without_governance_or_for_other_tools(self) -> None:
-        with patch.dict(os.environ, {"MEZMO_GOVERNANCE_ACCESS_KEY": ""}):
+        with patch.dict(os.environ, {"HOME": mezmo_env.make_home(governance=False, ledger=True)}):
             hook.handle_event(blocked_event())
         hook.handle_event(blocked_event("Edit"))
         self.assertFalse((self.dir / "audit.jsonl").exists())

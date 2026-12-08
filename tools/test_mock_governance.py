@@ -9,15 +9,21 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.error
+import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import mock_governance  # noqa: E402
 
+# Mezmo setup's files under a temporary HOME, as the plugin tests write them.
+sys.path.insert(0, str(Path(__file__).parent.parent / "codex"))
+import support_settings  # noqa: E402
+
 HOOK = Path(__file__).parent.parent / "claude-code" / "scripts" / "governance_hook.py"
-# Both plugins let every call run while they have no key, unless MEZMO_GOVERNANCE_REQUIRED=1.
-KEYED_HOOK = Path(__file__).parent.parent / "codex" / "mezmo_governance_hook.py"
+# Both plugins let every call run until Mezmo setup turns governance on, and then block a call with no key.
+CODEX_HOOK = Path(__file__).parent.parent / "codex" / "mezmo_governance_hook.py"
 
 
 def event(tool: str, call: str) -> dict:
@@ -37,13 +43,15 @@ class MockGovernanceTests(unittest.TestCase):
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         state = tempfile.TemporaryDirectory()
         self.addCleanup(state.cleanup)
-        # The real hook sends ledger events when these are set, so the developer's own stay out. HOME
-        # too: the Codex hook reads the settings and key a developer's own setup saved there.
+        self.home = Path(state.name) / "home"
+        self.url = f"http://127.0.0.1:{self.server.server_port}{mock_governance.PATH}"
+        # The hooks read what Mezmo setup saved, never the developer's own: governance on for the mock, which a
+        # server on this machine is its own Mezmo API for, and the ledger off.
+        self.mcp_url = f"http://127.0.0.1:{self.server.server_port}/mcp"
         self.env = {
-            **{key: value for key, value in os.environ.items() if not key.startswith("MEZMO_LEDGER_")},
-            "HOME": state.name,
-            "MEZMO_GOVERNANCE_URL": f"http://127.0.0.1:{self.server.server_port}{mock_governance.PATH}",
-            "MEZMO_GOVERNANCE_TOKEN": "local-test",
+            **{key: value for key, value in os.environ.items() if not key.startswith(("MEZMO_LEDGER_", "MEZMO_GOVERNANCE_"))},
+            **support_settings.set_up_home(self.home, mcp_url=self.mcp_url, pat=None, governance_key="local-test"),
+            "MEZMO_MCP_URL": self.mcp_url,
             "MEZMO_GOVERNANCE_TIMEOUT_SECONDS": "2",
             "MEZMO_GOVERNANCE_POLL_INTERVAL_SECONDS": "0.2",
             "MEZMO_GOVERNANCE_STATE_DIR": state.name,
@@ -52,6 +60,27 @@ class MockGovernanceTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.server.shutdown()
         self.server.server_close()
+
+    def test_the_ledger_takes_a_batch_with_a_token_and_keeps_nothing(self) -> None:
+        url = f"http://127.0.0.1:{self.server.server_port}{mock_governance.LEDGER_PATH}"
+        cases = (
+            ({"Authorization": "Token t"}, b"[]", 202, {"accepted": 0}),
+            ({"Authorization": "Token t"}, b'[{"a": 1}]', 202, {"accepted": 1}),
+            ({}, b"[]", 401, None),
+            ({"Authorization": "Token t"}, b'{"a": 1}', 400, None),
+            ({"Authorization": "Token t"}, b"not json", 400, None),
+        )
+        for headers, body, status, answer in cases:
+            with self.subTest(headers=headers, body=body):
+                request = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json", **headers}, method="POST")
+                try:
+                    with urllib.request.urlopen(request, timeout=5) as response:
+                        got, data = response.status, json.loads(response.read())
+                except urllib.error.HTTPError as error:
+                    got, data = error.code, None
+                self.assertEqual(got, status)
+                if answer is not None:
+                    self.assertEqual(data, answer)
 
     def run_hook(self, payload: dict, hook: Path = HOOK) -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -99,7 +128,7 @@ class MockGovernanceTests(unittest.TestCase):
         from urllib.error import HTTPError
         from urllib.request import Request, urlopen
 
-        url = self.env["MEZMO_GOVERNANCE_URL"]
+        url = self.url
         headers = {"Authorization": "Token local-test", "Content-Type": "application/json"}
 
         def call(method: str, query: str = "", body: dict | None = None) -> tuple[int, dict]:
@@ -149,14 +178,19 @@ class MockGovernanceTests(unittest.TestCase):
             self.run_hook(event("mcp__github__list_issues", "c7"))
         self.assertEqual(writes.calls, ["approved github:list_issues\n"])
 
-    def test_missing_key_is_rejected_when_required(self) -> None:
-        self.env.pop("MEZMO_GOVERNANCE_TOKEN")
-        result = self.run_hook(event("Read", "c5"), KEYED_HOOK)
-        # Allowed, with the once-a-session notice.
-        self.assertIn("Governance is off", json.loads(result.stdout)["systemMessage"])
-        self.env["MEZMO_GOVERNANCE_REQUIRED"] = "1"
-        result = self.run_hook(event("Read", "c6"), KEYED_HOOK)
-        self.assertEqual(self.decision(result), "deny")
+    def test_a_missing_key_is_denied_once_governance_is_on(self) -> None:
+        # Before setup: allowed, with the once-a-session notice.
+        support_settings.set_up_home(self.home, mcp_url=self.mcp_url, governance=None, ledger=None)
+        result = self.run_hook(event("Read", "c5"), CODEX_HOOK)
+        self.assertIn("isn't set up", json.loads(result.stdout)["systemMessage"])
+        # Governance on with no service token for the mock's host: denied, and Mezmo is never asked.
+        support_settings.set_up_home(self.home, mcp_url=self.mcp_url, pat=None, governance_key=None)
+        for hook in (HOOK, CODEX_HOOK):
+            with self.subTest(hook=hook.name):
+                # A tool the mock would approve: the deny is the hook's own.
+                result = self.run_hook(event("mcp__github__list_issues", "c6"), hook)
+                self.assertEqual(self.decision(result), "deny")
+                self.assertIn("no governance service token is saved", result.stdout)
 
 
 class CheckScriptTests(unittest.TestCase):

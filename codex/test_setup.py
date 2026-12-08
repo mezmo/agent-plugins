@@ -1,7 +1,8 @@
-"""mezmo_setup.py and mezmo_settings.py: where the hooks find the URL and key, and how setup saves them.
+"""mezmo_setup.py and mezmo_settings.py: how Codex's setup checks and saves the keys, the settings
+and the MCP entry.
 
-No test touches the real Keychain, keyring or ~/.mezmo: the settings folder is a temp folder and every
-security / secret-tool command is a stand-in that records its argv and stdin.
+No test touches the real Keychain, keyring, ~/.mezmo or ~/.codex: the settings folder and CODEX_HOME
+are temp folders, and every security / secret-tool command is a stand-in that records its argv and stdin.
 """
 
 from __future__ import annotations
@@ -23,29 +24,36 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-import mezmo_governance_hook as hook
-import mezmo_ledger_hook as ledger
 import mezmo_key_file
 import mezmo_settings
 import mezmo_setup
 
 KEY = "canary-key-5d1c8e0a"
+GOVERNANCE_KEY = "canary-governance-7b2f"
 ADAPTER_DIR = Path(__file__).resolve().parent
 REAL_RUN = subprocess.run
 REPO = ADAPTER_DIR.parent
-API = "https://api.example.test"
-ENV_NAMES = ("MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN", "MEZMO_LEDGER_URL", "MEZMO_LEDGER_KEY")
+PRODUCTION_HOST = "api.mezmo.com"
+DEV_MCP = "https://mcp.use.dev.mezmo.it/mcp"
+DEV_HOST = "api.use.dev.mezmo.it"
 
 
 class FakeStore:
-    """Stands in for subprocess.run: answers security and secret-tool like an empty store, and keeps a key given on stdin."""
+    """Stands in for subprocess.run: answers security and secret-tool like a store, keyed by account."""
 
-    def __init__(self, fail_reads: bool = False, fail_deletes: bool = False, hang_secret_tool: bool = False) -> None:
+    def __init__(self, fail_deletes: bool = False, hang_secret_tool: bool = False) -> None:
         self.calls: list[tuple[list, str]] = []
-        self.key: str | None = None
-        self.fail_reads = fail_reads
+        self.keys: dict[str, str] = {}
         self.fail_deletes = fail_deletes
         self.hang_secret_tool = hang_secret_tool
+
+    @staticmethod
+    def account(args: list, stdin: str) -> str:
+        if args[:2] == ["security", "-i"]:
+            return re.search(r'-a "([^"]*)"', stdin).group(1)  # type: ignore[union-attr]
+        if args[0] == "security":
+            return args[args.index("-a") + 1]
+        return args[args.index("account") + 1]
 
     def __call__(self, args: list, **kwargs: Any) -> subprocess.CompletedProcess:
         stdin = kwargs.get("input") or ""
@@ -53,28 +61,27 @@ class FakeStore:
         out, code = "", 0
         if args[:2] == ["security", "-i"]:
             # The test only needs the -w value back; it is the last quoted word.
-            self.key = stdin.rsplit('"', 2)[-2]
-        elif args[:2] == ["security", "find-generic-password"] or args[:2] == ["secret-tool", "lookup"]:
-            if self.fail_reads:
-                code = 51
-            elif self.key is None:
+            self.keys[self.account(args, stdin)] = stdin.rsplit('"', 2)[-2]
+        elif args[:2] in (["security", "find-generic-password"], ["secret-tool", "lookup"]):
+            found = self.keys.get(self.account(args, stdin))
+            if found is None:
                 code = 44 if args[0] == "security" else 1
             else:
-                out = self.key + "\n"
+                out = found + "\n"
         elif args[:2] == ["secret-tool", "store"]:
             if self.hang_secret_tool:
                 raise subprocess.TimeoutExpired(args, kwargs.get("timeout") or 30)
-            self.key = stdin
+            self.keys[self.account(args, stdin)] = stdin
         elif args[:2] in (["security", "delete-generic-password"], ["secret-tool", "clear"]):
             if self.fail_deletes:
                 code = 51
             else:
-                code, self.key = (0, None) if self.key is not None else (44, None)
+                code = 0 if self.keys.pop(self.account(args, stdin), None) is not None else 44
         return subprocess.CompletedProcess(args, code, out, "")
 
     def assert_key_never_in_argv(self, case: unittest.TestCase) -> None:
         for args, _ in self.calls:
-            case.assertFalse(any(KEY in arg for arg in args), args)
+            case.assertFalse(any(KEY in arg or GOVERNANCE_KEY in arg for arg in args), args)
 
 
 class SettingsCase(unittest.TestCase):
@@ -82,148 +89,34 @@ class SettingsCase(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.dir = Path(scratch.name) / ".mezmo"
+        self.codex = Path(scratch.name) / ".codex"
         for patcher in (
             patch.object(mezmo_settings, "settings_dir", lambda: self.dir),
-            patch.dict(os.environ),
+            patch.dict(os.environ, {"CODEX_HOME": str(self.codex), "HOME": scratch.name}),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
-        for name in ENV_NAMES:
-            os.environ.pop(name, None)
-        # Never the real Codex config.
-        self.codex = Path(scratch.name) / ".codex"
-        os.environ["CODEX_HOME"] = str(self.codex)
-        mezmo_settings._read_store.cache_clear()
-        self.addCleanup(mezmo_settings._read_store.cache_clear)
+        os.environ.pop("MEZMO_MCP_URL", None)
+        mezmo_settings._cached_key.cache_clear()
+        self.addCleanup(mezmo_settings._cached_key.cache_clear)
         self.stderr = StringIO()
         stderr = patch.object(sys, "stderr", self.stderr)
         stderr.start()
         self.addCleanup(stderr.stop)
+        self.sent: list[tuple] = []
 
-    def save(self, **config: Any) -> None:
-        self.dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        (self.dir / "codex.json").write_text(json.dumps(config), encoding="utf-8")
+    def answers(self, governance: int = 404, ledger: tuple = (202, {"accepted": 0})) -> Any:
+        def send(method: str, url: str, key: str, body: Any) -> tuple:
+            self.sent.append((method, url, key, body))
+            return (governance, None) if method == "GET" else ledger
 
-    def save_key_file(self, key: str = KEY, mode: int = 0o600) -> Path:
-        self.dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        path = self.dir / "codex-key"
-        path.write_text(key + "\n", encoding="utf-8")
-        path.chmod(mode)
-        return path
+        return send
 
+    def config(self) -> dict:
+        return json.loads((self.dir / "config.json").read_text(encoding="utf-8"))
 
-class PrecedenceTests(SettingsCase):
-    def test_env_then_file_and_store_then_default(self) -> None:
-        # Nothing saved: the production URLs and no key.
-        self.assertEqual(mezmo_settings.governance_url(), ("https://api.mezmo.com/governance/workflow/authorize", "default"))
-        self.assertEqual(mezmo_settings.ledger_url(), ("https://api.mezmo.com/v1/audit/events", "default"))
-        self.assertEqual(mezmo_settings.governance_key().value, None)
-
-        # Saved: codex.json's URL and the stored key.
-        self.save(api_url=API + "/", key_store="file")
-        self.save_key_file()
-        self.assertEqual(mezmo_settings.governance_url(), (API + "/governance/workflow/authorize", "codex.json"))
-        self.assertEqual(mezmo_settings.ledger_url(), (API + "/v1/audit/events", "codex.json"))
-        self.assertEqual(mezmo_settings.governance_key(), (KEY, "file"))
-        self.assertEqual(mezmo_settings.ledger_key(), (KEY, "file"))
-
-        # The environment wins over both, value by value.
-        os.environ["MEZMO_GOVERNANCE_TOKEN"] = "env-key"
-        os.environ["MEZMO_GOVERNANCE_URL"] = "https://other.example.test/governance/workflow/authorize"
-        self.assertEqual(mezmo_settings.governance_key(), ("env-key", "env MEZMO_GOVERNANCE_TOKEN"))
-        self.assertEqual(mezmo_settings.governance_url().value, "https://other.example.test/governance/workflow/authorize")
-        # The ledger follows a governance URL from the environment, never a saved or default host.
-        self.assertEqual(mezmo_settings.ledger_url().value, "https://other.example.test/v1/audit/events")
-        os.environ["MEZMO_LEDGER_URL"] = "https://ledger.example.test/v1/audit/events"
-        os.environ["MEZMO_LEDGER_KEY"] = "ledger-key"
-        self.assertEqual(mezmo_settings.ledger_url().value, "https://ledger.example.test/v1/audit/events")
-        self.assertEqual(mezmo_settings.ledger_key(), ("ledger-key", "env MEZMO_LEDGER_KEY"))
-
-    def test_the_hooks_read_the_saved_settings(self) -> None:
-        self.save(api_url=API, key_store="file")
-        self.save_key_file()
-
-        self.assertEqual(hook.authorize_url(), API + "/governance/workflow/authorize")
-        self.assertEqual(hook.authorization_header(), f"Token {KEY}")
-        config = ledger.load_ledger_config()
-        self.assertEqual((config.url, config.key), (API + "/v1/audit/events", KEY))
-        self.assertTrue(ledger.governance_configured())
-
-    def test_ledger_enabled_false_wins_over_mezmo_ledger_url(self) -> None:
-        self.save(api_url=API, ledger_enabled=False, key_store="file")
-        self.save_key_file()
-        self.assertIsNone(mezmo_settings.ledger_url().value)
-        os.environ["MEZMO_LEDGER_URL"] = "https://ledger.example.test/v1/audit/events"
-        self.assertIsNone(mezmo_settings.ledger_url().value)
-        self.assertIsNone(ledger.load_ledger_config())
-        self.assertFalse(ledger.ledger_configured())
-
-    def test_a_codex_json_that_cannot_be_read_still_counts_as_configured(self) -> None:
-        # Only a missing file means never set up; a broken one must keep governance failing closed.
-        self.assertFalse(mezmo_settings.governance_configured())
-        mezmo_settings.settings_dir().mkdir(parents=True, exist_ok=True)
-        for broken in ("{not json", "[]", "{}", '{"key_store": "bogus"}', ""):
-            with self.subTest(broken=broken):
-                mezmo_settings.config_path().write_text(broken, encoding="utf-8")
-                self.assertTrue(mezmo_settings.governance_configured())
-
-    def test_no_key_anywhere_denies_with_the_setup_step(self) -> None:
-        with self.assertRaises(hook.HookContractError) as raised:
-            hook.authorization_header()
-        self.assertIn("setup codex", str(raised.exception))
-
-
-class StoreReadTests(SettingsCase):
-    def test_the_keychain_is_read_once_per_process(self) -> None:
-        self.save(key_store="keychain")
-        fake = FakeStore()
-        fake.key = KEY
-        with patch.object(subprocess, "run", fake):
-            self.assertEqual(mezmo_settings.governance_key().value, KEY)
-            self.assertEqual(mezmo_settings.ledger_key().value, KEY)
-        self.assertEqual(
-            fake.calls, [(["security", "find-generic-password", "-s", "mezmo-ai-governance", "-a", "codex", "-w"], "")]
-        )
-
-    def test_secret_tool_is_read_with_its_lookup(self) -> None:
-        self.save(key_store="secret-tool")
-        fake = FakeStore()
-        fake.key = KEY
-        with patch.object(subprocess, "run", fake):
-            self.assertEqual(mezmo_settings.governance_key().value, KEY)
-        self.assertEqual(fake.calls, [(["secret-tool", "lookup", "service", "mezmo-ai-governance", "account", "codex"], "")])
-
-    def test_a_store_that_fails_warns_and_counts_as_no_key(self) -> None:
-        self.save(key_store="keychain")
-        with patch.object(subprocess, "run", FakeStore(fail_reads=True)):
-            self.assertIsNone(mezmo_settings.governance_key().value)
-        self.assertIn("could not read the Mezmo key", self.stderr.getvalue())
-        mezmo_settings._read_store.cache_clear()
-        with patch.object(subprocess, "run", side_effect=FileNotFoundError("security")):
-            self.assertIsNone(mezmo_settings.governance_key().value)
-            # The ledger hook stays off rather than crash.
-            self.assertIsNone(ledger.load_ledger_config())
-
-    def test_a_key_file_others_can_read_or_a_symlink_is_refused(self) -> None:
-        if os.name == "nt":
-            self.skipTest("POSIX modes")
-        self.save(key_store="file")
-        path = self.save_key_file()
-        self.assertEqual(mezmo_settings.governance_key().value, KEY)
-        for mode in (0o640, 0o604, 0o620):
-            with self.subTest(mode=oct(mode)):
-                mezmo_settings._read_store.cache_clear()
-                path.chmod(mode)
-                self.assertIsNone(mezmo_settings.governance_key().value)
-                self.assertIn("chmod 600", self.stderr.getvalue())
-        path.chmod(0o600)
-        real = self.dir / "elsewhere"
-        path.rename(real)
-        path.symlink_to(real)
-        mezmo_settings._read_store.cache_clear()
-        self.assertIsNone(mezmo_settings.governance_key().value)
-        self.assertIn("symlink", self.stderr.getvalue())
-        self.assertNotIn(KEY, self.stderr.getvalue())
+    def codex_config(self) -> str:
+        return (self.codex / "config.toml").read_text(encoding="utf-8")
 
 
 class Ledger(BaseHTTPRequestHandler):
@@ -259,26 +152,30 @@ class LedgerCheckTests(unittest.TestCase):
                 with self.subTest(answer=answer), self.assertRaises(mezmo_setup.SetupError) as raised:
                     mezmo_setup.check_ledger(self.serve(answer) + "/v1/audit/events", KEY)
                 self.assertNotIn(KEY, str(raised.exception))
+                if answer[0] == 401:
+                    self.assertIn("User Preferences > Access Tokens", str(raised.exception))
 
 
 class SetupTests(SettingsCase):
-    def answers(self, governance: int = 404, ledger: tuple = (202, {"accepted": 0})) -> Any:
-        self.sent: list[tuple] = []
+    """A person at a terminal answers each prompt."""
 
-        def send(method: str, url: str, key: str, body: Any) -> tuple:
-            self.sent.append((method, url, key, body))
-            return (governance, None) if method == "GET" else ledger
-
-        return send
-
-    def run_setup(self, platform: str, which: Any, fake: FakeStore, mcp: str = "", **kwargs: Any) -> tuple[int, str]:
+    def run_setup(self, platform: str, which: Any, fake: FakeStore, governance: str = "n", **kwargs: Any) -> tuple[int, str]:
         out = StringIO()
+        prompts: list[str] = []
+
+        def ask(prompt: str) -> str:
+            prompts.append(prompt)
+            return governance
+
+        def secret(prompt: str) -> str:
+            prompts.append(prompt)
+            return GOVERNANCE_KEY if "service token" in prompt else KEY
+
         with (
-            # A person at a terminal answers each prompt.
             patch.object(mezmo_setup, "interactive", lambda: True),
-            patch("builtins.input", lambda prompt: API if "API URL" in prompt else mcp),
-            patch.object(mezmo_setup.getpass, "getpass", return_value=KEY),
-            patch.object(mezmo_setup.shutil, "which", which),
+            patch("builtins.input", ask),
+            patch.object(mezmo_setup.getpass, "getpass", secret),
+            patch.object(mezmo_settings.shutil, "which", which),
             patch.object(subprocess, "run", fake),
             redirect_stdout(out),
             redirect_stderr(out),
@@ -286,171 +183,106 @@ class SetupTests(SettingsCase):
             code = mezmo_setup.setup(send=self.answers(**kwargs), platform=platform)
         text = out.getvalue() + self.stderr.getvalue()
         self.assertNotIn(KEY, text)
+        self.assertNotIn(GOVERNANCE_KEY, text)
         fake.assert_key_never_in_argv(self)
+        self.prompts = prompts
         return code, text
 
-    def config(self) -> dict:
-        return json.loads((self.dir / "codex.json").read_text(encoding="utf-8"))
-
-    def test_macos_saves_the_key_in_the_keychain_through_stdin(self) -> None:
+    def test_macos_saves_the_token_for_the_host_in_the_keychain_through_stdin(self) -> None:
         fake = FakeStore()
         code, text = self.run_setup("darwin", lambda name: f"/usr/bin/{name}", fake)
-
         self.assertEqual(code, 0, text)
-        self.assertEqual(fake.key, KEY)
-        self.assertEqual(fake.calls[0][0], ["security", "-i"])
-        self.assertIn("add-generic-password -U -s mezmo-ai-governance -a codex", fake.calls[0][1])
-        self.assertIn("macOS Keychain", text)
-        self.assertEqual(self.config(), {"api_url": API, "ledger_enabled": True, "key_store": "keychain"})
-        self.assertNotIn(KEY, (self.dir / "codex.json").read_text(encoding="utf-8"))
-        self.assertFalse((self.dir / "codex-key").exists())
-        # Both checks ran with the key in the header only.
-        self.assertEqual([(method, url.split("?")[0]) for method, url, _, _ in self.sent],
-                         [("GET", API + "/governance/workflow/authorize"), ("POST", API + "/v1/audit/events")])
-        self.assertEqual(self.sent[1][3], b"[]")
+        self.assertEqual(fake.keys, {f"{PRODUCTION_HOST} pat": KEY})
+        self.assertEqual(self.config(), {"governance": False, "key_store": "keychain", "ledger": True})
+        self.assertEqual(stat.S_IMODE((self.dir / "config.json").stat().st_mode), 0o600)
+        # It never asks which environment: only the token, and whether to turn governance on.
+        self.assertFalse(any("URL" in prompt for prompt in self.prompts))
+        self.assertTrue(any("User Preferences > Access Tokens" in prompt for prompt in self.prompts))
+        # The token is checked with the ledger beside the MCP URL, and nothing is recorded.
+        self.assertEqual(self.sent, [("POST", f"https://{PRODUCTION_HOST}/v1/audit/events", KEY, b"[]")])
 
-    def test_linux_saves_the_key_with_secret_tool_through_stdin(self) -> None:
+    def test_governance_on_asks_for_its_service_token_and_checks_it(self) -> None:
         fake = FakeStore()
-        code, text = self.run_setup("linux", lambda name: f"/usr/bin/{name}" if name == "secret-tool" else None, fake)
-
+        code, text = self.run_setup("darwin", lambda name: f"/usr/bin/{name}", fake, governance="y")
         self.assertEqual(code, 0, text)
-        args, stdin = fake.calls[0]
-        self.assertEqual(args[:2], ["secret-tool", "store"])
-        self.assertEqual(stdin, KEY)
+        self.assertEqual(fake.keys, {f"{PRODUCTION_HOST} pat": KEY, f"{PRODUCTION_HOST} governance": GOVERNANCE_KEY})
+        self.assertTrue(self.config()["governance"])
+        self.assertTrue(any("Organization > API Keys" in prompt for prompt in self.prompts))
+        self.assertEqual(self.sent[1][0], "GET")
+        self.assertTrue(self.sent[1][1].startswith(f"https://{PRODUCTION_HOST}/governance/workflow/authorize?decision_id="))
+        self.assertEqual(self.sent[1][2], GOVERNANCE_KEY)
+
+    def test_linux_saves_the_token_with_secret_tool_through_stdin(self) -> None:
+        fake = FakeStore()
+        code, text = self.run_setup("linux", lambda name: "/usr/bin/secret-tool" if name == "secret-tool" else None, fake)
+        self.assertEqual(code, 0, text)
+        self.assertEqual(fake.keys, {f"{PRODUCTION_HOST} pat": KEY})
         self.assertEqual(self.config()["key_store"], "secret-tool")
 
-    def test_without_a_store_the_key_file_is_0600_in_a_0700_folder(self) -> None:
-        if os.name == "nt":
-            self.skipTest("POSIX modes")
-        fake = FakeStore()
-        code, text = self.run_setup("win32", lambda name: None, fake)
-
+    def test_without_a_store_the_token_file_is_0600_in_a_0700_folder(self) -> None:
+        code, text = self.run_setup("linux", lambda name: None, FakeStore())
         self.assertEqual(code, 0, text)
-        self.assertEqual(fake.calls, [])
-        self.assertEqual(stat.S_IMODE(self.dir.stat().st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE((self.dir / "codex-key").stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE((self.dir / "codex.json").stat().st_mode), 0o600)
-        self.assertEqual(self.config()["key_store"], "file")
-        self.assertEqual(mezmo_settings.governance_key().value, KEY)
+        path = self.dir / "keys" / f"{PRODUCTION_HOST}.pat"
+        self.assertEqual(path.read_text(encoding="utf-8"), KEY + "\n")
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
 
-    def test_a_failed_check_saves_nothing(self) -> None:
-        for kwargs in ({"governance": 401}, {"governance": 500}, {"ledger": (404, {})}):
-            with self.subTest(kwargs=kwargs):
-                fake = FakeStore()
-                code, text = self.run_setup("darwin", lambda name: f"/usr/bin/{name}", fake, **kwargs)
-                self.assertEqual(code, 1)
-                self.assertIn("Nothing was saved", text)
-                self.assertEqual(fake.calls, [])
-                self.assertFalse(self.dir.exists())
-
-    def test_remove_deletes_the_key_and_the_settings(self) -> None:
+    def test_a_failed_check_saves_nothing_and_says_where_to_make_a_token(self) -> None:
         fake = FakeStore()
-        self.run_setup("darwin", lambda name: f"/usr/bin/{name}", fake)
-        out = StringIO()
-        with patch.object(subprocess, "run", fake), patch.object(mezmo_setup.shutil, "which", lambda name: name), redirect_stdout(out):
-            self.assertEqual(mezmo_setup.main(["--remove"]), 0)
-        self.assertIsNone(fake.key)
-        self.assertEqual(fake.calls[-1][0][:2], ["security", "delete-generic-password"])
-        self.assertFalse((self.dir / "codex.json").exists())
-
-        self.run_setup("win32", lambda name: None, FakeStore())
-        with redirect_stdout(out):
-            self.assertEqual(mezmo_setup.main(["--remove"]), 0)
-        self.assertFalse((self.dir / "codex-key").exists())
-        self.assertFalse((self.dir / "codex.json").exists())
-
-    def test_a_failed_remove_keeps_the_settings_and_exits_1(self) -> None:
-        fake = FakeStore()
-        self.run_setup("darwin", lambda name: f"/usr/bin/{name}", fake)
-        fake.fail_deletes = True
-        err = StringIO()
-        with patch.object(subprocess, "run", fake), redirect_stdout(StringIO()), redirect_stderr(err):
-            self.assertEqual(mezmo_setup.main(["--remove"]), 1)
-        self.assertIn("could not delete the key", err.getvalue())
-        self.assertEqual(fake.key, KEY)
-        # codex.json still names the store, so a second --remove can finish the job.
-        self.assertEqual(self.config()["key_store"], "keychain")
-        fake.fail_deletes = False
-        out = StringIO()
-        with patch.object(subprocess, "run", fake), redirect_stdout(out):
-            self.assertEqual(mezmo_setup.main(["--remove"]), 0)
-        self.assertIsNone(fake.key)
-        self.assertFalse((self.dir / "codex.json").exists())
-        # A key already gone is not a failure.
-        self.save(key_store="keychain")
-        out = StringIO()
-        with patch.object(subprocess, "run", fake), redirect_stdout(out):
-            self.assertEqual(mezmo_setup.main(["--remove"]), 0)
-        self.assertIn("no key was in", out.getvalue())
-
-    def test_switching_stores_keeps_the_old_setup_until_the_new_settings_are_saved(self) -> None:
-        self.run_setup("win32", lambda name: None, FakeStore())
-        old_key = self.dir / "codex-key"
-        self.assertTrue(old_key.exists())
-        real_write = mezmo_setup.write_private
-
-        def disk_full(path: Path, text: str) -> None:
-            if path.name == "codex.json":
-                raise OSError(28, "No space left on device")
-            real_write(path, text)
-
-        with patch.object(mezmo_setup, "write_private", disk_full):
-            code, text = self.run_setup("darwin", lambda name: f"/usr/bin/{name}", FakeStore())
+        code, text = self.run_setup("darwin", lambda name: f"/usr/bin/{name}", fake, ledger=(401, {}))
         self.assertEqual(code, 1)
-        self.assertIn("previous settings are unchanged", text)
-        self.assertEqual(self.config()["key_store"], "file")
-        self.assertTrue(old_key.exists())
-        mezmo_settings._read_store.cache_clear()
-        self.assertEqual(mezmo_settings.governance_key().value, KEY)
+        self.assertIn("Nothing was saved", text)
+        self.assertIn("User Preferences > Access Tokens", text)
+        self.assertEqual(fake.keys, {})
+        self.assertFalse((self.dir / "config.json").exists())
 
-        # Saved: then the old store's key goes.
-        code, text = self.run_setup("darwin", lambda name: f"/usr/bin/{name}", FakeStore())
-        self.assertEqual(code, 0, text)
-        self.assertEqual(self.config()["key_store"], "keychain")
-        self.assertFalse(old_key.exists())
+    def test_a_rejected_service_token_saves_nothing(self) -> None:
+        fake = FakeStore()
+        out = StringIO()
+        with (
+            patch.object(mezmo_setup, "interactive", lambda: True),
+            patch("builtins.input", lambda prompt: "y"),
+            patch.object(mezmo_setup.getpass, "getpass", lambda prompt: GOVERNANCE_KEY if "service token" in prompt else KEY),
+            patch.object(mezmo_settings.shutil, "which", lambda name: f"/usr/bin/{name}"),
+            patch.object(subprocess, "run", fake),
+            redirect_stdout(out),
+            redirect_stderr(out),
+        ):
+            code = mezmo_setup.setup(send=self.answers(governance=401), platform="darwin")
+        self.assertEqual(code, 1)
+        self.assertIn("Organization > API Keys", out.getvalue() + self.stderr.getvalue())
+        self.assertEqual(fake.keys, {})
 
     def test_a_keyring_that_never_answers_falls_back_to_the_key_file(self) -> None:
         fake = FakeStore(hang_secret_tool=True)
-        code, text = self.run_setup("linux", lambda name: f"/usr/bin/{name}" if name == "secret-tool" else None, fake)
-
+        code, text = self.run_setup("linux", lambda name: "/usr/bin/secret-tool" if name == "secret-tool" else None, fake)
         self.assertEqual(code, 0, text)
-        self.assertIn("did not answer", text)
         self.assertEqual(self.config()["key_store"], "file")
-        self.assertEqual((self.dir / "codex-key").read_text(encoding="utf-8").strip(), KEY)
+        self.assertEqual((self.dir / "keys" / f"{PRODUCTION_HOST}.pat").read_text(encoding="utf-8"), KEY + "\n")
 
 
-class NonInteractiveTests(SettingsCase):
-    """The flags the mezmo-setup skill runs: no prompt, the key from a private file or the store."""
+class NonInteractiveCase(SettingsCase):
+    """mezmo_setup.main with flags and no terminal, as a skill or script runs it."""
 
     def setUp(self) -> None:
         super().setUp()
-        self.sent: list = []
-        self.governance = 404
-        self.which = lambda name: None
-
-        def send(method: str, url: str, key: str, body: Any) -> tuple:
-            self.sent.append((method, url, key, body))
-            return (self.governance, None) if method == "GET" else (202, {"accepted": 0})
-
-        self.fake = FakeStore()
         for patcher in (
-            patch.object(mezmo_setup, "http", send),
-            patch.object(subprocess, "run", self.fake),
-            patch.object(mezmo_setup.shutil, "which", lambda name: self.which(name)),
-            patch("builtins.input", side_effect=AssertionError("asked")),
-            patch.object(mezmo_setup.getpass, "getpass", side_effect=AssertionError("asked")),
-            # As when Codex runs it: no terminal, whatever runs the tests.
             patch.object(mezmo_setup, "interactive", lambda: False),
+            patch.object(mezmo_settings, "best_store", lambda platform=None: mezmo_settings.KEY_FILE),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
+        self.send = self.answers()
+        http = patch.object(mezmo_setup, "http", lambda method, url, key, body: self.send(method, url, key, body))
+        http.start()
+        self.addCleanup(http.stop)
 
     def key_file(self, key: str = KEY, mode: int = 0o600) -> Path:
-        folder = Path(tempfile.mkdtemp(prefix="mezmo-key-", dir=self.dir.parent))
-        folder.chmod(0o700)
-        path = folder / "key"
-        path.write_text(key + "\n", encoding="utf-8")
+        path = Path(tempfile.mkdtemp(prefix="mezmo-key-")) / "key"
+        path.parent.chmod(0o700)
+        path.write_text(key, encoding="utf-8")
         path.chmod(mode)
+        self.addCleanup(lambda: path.parent.exists() and __import__("shutil").rmtree(path.parent))
         return path
 
     def main(self, *argv: str) -> tuple:
@@ -459,118 +291,96 @@ class NonInteractiveTests(SettingsCase):
             code = mezmo_setup.main(list(argv))
         text = out.getvalue() + self.stderr.getvalue()
         self.assertNotIn(KEY, text)
-        self.fake.assert_key_never_in_argv(self)
+        self.assertNotIn(GOVERNANCE_KEY, text)
         return code, text
 
-    def config(self) -> dict:
-        return json.loads((self.dir / "codex.json").read_text(encoding="utf-8"))
 
-    def codex_config(self) -> str:
-        return (self.codex / "config.toml").read_text(encoding="utf-8")
+class NonInteractiveTests(NonInteractiveCase):
+    def test_without_a_terminal_a_missing_token_is_named_not_asked_for(self) -> None:
+        code, text = self.main()
+        self.assertEqual(code, 1)
+        self.assertIn("no personal access token to save for api.mezmo.com", text)
+        self.assertIn("User Preferences > Access Tokens", text)
 
-    def test_without_a_terminal_a_missing_key_is_named_not_asked_for(self) -> None:
-        # With or without flags: input and getpass would fail this test if they were called.
-        for argv in (("--api-url", API), ()):
-            with self.subTest(argv=argv):
-                code, text = self.main(*argv)
-                self.assertEqual(code, 1, text)
-                self.assertIn("no key to save: run this in a terminal to be asked for it, or give --key-file or --keep-key", text)
-                self.assertFalse((self.dir / "codex.json").exists())
-
-    def test_status_tells_a_missing_key_from_one_it_cannot_check(self) -> None:
-        self.assertEqual(self.main("--api-url", API, "--key-file", str(self.key_file()), "--delete-key-file")[0], 0)
-        self.assertEqual(self.config()["key_store"], "file")
-        self.assertIn("key: saved in", self.main("--status")[1])
-        # The key file is readable even inside Codex's sandbox, so a deleted one is missing.
-        mezmo_settings._read_store.cache_clear()
-        mezmo_settings.key_path().unlink()
-        mezmo_settings._read_store.cache_clear()
-        text = self.main("--status")[1]
-        self.assertIn("key: none saved", text)
-        self.assertNotIn("checked from here", text)
-        # The Keychain answers "not found" inside the sandbox whether or not it holds the key.
-        for store in ("keychain", "secret-tool"):
-            with self.subTest(store=store):
-                path = mezmo_settings.config_path()
-                path.write_text(json.dumps({**self.config(), "key_store": store}), encoding="utf-8")
-                mezmo_settings._read_store.cache_clear()
-                text = self.main("--status")[1]
-                self.assertIn("but it can't be checked from here, as inside Codex's sandbox", text)
-                self.assertNotIn("key: saved in", text)
-
-    def test_at_a_terminal_the_flags_leave_out_only_what_they_give(self) -> None:
-        # The command the setup skill hands out: --api-url alone, for an API with no known MCP URL.
-        asked: list[str] = []
-
-        def answer(prompt: str) -> str:
-            asked.append(prompt)
-            return "https://mcp.example.test/mcp"
-
-        with patch.object(mezmo_setup, "interactive", lambda: True), patch("builtins.input", answer), \
-                patch.object(mezmo_setup.getpass, "getpass", return_value=KEY):
-            code, text = self.main("--api-url", API)
-        self.assertEqual(code, 0, text)
-        self.assertEqual(asked, ["Mezmo MCP URL (blank to skip the MCP): "])
-        self.assertEqual(self.config()["api_url"], API)
-        self.assertEqual(mezmo_settings.governance_key().value, KEY)
-        self.assertIn('url = "https://mcp.example.test/mcp"', self.codex_config())
-
-    def test_a_key_file_saves_what_the_prompt_saves_and_is_deleted(self) -> None:
+    def test_a_key_file_is_saved_for_the_mcp_urls_host_and_deleted(self) -> None:
         path = self.key_file()
-        code, text = self.main("--api-url", API, "--key-file", str(path), "--delete-key-file")
+        code, text = self.main("--key-file", str(path), "--delete-key-file", "--mcp-url", DEV_MCP)
         self.assertEqual(code, 0, text)
-        self.assertEqual(self.config(), {"api_url": API, "ledger_enabled": True, "key_store": "file"})
-        self.assertEqual(mezmo_settings.governance_key().value, KEY)
-        self.assertEqual([key for _, _, key, _ in self.sent], [KEY, KEY])
         self.assertFalse(path.exists())
-        self.assertFalse(path.parent.exists())
+        self.assertEqual(mezmo_settings.saved_key(mezmo_settings.PAT, DEV_HOST).value, KEY)
+        self.assertIsNone(mezmo_settings.saved_key(mezmo_settings.PAT, PRODUCTION_HOST).value)
+        self.assertEqual(self.sent[0][1], f"https://{DEV_HOST}/v1/audit/events")
+        self.assertEqual(mezmo_settings.mcp_url(mezmo_settings.CODEX).value, DEV_MCP)
+
+    def test_an_mcp_url_with_no_api_is_refused_and_nothing_saved(self) -> None:
+        path = self.key_file()
+        code, text = self.main("--key-file", str(path), "--delete-key-file", "--mcp-url", "https://mcp2.use.dev.mezmo.it/mcp")
+        self.assertEqual(code, 1)
+        self.assertIn("must start with mcp.", text)
+        self.assertFalse(path.exists())
+        self.assertFalse((self.dir / "config.json").exists())
+        self.assertEqual(self.sent, [])
+
+    def test_governance_on_with_its_key_file(self) -> None:
+        code, text = self.main(
+            "--key-file", str(self.key_file()), "--governance", "on",
+            "--governance-key-file", str(self.key_file(GOVERNANCE_KEY)), "--delete-key-file",
+        )
+        self.assertEqual(code, 0, text)
+        self.assertTrue(self.config()["governance"])
+        self.assertEqual(mezmo_settings.saved_key(mezmo_settings.GOVERNANCE, PRODUCTION_HOST).value, GOVERNANCE_KEY)
+        # On without a service token: named, not asked for, and nothing saved.
+        code, text = self.main("--keep-key", "--governance", "on", "--mcp-url", "https://mcp.example.test/mcp")
+        self.assertEqual(code, 1)
+        self.assertIn("no personal access token is saved for api.example.test", text)
+
+    def test_keep_key_uses_the_saved_token_without_writing_it_again(self) -> None:
+        self.assertEqual(self.main("--key-file", str(self.key_file()), "--delete-key-file")[0], 0)
+        path = self.dir / "keys" / f"{PRODUCTION_HOST}.pat"
+        before = path.stat().st_mtime_ns
+        code, text = self.main("--keep-key", "--no-ledger")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(path.stat().st_mtime_ns, before)
+        self.assertFalse(self.config()["ledger"])
 
     def test_the_key_file_is_deleted_when_setup_fails(self) -> None:
-        self.governance = 401
+        self.send = self.answers(ledger=(401, {}))
         path = self.key_file()
-        code, text = self.main("--api-url", API, "--key-file", str(path), "--delete-key-file")
+        code, _ = self.main("--key-file", str(path), "--delete-key-file")
         self.assertEqual(code, 1)
-        self.assertIn("Nothing was saved", text)
         self.assertFalse(path.exists())
-        self.assertFalse(self.dir.exists())
 
-    def test_a_loose_or_linked_key_file_is_refused(self) -> None:
-        loose = self.key_file(mode=0o640)
-        real = self.key_file()
-        link = real.parent / "link"
-        link.symlink_to(real)
-        for path in (loose, link):
-            with self.subTest(path=path.name):
-                code, text = self.main("--api-url", API, "--key-file", str(path))
-                self.assertEqual(code, 1)
-                self.assertIn("key file", text.lower())
-                self.assertEqual(self.sent, [])
-                self.assertFalse(self.dir.exists())
-
-    def test_keep_key_uses_the_saved_key_without_writing_it_again(self) -> None:
-        self.which = lambda name: f"/usr/bin/{name}"
-        self.fake.key = KEY
-        with patch.object(sys, "platform", "darwin"):
-            code, text = self.main("--api-url", API, "--keep-key")
-        self.assertEqual(code, 0, text)
-        self.assertIn("kept the key in the macOS Keychain", text)
-        self.assertEqual(self.config()["key_store"], "keychain")
-        self.assertNotIn(["security", "-i"], [args for args, _ in self.fake.calls])
-        self.assertEqual([key for _, _, key, _ in self.sent], [KEY, KEY])
-
-        mezmo_settings._read_store.cache_clear()
-        self.fake.key = None
-        code, text = self.main("--api-url", API, "--keep-key")
+    def test_a_loose_key_file_is_refused(self) -> None:
+        path = self.key_file(mode=0o644)
+        code, text = self.main("--key-file", str(path))
         self.assertEqual(code, 1)
-        self.assertIn("no Mezmo key is saved", text)
+        self.assertEqual(self.sent, [])
 
-    def test_status_never_shows_the_key(self) -> None:
-        self.assertEqual(self.main("--status")[0], 1)
-        self.main("--api-url", API, "--key-file", str(self.key_file()), "--delete-key-file")
+    def test_no_option_is_abbreviated(self) -> None:
+        with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+            mezmo_setup.main(["--key", str(self.key_file())])
+        self.assertEqual(self.sent, [])
+
+    def test_status_never_shows_a_key_and_names_the_host(self) -> None:
+        self.assertEqual(self.main("--key-file", str(self.key_file()), "--delete-key-file")[0], 0)
         code, text = self.main("--status")
-        self.assertEqual(code, 0)
-        self.assertIn(f"API URL: {API} (saved)", text)
-        self.assertIn("key: saved in", text)
+        self.assertEqual(code, 0, text)
+        self.assertIn("MCP URL: https://mcp.mezmo.com/mcp", text)
+        self.assertIn(f"personal access token for {PRODUCTION_HOST}: saved", text)
+        self.assertIn("governance: off", text)
+
+    def test_status_before_setup(self) -> None:
+        code, text = self.main("--status")
+        self.assertEqual(code, 1)
+        self.assertIn("not set up", text)
+
+    def test_remove_deletes_this_hosts_keys_the_settings_and_the_mcp_entry(self) -> None:
+        self.assertEqual(self.main("--key-file", str(self.key_file()), "--delete-key-file")[0], 0)
+        code, text = self.main("--remove")
+        self.assertEqual(code, 0, text)
+        self.assertIsNone(mezmo_settings.saved_key(mezmo_settings.PAT, PRODUCTION_HOST).value)
+        self.assertFalse((self.dir / "config.json").exists())
+        self.assertNotIn("[mcp_servers.mezmo]", self.codex_config())
 
     def test_production_writes_the_mezmo_mcp_server_and_keeps_the_rest_of_config_toml(self) -> None:
         self.codex.mkdir()
@@ -592,22 +402,14 @@ class NonInteractiveTests(SettingsCase):
             'enabled_tools = ["get_ledger_investigation", "list_ledger_entries"]\ndefault_tools_approval_mode = "auto"\n',
             config,
         )
-        parsed = mezmo_setup.tomllib.loads(config) if mezmo_setup.tomllib else None
-        if parsed is not None:
-            server = parsed["mcp_servers"]["mezmo"]
-            self.assertEqual(server["url"], "https://mcp.mezmo.com/mcp")
-            self.assertEqual(server["enabled_tools"], ["get_ledger_investigation", "list_ledger_entries"])
-            self.assertEqual(server["default_tools_approval_mode"], "auto")
-            self.assertEqual(server["http_headers_helper"], mezmo_setup.helper_command())
-            self.assertEqual(set(server), {"url", "enabled_tools", "default_tools_approval_mode", "http_headers_helper"})
-            self.assertEqual(parsed["mcp_servers"]["other"], {"url": "https://other.example.test/mcp"})
 
-        # Again, with another URL: still one table, in the same place.
-        code, text = self.main("--keep-key", "--mcp-url", "https://mcp.example.test/mcp")
+        # Again, with another environment: still one table, in the same place, and its hooks follow it.
+        code, text = self.main("--key-file", str(self.key_file()), "--delete-key-file", "--mcp-url", "https://mcp.example.test/mcp")
         self.assertEqual(code, 0, text)
         config = self.codex_config()
         self.assertEqual(config.count("[mcp_servers.mezmo]"), 1)
         self.assertIn('url = "https://mcp.example.test/mcp"', config)
+        self.assertEqual(mezmo_settings.ledger_url(mezmo_settings.CODEX), "https://api.example.test/v1/audit/events")
         self.assertTrue(config.startswith(before))
 
         # --remove takes out only setup's table.
@@ -616,40 +418,46 @@ class NonInteractiveTests(SettingsCase):
         self.assertEqual(self.codex_config(), before)
         self.assertFalse(mezmo_setup.helper_dir().exists())
 
-    def test_another_api_without_an_mcp_url_skips_the_mcp(self) -> None:
-        code, text = self.main("--api-url", API, "--key-file", str(self.key_file()), "--delete-key-file")
-        self.assertEqual(code, 0, text)
-        self.assertIn("skip  the Mezmo MCP", text)
-        self.assertFalse((self.codex / "config.toml").exists())
-
     def test_setup_ends_with_the_restart_line_only_when_the_mcp_changed(self) -> None:
         restart = "Start a new Codex session to use the Mezmo MCP"
         code, text = self.main("--key-file", str(self.key_file()), "--delete-key-file")
         self.assertEqual(code, 0, text)
         self.assertEqual(text.rstrip("\n").splitlines()[-1], restart)
-        # The same table again: nothing for Codex to reload.
         code, text = self.main("--keep-key")
         self.assertEqual(code, 0, text)
         self.assertNotIn(restart, text)
-        code, text = self.main("--keep-key", "--mcp-url", "https://mcp.example.test/mcp")
+
+    def test_a_hand_written_mezmo_server_is_kept_unless_replace_mcp(self) -> None:
+        self.codex.mkdir()
+        mine = '[mcp_servers.mezmo]\nurl = "https://mcp.mezmo.com/mcp"\nbearer_token_env_var = "MEZMO_MCP_KEY"\n\n[other]\na = 1\n'
+        (self.codex / "config.toml").write_text(mine, encoding="utf-8")
+        path = self.key_file()
+        code, text = self.main("--key-file", str(path), "--delete-key-file")
+        self.assertEqual(code, 4)
+        self.assertIn("--replace-mcp", text)
+        self.assertFalse((self.dir / "config.json").exists())
+        self.assertFalse(path.exists())
+        self.assertEqual(self.codex_config(), mine)
+        self.assertEqual(self.sent, [])
+
+        code, text = self.main("--key-file", str(self.key_file()), "--delete-key-file", "--replace-mcp")
         self.assertEqual(code, 0, text)
-        self.assertEqual(text.rstrip("\n").splitlines()[-1], restart)
+        config = self.codex_config()
+        self.assertNotIn("MEZMO_MCP_KEY", config)
+        self.assertIn("[other]\na = 1", config)
 
     def test_setup_installs_a_launcher_that_runs_the_newest_installed_plugin(self) -> None:
         if os.name == "nt":
             self.skipTest("POSIX launcher")
-        code, text = self.main("--api-url", API, "--key-file", str(self.key_file()), "--delete-key-file")
+        code, text = self.main("--key-file", str(self.key_file()), "--delete-key-file")
         self.assertEqual(code, 0, text)
         launcher = self.dir / "bin" / "mezmo-setup"
         self.assertEqual(launcher, mezmo_settings.launcher_path())
         self.assertEqual(stat.S_IMODE(launcher.stat().st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE(launcher.parent.stat().st_mode), 0o700)
-
-        # Stand-ins, so the real setup it runs never reaches the real Keychain or keyring.
         stubs = self.dir.parent / "stubs"
         stubs.mkdir()
-        for name, code in (("security", 44), ("secret-tool", 1)):
-            (stubs / name).write_text(f"#!/bin/sh\nexit {code}\n", encoding="utf-8")
+        for name, exit_code in (("security", 44), ("secret-tool", 1)):
+            (stubs / name).write_text(f"#!/bin/sh\nexit {exit_code}\n", encoding="utf-8")
             (stubs / name).chmod(0o700)
 
         def run(*args: str) -> str:
@@ -659,67 +467,229 @@ class NonInteractiveTests(SettingsCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             return result.stdout
 
-        # No plugin in Codex's cache: the plugin that installed it.
-        self.assertIn("API URL:", run("--status"))
-        # Versions compare as numbers, so 0.10.0 is newer than 0.9.1; arguments pass through.
+        self.assertIn("MCP URL:", run("--status"))
         cache = self.codex / "plugins" / "cache" / "mezmo" / "mezmo-governance"
         for version in ("0.9.1", "0.10.0", "0.7.0"):
             (cache / version).mkdir(parents=True)
-            (cache / version / "mezmo_setup.py").write_text(
-                f"import sys\nprint({version!r}, sys.argv[1:])\n", encoding="utf-8"
-            )
+            (cache / version / "mezmo_setup.py").write_text(f"import sys\nprint({version!r}, sys.argv[1:])\n", encoding="utf-8")
         self.assertEqual(run("--status"), "0.10.0 ['--status']\n")
 
-    def test_moving_to_an_api_without_an_mcp_url_removes_setups_old_mcp(self) -> None:
-        code, text = self.main("--key-file", str(self.key_file()), "--delete-key-file")
-        self.assertEqual(code, 0, text)
-        self.assertIn("[mcp_servers.mezmo]", self.codex_config())
-
-        # The saved key now belongs to another API; the old table would send it to the old MCP.
-        code, text = self.main("--keep-key", "--api-url", API)
-        self.assertEqual(code, 0, text)
-        self.assertIn("removed the Mezmo MCP setup wrote for an earlier API URL", text)
-        self.assertNotIn("[mcp_servers.mezmo]", self.codex_config())
-
-    def test_a_hand_written_mezmo_server_is_kept_unless_replace_mcp(self) -> None:
-        self.codex.mkdir()
-        mine = '[mcp_servers.mezmo]\nurl = "https://mcp.mezmo.com/mcp"\nbearer_token_env_var = "MEZMO_MCP_KEY"\n\n[mcp_servers.mezmo.tools.x]\napproval_mode = "approve"\n\n[other]\na = 1\n'
-        (self.codex / "config.toml").write_text(mine, encoding="utf-8")
-        path = self.key_file()
-        code, text = self.main("--key-file", str(path), "--delete-key-file")
-        self.assertEqual(code, 4)
-        self.assertIn("--replace-mcp", text)
-        self.assertFalse(self.dir.exists() and (self.dir / "codex.json").exists())
-        self.assertFalse(path.exists())
-        self.assertEqual(self.codex_config(), mine)
-        self.assertEqual(self.sent, [])
-
-        code, text = self.main("--key-file", str(self.key_file()), "--delete-key-file", "--replace-mcp")
-        self.assertEqual(code, 0, text)
-        config = self.codex_config()
-        self.assertNotIn("MEZMO_MCP_KEY", config)
-        self.assertNotIn("tools.x", config)
-        self.assertIn("[other]\na = 1", config)
-        self.assertEqual((self.codex / "config.toml.mezmo-backup").read_text(encoding="utf-8"), mine)
-
-    def test_the_helper_prints_the_header_from_the_saved_key_as_codex_runs_it(self) -> None:
+    def test_the_helper_prints_the_header_for_the_entrys_host_as_codex_runs_it(self) -> None:
         if os.name == "nt":
             self.skipTest("POSIX shell")
         code, text = self.main("--key-file", str(self.key_file()), "--delete-key-file")
         self.assertEqual(code, 0, text)
         command = mezmo_setup.helper_command()
         self.assertNotIn(str(ADAPTER_DIR), command)
-        # Codex runs the helper with sh -c and reads a JSON object of header strings from stdout.
         env = {name: value for name, value in os.environ.items() if not name.startswith("MEZMO_")}
-        env["HOME"] = str(self.dir.parent)
+        env.update(HOME=str(self.dir.parent), CODEX_HOME=str(self.codex))
         result = REAL_RUN(["sh", "-c", command], env=env, capture_output=True, text=True, timeout=30, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), {"Authorization": f"Token {KEY}"})
 
-        (self.dir / "codex-key").unlink()
+        (self.dir / "keys" / f"{PRODUCTION_HOST}.pat").unlink()
         result = REAL_RUN(["sh", "-c", command], env=env, capture_output=True, text=True, timeout=30, check=False)
         self.assertEqual((result.returncode, result.stdout), (1, ""))
-        self.assertIn("set up Mezmo", result.stderr)
+        self.assertIn("User Preferences > Access Tokens", result.stderr)
+
+
+class ReviewFixTests(NonInteractiveCase):
+    """What the independent review found, kept found."""
+
+    def test_a_rerun_keeps_the_saved_ledger_setting(self) -> None:
+        self.assertEqual(self.main("--key-file", str(self.key_file()), "--delete-key-file", "--ledger", "off")[0], 0)
+        self.assertEqual(self.main("--keep-key", "--governance", "off")[0], 0)
+        self.assertFalse(self.config()["ledger"])
+        self.assertEqual(self.main("--keep-key", "--ledger", "on")[0], 0)
+        self.assertTrue(self.config()["ledger"])
+
+    def test_a_failed_write_never_moves_keys_already_in_a_store(self) -> None:
+        self.assertEqual(self.main("--key-file", str(self.key_file()), "--delete-key-file")[0], 0)
+        config = self.config()
+        config["key_store"] = mezmo_settings.KEYCHAIN
+        mezmo_settings.write_config(config)
+        keychain = FakeStore()
+        keychain.keys[f"{PRODUCTION_HOST} pat"] = KEY
+        with patch.object(subprocess, "run", keychain), \
+                patch.object(mezmo_settings, "write_key", side_effect=mezmo_settings.SettingsError("refused")):
+            code, text = self.main("--keep-key", "--governance", "on", "--governance-key-file",
+                                   str(self.key_file(GOVERNANCE_KEY)), "--delete-key-file")
+        self.assertEqual(code, 1, text)
+        self.assertIn("did not take the key", text)
+        self.assertEqual(self.config()["key_store"], mezmo_settings.KEYCHAIN)
+
+    def test_an_unreadable_config_is_never_replaced(self) -> None:
+        self.dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        (self.dir / "config.json").write_text("{broken")
+        code, text = self.main("--key-file", str(self.key_file()), "--delete-key-file")
+        self.assertEqual(code, 1)
+        self.assertIn("can't be read", text)
+        self.assertEqual((self.dir / "config.json").read_text(), "{broken")
+
+    def test_a_poll_keeps_the_url_its_run_started_with(self) -> None:
+        import mezmo_governance_hook as hook
+        import support_settings
+
+        support_settings.set_up(self.dir, self.codex, mcp_url="https://mcp.a.test/mcp", governance=True)
+        support_settings.save_key(self.dir, mezmo_settings.GOVERNANCE, "KEY-FOR-B", "api.b.test")
+        sent: list = []
+
+        def answer(method, url, payload, timeout):  # type: ignore[no-untyped-def]
+            sent.append((url.split("?")[0], hook.authorization_header()))
+            # setup points Codex at b while a person decides
+            support_settings.write_codex_mcp(self.codex, "https://mcp.b.test/mcp")
+            return (207, {"approved": False}) if len(sent) < 3 else (200, {"approved": True})
+
+        event = {"hook_event_name": "PreToolUse", "session_id": "s", "turn_id": "t", "tool_use_id": "u",
+                 "tool_name": "Bash", "tool_input": {"command": "ls"}}
+        with patch.dict(os.environ, {"MEZMO_GOVERNANCE_POLL_INTERVAL_SECONDS": "1"}), redirect_stdout(StringIO()):
+            hook.handle_event(event, http=answer, sleep=lambda seconds: None)
+        self.assertEqual({url for url, _ in sent}, {"https://api.a.test/governance/workflow/authorize"})
+        self.assertEqual({key for _, key in sent}, {"Token sts_test"})
+
+
+class KeepOutputForTests(NonInteractiveCase):
+    def test_keep_output_for_is_set_kept_on_a_rerun_and_reset(self) -> None:
+        code, text = self.main("--key-file", str(self.key_file()), "--keep-output-for", "mezmo, Bash")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(mezmo_settings.read_config()["keep_output_for"], ["mezmo", "Bash"])
+        self.assertIn("Output kept for: mezmo, Bash", text)
+        self.assertIn("your responsibility", text)
+        # A rerun that changes something else keeps the list, and warns no more.
+        code, text = self.main("--keep-key", "--ledger", "on")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(mezmo_settings.read_config()["keep_output_for"], ["mezmo", "Bash"])
+        self.assertNotIn("your responsibility", text)
+        code, text = self.main("--status")
+        self.assertIn("Output kept for: mezmo, Bash", text)
+        self.assertIn("your responsibility", text)
+        # default drops the list, so the default applies.
+        code, text = self.main("--keep-key", "--keep-output-for", "default")
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("keep_output_for", mezmo_settings.read_config())
+        self.assertIn("Output kept for: mezmo (the default)", text)
+        code, text = self.main("--keep-key", "--keep-output-for", "")
+        self.assertEqual(mezmo_settings.read_config()["keep_output_for"], [])
+        self.assertIn("no tool", text)
+
+
+class SwitchOffTests(NonInteractiveCase):
+    """Turning governance or the ledger off needs no token and no request: a rejected token or an outage can't
+    keep governance on, blocking every call."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        code, text = self.main("--key-file", str(self.key_file()), "--governance-key-file",
+                               str(self.key_file(GOVERNANCE_KEY)), "--governance", "on", "--keep-output-for", "mezmo,Bash")
+        self.assertEqual(code, 0, text)
+        self.saved = self.config()
+        # From here Mezmo rejects every token.
+        self.send = self.answers(governance=401, ledger=(401, {"code": "EAUTH"}))
+        self.sent.clear()
+
+    def test_governance_off_saves_with_the_token_rejected(self) -> None:
+        code, text = self.main("--governance", "off")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.config(), {**self.saved, "governance": False})
+        self.assertEqual(self.sent, [])
+        code, text = self.main("--ledger", "off")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.config(), {**self.saved, "governance": False, "ledger": False})
+        self.assertEqual(self.sent, [])
+
+    def test_anything_more_than_switching_off_still_checks_the_token(self) -> None:
+        for extra in (["--keep-key"], ["--governance", "on"], ["--ledger", "on"], ["--keep-output-for", "mezmo"]):
+            with self.subTest(extra=extra):
+                code, text = self.main("--ledger", "off", *extra)
+                self.assertEqual(code, 1, text)
+                self.assertEqual(self.config(), self.saved)
+
+    def test_a_first_codex_setup_with_governance_off_still_sets_everything_up(self) -> None:
+        # Not set up at all, or set up only by the Claude Code plugin (config.json, no Codex MCP entry): the run is a
+        # first setup, so it needs the token rather than saving the switch alone.
+        for kind in (mezmo_settings.PAT, mezmo_settings.GOVERNANCE):
+            mezmo_settings.delete_key(mezmo_settings.KEY_FILE, kind, PRODUCTION_HOST)
+        (self.codex / "config.toml").write_text("", encoding="utf-8")
+        for config in (None, self.saved):
+            with self.subTest(claude_code_set_up=config is not None):
+                (self.dir / "config.json").unlink(missing_ok=True)
+                if config is not None:
+                    (self.dir / "config.json").write_text(json.dumps({**config, "governance": True}))
+                code, text = self.main("--governance", "off")
+                self.assertEqual(code, 1, text)
+                self.assertIn("no personal access token to save", text)
+                if config is not None:
+                    self.assertTrue(self.config()["governance"])
+
+
+class ConcurrentChangeTests(NonInteractiveCase):
+    """config.json is shared with the Claude Code plugin: a change made while setup waits is kept unless this run
+    was told otherwise."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        code, text = self.main("--key-file", str(self.key_file()), "--ledger", "on")
+        self.assertEqual(code, 0, text)
+        changed = {**self.config(), "ledger": False, "keep_output_for": ["mezmo", "Bash"]}
+        ok = self.answers()
+
+        def send(method: str, url: str, key: str, body: Any) -> tuple:
+            # Claude Code's /mezmo:setup writes while this setup checks the token.
+            (self.dir / "config.json").write_text(json.dumps(changed))
+            return ok(method, url, key, body)
+
+        self.send = send
+
+    def test_a_change_made_meanwhile_is_kept(self) -> None:
+        code, text = self.main("--keep-key")
+        self.assertEqual(code, 0, text)
+        self.assertIs(self.config()["ledger"], False)
+        self.assertEqual(self.config()["keep_output_for"], ["mezmo", "Bash"])
+        self.assertIn("the ledger is off", text)
+
+    def test_what_this_run_was_told_wins(self) -> None:
+        code, text = self.main("--keep-key", "--ledger", "on", "--keep-output-for", "default")
+        self.assertEqual(code, 0, text)
+        self.assertIs(self.config()["ledger"], True)
+        self.assertNotIn("keep_output_for", self.config())
+
+
+class EveryRequestFollowsTheMcpUrlTests(SettingsCase):
+    """With Codex's MCP entry at dev, every request the hooks and setup make goes to dev's API, and nowhere else."""
+
+    def test_governance_the_ledger_and_setup_reach_only_dev(self) -> None:
+        import mezmo_governance_hook
+        import mezmo_ledger_hook
+        import support_settings
+
+        support_settings.set_up(self.dir, self.codex, mcp_url=DEV_MCP, governance=True, ledger=True)
+        hosts: list = []
+
+        def spy(host, *args, **kwargs):  # type: ignore[no-untyped-def]
+            hosts.append(host)
+            raise OSError("test guard: no real network")
+
+        event = {
+            "hook_event_name": "PreToolUse", "session_id": "s-1", "turn_id": "turn-1", "tool_use_id": "t-1",
+            "tool_name": "Bash", "tool_input": {"command": "ls"}, "cwd": str(self.dir),
+        }
+        env = {
+            "MEZMO_GOVERNANCE_TIMEOUT_SECONDS": "1",
+            "MEZMO_GOVERNANCE_STATE_DIR": str(self.dir / "sessions"),
+            "MEZMO_LEDGER_SPOOL": str(self.dir / "spool.jsonl"),
+        }
+        with patch.dict(os.environ, env), patch("socket.getaddrinfo", spy), redirect_stdout(StringIO()):
+            mezmo_governance_hook.handle_event(event)
+            mezmo_ledger_hook.handle(event)
+            mezmo_ledger_hook.handle({**event, "hook_event_name": "PostToolUse", "tool_response": "a"})
+            for thread in mezmo_ledger_hook.LEDGER_THREADS:
+                thread.join(10)
+            try:
+                mezmo_setup.check_ledger(mezmo_settings.ledger_url(mezmo_settings.CODEX), KEY)
+            except mezmo_setup.SetupError:
+                pass
+        self.assertTrue(hosts)
+        self.assertEqual(set(hosts), {DEV_HOST})
 
 
 class KeyFileCopyTests(unittest.TestCase):
@@ -791,17 +761,18 @@ class SkillTests(unittest.TestCase):
         self.assertNotIn("find ", text)
         self.assertNotIn("--disable hooks", text)
         handover = text[text.index("If it prints `ok`"):text.index("## 5. Check what it saved")]
-        for flag in ("--no-ledger", "--keep-key", "--replace-mcp"):
+        for flag in ("--ledger off", "--keep-key", "--replace-mcp", "--governance on", "--mcp-url <url>"):
             self.assertIn(flag, handover)
-        self.assertNotIn("--api-url", handover)
-        # It says what the command asks, and checks the result itself.
-        self.assertIn("the MCP URL (only for\nanother API URL", text)
+        self.assertNotIn("--api-url", text)
+        # It never asks which environment, and says where each token is made.
+        self.assertIn("Never ask which environment.", text)
+        self.assertIn("**User Preferences > Access Tokens**", text)
+        self.assertIn("**Organization > API Keys**", text)
         self.assertIn("Run `--status` again (step 1)", text)
-        # Both of setup's success lines, as mezmo_setup.py prints them.
+        # Setup's success line, as mezmo_setup.py prints it.
         source = (ADAPTER_DIR / "mezmo_setup.py").read_text(encoding="utf-8")
-        for line in ("saved the key in ", "kept the key in "):
-            self.assertIn(f'"{line}...', text)
-            self.assertIn(line, source)
+        self.assertIn('"saved the keys for ..."', text)
+        self.assertIn("saved the keys for ", source)
         self.assertIn("/hooks", text)
         self.assertIn("Start a new Codex session to use the Mezmo MCP", text)
         self.assertIn("Start a new Codex session to use the Mezmo MCP", (ADAPTER_DIR / "mezmo_setup.py").read_text(encoding="utf-8"))

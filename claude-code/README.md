@@ -1,13 +1,13 @@
 # Mezmo plugin for Claude Code
 
-This plugin puts Claude Code's tool calls under [Mezmo](https://www.mezmo.com) Governance. Before
-Claude runs a tool, the plugin asks Mezmo Governance whether that exact call is allowed, and
-blocks it if the policy says no.
+This plugin records Claude Code's tool calls in the [Mezmo](https://www.mezmo.com) ledger and
+connects Claude to [Mezmo MCP](https://docs.mezmo.com/docs/mezmo-mcp), so it can read the ledger,
+query your logs and work on pipelines. Both need only a Mezmo personal access token.
 
-It can also send Claude Code's metrics, events and traces to Mezmo's
-[OpenTelemetry source](https://docs.mezmo.com/telemetry-pipelines/open-telemetry-source), and
-connect Claude to [Mezmo MCP](https://docs.mezmo.com/docs/mezmo-mcp) so it can query your logs and
-work on pipelines. All three are independent, so you can turn on any of them.
+It can also put Bash and MCP tool calls under Mezmo Governance, which asks whether each exact call
+is allowed and blocks it if the policy says no, and send Claude Code's metrics, events and traces to
+Mezmo's [OpenTelemetry source](https://docs.mezmo.com/telemetry-pipelines/open-telemetry-source).
+Each is optional and set up separately.
 
 A small status display in the prompt footer tells you whether governance and telemetry are
 working.
@@ -21,36 +21,46 @@ working.
    /plugin install mezmo@mezmo
    ```
 
-   The options dialog asks for the **Mezmo service key** (the token of the service account
-   registered for Claude Code in Mezmo Governance), the **Mezmo API URL** (empty means
-   `https://api.mezmo.com`) and the **Mezmo MCP URL** (production's by default). That's all:
-   in the same session, every Bash and MCP tool call is checked by Mezmo Governance, every tool
-   call is recorded in the [ledger](#ledger), and the plugin's [Mezmo MCP](#mezmo-mcp) server connects with the
-   same key, so Claude can read the ledger. No restart and no `/mezmo:setup`.
-
-   If something's missing, the plugin says so on your next message (once per session, and at the
-   start of later sessions): no key, with how to add it (`/plugin configure mezmo@mezmo`, then
-   `/reload-plugins`), or a `mezmo` MCP server an earlier setup added, which duplicates the
-   plugin's tools, with how to remove it. It reads only local config, and says nothing when the
-   `governance_enabled` option is off and no key is set. The shell's `claude plugin install` never
-   prompts, so after it run `/plugin configure mezmo@mezmo`.
-2. **Optional: `/mezmo:setup`**. It checks a key against Mezmo Governance, the ledger and MCP
-   before saving it, and sets up [telemetry](#telemetry) or an organization's managed settings.
-   On a Mac where the Codex plugin's setup already saved a Mezmo key, it offers to use that key.
-3. **Check it**: `/mezmo:test`. It shows the ledger's last send, such as
-   `Ledger: last send 16:14:40 UTC to api.mezmo.com, HTTP 202, 2 events`, and whether the
+   Installing asks for nothing. Until you run setup, the plugin records nothing and blocks nothing,
+   and says so at the start of each session.
+2. **Create a personal access token** in Mezmo under **User Preferences > Access Tokens**.
+3. **Run `/mezmo:setup`.** It is the only setup: it checks the token with Mezmo and saves it, turns
+   the [ledger](#ledger) on, connects [Mezmo MCP](#mezmo-mcp), and asks whether to turn on
+   [governance](#governance) and [telemetry](#telemetry). Then run `/reload-plugins`, or start a
+   new session.
+4. **Check it**: `/mezmo:test`. It shows the Mezmo environment in use, the ledger's last send, such
+   as `Ledger: last send 16:14:40 UTC to api.mezmo.com, HTTP 202, 2 events`, and whether the
    `mezmo` MCP server connects.
-4. **Investigate**: ask Claude to investigate an incident. It joins the incident's
+5. **Investigate**: ask Claude to investigate an incident. It joins the incident's
    [investigation](#investigations) and reads the ledger first, so it sees what other agents and
    people already did. `/mezmo:investigate <incident>` does the same by name.
 
+### Upgrading from 0.11 or earlier
+
+Earlier releases set the plugin up through its options dialog and `MEZMO_*` variables. This release
+reads none of those, so uninstall the old version first, install this one and run `/mezmo:setup`.
+Then delete what the old setup left behind:
+
+- `MEZMO_GOVERNANCE_URL`, `MEZMO_GOVERNANCE_ACCESS_KEY`, `MEZMO_GOVERNANCE_TOKEN`,
+  `MEZMO_GOVERNANCE_REQUIRED`, `MEZMO_LEDGER_URL`, `MEZMO_LEDGER_KEY`, `MEZMO_LEDGER_ACCOUNT` and
+  `MEZMO_MCP_KEY` in the `env` of `~/.claude/settings.json` and of any directory's
+  `.claude/settings.local.json`
+- a user-scope `mezmo` MCP server: `claude mcp remove mezmo -s user`
+- `~/.mezmo/codex.json` and `~/.mezmo/codex-key`, if you set up the Codex plugin before
+
 ## Fail behavior
 
-Until the plugin has a key, it lets every call run and sends nothing to Governance;
-`MEZMO_GOVERNANCE_REQUIRED=1` makes it deny instead (see [Governance](#governance)). With a key, a
-governance hook that crashes or times out blocks the call on Claude Code 2.1.295 or later. Older
+Until governance is turned on in `/mezmo:setup`, the plugin lets every call run and sends nothing to
+Governance. Once it is on, a governance hook that crashes or times out blocks the call on Claude
+Code 2.1.295 or later. Older
 versions ignore the hook's `onFailure: "block"`, so the tool runs. `--safe-mode` and
 `"disableAllHooks": true` turn the governance check off along with your other hooks.
+
+When governance blocks every call, as with a rejected, revoked or missing service token, Claude
+can't run `/mezmo:setup` either: its steps are Bash calls. Type `/mezmo:governance-off`, then run
+`/mezmo:setup governance` with a working token. Claude Code runs that command's one script while it
+expands the command, not as a tool call, so the governance hook doesn't stop it. Claude can't run
+it: only you can type it.
 
 Editors that run Claude Code over ACP, such as Zed, use the Claude CLI bundled with
 `@agentclientprotocol/claude-agent-acp`. An older adapter bundles an older CLI: 0.85.1 bundles
@@ -77,33 +87,25 @@ claude plugin marketplace add mezmo/agent-plugins
 claude plugin install mezmo@mezmo
 ```
 
-The shell install never asks for the plugin's options, so run `/mezmo:setup governance` (or
-`claude plugin configure mezmo@mezmo`) afterwards.
+Then run `/mezmo:setup` in Claude Code.
 
 Or, from a clone of this repository, run `./mezmo-governance install claude-code`
 (add `--dry-run` to see the change first). It removes the older
 `mezmo-governance` plugin, which would check every call twice. It then
 installs `mezmo` from the clone, unless a `mezmo` marketplace is already set
 up. Keep the clone where it is: Claude Code loads the plugin from it.
-`./mezmo-governance uninstall claude-code` undoes it. Moving between this
-route and the GitHub marketplace deletes the saved key (see below). After you
-update the clone, run `uninstall`, then `install`: Claude Code keeps its own
-copy, and `install` leaves an existing one alone.
+`./mezmo-governance uninstall claude-code` undoes it. After you update the clone, run `uninstall`,
+then `install`: Claude Code keeps its own copy, and `install` leaves an existing one alone.
 
-Then run `/mezmo:setup` in Claude Code and start a new session. Claude Code reads these settings
-when a session starts, so the session you ran setup in carries on as before.
-
-Removing the marketplace, or uninstalling the plugin, deletes its saved settings, including the
-service account token. That includes moving the plugin to another marketplace.
-Afterwards, run `/reload-plugins` or start a new session, then run `/mezmo:setup governance`
-again. Telemetry settings live in `~/.claude/settings.json` and the MCP server in
-`~/.claude.json`, so they aren't affected.
+Uninstalling the plugin leaves `~/.mezmo` and the saved tokens in place; `/mezmo:remove` deletes
+them.
 
 | Command | What it does |
 | --- | --- |
-| `/mezmo:setup [governance\|telemetry\|mcp\|all]` | Sets up governance, telemetry, MCP or all of them. Governance and telemetry can also go in a managed-settings file for your organization |
-| `/mezmo:test` | Checks your keys and shows what's configured |
-| `/mezmo:remove [governance\|telemetry\|mcp\|all]` | Undoes setup. Uninstalling the plugin doesn't |
+| `/mezmo:setup [ledger\|governance\|telemetry\|all] [--mcp-url <url>] [--here]` | The only setup: the personal access token, the ledger, governance and its service token, telemetry, and another Mezmo environment for everywhere or only this directory |
+| `/mezmo:test` | Checks your tokens and shows what's set up and where it sends |
+| `/mezmo:remove [mezmo\|here\|telemetry\|all]` | Undoes setup. Uninstalling the plugin doesn't |
+| `/mezmo:governance-off` | Turns governance off when it blocks every call, `/mezmo:setup` included. See [Fail behavior](#fail-behavior) |
 | `/mezmo:investigate <incident>` | Joins the incident's investigation in the [ledger](#investigations), so other agents working on it see this session's tool calls |
 | `/mezmo` | Shows this session's status right away, without a Claude turn |
 
@@ -114,9 +116,8 @@ To try the plugin for one session without installing it, run
 
 Setup checks your Claude version before asking for a token. The marketplace can install
 the plugin on an older CLI, so installation alone does not mean it will work.
-`governance_config.py preflight` explains whether you need to upgrade, install the plugin,
-or fix Claude configuration access. An old CLI still needs an upgrade if you store the
-token in settings. The repository installer reports the binary and version it checks.
+`mezmo_setup.py preflight` says whether you need to upgrade. The repository installer reports the
+binary and version it checks.
 
 For an end-to-end check after setup:
 
@@ -135,40 +136,27 @@ Choose your account and have your administrator prepare the token, policy and pi
 before testing. The checker does not set them up for you.
 
 To check the setup from the repository root, run `./mezmo-governance doctor claude-code` and
-`./mezmo-governance smoke claude-code`. `doctor` reads `MEZMO_GOVERNANCE_URL` and
-`MEZMO_GOVERNANCE_TOKEN` from the shell, not the key that setup saved, so export them first.
-It also checks that a key reaches the hook, since without one the plugin lets every call run,
-and sends the [ledger](#ledger) an empty batch with a key it can read (from `settings.json` or the
-shell), which records nothing.
-That passes when `claude plugin configure` shows a saved key with governance on, or when
-`settings.json` has a key or `MEZMO_GOVERNANCE_REQUIRED=1` under `env`. A key or that variable
-only in your shell gets a warning: Claude Code started from the Dock or another app may not see it.
-`smoke` uses its own mock.
-`/mezmo:test` checks the saved key from inside Claude Code.
+`./mezmo-governance smoke claude-code`. `smoke` uses its own mock. `/mezmo:test` checks the saved
+tokens from inside Claude Code.
 
 ## Passing a token safely
 
-Setup uses `--key-file` so the token is not included in the Bash call sent to Governance.
-The shared helper `python3 scripts/mezmo_common.py create-key-file` creates an empty private
-file (0600) in a private directory (0700). Fill it locally, or through Claude's Write tool,
-then pass its path with `--key-file "<path>" --delete-key-file` to the setup/check script.
-Never fill it with a Bash command containing the token. Use a fresh file for each command.
+Setup takes each token from a private file, so no token is ever in a Bash command, which the ledger
+records. `python3 scripts/mezmo_common.py create-key-file` creates an empty file (0600) in a private
+directory (0700). Fill it locally, or through Claude's Write tool, then pass its path with
+`--key-file "<path>" --delete-key-file`. Never fill it with a Bash command containing the token.
+Use a fresh file for each command.
 
 The scripts reject symlinks, hard links, shared permissions and files owned by another user.
 Key files need macOS or Linux; on Windows the helper stops before a file is created.
-The delete flag removes the file on success or action failure. After interruption or an
+The delete flag removes the file on success or failure. After an interruption or an
 argument-parsing failure, use `python3 scripts/mezmo_common.py delete-key-file "<path>"`.
-Without the delete flag, the file is left for its owner to manage. Managed-settings commands
-using a key file require `--output`, so the resulting credentials are not printed.
 
-File input does not erase earlier chat, secure every copy on disk, or hide credentials in
-child-process arguments such as `claude mcp add`. Prefer filling the file yourself if the
-token should stay out of the conversation. Existing `--key` and environment options remain
-available, but do not put literal keys in governed Bash calls.
-
-If reading the plugin options fails, `status` reports the plugin state as unknown while showing
-readable settings. `check` can still validate a supplied or readable token. `remove` cleans
-settings and reports incomplete removal if it cannot also clear the plugin token.
+Setup saves each token for its Mezmo environment's API host: in the macOS Keychain (service
+`mezmo`, account `<api host> pat` or `<api host> governance`), the Linux keyring through
+`secret-tool`, or else `~/.mezmo/keys/<api host>.<pat|governance>` (0600). A token is only ever
+sent to the host it was saved for. File input does not erase earlier chat, so prefer filling the
+file yourself if the token should stay out of the conversation.
 
 ## Governance
 
@@ -188,24 +176,18 @@ the tool's own arguments. Other built-in tools, such
 as Read, Edit and Write, don't go to Mezmo. Neither do the MCP servers the Claude desktop app adds
 for its own task list, panes and sessions (`ccd_turn`, `ccd_session` and the like).
 
-Governance stays off until you give it a key. Until then the hook lets every call through and
-sends nothing to Governance. Register an agent for Claude Code in Mezmo Governance, give it a
-service account with Governance permissions, and attach a policy. Then run
-`/mezmo:setup governance` with that service account's token, a standard Mezmo service key (see
-[Connect to Mezmo](../README.md#connect-to-mezmo)). Setup checks the key without recording a
-decision, then saves it as a sensitive plugin option. Claude Code keeps a sensitive option in the
-macOS Keychain. If the Keychain refuses the write, and on Linux and Windows, it is in
-`~/.claude/.credentials.json`, readable only by you. Either way it stays out of `settings.json`.
+Governance stays off until you turn it on in `/mezmo:setup governance`, and the ledger and Mezmo MCP
+don't need it. Until then the hook lets every call through and sends nothing to Governance.
 
-| Setting | Plugin option | Environment variable (wins) | Default |
-| --- | --- | --- | --- |
-| Mezmo API URL | `api_url` | `MEZMO_GOVERNANCE_URL` sets the full authorize URL | `https://api.mezmo.com`, so `https://api.mezmo.com/governance/workflow/authorize` |
-| Service account token | `governance_access_key` | `MEZMO_GOVERNANCE_ACCESS_KEY` or `MEZMO_GOVERNANCE_TOKEN` | none, so governance and the ledger are off |
-| Governance on | `governance_enabled` | | on |
-| Required | | `MEZMO_GOVERNANCE_REQUIRED=1` | off |
+To use it, register an agent for Claude Code in Mezmo Governance, bind it to a service account,
+and attach a policy. Create the service account's token in Mezmo under **Organization > API Keys**.
+Setup checks the token without recording a decision, saves it for the environment's API host, and
+turns governance on.
 
-Releases before 0.6.0 kept the full authorize URL in a `governance_url` option. The hooks no
-longer read it: run `/mezmo:setup governance`, which moves it to `api_url`, dropping its path.
+Once it is on, governance fails closed: with no service token saved for the environment in use,
+an MCP URL with no Mezmo API, or an unreadable `~/.mezmo/config.json`, every Bash and MCP call is
+blocked, with a message that says how to fix it. Governance sends to
+`<API>/governance/workflow/authorize`, where `<API>` comes from the [MCP URL](#mezmo-mcp).
 
 The service only accepts plain identifiers as argument names, so an MCP tool with an argument
 such as `max-results` gets blocked, and the message says which argument.
@@ -294,17 +276,40 @@ tool call is requested and one when it ends. That covers built-in tools such as 
 Grep and WebFetch, which governance leaves alone, as well as Bash and MCP calls. The Claude desktop
 app's own servers (`ccd_*`) aren't recorded.
 
-Bash and MCP calls are recorded with their arguments and result. For the built-in tools governance
+Bash and MCP calls are recorded with their arguments. Their result is kept only for the tools in
+the [output allowlist](#which-tools-output-is-recorded): by default the Mezmo MCP server's. For the built-in tools governance
 leaves alone, only what a call is about leaves the machine: the tool, its file path, search path,
 URL host, description or subagent type, and whether it worked. Nothing else they're given or return is sent: not a
 file's contents, a Grep pattern, a search query, a subagent's prompt or answer, or an error or an
 auto-mode denial's reason, which can quote any of those. Such a call is titled by its subject, such as `Read /etc/hosts`, and one
 that changes files is recorded as a write.
 
-The ledger is on whenever the plugin has a service account token, and sends to `<API URL>/v1/audit/events` with that token. The ledger
-service takes the account from the token, so there is no account to set. Turn it off with the
-`ledger_enabled` plugin option (`/plugin configure mezmo@mezmo`). It also works with governance
-switched off.
+The ledger is on once `/mezmo:setup` saves a personal access token, and sends to
+`<API>/v1/audit/events` with it, where `<API>` comes from the [MCP URL](#mezmo-mcp). The ledger
+service takes the account and the person from the token, so there is nothing else to set.
+`/mezmo:setup ledger` turns it off or on. It works with governance off.
+
+### Which tools' output is recorded
+
+A tool's output is whatever the system returned, and can hold secrets or customer data, so the
+ledger keeps it only for the tools listed in `keep_output_for` in `~/.mezmo/config.json`. The default
+is the Mezmo MCP server (`mezmo`). Every other call is still recorded, with its arguments, exit
+status and duration, but without its output or the first line of it. A denied call keeps its
+reason.
+
+An entry is the Mezmo MCP server's name (`mezmo`, in any case), a Claude Code tool (`Bash`) or a
+pattern on the full tool name (`mcp__github__*`; another plugin's server is
+`mcp__plugin_<plugin>_<server>__*`). A bare name never matches another server's tool. Built-in
+tools governance leaves alone (Read, Edit, Grep, WebFetch and the like) never send output, listed or
+not. `/mezmo:setup ledger` changes the list, or:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" set --keep-output-for "mezmo,Bash"
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" set --keep-output-for default
+```
+
+Adding a tool makes whatever it prints part of the ledger. That is the user's responsibility. The
+list is shared with the Codex plugin.
 
 The ledger has its own hook script, `scripts/ledger_hook.py`, in a hook group of its own that
 matches every tool. For Bash and MCP calls Claude Code runs it beside the governance hook, in
@@ -323,54 +328,38 @@ runs no hook then.
 
 Each record carries the session id, a call id shared by its start and end, and the tool's name.
 For Bash and MCP calls, `started` also carries the tool's arguments, `ran` and `failed` carry the
-result or error, the exit status and how long the tool took, and `not_run` carries why the call
-didn't run. Those arguments and results are cut at 4,096 characters and are not redacted. A
+result or error (for [listed tools](#which-tools-output-is-recorded) only), the exit status and how
+long the tool took, and `not_run` carries why the call didn't run. Those arguments and results are
+cut at 4,096 characters and are not redacted. A
 built-in call governance leaves alone carries only what the section above lists: no result, error
 or reason, and a call id made from the session and tool-use ids, not from the input.
-
-Each record also carries your git email (`git config user.email`) when one is set, so the ledger
-can show who ran the session.
 
 Each record also names the service and environment the call touched, such as `checkout/prod`, or
 `unknown`, and whether the call reads or writes. Both are worked out from the kubectl commands in a
 Bash call or from an MCP tool's name and arguments, with `prod` when no namespace or environment
 is given.
 
-`/mezmo:test` shows whether the ledger is on and why, the URL it sends to, an empty-batch check
-of the key (`POST []`, answered `202` with `{"accepted": 0}`, which records nothing) and how many
-records wait in the retry file. It also shows the hook's last send, which the hook keeps in the
-session state beside governance's last check: the time, the URL's host, the HTTP status or network
-error, and the event count, never the key or the events. That proves the hooks send even when the
-key is a sensitive plugin option that no script can read back. Anything but `202` is a failure,
-and `401` means a wrong key or a key for another account. With no send yet, ask Claude to run a
+`/mezmo:test` shows whether the ledger is on, the Mezmo environment it sends to, an empty-batch check
+of the token (`POST []`, answered `202` with `{"accepted": 0}`, which records nothing), and the
+hook's last send, which the hook keeps in the session state: the time, the host, the HTTP status or
+network error, and the event count, never the token or the events. Anything but `202` is a failure,
+and `401` means a wrong token or one for another environment. With no send yet, ask Claude to run a
 harmless command such as `printf 'mezmo-onboarding-test\n'`.
 
-### Overrides
-
-Environment variables win over the plugin options, which win over the defaults:
-
-| Variable | Purpose |
-| --- | --- |
-| `MEZMO_LEDGER_URL` | Ledger events URL. Defaults to the API URL plus `/v1/audit/events`. The `ledger_enabled` option still turns the ledger off |
-| `MEZMO_LEDGER_KEY` | Mezmo service key. Defaults to the governance key: `MEZMO_GOVERNANCE_ACCESS_KEY`, `MEZMO_GOVERNANCE_TOKEN`, then the plugin option |
-| `MEZMO_LEDGER_INCIDENT_KEY` | Incident the session is working on, such as `pagerduty:<incident id>`. Joined only by the first session the [launcher](#investigations) starts |
-| `MEZMO_LEDGER_SPOOL` | Retry file. Defaults to `~/.mezmo/ledger-spool.jsonl` |
-
-The key is sent as `Authorization: Token <key>`, or as given when it starts with `Token ` or
-`Bearer `. Setting `MEZMO_LEDGER_KEY` doesn't turn governance on. Without a key nothing is sent,
-even with `MEZMO_LEDGER_URL` set. The URL must use `https`, or `http` to this machine only.
+### Retries
 
 The ledger never blocks a tool call or changes a governance decision, because its hook always
 exits successfully. If the ledger is slow or unreachable, the ledger hook stops waiting after 3
-seconds and the call goes ahead. Records that can't be sent go to the retry file and are resent on
-later tool calls. So do records the ledger rejects one by one, and records it refuses with a 401,
-which a fixed key will let through. Records it refuses outright, such as with a 400 or 403, are
-dropped. The retry file keeps at most 200 records and drops the oldest past that, and records
-saved for a different `MEZMO_LEDGER_URL` are discarded once you change it. A record is resent
-only with the key it was saved with: each record names that key by a short fingerprint, never the
-key itself, so another account's records wait for their own key. The retry file holds
-the full records, including arguments and output, and is readable only by you. Delete it to
-discard what's waiting.
+seconds and the call goes ahead. Records that can't be sent go to the retry file,
+`~/.mezmo/ledger-spool.jsonl` (`MEZMO_LEDGER_SPOOL` moves it), and are resent on later tool calls.
+So do records the ledger rejects one by one, and records it refuses with a 401, 408, 429 or 5xx. A
+record refused with a 401 waits for its own token to work again: a new token never resends it.
+Records refused with any other 4xx are dropped. The retry
+file keeps at most 200 records and drops the oldest past that. A record is resent only to the
+environment and with the token it was saved for: each record names its token by a short
+fingerprint, never the token itself, so a directory pointed at another environment leaves the
+others' records waiting for their own. The retry file holds the full records, including arguments
+and output, and is readable only by you. Delete it to discard what's waiting.
 
 ### Investigations
 
@@ -425,9 +414,10 @@ investigation. It also sets `MEZMO_LEDGER_LAUNCHED` to a one-time claim. The fir
 joins the investigation, as `join` would, and `close` ends it for good: no later session, and no
 call after the close, is filed under the key. A `MEZMO_LEDGER_INCIDENT_KEY` set any other way, such
 as one left from testing, is ignored instead of filing every call outside an investigation under it.
-The hook says so once per session, and `/mezmo:test` warns of it. Its exit code is the command's. Plugin options reach only Claude Code's hooks, so
-export `MEZMO_LEDGER_KEY` (or `MEZMO_GOVERNANCE_ACCESS_KEY`) in the shell you run it from, and
-`MEZMO_LEDGER_URL` for an API other than production. Without a key it runs nothing.
+The hook says so once per session, and `/mezmo:test` warns of it. Its exit code is the command's. It
+uses the same setup as the hooks: the personal access token saved for the environment
+`MEZMO_MCP_URL` names, so export `MEZMO_MCP_URL` in its shell for an environment other than
+production. Without a token for that environment it runs nothing.
 
 ### References
 
@@ -496,59 +486,49 @@ else Claude Code sends.
 
 [Mezmo MCP](https://docs.mezmo.com/docs/mezmo-mcp) gives Claude tools to analyze your logs (root
 causes, patterns, histograms, correlated timelines), look at traces and AI investigations, and
-inspect and change Telemetry Pipelines. You need a Mezmo service key, from Settings > API Keys in
-Mezmo. It's a different key from the ingestion key.
+inspect and change Telemetry Pipelines.
 
-The plugin brings the server, named `mezmo`: Claude Code connects to the plugin's `mcp_url`
-option (`https://mcp.mezmo.com/mcp` by default) with `Authorization: Bearer <key>`, using the same
-key as governance, as soon as the plugin is installed with a key. Its tools are named
+The plugin brings the server, named `mezmo`. Claude Code connects to `MEZMO_MCP_URL`, or
+`https://mcp.mezmo.com/mcp` when it isn't set, and gets the `Authorization` header from
+`scripts/mezmo_mcp_headers.py`, which prints the personal access token saved for that server's
+environment. No settings file holds the token. Its tools are named
 `mcp__plugin_mezmo_mezmo__<tool>`; `/mezmo:investigate` allows
 `mcp__plugin_mezmo_mezmo__get_ledger_investigation`. The governance hook and the ledger treat the
-server as namespace `mezmo`, as they did a user-scope server of that name, so policies and ledger
-entries don't change. The key stays a sensitive plugin option; nothing is written to
-`~/.claude.json`.
+server as namespace `mezmo`.
 
-For another Mezmo environment, set `mcp_url` to its MCP URL in the options dialog
-(`/plugin configure mezmo@mezmo`, then `/reload-plugins`), or with `/mezmo:setup`. For MCP without
-governance, `/mezmo:setup mcp` saves the key with governance and the ledger turned off. Setup also
-removes a user-scope `mezmo` server an earlier release added with `claude mcp add`, since the
-plugin's own duplicates it. Without a key, the server can't connect (Mezmo answers 401), and the
-plugin says how to add one.
+**The MCP URL decides every destination.** The plugin derives the Mezmo API from it, replacing the
+leading `mcp.` with `api.` (`https://mcp.use.dev.mezmo.it/mcp` gives `https://api.use.dev.mezmo.it`),
+and governance, the ledger and setup's checks all go there, with the tokens saved for that host.
+An MCP URL whose host doesn't start with `mcp.` is an error, never a quiet production default.
 
-### One environment per directory
+Some tools change pipelines: they create, update, delete, pause and publish them. Claude Code asks
+before each MCP tool call unless you allow it. With governance on, these calls also go through
+Mezmo Governance under namespace `mezmo`, so a policy can send deletes and publishes to a person.
 
-Plugin options apply everywhere: Claude Code reads them only from your user and managed settings.
-To point one directory at another Mezmo environment, such as an investigation folder for stage,
-set environment variables in that directory's `.claude/settings.local.json`:
+### Another environment, everywhere or in one directory
+
+`/mezmo:setup --mcp-url <url>` sets `MEZMO_MCP_URL` in the `env` of `~/.claude/settings.json`, for
+every directory. Add `--here` to set it only in this directory's `.claude/settings.local.json`,
+which isn't committed, such as an investigation folder for stage:
 
 ```json
 {
   "env": {
-    "MEZMO_MCP_URL": "https://mcp.example.test/mcp",
-    "MEZMO_GOVERNANCE_URL": "https://api.example.test/governance/workflow/authorize",
-    "MEZMO_LEDGER_URL": "https://api.example.test/v1/audit/events",
-    "MEZMO_GOVERNANCE_ACCESS_KEY": "<that environment's service key>",
-    "MEZMO_MCP_KEY": "<the same key>"
+    "MEZMO_MCP_URL": "https://mcp.use.stage.mezmo.it/mcp"
   }
 }
 ```
 
-`MEZMO_MCP_URL` replaces the `mcp_url` option for the plugin's server, and `MEZMO_MCP_KEY` the
-key it connects with. Give `MEZMO_MCP_KEY` the bare key, without `Token ` or `Bearer `: the
-server sends it as `Bearer <key>`. The other variables do the same for governance and the ledger
-(see [Governance](#governance) and [Overrides](#overrides)).
-Everywhere else the plugin options still apply. Each MCP URL keeps its own connection, so `/mcp`
-shows the one in use. Keep the key in `settings.local.json`, which isn't committed.
+That one variable moves everything in that directory: Mezmo MCP, the ledger and governance. Each
+environment needs its own personal access token, which setup saves for its host; a token saved for
+one environment is never sent to another. Each session that uses a non-production environment
+says so when it starts, with the settings file that set it, so a directory pointed at the wrong one
+shows at once. `/mezmo:remove here` clears a directory's setting.
 
-An interactive session applies a directory's `env` before it connects the plugin's MCP server.
-`claude -p` does not: there `MEZMO_MCP_URL` and `MEZMO_MCP_KEY` reach the hooks but not the MCP
-server, so export them from the shell instead (direnv or similar).
-
-A user-scope `mezmo` server that points at another environment's MCP host isn't called a
-duplicate: only one at the plugin's own MCP host is.
-Some tools change pipelines: they create, update, delete, pause and publish them. Claude Code asks
-before each MCP tool call unless you allow it. With governance on, these calls also go through
-Mezmo Governance under namespace `mezmo`, so a policy can send deletes and publishes to a person.
+`MEZMO_MCP_URL` is the plugin's only environment variable. Everything else is in
+`~/.mezmo/config.json`, which `/mezmo:setup` writes. The Codex plugin shares that file and the saved
+tokens, so turning the ledger or governance on or off, or `/mezmo:remove`, applies to Codex on the
+same machine too.
 
 ## Status in Claude Code
 
@@ -575,39 +555,29 @@ read. It never writes tool arguments there.
 
 ## Rolling out to an organization
 
-Pick "My organization" in `/mezmo:setup`. It writes one managed-settings file with the governance,
-ledger and telemetry variables (`MEZMO_GOVERNANCE_URL` and `MEZMO_LEDGER_URL`, both from the API
-URL, and the token; managed settings can't fill in a plugin's options), plus `MEZMO_GOVERNANCE_REQUIRED=1` if you want every Bash and MCP tool
-call blocked on machines where governance isn't set up. The file holds your keys, so treat it like a secret.
-Deploy it one of three ways:
-
-- As a drop-in in `managed-settings.d/`, under `/Library/Application Support/ClaudeCode/` on
-  macOS, `/etc/claude-code/` on Linux and WSL, or `C:\Program Files\ClaudeCode\` on Windows.
-- In [server-managed settings](https://code.claude.com/docs/en/server-managed-settings) in the
-  claude.ai admin console. This is the only route that reaches cloud sessions.
-- Through MDM.
-
-Governance also needs the plugin installed on each machine. Add `extraKnownMarketplaces` and
-`enabledPlugins` (`"mezmo@mezmo": true`) to the same file to handle that.
+Each person runs `/mezmo:setup` with their own personal access token, so their ledger entries name
+them. An administrator can install the plugin on each machine with `extraKnownMarketplaces` and
+`enabledPlugins` (`"mezmo@mezmo": true`) in managed settings, and pin every session to one Mezmo
+environment by setting `MEZMO_MCP_URL` in the managed settings' `env`, which wins over the user's.
+"My organization" in `/mezmo:setup telemetry` writes a managed-settings file for telemetry.
 
 ## Troubleshooting
 
 | Problem | Fix |
 | --- | --- |
-| Tool calls blocked with `HTTP 401` | Mezmo Governance rejected the service account token. Run `/mezmo:setup governance` again |
-| Blocked with `ENOAGENT`, `EAGENTINACTIVE` or `EPOLICYUNASSIGNED` | The key works, but no active agent with a policy is linked to it |
+| The session says Mezmo isn't set up | Run `/mezmo:setup` |
+| No personal access token for this environment | Create one in Mezmo under **User Preferences > Access Tokens**, then run `/mezmo:setup` in that directory |
+| Calls go to the wrong Mezmo environment | `/mezmo:test` shows the MCP URL in use and the settings file that set it. Fix or remove `MEZMO_MCP_URL` there |
+| Every call blocked: no governance service token is saved | Governance is on without a token for this environment. `/mezmo:setup` is blocked too: type `/mezmo:governance-off`, then create one under **Organization > API Keys** and run `/mezmo:setup governance` |
+| Tool calls blocked with `HTTP 401` | Mezmo Governance rejected the service token, and `/mezmo:setup` is blocked too: type `/mezmo:governance-off`, then run `/mezmo:setup governance` with a current one |
+| Blocked with `ENOAGENT`, `EAGENTINACTIVE` or `EPOLICYUNASSIGNED` | The token works, but no active agent with a policy is bound to its service account |
 | Blocked with `approval still pending` | Nobody decided in time. Approve the call in Mezmo, and Claude's retry goes through |
-| Every call blocked, and governance isn't set up | Your organization set `MEZMO_GOVERNANCE_REQUIRED=1`. Ask them for the service account token |
-| Every call blocked with `HTTP 401` right after reinstalling the plugin | The running session still has the old plugin's settings. Run `/reload-plugins` or start a new session, then `/mezmo:setup governance` |
-| Governance is off after reinstalling the plugin | Reinstalling deleted the saved service account token. Run `/mezmo:setup governance` again |
-| `/mezmo:test` shows records waiting in the ledger's retry file | The ledger was unreachable or refused the token. They are resent on later tool calls once the check passes |
+| `/mezmo:test` shows the ledger's last send failed with `HTTP 401` | The ledger rejected the personal access token: a wrong or expired one, or one for another environment. Run `/mezmo:setup` with a current one |
+| The `mezmo` MCP server fails to connect | No personal access token is saved for the server's environment, or Mezmo rejected it. Run `/mezmo:setup`, then `/reload-plugins` |
+| `get_ledger_investigation` isn't available right after setup | The session started before setup. Run `/reload-plugins`, or start a new session |
 | Telemetry checks pass, but nothing shows up in Mezmo | Start a new session, make sure a pipeline has an OpenTelemetry source, and give metrics a minute |
 | Telemetry setup reports conflicting settings | Your settings already send OpenTelemetry somewhere else. Claude Code only exports to one endpoint |
-| `/mezmo:test` shows the ledger's last send failed with `HTTP 401` | The ledger rejected the token: a wrong key, or one for another account. Run `/mezmo:setup governance` with the right service account token |
-| `get_ledger_investigation` isn't available right after setup | The session started before setup connected the MCP server. Restart Claude Code; `claude --continue` keeps the conversation |
 | `/mezmo:test` warns that `MEZMO_LEDGER_INCIDENT_KEY` is ignored | It is set, but not by the [launcher](#investigations), so calls outside an investigation aren't filed under it. Remove it where status says it's set |
-| `/mezmo:test` warns that `MEZMO_LEDGER_ACCOUNT` is set | No release since 0.6.0 reads it. Remove it |
-| The `mezmo` MCP server fails to connect with `401` | Mezmo rejected the service key. Run `/mezmo:setup mcp` with a current key and replace the server |
 
 To see Claude Code's own telemetry export log:
 
@@ -638,6 +608,7 @@ use the config Claude Code generates when it validates or tests the plugin:
 npx -p typescript tsc -p .claude-plugin/types/tsconfig.json
 ```
 
-`scripts/` holds the Python that runs the governance and ledger hooks, writes settings, adds the
-MCP server and checks keys.
+`scripts/` holds the Python that runs the governance and ledger hooks, the MCP header helper, and
+setup. `mezmo_settings.py` decides where every call goes and which token it sends, and is the same
+file in the Codex plugin.
 `skills/` has the slash commands, and `hooks/` has the mod and the hook registrations.
