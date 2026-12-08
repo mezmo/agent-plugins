@@ -1915,6 +1915,14 @@ def rules_http(base: str, key: str) -> policy_rules.Http:
 
 def apply_rules(base: str, key: str, yes: bool, rules: dict, show: str = "./mezmo-governance policy show") -> int:
     try:
+        # A file that does not read or parse is fixed here, not by a Mezmo admin: stop before any request.
+        policy_rules.read_file(rules["path"])
+    except policy_rules.Refused as error:
+        setup_output.emit_stop(setup_output.Stop(
+            policy_rules.masked(str(error)), "the rules file fixed, as the failure says, then policy apply --rules again",
+            setup_output.WHO_YOU, None), "policy apply", False)
+        return 1
+    try:
         return policy_rules.apply(
             base, rules["path"], rules_http(base, key), yes, rules["expect"], rules["channels"], rules["drops"],
             rules["no_channel"], lambda line: print(policy_rules.masked(line), flush=True), show,
