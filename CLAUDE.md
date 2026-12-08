@@ -18,7 +18,9 @@ per agent or SDK; `README.md` lists them, `docs/protocol.md` the wire format.
 
 ## Test
 
-- `make test` runs every suite; Jenkins runs the same on each PR.
+- `make test` runs the standard suites; Jenkins runs the same on each PR.
+  Run `make test-claude-code-mod` separately for the status display; it
+  needs the Claude CLI.
 - `make test-<folder>` runs one, such as `make test-codex`.
 - `.ts` tests need Node 22.18+. The SDK suites skip unless the folder has a
   `.venv` with its `requirements.txt` installed.
