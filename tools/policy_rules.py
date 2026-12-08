@@ -40,7 +40,10 @@ RULE_FIELDS = {"name", "tool", "namespace", "args", "recourse", "code", "error_m
 DEFAULT_FIELDS = {"recourse", "code", "error_message"}
 CHANNEL_FIELDS = {"slack": ("hook_id",), "teams": ("team_id", "channel_id")}
 # Mezmo service keys and tokens: rules are stored and audited in Mezmo, so a key in one would be kept there.
-KEY_SHAPE = re.compile(r"sts_[A-Za-z0-9]{8,}|(?<![0-9A-Za-z])[0-9a-fA-F]{32,}(?![0-9A-Za-z])|(?i:(?:token|bearer)\s+\S{16,})")
+# A Teams channel id, 19:<32 hex>@thread.tacv2, is no key: an approval channel is picked by it.
+KEY_SHAPE = re.compile(r"sts_[A-Za-z0-9]{8,}"
+                       r"|(?<![0-9A-Za-z])(?!(?<=19:)[0-9a-fA-F]{32}@thread\.tacv2(?![0-9A-Za-z]))[0-9a-fA-F]{32,}(?![0-9A-Za-z])"
+                       r"|(?i:(?:token|bearer)\s+\S{16,})")
 STEM_MAX = 96
 # A refusal fixed in Mezmo says where: an open draft, earlier runs' policies, no channel connected. Every other
 # refusal is fixed in the file or the flags.

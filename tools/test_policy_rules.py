@@ -1743,6 +1743,24 @@ class SecretEchoTests(RulesCase):
         self.assertTrue(text.startswith("read the policy: HTTP 500"), text)
 
 
+    def test_a_teams_channel_id_can_be_picked_and_a_bare_key_is_still_masked(self) -> None:
+        import policy_rules
+
+        hexrun = "0123456789abcdef0123456789abcdef"
+        teams = f"19:{hexrun}@thread.tacv2"
+        self.assertEqual(policy_rules.masked(f"--channel {teams}"), f"--channel {teams}")
+        for keyish in (hexrun, f"19:{hexrun}", f"{hexrun}@thread.tacv2", f"{teams} {hexrun}"):
+            self.assertNotIn(hexrun, policy_rules.masked(keyish).replace(teams, ""), keyish)
+        self.governance["channels"].append({"type": "teams", "team_id": "00000000-0000-0000-0000-000000000001",
+                                            "channel_id": teams, "channel": "approvals"})
+        path = self.file(self.with_probe())
+        shown = self.apply("--rules", path, "--channel", teams)
+        self.assertIn("To apply this plan, run:", shown.stdout)
+        token = re.search(r"--expect-revision (\S+)", shown.stdout).group(1)
+        result = self.apply("--rules", path, "--yes", "--expect-revision", token, "--channel", teams)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn(teams, json.dumps(self.mock_policy["hitl_approval_channels"]))
+
 class ListOmitsFieldsTests(RulesCase):
     """A policy list reply can leave out approval channels and the default action: a field it omits is
     unknown, never empty, so the write keeps what the policy holds or the run stops before any write."""
