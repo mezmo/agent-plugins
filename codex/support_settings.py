@@ -23,7 +23,8 @@ import mezmo_settings
 # From the user database, not HOME, which a test may already have moved.
 _REAL_HOME = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
 _GUARDED = tuple(os.path.join(_REAL_HOME, name) + os.sep for name in (".mezmo", ".codex", ".claude"))
-_STORES = {"security", "secret-tool"}
+# The key stores, and the developer's own Codex: setup's version check is faked in the tests.
+_STORES = {"security", "secret-tool", "codex"}
 # Temporary folders are the tests' own, even under a guarded folder, as a Claude Code background job's are.
 _TEMP = os.path.realpath(tempfile.gettempdir()) + os.sep
 _WRITES = {"os.remove", "os.rename", "os.mkdir", "os.chmod", "os.rmdir", "os.symlink", "os.truncate"}
