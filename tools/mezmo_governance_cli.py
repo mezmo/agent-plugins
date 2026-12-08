@@ -1922,11 +1922,25 @@ def apply_rules(base: str, key: str, yes: bool, rules: dict, show: str = "./mezm
             policy_rules.masked(str(error)), "the rules file fixed, as the failure says, then policy apply --rules again",
             setup_output.WHO_YOU, None), "policy apply", False)
         return 1
+    fails: list = []
+    needs: list = []
+
+    def out(line: str) -> None:
+        line = policy_rules.masked(line)
+        if line.startswith("FAIL  policy apply: "):
+            fails.append(line[len("FAIL  policy apply: "):])
+        print(line, flush=True)
+
     try:
-        return policy_rules.apply(
+        code = policy_rules.apply(
             base, rules["path"], rules_http(base, key), yes, rules["expect"], rules["channels"], rules["drops"],
-            rules["no_channel"], lambda line: print(policy_rules.masked(line), flush=True), show,
+            rules["no_channel"], out, show, needs.append,
         )
+        if code and needs:
+            # The file, a flag or a new preview fixes it here: the default policy stop names a Mezmo admin.
+            setup_output.emit_stop(setup_output.Stop("; ".join(fails) or "policy apply refused the plan", needs[0],
+                                                     setup_output.WHO_YOU, None), "policy apply", False)
+        return code
     except policy_rules.Refused as error:
         # The last mask on this path: no line may show a key-shaped run, from the file or a reply.
         print(policy_rules.masked(f"FAIL  policy apply: {error}"), flush=True)
