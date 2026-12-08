@@ -144,8 +144,10 @@ def keeps_output(namespace: str, name: str, tool_name: str = "", builtin: bool =
     the agent's own tools (builtin), its name. A bare name never matches an MCP tool, so the default "mezmo" never
     covers a tool named mezmo on another server."""
     for entry in keep_output_for():
-        # A server's name in any case, as people type it; a tool's name exactly, as the agent sends it.
-        if (builtin and fnmatch.fnmatchcase(name, entry)) or (not builtin and entry.lower() == namespace.lower()) \
+        # Names match exactly, as the agent sends them: "Bash" never covers an MCP server named bash. Only the
+        # Mezmo server's own name is taken in any case, as people type it.
+        server = entry == namespace or entry.lower() == namespace == DEFAULT_KEEP_OUTPUT_FOR[0]
+        if (builtin and fnmatch.fnmatchcase(name, entry)) or (not builtin and server) \
                 or (tool_name and fnmatch.fnmatchcase(tool_name, entry)):
             return True
     return False

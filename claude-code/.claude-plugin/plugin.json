@@ -1,7 +1,7 @@
 {
   "name": "mezmo",
   "displayName": "Mezmo",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "description": "Keep a shared activity record across agents, give Claude live production insights from Mezmo, draw on memory of past investigations when it works an incident, and optionally govern its commands and MCP tools with your Mezmo policies.",
   "author": {
     "name": "Mezmo",
