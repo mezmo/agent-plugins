@@ -4,8 +4,7 @@
 hooks/hooks.json registers it for every tool, in a group of its own beside governance_hook.py's
 Bash and MCP group, and Claude Code runs the two in parallel:
 
-- PreToolUse sends `started`. PostToolUse and PostToolUseFailure send `ran` or `failed`, with
-  whether a person decided the call (ledger.decided_by_person) and where the key came from.
+- PreToolUse sends `started`. PostToolUse and PostToolUseFailure send `ran` or `failed`.
   PermissionDenied, auto mode's block, sends `not_run`. A call governance refuses gets its
   `not_run` from governance_hook.py (ledger.record_governance_refusal), because no hook runs
   after a deny.

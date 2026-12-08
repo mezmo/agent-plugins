@@ -54,7 +54,6 @@ from governance_hook import (
     _setting,
     authorization_header,
     bounded_request_id,
-    call_digest,
     call_identity,
     governed,
     load_config as load_governance_config,
@@ -157,8 +156,6 @@ CALL_IDS_FIELD = "call_ids"
 # The most start ids kept, newest last. A call that never ends drops out once this many follow it.
 MAX_KEPT_CALL_IDS = 64
 MAX_CLOSED_INVESTIGATIONS = 10
-# Where a ran or failed record says the hook's key came from: setup's saved key, the only one read.
-KEY_SOURCE = "saved"
 # The most of the transcript one read takes. A longer line is skipped, as Codex's rollout reader does.
 MAX_TRANSCRIPT_READ_BYTES = 8 * 1024 * 1024
 # The most one hook reads in all, a chunk at a time, so a Stop reaches the turn's last words.
@@ -1299,25 +1296,6 @@ def _duration_ms(*, value: Any) -> Optional[Union[int, float]]:
     return value if finite and value >= 0 else None
 
 
-def decided_by_person(*, hook_input: Mapping[str, Any], decision_id: str) -> Optional[bool]:
-    """Whether a person decided this call: a Governance hold (207) answered by a person. None when unknown.
-
-    Only a call governance decides has an answer. With governance off nobody decided it, so False. With it
-    on, the answer governance_hook.record_result kept for this decision_id; none kept (a lost write, an
-    unreadable state) is unknown, never False. Never raises.
-    """
-    try:
-        if not governed(hook_input):
-            return None
-        if not governance_decides():
-            return False
-        decided = _session_state(hook_input=hook_input).get("decided")
-        answer = decided.get(decision_id) if isinstance(decided, dict) else None
-        return answer if isinstance(answer, bool) else None
-    except Exception:
-        return None
-
-
 def ledger_event(
     *,
     config: LedgerConfig,
@@ -1361,17 +1339,6 @@ def ledger_event(
             shared["url"] = _shareable_url(shared["url"])
         extra["arguments"] = ledger_json(shared if limited else tool.arguments)
     extra["call_id"] = identity.decision_id
-    if kind in ("failed", "ran"):
-        # policy propose learns only from calls no person decided, run with the key setup saved.
-        decided = decided_by_person(hook_input=hook_input, decision_id=identity.decision_id)
-        if decided is not None:
-            extra["decided_by_person"] = decided
-        # The hooks read only the key setup saved; older plugins read the plugin options or the shell.
-        extra["key_source"] = KEY_SOURCE
-        if not limited:
-            # The input this end saw: another hook may have rewritten the call after its start was
-            # recorded, and policy propose learns only when this matches the start's arguments.
-            extra["input_digest"] = call_digest(tool.namespace, tool.name, tool.arguments)
     # Only a call governance decides has a decision to point at.
     if governance_decides() and governed(hook_input):
         extra["decision_id"] = identity.decision_id
