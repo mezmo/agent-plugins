@@ -1643,7 +1643,8 @@ class CommandTests(CliTestCase):
         again = run.call_args.args[3]
         self.assertEqual(again, f"{LAUNCHER} setup codex --governance on --key-file FILE --governance-key-file FILE"
                                 " --delete-key-file")
-        self.assertNotIn("/tmp/", again)
+        for path in ("/tmp/pat", "/tmp/gov"):
+            self.assertNotIn(path, again)
         with mock.patch.object(cli, "run_json", return_value=0) as run:
             cli.main(["setup", "codex", "--key-file", "/tmp/pat", "--no-ledger", "--json"])
         self.assertEqual(run.call_args.args[3], f"{LAUNCHER} setup codex --key-file /tmp/pat --no-ledger")
