@@ -2146,7 +2146,9 @@ def run_json(command: str, handler: Callable[[], int], default: setup_output.Sto
     try:
         return setup_output.run_json(command, handler, default, extra)
     except KeyboardInterrupt:
-        setup_output.emit_stop(interrupted(command, again), command, True)
+        stop = interrupted(command, again)
+        # setup codex's retry may name FILE for a key file its child deleted: the need says what to give.
+        setup_output.emit_stop(with_refill(stop) if command == "setup codex" else stop, command, True)
         return 130
 
 
@@ -2175,6 +2177,10 @@ def main(argv: Optional[list] = None) -> int:
     # The command as given, for a stop's next step: parsing below takes options out of args.
     given = list(args)
     again = command_line(verb, *given)
+    if verb == "setup":
+        # Ctrl-C ends setup's child too, whose finally block deletes the key files: what is saved is unknown,
+        # so the retry is built as for a failure with no FAIL line, a deleted file named as FILE.
+        again = setup_line(given[1:], "--keep-key" in given)
     checks: list = []
     # Fields a command adds to its --json object, such as the doctor's checks.
     extra: dict = {}
