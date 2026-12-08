@@ -1634,6 +1634,31 @@ class CommandTests(CliTestCase):
             self.assertEqual(cli.main(["mock", "--port", "0", "--deny", "Bash", "--json"]), 0)
         self.assertEqual(run.call_args.args[3], f"{LAUNCHER} mock --port 0 --deny Bash")
 
+    def test_setup_ctrl_c_step_names_no_key_file_setup_deleted(self) -> None:
+        # Ctrl-C ends the child too, whose finally block deletes the files: the retry names FILE, and the
+        # need says to write the keys to new files. A run without --delete-key-file keeps its paths.
+        given = ["--governance", "on", "--key-file", "/tmp/pat", "--governance-key-file", "/tmp/gov", "--delete-key-file"]
+        with mock.patch.object(cli, "run_json", return_value=0) as run:
+            self.assertEqual(cli.main(["setup", "codex", *given, "--json"]), 0)
+        again = run.call_args.args[3]
+        self.assertEqual(again, f"{LAUNCHER} setup codex --governance on --key-file FILE --governance-key-file FILE"
+                                " --delete-key-file")
+        self.assertNotIn("/tmp/", again)
+        with mock.patch.object(cli, "run_json", return_value=0) as run:
+            cli.main(["setup", "codex", "--key-file", "/tmp/pat", "--no-ledger", "--json"])
+        self.assertEqual(run.call_args.args[3], f"{LAUNCHER} setup codex --key-file /tmp/pat --no-ledger")
+
+        def interrupt() -> int:
+            raise KeyboardInterrupt
+
+        with mock.patch.object(cli.setup_output, "emit_stop") as emit:
+            self.assertEqual(cli.run_json("setup codex", interrupt, cli.json_default("setup"), again), 130)
+        stop = emit.call_args.args[0]
+        self.assertEqual(stop.next_step, again)
+        self.assertIn("Ctrl-C", stop.failed)
+        self.assertIn("FILE", stop.need)
+        self.assertIsNone(command_problem(stop.next_step))
+
     def setup_fails_after_the_save(self, *flags: str) -> dict:
         class Mezmo(BaseHTTPRequestHandler):
             def do_GET(self) -> None:  # governance: a made-up decision is unknown, so the key is accepted
