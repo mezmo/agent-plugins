@@ -204,6 +204,14 @@ class CliTestCase(unittest.TestCase):
         path.write_text(f"#!{sys.executable}\nVERSION = {version!r}\n{FAKE_CLI}")
         path.chmod(0o755)
 
+    def newer_codex(self) -> str:
+        """A PATH whose codex is new enough for setup's grant (the fakes here report the tested 0.162.1)."""
+        newer = self.tmp / "newer-codex"
+        newer.mkdir(exist_ok=True)
+        (newer / "codex").write_text("#!/bin/sh\necho 'codex-cli 0.174.0'\n")
+        (newer / "codex").chmod(0o755)
+        return f"{newer}:{self.env['PATH']}"
+
     def cli(self, *args: str, stdin: str = "y\n", **env: str) -> subprocess.CompletedProcess:
         result = subprocess.run(
             [str(WRAPPER), *args],
@@ -1433,13 +1441,8 @@ class CommandTests(CliTestCase):
         self.assertIn("left the mezmo MCP server", result.stdout)
         (self.tmp / "codex/config.toml").unlink()
         # Without a terminal or a key file there is no token to save: nothing is saved, and no host is called.
-        # Setup needs a Codex new enough for the helper's grant (the fakes here report the tested 0.162.1).
-        newer = self.tmp / "newer-codex"
-        newer.mkdir()
-        (newer / "codex").write_text("#!/bin/sh\necho 'codex-cli 0.174.0'\n")
-        (newer / "codex").chmod(0o755)
         result = self.cli("setup", "codex", "--mcp-url", "https://mcp.example.test/mcp", stdin="",
-                          PATH=f"{newer}:{self.env['PATH']}")
+                          PATH=self.newer_codex())
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("Nothing was saved", result.stderr)
         self.assertIn("User Preferences > Access Tokens", result.stderr)
@@ -1447,7 +1450,7 @@ class CommandTests(CliTestCase):
 
     def test_setup_codex_json_names_the_failing_stage(self) -> None:
         # Nothing saved and no terminal: the stop is the setup's own FAIL line, not a generic one.
-        result = self.cli("setup", "codex", "--json", stdin="")
+        result = self.cli("setup", "codex", "--json", stdin="", PATH=self.newer_codex())
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         stop = self.one_object(result.stdout)
         self.assertIn("no personal access token to save", stop["failed"])
@@ -1467,7 +1470,7 @@ class CommandTests(CliTestCase):
         self.assertIsNone(command_problem(stop["nextStep"]))
 
     def test_setup_codex_retry_before_the_save_keeps_the_options_given(self) -> None:
-        result = self.cli("setup", "codex", "--no-ledger", "--json", stdin="")
+        result = self.cli("setup", "codex", "--no-ledger", "--json", stdin="", PATH=self.newer_codex())
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         stop = self.one_object(result.stdout)
         self.assertIn("no personal access token to save", stop["failed"])
@@ -1478,7 +1481,7 @@ class CommandTests(CliTestCase):
         # codex/mezmo_setup.py's FAIL for a hand-written mezmo MCP says to run setup again with --replace-mcp.
         source = (REPO / "codex" / "mezmo_setup.py").read_text(encoding="utf-8")
         self.assertIn("run setup again with --replace-mcp", source)
-        result = self.cli("setup", "codex", "--replace-mcp", "--json", stdin="")
+        result = self.cli("setup", "codex", "--replace-mcp", "--json", stdin="", PATH=self.newer_codex())
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         stop = self.one_object(result.stdout)
         self.assertIn("no personal access token to save", stop["failed"])
@@ -1692,7 +1695,8 @@ class CommandTests(CliTestCase):
         config.write_text(f"{mezmo_setup.MCP_MARKER}\n{config.read_text(encoding='utf-8')}", encoding="utf-8")
         # A file where the MCP helper's folder goes: the MCP step after the save fails.
         (self.tmp / "home/.mezmo/codex-mcp").write_text("")
-        result = self.cli("setup", "codex", *flags, "--keep-key", "--json", stdin="")
+        result = self.cli("setup", "codex", *flags, "--keep-key", "--json", stdin="",
+                          PATH=self.newer_codex())
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("saved the keys for", result.stderr)
         stop = self.one_object(result.stdout)
