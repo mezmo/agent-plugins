@@ -1097,7 +1097,7 @@ def handle_event(
     """Decide one hook event. Each refusal is noted in `refusal` as (outcome, reason)."""
     _RESOLVED_URL.clear()
     event_name = event.get("hook_event_name")
-    if event_name in ("PreToolUse", "PostToolUse") and not mezmo_settings.governance_enabled():
+    if event_name in ("PreToolUse", "PostToolUse") and not mezmo_settings.governance_enabled(mezmo_settings.CODEX):
         # Off unless setup turned it on, as in Claude Code: allow and record nothing.
         if event_name == "PostToolUse" or mezmo_settings.read_config() is not None:
             return None

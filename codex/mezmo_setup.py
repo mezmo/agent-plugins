@@ -534,7 +534,8 @@ def read_governance(choices: Choices, host: str, ask: bool, was_on: bool) -> Tup
     if on is None:
         on = was_on
         if ask:
-            answer = input(f"Check Codex's tool calls with Mezmo Governance? [{'Y/n' if was_on else 'y/N'}]: ").strip().lower()
+            answer = input(f"Check tool calls in {host} with Mezmo Governance, for Codex and the Claude Code plugin?"
+                           f" [{'Y/n' if was_on else 'y/N'}]: ").strip().lower()
             on = was_on if not answer else answer.startswith("y")
     if not on:
         return False, None, False
@@ -578,17 +579,23 @@ def switches_off_only(choices: Choices) -> bool:
 def switch_off(old: dict, choices: Choices) -> int:
     """Save only the switches; the keys, the MCP entry and the launcher stay as they are."""
     config = dict(old)
-    for name in ("governance", "ledger"):
-        if getattr(choices, name) is False:
-            config[name] = False
+    host = None
+    if choices.governance is False:
+        # Per environment, like its keys: off for this MCP URL's, every other as it was.
+        # With an MCP URL that leads to no environment, off for every one: the hooks would block otherwise.
+        host = mezmo_settings.client_api_host(mezmo_settings.CODEX)
+        config = mezmo_settings.with_governance(config, host, False)
+    if choices.ledger is False:
+        config["ledger"] = False
     try:
         mezmo_settings.write_config(config)
     except OSError as error:
         print(f"FAIL  could not save {mezmo_settings.config_path()}: {error}. The previous settings are unchanged.", file=sys.stderr)
         return 1
-    print(f"ok    the ledger is {'on' if config.get('ledger', True) is not False else 'off'}, Mezmo Governance is"
-          f" {'on' if config.get('governance') is True else 'off'} (shared with the Claude Code plugin); nothing"
-          " else changed")
+    governance = "" if choices.governance is not False else (
+        f", Mezmo Governance is off for {host}" if host else ", Mezmo Governance is off for every environment")
+    print(f"ok    the ledger is {'on' if config.get('ledger', True) is not False else 'off'}{governance} (shared with"
+          " the Claude Code plugin); nothing else changed")
     return 0
 
 
@@ -642,7 +649,8 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
             )
             return EXIT_MCP_TAKEN
         pat, pat_kept = read_pat(choices, host, ask)
-        governance, governance_key, governance_kept = read_governance(choices, host, ask, old.get("governance") is True)
+        governance, governance_key, governance_kept = read_governance(
+            choices, host, ask, mezmo_settings.governance_decided(old, host) is True)
         check_ledger(base + mezmo_settings.LEDGER_PATH, pat, send)
         print(f"ok    Mezmo ({host}) accepted the personal access token")
         if governance and governance_key:
@@ -665,23 +673,24 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
     config["key_store"] = store or mezmo_settings.best_store(platform)
     if told_ledger or "ledger" not in config:
         config["ledger"] = ledger
-    if choices.governance is not None or ask or "governance" not in config:
-        config["governance"] = governance
+    if choices.governance is not None or ask or mezmo_settings.governance_decided(config, host) is None:
+        # This environment's switch only: every other keeps its own.
+        config = mezmo_settings.with_governance(config, host, governance)
     if choices.keep_output_for is not None:
         listed = mezmo_settings.parse_keep_output_for(choices.keep_output_for)
         if listed is None:
             config.pop("keep_output_for", None)
         else:
             config["keep_output_for"] = listed
-    ledger, governance = config["ledger"] is not False, config["governance"] is True
+    ledger, governance = config["ledger"] is not False, mezmo_settings.governance_decided(config, host) is True
     try:
         mezmo_settings.write_config(config)
     except OSError as error:
         print(f"FAIL  could not save {mezmo_settings.config_path()}: {error}. The previous settings are unchanged.", file=sys.stderr)
         return 1
     print(f"saved the keys for {host} in {store_name(config['key_store'])}, and the settings in {mezmo_settings.config_path()}")
-    print(f"ok    the ledger is {'on' if ledger else 'off'}, Mezmo Governance is {'on' if governance else 'off'}"
-          " (shared with the Claude Code plugin)")
+    print(f"ok    the ledger is {'on' if ledger else 'off'}, Mezmo Governance is {'on' if governance else 'off'} for"
+          f" {host} (shared with the Claude Code plugin)")
     print(f"ok    {mezmo_settings.keep_output_line()}")
     if choices.keep_output_for is not None and mezmo_settings.keeps_outside_default():
         print(f"warn  {mezmo_settings.KEEP_OUTPUT_WARNING}", file=sys.stderr)
@@ -756,13 +765,16 @@ def status(platform: Optional[str] = None) -> int:
         print(mezmo_settings.keep_output_line())
         if mezmo_settings.keeps_outside_default():
             print(f"  warning: {mezmo_settings.KEEP_OUTPUT_WARNING}")
-    print(f"governance: {'on' if mezmo_settings.governance_enabled() else 'off'}")
+    print(f"governance for {host}: {'on' if mezmo_settings.governance_on_for(host) else 'off'}")
+    elsewhere = mezmo_settings.governance_elsewhere(config, host)
+    if elsewhere:
+        print(f"  also on for: {', '.join(elsewhere)}")
     store = config.get("key_store")
     for kind, name, where in (
         (mezmo_settings.PAT, "personal access token", mezmo_settings.PAT_WHERE),
         (mezmo_settings.GOVERNANCE, "governance service token", mezmo_settings.GOVERNANCE_WHERE),
     ):
-        if kind == mezmo_settings.GOVERNANCE and not mezmo_settings.governance_enabled():
+        if kind == mezmo_settings.GOVERNANCE and not mezmo_settings.governance_on_for(host):
             continue
         if mezmo_settings.saved_key(kind, host).value:
             print(f"{name} for {host}: saved in {store_name(store, kind, host)}")
@@ -859,7 +871,8 @@ def main(argv: Optional[list] = None) -> int:
     key = parser.add_mutually_exclusive_group()
     key.add_argument("--key-file", type=Path, help="read the personal access token from this private 0600 file")
     key.add_argument("--keep-key", action="store_true", help="use the personal access token saved for this environment")
-    parser.add_argument("--governance", choices=("on", "off"), help="turn Mezmo Governance on or off (default: as saved, else off)")
+    parser.add_argument("--governance", choices=("on", "off"),
+                        help="turn Mezmo Governance on or off for this MCP URL's Mezmo environment (default: as saved, else off)")
     parser.add_argument("--governance-key-file", type=Path, help="read the governance service token from this private 0600 file")
     parser.add_argument("--delete-key-file", action="store_true", help="delete the key files afterwards, on failure too")
     parser.add_argument("--replace-mcp", action="store_true", help="replace an [mcp_servers.mezmo] setup did not write")

@@ -1430,7 +1430,7 @@ class CommandTests(CliTestCase):
         result = self.cli("setup", "codex", "--status")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(f"MCP URL: {support_settings.MCP_URL}", result.stdout)
-        self.assertIn("governance: on", result.stdout)
+        self.assertIn("governance for api.example.test: on", result.stdout)
         self.assertNotIn("sta_test", result.stdout)
         result = self.cli("setup", "codex", "--remove")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

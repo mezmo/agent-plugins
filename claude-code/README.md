@@ -527,8 +527,12 @@ shows at once. `/mezmo:remove here` clears a directory's setting.
 
 `MEZMO_MCP_URL` is the plugin's only environment variable. Everything else is in
 `~/.mezmo/config.json`, which `/mezmo:setup` writes. The Codex plugin shares that file and the saved
-tokens, so turning the ledger or governance on or off, or `/mezmo:remove`, applies to Codex on the
-same machine too.
+tokens, so turning the ledger on or off, or `/mezmo:remove`, applies to Codex on the same machine
+too. Governance is on or off per Mezmo environment, like its token: turning it on in a dev
+directory changes nothing for prod, and it applies to Codex only when Codex uses the same
+environment. An older setup's single switch keeps covering every environment that has no setting of its own;
+otherwise an environment is off until governance is turned on for it. An MCP URL that leads to no
+Mezmo environment is governed while governance is on anywhere, so a mistyped one fails closed.
 
 ## Status in Claude Code
 

@@ -110,8 +110,9 @@ setup without them first.
 Tell them what it asks, in order: the personal access token, which they paste at a prompt that shows
 nothing, then press Enter; whether to turn on Mezmo Governance; and, if so, its service token. On a
 rerun, Enter at a token prompt keeps the one already saved. It checks each token with Mezmo, and saves
-nothing unless every check passes. The ledger and governance switches are shared with the Claude Code
-plugin on this machine. Ask them to tell you when
+nothing unless every check passes. The ledger switch is shared with the Claude Code plugin on this
+machine. Governance is on or off per Mezmo environment, and applies to Claude Code wherever it uses
+the same one. Ask them to tell you when
 it's done, and what it printed if it failed.
 
 Until setup is done, Codex may warn "Mezmo isn't set up". That is expected: before setup, the hooks
