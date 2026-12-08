@@ -1993,12 +1993,16 @@ def setup_pairs(options: Sequence[str]) -> list:
 KEY_FILE_OPTIONS = ("--key-file", "--governance-key-file", "--delete-key-file")
 
 
-def setup_line(options: Sequence[str], keep_key: bool) -> str:
+def setup_line(options: Sequence[str], keep_key: bool, governance_unsaved: bool = False) -> str:
     """setup codex again with every option given, value and all: --no-ledger left out would save the ledger as on.
     Only --keep-key is the retry's own: there once the keys are saved, gone when none is saved so a run can ask for one.
     With the keys saved, the key-file options go too: setup takes --keep-key or --key-file, never both, and
-    --delete-key-file may have deleted the file."""
-    drop = ("--keep-key", *KEY_FILE_OPTIONS) if keep_key else ("--keep-key",)
+    --delete-key-file may have deleted the file. With GOVERNANCE_UNSAVED only the token is saved: the governance
+    key file stays, for the person to give again, and --delete-key-file with it."""
+    drop: tuple = ("--keep-key", *KEY_FILE_OPTIONS) if keep_key else ("--keep-key",)
+    if keep_key and governance_unsaved:
+        named = [name for name, _ in setup_pairs(options)]
+        drop = ("--keep-key", "--key-file") + (() if "--governance-key-file" in named else ("--delete-key-file",))
     given = [word for name, words in setup_pairs(options) if name not in drop for word in words]
     return command_line("setup", "codex", *given, *(["--keep-key"] if keep_key else []))
 
@@ -2180,6 +2184,11 @@ def main(argv: Optional[list] = None) -> int:
 KEY_SAVED = ("saved the keys for ",)
 # Its FAIL when the token was saved and a later store failed: --keep-key uses that token too.
 TOKEN_SAVED = "Only the personal access token was saved"
+# Its FAIL when config.json could not be written: in a run given key files, both keys were stored first.
+SETTINGS_UNSAVED = "The previous settings are unchanged."
+GOVERNANCE_AGAIN = ("the cause the FAIL line names fixed; the personal access token is saved, and --keep-key uses it;"
+                    " the governance service token is not: give it again with --governance-key-file FILE, or at the"
+                    " terminal setup asks in")
 # Its FAIL for --keep-key with no key saved: the retry drops --keep-key so the run asks for one.
 NO_KEY_TO_KEEP = "FAIL  no personal access token is saved for "
 ASK_FOR_KEY = "setup codex run again in a plain terminal, where it can ask for the personal access token"
@@ -2217,7 +2226,11 @@ def setup_stop(output: str, flags: Sequence[str] = ()) -> setup_output.Stop:
     fails = [line[len("FAIL  "):].strip() for line in lines if line.startswith("FAIL  ")]
     stop = json_default("setup", ["codex", *flags])
     stop = stop._replace(failed="; ".join(fails) or stop.failed)
-    if any(line.startswith(KEY_SAVED) for line in lines) or any(TOKEN_SAVED in fail for fail in fails):
+    if any(TOKEN_SAVED in fail for fail in fails):
+        # The token is saved and the governance token is not: a retry must take it again, never an older one.
+        return stop._replace(need=GOVERNANCE_AGAIN, next_step=setup_line(flags, True, governance_unsaved=True))
+    given_files = any(name in ("--key-file", "--governance-key-file") for name, _ in setup_pairs(flags))
+    if any(line.startswith(KEY_SAVED) for line in lines) or (given_files and any(SETTINGS_UNSAVED in f for f in fails)):
         return stop._replace(need="the cause the FAIL line names fixed; the keys are saved, and --keep-key uses them",
                              next_step=setup_line(flags, True))
     if any(line.startswith(NO_KEY_TO_KEEP) for line in lines):

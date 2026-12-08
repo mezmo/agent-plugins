@@ -1539,6 +1539,39 @@ class CommandTests(CliTestCase):
         source = (REPO / "codex" / "mezmo_setup.py").read_text(encoding="utf-8")
         self.assertIn('f"' + cli.NO_KEY_TO_ASK + "{host}: ", source)
 
+    def test_a_retry_after_only_the_token_was_saved_asks_for_the_governance_token_again(self) -> None:
+        # Setup saved the personal access token, then the governance token's store failed. --delete-key-file
+        # deleted both files: the retry keeps the saved token and takes the governance token again, never an
+        # older saved one.
+        output = ("FAIL  the file store did not take the key (x). Only the personal access token was saved;"
+                  " the settings are unchanged.\n")
+        given = ["--governance", "on", "--key-file", "/tmp/pat", "--governance-key-file", "/tmp/gov", "--delete-key-file"]
+        stop = cli.setup_stop(output, given)
+        self.assertEqual(stop.next_step, f"{LAUNCHER} setup codex --governance on --governance-key-file /tmp/gov"
+                                         " --delete-key-file --keep-key")
+        self.assertIn("the personal access token is saved", stop.need)
+        self.assertIn("the governance service token is not", stop.need)
+        self.assertIn("--governance-key-file", stop.need)
+        self.assertIsNone(command_problem(stop.next_step))
+        # Typed at a prompt, the token has no file to name: the retry asks again at a terminal.
+        stop = cli.setup_stop(output, ["--governance", "on", "--key-file", "/tmp/pat", "--delete-key-file"])
+        self.assertEqual(stop.next_step, f"{LAUNCHER} setup codex --governance on --keep-key")
+        self.assertIn("--governance-key-file", stop.need)
+        self.assertIsNone(command_problem(stop.next_step))
+
+    def test_a_retry_after_the_keys_were_saved_and_the_settings_were_not_keeps_them(self) -> None:
+        # Both keys were stored, then config.json could not be written. --delete-key-file deleted the files, so
+        # the retry uses the saved keys. A run that only turned a switch off gave no key file: it runs as given.
+        output = "FAIL  could not save /h/.mezmo/config.json: [Errno 28] No space left. The previous settings are unchanged.\n"
+        given = ["--governance", "on", "--key-file", "/tmp/pat", "--governance-key-file", "/tmp/gov", "--delete-key-file"]
+        stop = cli.setup_stop(output, given)
+        self.assertEqual(stop.next_step, f"{LAUNCHER} setup codex --governance on --keep-key")
+        self.assertIn("the keys are saved", stop.need)
+        stop = cli.setup_stop(output, ["--no-ledger"])
+        self.assertEqual(stop.next_step, f"{LAUNCHER} setup codex --no-ledger")
+        source = (REPO / "codex" / "mezmo_setup.py").read_text(encoding="utf-8")
+        self.assertIn(cli.SETTINGS_UNSAVED, source)
+
     def test_a_retry_before_the_save_keeps_an_explicit_keep_key(self) -> None:
         # Governance refused the saved key: the retry keeps it, not asking for a new one the user did not choose.
         refused = "FAIL  governance answered HTTP 503. Nothing was saved.\n"
