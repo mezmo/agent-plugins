@@ -10,6 +10,10 @@ the API host of the server being connected to (CLAUDE_CODE_MCP_SERVER_URL in Cla
 plugin's MCP URL), so a token saved for one environment is never sent to another. Neither settings
 nor the environment hold it.
 
+Codex runs it with only the variables setup granted, and grants them only while the URL in effect is the one setup
+saved. Without MEZMO_CODEX_HELPER, a profile, a project or -c changed the URL, so it sends no token. A config that
+sets its own helper command runs as the user and is not stopped by this.
+
 This file is the same, byte for byte, in both plugins. Codex's setup copies it and mezmo_settings.py
 to ~/.mezmo/codex-mcp/, so a plugin update does not move the path Codex runs.
 """
@@ -31,6 +35,15 @@ SERVER_URL_ENV = "CLAUDE_CODE_MCP_SERVER_URL"
 
 def main(argv: list) -> int:
     client = argv[0] if argv else mezmo_settings.CODEX
+    if client == mezmo_settings.CODEX and os.environ.get(mezmo_settings.CODEX_HELPER_GRANT, "").strip() != "1":
+        print(
+            "Mezmo: no token sent. Codex didn't grant the helper its variable, so the mezmo MCP URL in use isn't the"
+            " one setup saved (a project .codex/config.toml, a profile or -c sets another), Codex is older than"
+            " 0.174, or Codex hasn't restarted since setup: quit it completely and start it again, else run Mezmo setup"
+            " again.",
+            file=sys.stderr,
+        )
+        return 1
     try:
         url = os.environ.get(SERVER_URL_ENV, "").strip() or mezmo_settings.mcp_url(client).value or ""
         host = mezmo_settings.api_host(url)

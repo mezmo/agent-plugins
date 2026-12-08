@@ -167,7 +167,7 @@ class CliTestCase(unittest.TestCase):
         self.env = {
             key: value
             for key, value in os.environ.items()
-            if not key.startswith(("MEZMO_GOVERNANCE_", "MEZMO_LEDGER_", "MEZMO_MCP_"))
+            if not key.startswith(("MEZMO_GOVERNANCE_", "MEZMO_LEDGER_", "MEZMO_MCP_", "MEZMO_CODEX_"))
             and key.lower() not in {"http_proxy", "https_proxy", "all_proxy"}
         }
         self.env.update(
@@ -1183,7 +1183,7 @@ class CommandTests(CliTestCase):
         for args in (("setup", "codex", "--mcp-url"), ("setup", "codex", "--status=yes"), ("setup", "codex", "--key", "x")):
             with self.subTest(args=args):
                 self.assertEqual(self.cli(*args).returncode, 2)
-        for options in (["--keep-output-for", "mezmo,Bash", "--keep-key"], ["--ledger=off", "--status"]):
+        for options in (["--keep-output-for", "mezmo,Bash", "--keep-key"], ["--ledger=off", "--status"], ["--skip-codex-check"]):
             with self.subTest(options=options):
                 import mezmo_governance_cli as cli
                 self.assertEqual(cli.setup_args(["codex", *options]), options)
@@ -1206,7 +1206,13 @@ class CommandTests(CliTestCase):
         self.assertIn("left the mezmo MCP server", result.stdout)
         (self.tmp / "codex/config.toml").unlink()
         # Without a terminal or a key file there is no token to save: nothing is saved, and no host is called.
-        result = self.cli("setup", "codex", "--mcp-url", "https://mcp.example.test/mcp", stdin="")
+        # Setup needs a Codex new enough for the helper's grant (the fakes here report the tested 0.162.1).
+        newer = self.tmp / "newer-codex"
+        newer.mkdir()
+        (newer / "codex").write_text("#!/bin/sh\necho 'codex-cli 0.174.0'\n")
+        (newer / "codex").chmod(0o755)
+        result = self.cli("setup", "codex", "--mcp-url", "https://mcp.example.test/mcp", stdin="",
+                          PATH=f"{newer}:{self.env['PATH']}")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("Nothing was saved", result.stderr)
         self.assertIn("User Preferences > Access Tokens", result.stderr)

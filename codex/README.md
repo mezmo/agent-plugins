@@ -17,6 +17,10 @@ The script needs Python 3.9 or later and uses only the standard library.
 
 ## Getting started
 
+Mezmo needs Codex 0.174.0 or later (`brew upgrade --cask codex` or
+`npm install -g @openai/codex`): setup refuses an older one. See
+[The Mezmo MCP](#the-mezmo-mcp) for why.
+
 1. `codex plugin marketplace add mezmo/agent-plugins`
 2. `codex plugin add mezmo-governance@mezmo`
 3. Start `codex` as usual, in the default sandbox. Until Mezmo is set up,
@@ -36,8 +40,10 @@ The script needs Python 3.9 or later and uses only the standard library.
    Keychain, and connects the Mezmo MCP. Codex can't do this itself: its
    sandbox can't write `~/.mezmo`, Codex's `config.toml` or the Keychain. Then
    tell Codex it's done, and it checks what was saved. See [Setup](#setup).
-5. Setup ends with "Start a new Codex session to use the Mezmo MCP". Start
-   one, run `/hooks`, and trust all five Mezmo hooks.
+5. Setup ends with "Quit Codex completely and start it again to use the Mezmo MCP":
+   the app, the IDE extension and every `codex`, since Codex reads the variable setup
+   puts in its `.env` only when it starts. Then run `/hooks`, and trust all
+   five Mezmo hooks.
 6. Ask Codex to investigate an incident, such as "investigate PagerDuty
    incident Q34FCCWSTU9OI2". Its `mezmo-investigate` skill joins the
    incident's investigation and reads the Mezmo ledger before it changes
@@ -85,6 +91,7 @@ script runs it, it asks nothing and needs a token from `--key-file` or
 | `--ledger on\|off` | Turn the ledger on or off. Default: as saved, else on |
 | `--no-ledger` | The same as `--ledger off` |
 | `--replace-mcp` | Replace a `[mcp_servers.mezmo]` setup did not write |
+| `--skip-codex-check` | Don't check the `codex` on `PATH`: for a Codex app or IDE extension that is 0.174.0 or later while that `codex` is older |
 | `--status` | Show what is saved, never a token |
 | `--remove` | Delete this environment's tokens, `~/.mezmo/config.json` and the MCP entry setup wrote |
 
@@ -135,16 +142,16 @@ Codex's `config.toml` (`$CODEX_HOME`, default `~/.codex`) as `mezmo`:
 # Written by Mezmo setup: run it again to change this table, or with --remove to delete it.
 [mcp_servers.mezmo]
 url = "https://mcp.mezmo.com/mcp"
-http_headers_helper = "python3 /Users/you/.mezmo/codex-mcp/mezmo_mcp_headers.py"
+http_headers_helper = "/Users/you/.mezmo/codex-mcp/mezmo_mcp_headers.py"
+http_headers_helper_env_vars = ["MEZMO_CODEX_HELPER", "CODEX_HOME", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"]
 enabled_tools = ["get_ledger_investigation", "list_ledger_entries"]
 default_tools_approval_mode = "auto"
 ```
 
 - Only the two ledger reads are on, and they run without asking. The
   server's other tools, including the ones that change pipelines, stay off.
-- `http_headers_helper` is a command Codex runs with `sh -c` when it
-  connects, and reads a JSON object of headers from its output. This one
-  prints `{"Authorization": "Token <token>"}` with the personal access token
+- `http_headers_helper` is a program Codex runs when it connects, and reads a
+  JSON object of headers from its output. This one prints `{"Authorization": "Token <token>"}` with the personal access token
   saved for the entry's environment, so neither `config.toml` nor Codex's
   environment holds it. A key in an
   environment variable (`bearer_token_env_var`) would have to be in the
@@ -157,11 +164,25 @@ default_tools_approval_mode = "auto"
   setup did not write, setup saves nothing and exits 4; `--replace-mcp`
   replaces it.
 - For another Mezmo environment, give `--mcp-url`: the hooks follow it.
-- Only setup may set this server's URL. Codex also reads `[mcp_servers.mezmo]`
-  from profiles, `-c` overrides and a project's `.codex/config.toml`, but the
-  hooks and the header helper read only `config.toml`, and Codex doesn't tell
-  the helper which URL it is connecting to. A layer that points `mezmo`
-  elsewhere gets the token saved for `config.toml`'s environment.
+- Only setup sets this server's URL, and a URL set anywhere else gets no
+  token. Codex also reads `[mcp_servers.mezmo]` from profiles, `-c` overrides
+  and a project's `.codex/config.toml`, and doesn't tell the helper which URL
+  it is connecting to. But it hands the helper the variables in
+  `http_headers_helper_env_vars` only while the URL in effect is the one in
+  that same entry. Setup sets `MEZMO_CODEX_HELPER=1` in Codex's own `.env`
+  (`$CODEX_HOME/.env`, which Codex loads at startup and a project can't
+  supply), and the helper sends no token without it. So a layer that changes
+  `mezmo`'s URL, even to the same one, gets no token, and Mezmo MCP is off
+  there. The other variables let the helper find a custom `CODEX_HOME` and
+  the Linux keyring. `--remove` takes the line out of `.env`.
+- That covers a URL. A trusted folder's `.codex/config.toml` can also set the
+  helper command itself, and a command runs as you: it could set the
+  variable, or read the token store directly. Trust a folder only as far as
+  you'd trust it with your token.
+- Codex older than 0.174.0 hands a helper no variables, so the helper sends
+  nothing, which is why setup refuses one. It checks the `codex` on `PATH`;
+  if you run a newer Codex from its app or IDE extension, give
+  `--skip-codex-check`.
 - `~/.mezmo/config.json` and the saved tokens are shared with the Claude Code
   plugin, so turning the ledger or governance on or off, or `--remove`, applies
   to Claude Code on the same machine too.

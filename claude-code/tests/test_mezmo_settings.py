@@ -238,6 +238,10 @@ class HeaderHelperTests(unittest.TestCase):
         # Without the server URL Claude Code passes, the plugin's MCP URL decides.
         result = self.run_helper(home, "claude-code", MEZMO_MCP_URL="https://mcp.use.dev.mezmo.it/mcp")
         self.assertEqual(json.loads(result.stdout), {"Authorization": "Token sta_dev"})
+        # Claude Code needs no grant; Codex's helper sends nothing without the variable its entry grants.
+        result = self.run_helper(home, "codex", CLAUDE_CODE_MCP_SERVER_URL="https://mcp.use.dev.mezmo.it/mcp")
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertIn("isn't the one setup saved", result.stderr)
 
     def test_no_token_for_the_host_says_where_to_make_one(self) -> None:
         home = mezmo_env.make_home(pat="sta_dev", host="api.use.dev.mezmo.it")
