@@ -42,6 +42,13 @@ CHANNEL_FIELDS = {"slack": ("hook_id",), "teams": ("team_id", "channel_id")}
 # Mezmo service keys and tokens: rules are stored and audited in Mezmo, so a key in one would be kept there.
 KEY_SHAPE = re.compile(r"sts_[A-Za-z0-9]{8,}|(?<![0-9A-Za-z])[0-9a-fA-F]{32,}(?![0-9A-Za-z])|(?i:(?:token|bearer)\s+\S{16,})")
 STEM_MAX = 96
+# A refusal fixed in Mezmo says where: an open draft, earlier runs' policies, no channel connected. Every other
+# refusal is fixed in the file or the flags.
+IN_MEZMO = " in Mezmo"
+LOCAL_REFUSAL = ("the rules file edited, or --drop, --channel or --no-channel changed, as the FAIL lines say;"
+                 " then the plan previewed again, without --yes")
+LOCAL_UNSHOWN = "the rules file renamed or the flag value changed, as the FAIL line says; then the plan previewed again"
+LOCAL_STALE = "the plan previewed again, without --yes, and reviewed: the policy or the plan changed since the preview"
 # Every printed command names the launcher and the rules file by absolute path: a person may paste it anywhere.
 LAUNCHER = shlex.quote(str(Path(__file__).resolve().parent.parent / "mezmo-governance"))
 # The field names a path may show; any other name in the file is shown as <unknown field>, never as typed.
@@ -1179,9 +1186,10 @@ def unexpected(what: str, error: Exception) -> Refused:
 
 
 def apply(base: str, path: str, http: Http, yes: bool, expect: Optional[str], picked: list, drops: list, no_channel: bool,
-          out: Callable[[str], None], show: str = "policy show") -> int:
+          out: Callable[[str], None], show: str = "policy show", local: Callable[[str], None] = lambda need: None) -> int:
     """Print the plan; with --yes and the plan's revision, write it. 0 when done or nothing to do, else 1.
-    SHOW is the policy show command each stop names: the one for the --url the run used."""
+    SHOW is the policy show command each stop names: the one for the --url the run used. LOCAL gets the need
+    of a stop the person fixes here, not in Mezmo: the file, a flag or a new preview."""
     found = plan(path, http, picked, drops, no_channel)
     for line in found.lines:
         out(line)
@@ -1189,6 +1197,8 @@ def apply(base: str, path: str, http: Http, yes: bool, expect: Optional[str], pi
         out(f"FAIL  policy apply: {refusal}")
     if found.refusals:
         out("Nothing changed.")
+        if not any(IN_MEZMO in refusal for refusal in found.refusals):
+            local(LOCAL_REFUSAL)
         return 1
     if not yes:
         if not found.changes:
@@ -1207,15 +1217,18 @@ def apply(base: str, path: str, http: Http, yes: bool, expect: Optional[str], pi
                 " value holds text shaped like a Mezmo key, or a control character, which no line shows;"
                 " rename the file or change that value, then preview again")
             out("Nothing changed.")
+            local(LOCAL_UNSHOWN)
             return 1
         out(f"Nothing changed. To apply this plan, run: {command}")
         return 0
     revision, _, digest = (expect or "").rpartition("@") if "@" in (expect or "") else (expect or "", "", "")
     if revision != found.revision:
         out(f"FAIL  policy apply: the policy is at revision {safe(found.revision)}, not {safe(revision)}; review the plan again")
+        local(LOCAL_STALE)
         return 1
     if digest != found.digest:
         out("FAIL  policy apply: the plan differs from the one reviewed; preview again")
+        local(LOCAL_STALE)
         return 1
     # Only after the token: --yes reports success only for the plan a person reviewed.
     if not found.changes:

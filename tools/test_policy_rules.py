@@ -494,6 +494,30 @@ class PlanTests(RulesCase):
         self.assertEqual(body["rules"], [])
         self.assertEqual(self.mock_policy["default_action"]["recourse"], "approval_required")
 
+    def test_a_refusal_the_person_fixes_names_them_and_one_in_mezmo_names_an_admin(self) -> None:
+        # Under --json the stop says who fixes it: a refusal of the file or the flags is fixed here; an open
+        # draft is finished or deleted in Mezmo.
+        kept = mock_governance.compiled(rule("deny"))
+        self.mock_policy["rules"] = [self.seeded, kept]
+        path = self.file(self.with_probe(rule("deny")), default="deny")
+        local = (
+            ("--rules", path, "--yes", "--expect-revision", self.token(path, "--drop", kept["rule_id"]), "--drop", kept["rule_id"]),
+            ("--rules", path, "--yes", "--expect-revision", f"{self.revision()}@0000"),
+            ("--rules", path, "--yes", "--expect-revision", "rev-gone@0000"),
+        )
+        for args in local:
+            with self.subTest(args=args[-1]):
+                result = self.apply(*args, "--json")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                stop = json.loads(result.stdout)
+                self.assertEqual(stop["who"], "you", stop)
+                self.assertTrue(any(word in stop["needs"] for word in ("--drop", "preview")), stop)
+        self.mock_policy["draft"] = "draft-open"
+        result = self.apply("--rules", path, "--json")
+        stop = json.loads(result.stdout)
+        self.assertIn("already open", stop["failed"])
+        self.assertEqual(stop["who"], "a Mezmo account owner or admin", stop)
+
     def test_a_rule_both_in_the_file_and_dropped_is_refused(self) -> None:
         kept = mock_governance.compiled(rule("deny"))
         self.mock_policy["rules"] = [self.seeded, kept]
