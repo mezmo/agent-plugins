@@ -2626,7 +2626,7 @@ class PolicyTests(CliTestCase):
                 self.assertIn("bad key ***", result.stdout)
 
     def test_text_mode_masks_server_text_in_every_policy_line(self) -> None:
-        # policy show, apply and propose print names, rules and stops a server sent: each line is masked in
+        # policy show and apply print names, rules and stops a server sent: each line is masked in
         # text mode as a --json run masks it on stderr, whatever path printed it.
         self.cli("install", "claude-code")
         self.mock_policy["name"] = f"named {ADMIN}"
@@ -2875,7 +2875,7 @@ class RecordingServerCase(CliTestCase):
 
 
 class UrlSecretTests(RecordingServerCase):
-    """Every URL the CLI, the doctor or propose takes: one with a user, password, query or fragment is
+    """Every URL the CLI or the doctor takes: one with a user, password, query or fragment is
     refused before any request, and no output names more of it than its scheme and host."""
 
     def secret_urls(self, path: str) -> list:
@@ -2894,8 +2894,7 @@ class UrlSecretTests(RecordingServerCase):
     def test_a_policy_url_with_a_secret_is_refused_before_any_request(self) -> None:
         rules = self.tmp / "rules.json"
         rules.write_text("{}")
-        verbs = (("show",), ("apply", "claude-code", "--yes"), ("apply", "--rules", str(rules)),
-                 ("propose", "--agent", "a1"))
+        verbs = (("show",), ("apply", "claude-code", "--yes"), ("apply", "--rules", str(rules)))
         for verb in verbs:
             for url in self.secret_urls("/v3/governance"):
                 for json_flag in ((), ("--json",)):
@@ -2908,7 +2907,7 @@ class UrlSecretTests(RecordingServerCase):
         # setup codex is not here: it reads no URL variable, only the MCP URL Codex keeps.
         verbs = (("agents",), ("status",), ("install", "--dry-run", "claude-code"),
                  ("uninstall", "--dry-run", "claude-code"), ("doctor",), ("smoke",),
-                 ("policy", "show"), ("policy", "propose", "--agent", "a1"))
+                 ("policy", "show"))
         paths = {"MEZMO_GOVERNANCE_URL": "/governance/workflow/authorize", "MEZMO_LEDGER_URL": "/v1/audit/events"}
         for name, path in paths.items():
             for url in self.secret_urls(path):
@@ -2938,7 +2937,7 @@ class UrlSecretTests(RecordingServerCase):
 
 
 class KeyTextTests(RecordingServerCase):
-    """The admin key, the one key the CLI and propose send: one holding whitespace or a control
+    """The admin key, the one key the policy commands send: one holding whitespace or a control
     character is refused before any request, and an exception from building a request is printed by
     its type only, since its text can quote the header, key and all."""
 
@@ -2951,8 +2950,7 @@ class KeyTextTests(RecordingServerCase):
     def test_a_policy_admin_key_with_whitespace_or_a_control_character_is_refused_before_any_request(self) -> None:
         rules = self.tmp / "rules.json"
         rules.write_text("{}")
-        verbs = (("show",), ("apply", "claude-code", "--yes"), ("apply", "--rules", str(rules)),
-                 ("propose", "--agent", "a1"))
+        verbs = (("show",), ("apply", "claude-code", "--yes"), ("apply", "--rules", str(rules)))
         for verb in verbs:
             for key in self.BAD_KEYS:
                 for json_flag in ((), ("--json",)):
