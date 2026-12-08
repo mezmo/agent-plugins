@@ -2727,6 +2727,18 @@ class PolicyTests(CliTestCase):
         self.assertIn("never MEZMO_GOVERNANCE_TOKEN", result.stdout)
         self.assertEqual(self.governance["calls"], [])
 
+    def test_a_rules_file_that_does_not_read_is_yours_to_fix_and_sends_nothing(self) -> None:
+        # A bad or missing rules file is fixed on this machine, not by a Mezmo admin, and no request goes out.
+        bad = Path(self.tmp) / "rules.json"
+        bad.write_text("not json", encoding="utf-8")
+        for path in (bad, Path(self.tmp) / "missing.json"):
+            result = self.policy("apply", "--rules", str(path), "--json")
+            self.assertEqual(result.returncode, 1, result.stdout)
+            stop = json.loads(result.stdout)
+            self.assertEqual((stop["ok"], stop["command"], stop["who"]), (False, "policy apply", "you"), stop)
+            self.assertIn("rules", stop["failed"])
+        self.assertEqual(self.governance["calls"], [])
+
     def test_a_stop_names_what_failed_what_is_needed_and_who_gives_it(self) -> None:
         result = self.policy("show", MEZMO_GOVERNANCE_ADMIN_KEY="")
         self.assertIn("need  MEZMO_GOVERNANCE_ADMIN_KEY set, in a plain terminal", result.stdout)
