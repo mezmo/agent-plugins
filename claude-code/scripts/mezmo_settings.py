@@ -228,6 +228,18 @@ def codex_config_path() -> Path:
     return (Path(home).expanduser() if home else Path.home() / ".codex") / "config.toml"
 
 
+# Codex (0.174 and later) hands the MCP header helper only the variables its [mcp_servers.mezmo] entry grants, and
+# only while that entry's url is the one in effect: a project .codex/config.toml, a profile or -c that sets another
+# url takes the grant away. Setup grants this one and sets it in Codex's own .env, so the helper sees it only when
+# Codex connects to the URL setup saved. (A layer that sets its own helper command runs as the user: not in scope.)
+CODEX_HELPER_GRANT = "MEZMO_CODEX_HELPER"
+
+
+def codex_env_path() -> Path:
+    """Codex's .env, which it loads into its own environment at startup; a project can't supply one."""
+    return codex_config_path().parent / ".env"
+
+
 def codex_mcp_url() -> Optional[str]:
     """The url of the mezmo server in Codex's config.toml, or None when it has none. Raises SettingsError
     when the file or the entry can't be read, so a hook never falls back to production instead."""

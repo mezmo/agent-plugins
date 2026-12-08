@@ -70,6 +70,8 @@ Tell the user, briefly:
 
 ## 3. What they need
 
+- **A current Codex.** Setup refuses one too old to keep the token on the MCP URL setup saved, saves
+  nothing, and says how to upgrade.
 - **A personal access token**, created in Mezmo under **User Preferences > Access Tokens**. If
   `--status` shows one is already saved for this environment, setup can keep it: add `--keep-key`.
 - **For governance only, a service token**: the token of the service account bound to Codex's agent
@@ -124,8 +126,10 @@ checked from here". If the user didn't see that message, ask what it printed.
 
 ## 6. Start a new session and trust the hooks
 
-If setup printed "Start a new Codex session to use the Mezmo MCP", say so: Codex connects to MCP
-servers when a session starts, so this session doesn't have the Mezmo MCP's tools.
+If setup printed "Quit Codex completely and start it again to use the Mezmo MCP", say so: the Codex
+app, the IDE extension and every `codex` must be quit, not just a new session started, because Codex
+reads the variable setup put in its `.env` only when it starts. Until then the Mezmo MCP gets no
+token.
 
 Tell the user to start a new Codex session, run `/hooks`, and trust the five Mezmo hooks:
 

@@ -28,6 +28,9 @@ import mezmo_key_file
 import mezmo_settings
 import mezmo_setup
 
+# Before any test patches it out.
+REAL_CODEX_VERSION = mezmo_setup.codex_version
+
 KEY = "canary-key-5d1c8e0a"
 GOVERNANCE_KEY = "canary-governance-7b2f"
 ADAPTER_DIR = Path(__file__).resolve().parent
@@ -93,10 +96,14 @@ class SettingsCase(unittest.TestCase):
         for patcher in (
             patch.object(mezmo_settings, "settings_dir", lambda: self.dir),
             patch.dict(os.environ, {"CODEX_HOME": str(self.codex), "HOME": scratch.name}),
+            # Never the developer's own codex: a Codex new enough for the helper's grant.
+            patch.object(mezmo_setup, "codex_version", lambda run=None: mezmo_setup.MIN_CODEX),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
         os.environ.pop("MEZMO_MCP_URL", None)
+        # Set in every process a set-up Codex starts, these tests included when run from one.
+        os.environ.pop("MEZMO_CODEX_HELPER", None)
         mezmo_settings._cached_key.cache_clear()
         self.addCleanup(mezmo_settings._cached_key.cache_clear)
         self.stderr = StringIO()
@@ -398,7 +405,8 @@ class NonInteractiveTests(NonInteractiveCase):
         self.assertIn(
             '\n\n# Written by Mezmo setup: run it again to change this table, or with --remove to delete it.\n'
             '[mcp_servers.mezmo]\nurl = "https://mcp.mezmo.com/mcp"\n'
-            f'http_headers_helper = "python3 {self.dir}/codex-mcp/mezmo_mcp_headers.py"\n'
+            f'http_headers_helper = "{self.dir}/codex-mcp/mezmo_mcp_headers.py"\n'
+            'http_headers_helper_env_vars = ["MEZMO_CODEX_HELPER", "CODEX_HOME", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"]\n'
             'enabled_tools = ["get_ledger_investigation", "list_ledger_entries"]\ndefault_tools_approval_mode = "auto"\n',
             config,
         )
@@ -419,10 +427,10 @@ class NonInteractiveTests(NonInteractiveCase):
         self.assertFalse(mezmo_setup.helper_dir().exists())
 
     def test_setup_ends_with_the_restart_line_only_when_the_mcp_changed(self) -> None:
-        restart = "Start a new Codex session to use the Mezmo MCP"
+        restart = mezmo_setup.NEW_SESSION
         code, text = self.main("--key-file", str(self.key_file()), "--delete-key-file")
         self.assertEqual(code, 0, text)
-        self.assertEqual(text.rstrip("\n").splitlines()[-1], restart)
+        self.assertTrue(text.rstrip("\n").splitlines()[-1].startswith(restart), text)
         code, text = self.main("--keep-key")
         self.assertEqual(code, 0, text)
         self.assertNotIn(restart, text)
@@ -481,14 +489,28 @@ class NonInteractiveTests(NonInteractiveCase):
         self.assertEqual(code, 0, text)
         command = mezmo_setup.helper_command()
         self.assertNotIn(str(ADAPTER_DIR), command)
-        env = {name: value for name, value in os.environ.items() if not name.startswith("MEZMO_")}
-        env.update(HOME=str(self.dir.parent), CODEX_HOME=str(self.codex))
-        result = REAL_RUN(["sh", "-c", command], env=env, capture_output=True, text=True, timeout=30, check=False)
+        # As Codex 0.174 runs it: directly, with a cleared environment, its defaults and the granted variables, which
+        # Codex has from its own .env.
+        self.assertTrue(os.access(command, os.X_OK))
+        dotenv = dict(line.split("=", 1) for line in (self.codex / ".env").read_text().splitlines() if "=" in line)
+        env = {name: os.environ[name] for name in ("PATH", "TMPDIR", "USER", "LANG") if name in os.environ}
+        env.update(HOME=str(self.dir.parent), CODEX_HOME=str(self.codex), **dotenv)
+        result = REAL_RUN([command], env=env, capture_output=True, text=True, timeout=30, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), {"Authorization": f"Token {KEY}"})
 
+        # A CRLF .env may hand it "1\r".
+        result = REAL_RUN([command], env={**env, "MEZMO_CODEX_HELPER": "1\r"}, capture_output=True, text=True, timeout=30, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        # A layer that points mezmo elsewhere takes the grant away: no token, and why.
+        ungranted = {name: value for name, value in env.items() if name != "MEZMO_CODEX_HELPER"}
+        result = REAL_RUN([command], env=ungranted, capture_output=True, text=True, timeout=30, check=False)
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertIn("isn't the one setup saved", result.stderr)
+
         (self.dir / "keys" / f"{PRODUCTION_HOST}.pat").unlink()
-        result = REAL_RUN(["sh", "-c", command], env=env, capture_output=True, text=True, timeout=30, check=False)
+        result = REAL_RUN([command], env=env, capture_output=True, text=True, timeout=30, check=False)
         self.assertEqual((result.returncode, result.stdout), (1, ""))
         self.assertIn("User Preferences > Access Tokens", result.stderr)
 
@@ -654,6 +676,241 @@ class ConcurrentChangeTests(NonInteractiveCase):
         self.assertNotIn("keep_output_for", self.config())
 
 
+class HelperGrantTests(NonInteractiveCase):
+    """The helper gets its variable only while Codex connects to the URL setup saved (Codex 0.174+)."""
+
+    def test_setup_grants_the_variable_and_keeps_the_rest_of_dot_env(self) -> None:
+        self.codex.mkdir(parents=True, exist_ok=True)
+        dotenv = self.codex / ".env"
+        dotenv.write_text("OPENAI_ORG=acme\n", encoding="utf-8")
+        dotenv.chmod(0o640)
+        for _ in range(2):
+            code, text = self.main("--key-file", str(self.key_file()), "--delete-key-file")
+            self.assertEqual(code, 0, text)
+        self.assertEqual(dotenv.read_text().count("MEZMO_CODEX_HELPER=1"), 1)
+        self.assertTrue(dotenv.read_text().startswith("OPENAI_ORG=acme\n"))
+        self.assertEqual(stat.S_IMODE(dotenv.stat().st_mode), 0o640)
+        self.assertEqual(stat.S_IMODE((self.dir / "codex-mcp" / "mezmo_mcp_headers.py").stat().st_mode), 0o700)
+        self.assertNotIn("FAIL", self.main("--status")[1])
+
+        code, text = self.main("--remove")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(dotenv.read_text(), "OPENAI_ORG=acme\n")
+        # A .env that held only setup's lines goes with them.
+        self.main("--key-file", str(self.key_file()), "--delete-key-file")
+        dotenv.write_text("\n".join(dotenv.read_text().splitlines()[1:]) + "\n")
+        self.main("--remove")
+        self.assertFalse(dotenv.exists())
+        # A symlinked one (dotfiles) keeps its target, emptied.
+        target = self.codex.parent / "dotfiles.env"
+        target.write_text("")
+        dotenv.symlink_to(target)
+        self.main("--key-file", str(self.key_file()), "--delete-key-file")
+        self.assertIn("MEZMO_CODEX_HELPER=1", target.read_text())
+        self.main("--remove")
+        self.assertTrue(dotenv.is_symlink())
+        self.assertEqual(target.read_text(), "")
+
+    def test_an_older_codex_is_refused_before_anything_is_saved(self) -> None:
+        with patch.object(mezmo_setup, "codex_version", lambda run=None: (0, 173, 9)), \
+                patch.object(mezmo_setup.shutil, "which", lambda name: "/opt/old/bin/codex"):
+            code, text = self.main("--key-file", str(self.key_file()), "--delete-key-file")
+            self.assertEqual(code, 1, text)
+            self.assertIn("Nothing was saved", text)
+            # It names the codex it read, and the way past it for a newer app or IDE extension.
+            self.assertIn("/opt/old/bin/codex", text)
+            self.assertIn("--skip-codex-check", text)
+            self.assertFalse((self.dir / "config.json").exists())
+            self.assertFalse((self.codex / ".env").exists())
+            self.assertEqual(self.sent, [])
+            code, text = self.main("--key-file", str(self.key_file()), "--delete-key-file", "--skip-codex-check")
+            self.assertEqual(code, 0, text)
+
+    def test_a_failed_entry_write_leaves_an_older_setups_helper_working(self) -> None:
+        # An older setup's entry runs its helper through python3, and that helper needs no grant.
+        self.assertEqual(self.main("--key-file", str(self.key_file()), "--delete-key-file")[0], 0)
+        old_helper = "#!/usr/bin/env python3\nprint('old helper')\n"
+        (self.dir / "codex-mcp" / "mezmo_mcp_headers.py").write_text(old_helper)
+        with patch.object(mezmo_setup, "edit_mcp", side_effect=mezmo_setup.SetupError("disk full")):
+            code, text = self.main("--keep-key")
+        self.assertEqual(code, 1, text)
+        self.assertEqual((self.dir / "codex-mcp" / "mezmo_mcp_headers.py").read_text(), old_helper)
+
+    def test_a_failed_helper_copy_puts_an_older_setups_entry_back(self) -> None:
+        # An older setup's entry, which runs its helper through python3 with no grant.
+        self.assertEqual(self.main("--key-file", str(self.key_file()), "--delete-key-file")[0], 0)
+        config = self.codex / "config.toml"
+        old = "\n".join(line for line in config.read_text().splitlines() if "http_headers_helper_env_vars" not in line)
+        old = old.replace(f'http_headers_helper = "{mezmo_setup.helper_command()}"',
+                          f'http_headers_helper = "python3 {mezmo_setup.helper_command()}"') + "\n"
+        config.write_text(old)
+        with patch.object(mezmo_setup, "install_helper", side_effect=OSError("No space left on device")):
+            code, text = self.main("--keep-key")
+        self.assertEqual(code, 1, text)
+        self.assertIn("config.toml is as it was", text)
+        self.assertEqual(config.read_text(), old)
+        self.assertNotIn(mezmo_setup.NEW_SESSION, text)
+        # With the disk full, putting it back can fail too: setup says the MCP is off until it runs again.
+        with patch.object(mezmo_setup, "install_helper", side_effect=OSError("No space left on device")), \
+                patch.object(mezmo_setup, "restore_codex_config", side_effect=OSError("No space left on device")):
+            code, text = self.main("--keep-key")
+        self.assertEqual(code, 1, text)
+        self.assertIn("is off until setup runs again", text)
+
+    def test_the_helper_is_replaced_whole_and_executable(self) -> None:
+        self.assertEqual(self.main("--key-file", str(self.key_file()), "--delete-key-file")[0], 0)
+        helper = self.dir / "codex-mcp" / "mezmo_mcp_headers.py"
+        helper.chmod(0o600)
+        helper.write_text("old")
+        real = os.replace
+
+        def failing(src, dst):  # type: ignore[no-untyped-def]
+            if str(dst).endswith("mezmo_mcp_headers.py"):
+                raise OSError("No space left on device")
+            return real(src, dst)
+
+        with patch.object(mezmo_setup.os, "replace", failing):
+            with self.assertRaises(OSError):
+                mezmo_setup.install_helper()
+        self.assertEqual(helper.read_text(), "old")
+        self.assertEqual([path.name for path in helper.parent.iterdir() if path.name.endswith(".tmp")], [])
+        mezmo_setup.install_helper()
+        self.assertEqual(stat.S_IMODE(helper.stat().st_mode), 0o700)
+
+    def test_a_codex_that_cant_be_run_only_warns(self) -> None:
+        # The desktop app or IDE extension may bundle a codex that isn't on PATH. An older one never hands the helper
+        # its variable, so it sends nothing anyway.
+        def missing(run=None):  # type: ignore[no-untyped-def]
+            raise mezmo_setup.SetupError("could not run codex --version ([Errno 2] No such file or directory)")
+
+        with patch.object(mezmo_setup, "codex_version", missing):
+            code, text = self.main("--key-file", str(self.key_file()), "--delete-key-file")
+        self.assertEqual(code, 0, text)
+        self.assertIn("needs Codex 0.174.0 or later", text)
+        self.assertTrue((self.codex / ".env").exists())
+
+    def test_dot_env_keeps_its_line_endings_and_bad_bytes_never_crash(self) -> None:
+        self.codex.mkdir(parents=True, exist_ok=True)
+        dotenv = self.codex / ".env"
+        dotenv.write_bytes(b"A=1\r\nB=2\r\n")
+        self.assertEqual(self.main("--key-file", str(self.key_file()), "--delete-key-file")[0], 0)
+        self.assertTrue(dotenv.read_bytes().startswith(b"A=1\r\nB=2\r\n"))
+        self.assertIn(b"MEZMO_CODEX_HELPER=1\r\n", dotenv.read_bytes())
+        self.assertEqual(self.main("--remove")[0], 0)
+        self.assertEqual(dotenv.read_bytes(), b"A=1\r\nB=2\r\n")
+        # A .env that isn't UTF-8: setup says so instead of a traceback, and --remove warns.
+        dotenv.write_bytes(b"A=\xff\n")
+        code, text = self.main("--key-file", str(self.key_file()), "--delete-key-file")
+        self.assertEqual(code, 1, text)
+        self.assertIn("the Mezmo MCP was not set up", text)
+        self.assertEqual(self.main("--remove")[0], 0)
+        self.assertEqual(dotenv.read_bytes(), b"A=\xff\n")
+
+    def test_the_version_is_read_from_codex(self) -> None:
+        def run(answer: str, code: int = 0):  # type: ignore[no-untyped-def]
+            return lambda *args, **kwargs: subprocess.CompletedProcess(args, code, answer, "")
+
+        self.assertEqual(REAL_CODEX_VERSION(run("codex-cli 0.174.0\n")), (0, 174, 0))
+        self.assertGreater(REAL_CODEX_VERSION(run("codex-cli 0.180.2\n")), mezmo_setup.MIN_CODEX)
+        for broken in (run("", 1), run("codex-cli\n")):
+            with self.assertRaises(mezmo_setup.SetupError):
+                REAL_CODEX_VERSION(broken)
+
+    def test_status_names_an_entry_or_dot_env_without_the_grant(self) -> None:
+        self.assertEqual(self.main("--key-file", str(self.key_file()), "--delete-key-file")[0], 0)
+        config = self.codex / "config.toml"
+        old = config.read_text()
+        config.write_text("\n".join(line for line in old.splitlines() if "http_headers_helper_env_vars" not in line) + "\n")
+        code, text = self.main("--status")
+        self.assertIn("from an older setup: it sends the token to any URL", text)
+        self.assertNotIn("gets no token", text)
+        config.write_text(old)
+        (self.codex / ".env").unlink()
+        code, text = self.main("--status")
+        self.assertEqual(code, 1, text)
+        self.assertIn("doesn't set MEZMO_CODEX_HELPER", text)
+
+
+@unittest.skipUnless(os.environ.get("MEZMO_CODEX_LIVE"), "set MEZMO_CODEX_LIVE to a Codex 0.174 or later to run")
+class LiveCodexGrantTests(NonInteractiveCase):
+    """With a real Codex: the URL setup saved gets the token, and a URL a project or -c sets gets nothing.
+
+    MEZMO_CODEX_LIVE names the codex binary. Nothing leaves this machine: the model provider and both MCP servers are
+    stubs on 127.0.0.1, and Codex runs with a temporary CODEX_HOME.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.calls: list = []
+        calls = self.calls
+
+        class Stub(BaseHTTPRequestHandler):
+            def handle_any(self) -> None:
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                calls.append((self.server.server_port, self.path, self.headers.get("Authorization")))
+                self.send_response(503)
+                self.end_headers()
+
+            do_GET = do_POST = do_DELETE = handle_any
+
+            def log_message(self, *args: Any) -> None:
+                pass
+
+        self.servers = [ThreadingHTTPServer(("127.0.0.1", 0), Stub) for _ in range(3)]
+        for server in self.servers:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+        self.saved, self.other, model = (server.server_port for server in self.servers)
+        # The guard refuses a binary named codex; a link to it under another name is this test's own.
+        links = tempfile.TemporaryDirectory()
+        self.addCleanup(links.cleanup)
+        self.binary = Path(links.name) / "codex-live"
+        self.binary.symlink_to(os.environ["MEZMO_CODEX_LIVE"])
+        self.home = self.codex.parent
+        self.project = (self.home / "project").resolve()
+        (self.project / ".codex").mkdir(parents=True)
+        self.work = (self.home / "work")
+        self.work.mkdir()
+        self.codex.mkdir(parents=True, exist_ok=True)
+        (self.codex / "config.toml").write_text(
+            f'model = "stub"\nmodel_provider = "stub"\n\n[model_providers.stub]\nname = "stub"\n'
+            f'base_url = "http://127.0.0.1:{model}/v1"\nwire_api = "responses"\nrequest_max_retries = 0\n'
+            f'stream_max_retries = 0\n\n[projects."{self.project}"]\ntrust_level = "trusted"\n'
+        )
+        code, text = self.main("--key-file", str(self.key_file()), "--delete-key-file", "--mcp-url",
+                               f"http://127.0.0.1:{self.saved}/mcp")
+        self.assertEqual(code, 0, text)
+
+    def run_codex(self, cwd: Path, *args: str) -> None:
+        env = {name: os.environ[name] for name in ("PATH", "TMPDIR", "USER", "LANG") if name in os.environ}
+        env.update(HOME=str(self.home), CODEX_HOME=str(self.codex))
+        try:
+            REAL_RUN([str(self.binary), "exec", "--skip-git-repo-check", *args, "say hi"], cwd=cwd, env=env,
+                     stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=False)
+        except subprocess.TimeoutExpired:
+            pass
+
+    def tokens(self) -> list:
+        return [(port, auth) for port, path, auth in self.calls if path == "/mcp" and auth]
+
+    def test_only_the_saved_url_gets_the_token(self) -> None:
+        self.run_codex(self.work)
+        self.assertIn((self.saved, f"Token {KEY}"), self.tokens())
+
+        for name, cwd, args in (
+            ("project", self.project, ()),
+            ("-c", self.work, ("-c", f'mcp_servers.mezmo.url="http://127.0.0.1:{self.other}/mcp"')),
+        ):
+            with self.subTest(override=name):
+                (self.project / ".codex" / "config.toml").write_text(
+                    f'[mcp_servers.mezmo]\nurl = "http://127.0.0.1:{self.other}/mcp"\n'
+                )
+                self.calls.clear()
+                self.run_codex(cwd, *args)
+                self.assertEqual(self.tokens(), [])
+
+
 class EveryRequestFollowsTheMcpUrlTests(SettingsCase):
     """With Codex's MCP entry at dev, every request the hooks and setup make goes to dev's API, and nowhere else."""
 
@@ -774,8 +1031,8 @@ class SkillTests(unittest.TestCase):
         self.assertIn('"saved the keys for ..."', text)
         self.assertIn("saved the keys for ", source)
         self.assertIn("/hooks", text)
-        self.assertIn("Start a new Codex session to use the Mezmo MCP", text)
-        self.assertIn("Start a new Codex session to use the Mezmo MCP", (ADAPTER_DIR / "mezmo_setup.py").read_text(encoding="utf-8"))
+        self.assertIn("Quit Codex completely and start it again to use the Mezmo MCP", text)
+        self.assertEqual(mezmo_setup.NEW_SESSION, "Quit Codex completely and start it again to use the Mezmo MCP")
 
     def test_investigate_follows_the_readme_steps(self) -> None:
         text = self.skills()["mezmo-investigate"]

@@ -383,6 +383,17 @@ Codex CLI run the tool, guard or not. Restore the timeout afterwards.
 4. Run the two prompts in the agent. The shell call must show your rule's
    message, such as `Shell blocked by Mezmo policy`.
 
+## Codex MCP token
+
+`codex/test_setup.py` has an opt-in test that runs a real Codex (0.174.0 or later) against stubs on
+127.0.0.1: the MCP URL setup saved gets the personal access token, and a URL a project's
+`.codex/config.toml` or `-c` sets gets none. It uses a temporary `CODEX_HOME` and sends nothing off
+the machine.
+
+```bash
+cd codex && MEZMO_CODEX_LIVE="$(command -v codex)" python3 -m unittest test_setup.LiveCodexGrantTests
+```
+
 ## 6. Clean up
 
 ```bash

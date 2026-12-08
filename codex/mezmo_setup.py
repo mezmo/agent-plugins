@@ -31,7 +31,7 @@ import getpass
 import json
 import os
 import re
-import shlex
+import shutil
 import subprocess
 import sys
 import uuid
@@ -60,6 +60,13 @@ MCP_HEADER = re.compile(r"""^\s*\[\s*mcp_servers\s*\.\s*(?:mezmo|"mezmo"|'mezmo'
 TABLE_HEADER = re.compile(r"^\s*\[")
 HELPER_FILES = ("mezmo_mcp_headers.py", "mezmo_settings.py")
 EXIT_MCP_TAKEN = 4
+# The first Codex that hands the header helper only the variables its entry grants (http_headers_helper_env_vars).
+MIN_CODEX = (0, 174, 0)
+# The variables the MCP entry grants the helper: the one that proves the URL is setup's, Codex's home, and what
+# secret-tool needs to reach the Linux keyring (Codex passes a granted helper only HOME, PATH and a few more).
+HELPER_GRANTS = (mezmo_settings.CODEX_HELPER_GRANT, "CODEX_HOME", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR")
+NEW_SESSION = "Quit Codex completely and start it again to use the Mezmo MCP"
+ENV_MARKER = "# Written by Mezmo setup for its MCP header helper: --remove deletes it."
 REQUEST_SECONDS = 15.0
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 STORE_NAMES = {
@@ -199,7 +206,86 @@ def helper_dir() -> Path:
 
 
 def helper_command() -> str:
-    return "python3 " + shlex.quote(str(helper_dir() / HELPER_FILES[0]))
+    """The helper's absolute path: with a grant, Codex runs it directly, not through sh -c."""
+    return str(helper_dir() / HELPER_FILES[0])
+
+
+def codex_version(run: Callable[..., Any] = subprocess.run) -> Tuple[int, ...]:
+    """The installed Codex's version. Raises SetupError when it can't be read."""
+    try:
+        result = run(["codex", "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20, check=False)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise SetupError(f"could not run codex --version ({error})") from error
+    match = re.search(r"(\d+)\.(\d+)\.(\d+)", result.stdout or "")
+    if result.returncode != 0 or not match:
+        raise SetupError("could not read the version codex --version printed")
+    return tuple(int(part) for part in match.groups())
+
+
+def require_codex() -> None:
+    """Refuse a Codex too old for the helper's grant. One that can't be found only warns: an older Codex never hands
+    the helper its variable, so the helper sends nothing; this check only says so up front."""
+    minimum = ".".join(map(str, MIN_CODEX))
+    try:
+        version = codex_version()
+    except SetupError as error:
+        print(f"warn  {error}: Mezmo MCP needs Codex {minimum} or later", file=sys.stderr)
+        return
+    if version < MIN_CODEX:
+        raise SetupError(
+            f"the codex on PATH ({shutil.which('codex') or 'codex'}) is {'.'.join(map(str, version))}, older than {minimum},"
+            " which Mezmo needs to keep its token on the MCP URL setup saved. Upgrade it (brew upgrade --cask codex, or"
+            " npm install -g @openai/codex) and run setup again. If you run Codex from its app or IDE extension and"
+            f" that one is {minimum} or later, run setup again with --skip-codex-check"
+        )
+
+
+def grant_lines(text: str) -> List[str]:
+    """Codex's .env without the lines setup wrote."""
+    return [line for line in text.splitlines()
+            if line.strip() != ENV_MARKER and line.strip() != f"{mezmo_settings.CODEX_HELPER_GRANT}=1"]
+
+
+def write_grant(present: bool = True) -> bool:
+    """Add the helper's variable to Codex's .env (or with present False, take it out), keeping every other line and
+    its line endings. Returns whether the file changed. Raises OSError or UnicodeError."""
+    path = Path(os.path.realpath(mezmo_settings.codex_env_path()))
+    try:
+        with open(path, encoding="utf-8", newline="") as handle:
+            text = handle.read()
+    except FileNotFoundError:
+        text = ""
+    ending = "\r\n" if "\r\n" in text else "\n"
+    lines = grant_lines(text)
+    if present:
+        lines += [ENV_MARKER, f"{mezmo_settings.CODEX_HELPER_GRANT}=1"]
+    new = ending.join(lines).rstrip("\r\n") + ending if any(line.strip() for line in lines) else ""
+    if new == text:
+        return False
+    if not new and not mezmo_settings.codex_env_path().is_symlink():
+        path.unlink(missing_ok=True)
+        return bool(text)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mode = path.stat().st_mode & 0o777 if path.exists() else 0o600
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as handle:
+            handle.write(new)
+        os.chmod(temporary, mode)
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    return True
+
+
+def grant_written() -> bool:
+    try:
+        text = mezmo_settings.codex_env_path().read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return False
+    return f"{mezmo_settings.CODEX_HELPER_GRANT}=1" in (line.strip() for line in text.splitlines())
 
 
 def toml_string(value: str) -> str:
@@ -213,6 +299,7 @@ def mcp_block(url: str) -> List[str]:
         "[mcp_servers.mezmo]",
         f"url = {toml_string(url)}",
         f"http_headers_helper = {toml_string(helper_command())}",
+        "http_headers_helper_env_vars = [" + ", ".join(toml_string(name) for name in HELPER_GRANTS) + "]",
         "enabled_tools = [" + ", ".join(toml_string(name) for name in MCP_TOOLS) + "]",
         'default_tools_approval_mode = "auto"',
     ]
@@ -292,6 +379,16 @@ def write_codex_config(path: Path, old: str, new: str) -> Optional[Path]:
     return backup
 
 
+def restore_codex_config(path: Path, text: str) -> None:
+    """Put config.toml back as it was before this run."""
+    if not text:
+        path.unlink(missing_ok=True)
+        return
+    mode = path.stat().st_mode & 0o777 if path.exists() else 0o600
+    write_private(path, text)
+    os.chmod(path, mode)
+
+
 def edit_mcp(url: Optional[str], replace: bool = False) -> Optional[Path]:
     """Write [mcp_servers.mezmo] for url, or with url None delete the one setup wrote. Every other line
     of config.toml stays as it was. Returns the backup, or None when nothing changed."""
@@ -332,8 +429,21 @@ def install_helper() -> None:
     private_dir()
     folder.mkdir(mode=0o700, exist_ok=True)
     os.chmod(folder, 0o700)
-    for name in HELPER_FILES:
-        write_private(folder / name, (Path(__file__).resolve().parent / name).read_text(encoding="utf-8"))
+    source = Path(__file__).resolve().parent
+    # The settings loader first (an older helper works with the new one), the helper last, each replaced in one step
+    # and the helper already executable, since Codex runs it directly: a failure leaves the previous helper whole.
+    for name in reversed(HELPER_FILES):
+        text = (source / name).read_text(encoding="utf-8")
+        temporary = folder / f".{name}.{os.getpid()}.tmp"
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o700 if name == HELPER_FILES[0] else 0o600)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            os.chmod(temporary, 0o700 if name == HELPER_FILES[0] else 0o600)
+            os.replace(temporary, folder / name)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
 
 
 def remove_helper() -> None:
@@ -376,12 +486,13 @@ class Choices:
     def __init__(self, mcp_url: Optional[str] = None, key_file: Optional[Path] = None, keep_key: bool = False,
                  governance: Optional[bool] = None, governance_key_file: Optional[Path] = None,
                  replace_mcp: bool = False, ledger: Optional[bool] = None,
-                 keep_output_for: Optional[str] = None) -> None:
+                 keep_output_for: Optional[str] = None, skip_codex_check: bool = False) -> None:
         self.mcp_url, self.key_file, self.keep_key = mcp_url, key_file, keep_key
         self.governance, self.governance_key_file, self.replace_mcp = governance, governance_key_file, replace_mcp
         self.ledger = ledger
         # setup's --keep-output-for text: None keeps what is saved.
         self.keep_output_for = keep_output_for
+        self.skip_codex_check = skip_codex_check
 
 
 def read_key(path: Path) -> str:
@@ -496,6 +607,12 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
     # even when the Claude Code plugin already wrote the shared config.json.
     if old and ledger is None and switches_off_only(choices) and codex_set_up():
         return switch_off(old, choices)
+    try:
+        if not choices.skip_codex_check:
+            require_codex()
+    except SetupError as error:
+        print(f"FAIL  {error}. Nothing was saved.", file=sys.stderr)
+        return 1
     # As saved unless told: a rerun to change one thing leaves the rest alone.
     told_ledger = ledger is not None or choices.ledger is not None
     ledger = ledger if ledger is not None else choices.ledger if choices.ledger is not None else old.get("ledger", True) is not False
@@ -577,21 +694,39 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
     code = 0
     mcp_changed = False
     try:
-        install_helper()
-        before = read_codex_config()[1]
+        # The entry, then the helper, with the entry put back if the helper can't be copied: an older setup's entry runs
+        # the helper through python3, and the new helper sends nothing without the grant, so neither half alone works.
+        grant_changed = write_grant()
+        config_path, before = read_codex_config()
         backup = edit_mcp(mcp_url, replace=choices.replace_mcp)
-        mcp_changed = read_codex_config()[1] != before
-    except (SetupError, OSError) as error:
+        mcp_changed = read_codex_config()[1] != before or grant_changed
+        try:
+            install_helper()
+        except OSError as error:
+            if not mcp_changed:
+                raise SetupError(f"could not copy the header helper ({error})") from error
+            try:
+                restore_codex_config(config_path, before)
+            except OSError as second:
+                # Never make the older helper executable instead: it sends the token without the grant.
+                raise SetupError(
+                    f"could not copy the header helper ({error}), nor put config.toml back ({second}): the Mezmo MCP"
+                    " is off until setup runs again"
+                ) from second
+            raise SetupError(f"could not copy the header helper ({error}); config.toml is as it was") from error
+    except (SetupError, OSError, UnicodeError) as error:
         print(f"FAIL  the Mezmo MCP was not set up: {error}. The keys and settings are saved.", file=sys.stderr)
         code = 1
+        # Nothing Codex reads changed in a way that works yet, so a restart would not help.
+        mcp_changed = False
     else:
         print(f"ok    Codex connects to the Mezmo MCP at {mcp_url} as server mezmo ({codex_config_path()})")
         if backup:
             print(f"      the previous config.toml is in {backup}")
-    print("next: start a new Codex session, run /hooks, and trust the five Mezmo hooks")
+    print("next: quit Codex completely and start it again, run /hooks, and trust the five Mezmo hooks")
     if mcp_changed:
-        # Codex reads [mcp_servers] when a session starts.
-        print("Start a new Codex session to use the Mezmo MCP")
+        # Codex reads .env only when its process starts, and an app or IDE extension keeps running across sessions.
+        print(f"{NEW_SESSION}: the app, the IDE extension and every codex, since it reads .env only when it starts")
     return code
 
 
@@ -638,7 +773,31 @@ def status(platform: Optional[str] = None) -> int:
         else:
             print(f"{name} for {host}: none saved ({where})")
     print(f"Codex MCP: {mcp_status()}")
+    problem = grant_problem()
+    if problem:
+        print(f"FAIL: {problem}. Run setup again.")
+        return 1
     return 0
+
+
+def grant_problem() -> Optional[str]:
+    """Why the helper won't get its variable from the entry setup wrote, or None."""
+    try:
+        path, text = read_codex_config()
+    except SetupError as error:
+        return str(error)
+    lines = text.splitlines()
+    ranges, owned = mcp_tables(lines)
+    if not ranges or not owned:
+        return None
+    table = "\n".join(lines[ranges[0][0]:ranges[0][1]])
+    if not re.search(r"^\s*http_headers_helper_env_vars\s*=.*" + re.escape(mezmo_settings.CODEX_HELPER_GRANT), table, re.M):
+        return (f"the mezmo entry in {path} is from an older setup: it sends the token to any URL a profile, a project's"
+                " .codex/config.toml or -c sets for mezmo")
+    if not grant_written():
+        return (f"{mezmo_settings.codex_env_path()} doesn't set {mezmo_settings.CODEX_HELPER_GRANT}, so Codex's Mezmo MCP"
+                " gets no token")
+    return None
 
 
 def remove() -> int:
@@ -674,6 +833,11 @@ def remove() -> int:
     elif mcp_tables(read_codex_config()[1].splitlines())[0]:
         print(f"left the mezmo MCP server in {codex_config_path()}: setup did not write it")
     remove_helper()
+    try:
+        write_grant(present=False)
+    except (OSError, UnicodeError) as error:
+        print(f"warn  could not take {mezmo_settings.CODEX_HELPER_GRANT} out of {mezmo_settings.codex_env_path()}: {error}",
+              file=sys.stderr)
     print("Mezmo is off for Codex and the Claude Code plugin, which share ~/.mezmo/config.json. Tokens saved for"
           " other Mezmo environments stay.")
     return 0
@@ -699,6 +863,10 @@ def main(argv: Optional[list] = None) -> int:
     parser.add_argument("--governance-key-file", type=Path, help="read the governance service token from this private 0600 file")
     parser.add_argument("--delete-key-file", action="store_true", help="delete the key files afterwards, on failure too")
     parser.add_argument("--replace-mcp", action="store_true", help="replace an [mcp_servers.mezmo] setup did not write")
+    parser.add_argument(
+        "--skip-codex-check", action="store_true",
+        help="don't check the codex on PATH: for a Codex app or IDE extension newer than that codex",
+    )
     args = parser.parse_args(argv)
     files = [path for path in (args.key_file, args.governance_key_file) if path is not None]
     try:
@@ -711,7 +879,7 @@ def main(argv: Optional[list] = None) -> int:
         governance = None if args.governance is None else args.governance == "on"
         ledger = False if args.no_ledger else None if args.ledger is None else args.ledger == "on"
         choices = Choices(args.mcp_url, args.key_file, args.keep_key, governance, args.governance_key_file,
-                          args.replace_mcp, ledger, args.keep_output_for)
+                          args.replace_mcp, ledger, args.keep_output_for, args.skip_codex_check)
         return setup(choices=choices)
     except (EOFError, KeyboardInterrupt):
         print("\nstopped; nothing was saved", file=sys.stderr)

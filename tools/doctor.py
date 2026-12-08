@@ -1077,7 +1077,7 @@ def check_codex(report: Report, version: Optional[tuple]) -> Optional[list]:
     if plugins:
         smokes += check_codex_plugin(report, plugins, hooks, why)
     check_codex_ledger(report, hooks)
-    check_codex_mcp(report)
+    check_codex_mcp(report, version)
     return smokes
 
 
@@ -1169,16 +1169,55 @@ def codex_mcp_server(text: str) -> Optional[dict]:
     return server
 
 
-def codex_mcp_headers(server: dict) -> tuple:
-    """(headers, how they were found) the way Codex builds them, or (None, why not)."""
+# The first Codex that hands an MCP header helper the variables its entry grants.
+CODEX_GRANTS = (0, 174, 0)
+# What Codex (0.174 and later) passes a helper whose entry grants variables (codex-rs/rmcp-client/src/utils.rs).
+CODEX_HELPER_ENV = ("HOME", "LOGNAME", "PATH", "SHELL", "USER", "__CF_USER_TEXT_ENCODING", "LANG", "LC_ALL", "TERM", "TMPDIR", "TZ")
+
+
+def codex_dotenv() -> dict:
+    """Codex's .env, which it loads into its own environment at startup."""
+    try:
+        text = codex_settings.codex_env_path().read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return {}
+    values = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        name, _, value = line.partition("=")
+        if name and not name.startswith("#") and _:
+            values[name.strip()] = value.strip().strip("'\"")
+    return values
+
+
+def codex_mcp_headers(server: dict, version: Optional[tuple] = None) -> tuple:
+    """(headers, how they were found) the way this Codex builds them, or (None, why not)."""
     helper = server.get("http_headers_helper")
     if isinstance(helper, str) and helper.strip():
         if os.name == "nt":
             return None, "http_headers_helper (not run: Windows)"
+        # Codex runs it with only its defaults and the granted variables, from its own environment, which includes
+        # its .env: directly when the entry grants any, else with sh -c.
+        grants = server.get("http_headers_helper_env_vars")
+        if version is not None and tuple(version[:3]) < CODEX_GRANTS:
+            # An older Codex ignores the grant: sh -c, its defaults only.
+            grants = None
+        dotenv = codex_dotenv()
+        env = {name: os.environ[name] for name in CODEX_HELPER_ENV if name in os.environ}
+        for name in grants if isinstance(grants, list) else []:
+            # Codex loads .env over its own environment.
+            value = dotenv.get(str(name)) or os.environ.get(str(name))
+            if value:
+                env[str(name)] = value
+        if isinstance(grants, list):
+            command, how = [helper], "http_headers_helper, with its grant"
+        else:
+            command, how = ["sh", "-c", helper], "http_headers_helper"
         try:
-            # Codex runs the helper with sh -c and reads a JSON object of header strings from its stdout.
             result = subprocess.run(
-                ["sh", "-c", helper], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=MCP_SECONDS, check=False,
+                command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=MCP_SECONDS, check=False, env=env,
             )
         except (OSError, subprocess.SubprocessError) as error:
             return None, f"http_headers_helper did not run: {error}"
@@ -1191,7 +1230,7 @@ def codex_mcp_headers(server: dict) -> tuple:
             headers = None
         if not isinstance(headers, dict) or not all(isinstance(value, str) for value in headers.values()):
             return None, "http_headers_helper did not print a JSON object of strings"
-        return headers, "http_headers_helper"
+        return headers, how
     headers = {str(name): str(value) for name, value in as_dict(server.get("http_headers")).items()}
     how = "a static http_headers Authorization" if any(name.lower() == "authorization" for name in headers) else "no Authorization header"
     for name, variable in as_dict(server.get("env_http_headers")).items():
@@ -1223,7 +1262,7 @@ def mcp_initialize(url: str, headers: dict) -> tuple:
     return status, b'"result"' in raw
 
 
-def check_codex_mcp(report: Report) -> None:
+def check_codex_mcp(report: Report, version: Optional[tuple] = None) -> None:
     """The Mezmo MCP server Codex connects to: configured, its URL, how it authenticates, and an initialize call.
 
     Only investigations read it, so its problems are warnings.
@@ -1244,8 +1283,8 @@ def check_codex_mcp(report: Report) -> None:
         return
     owner = "written by setup" if mezmo_setup.mcp_tables(text.splitlines())[1] else "not written by setup"
     report.line("info", "Codex MCP", f"server mezmo at {shown_url(url)} ({owner})")
-    # Codex reads [mcp_servers] when a session starts, so a session older than the table lacks its tools.
-    report.line("info", "Codex MCP session", "start a new Codex session to use the Mezmo MCP if it was added or changed after the session started")
+    # Codex reads its .env (the helper's grant) only when its process starts, and [mcp_servers] when a session does.
+    report.line("info", "Codex MCP session", "quit Codex completely and start it again to use the Mezmo MCP if setup changed it since Codex started")
     tools = server.get("enabled_tools")
     if isinstance(tools, list) and "get_ledger_investigation" not in tools:
         report.line("warn", "Codex MCP tools", "enabled_tools leaves out get_ledger_investigation, which investigations read", CODEX_MCP_FIX)
@@ -1255,7 +1294,18 @@ def check_codex_mcp(report: Report) -> None:
     if url_problem(url):
         report.line("warn", "Codex MCP", f"{shown_url(url)} {url_problem(url)}", CODEX_MCP_FIX)
         return
-    headers, how = codex_mcp_headers(server)
+    if isinstance(server.get("http_headers_helper"), str) and server.get("http_headers_helper_env_vars") is None:
+        report.line(
+            "warn", "Codex MCP grant", "the entry grants its header helper nothing, so the token goes to any URL a project"
+            " .codex/config.toml, a profile or -c sets", CODEX_MCP_FIX,
+        )
+    if version is not None and tuple(version[:3]) < CODEX_GRANTS and isinstance(server.get("http_headers_helper_env_vars"), list):
+        report.line(
+            "warn", "Codex MCP grant", f"Codex {'.'.join(map(str, version[:3]))} is older than"
+            f" {'.'.join(map(str, CODEX_GRANTS))}, so it doesn't hand the helper its variable and Mezmo MCP gets no token",
+            "upgrade Codex: brew upgrade --cask codex, or npm install -g @openai/codex",
+        )
+    headers, how = codex_mcp_headers(server, version)
     if headers is None:
         report.line("warn", "Codex MCP auth", how, CODEX_MCP_FIX)
         return

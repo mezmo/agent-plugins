@@ -187,7 +187,7 @@ class DoctorTestCase(unittest.TestCase):
         base = {
             key: value
             for key, value in os.environ.items()
-            if not key.startswith(("MEZMO_GOVERNANCE_", "MEZMO_LEDGER_", "MEZMO_MCP_"))
+            if not key.startswith(("MEZMO_GOVERNANCE_", "MEZMO_LEDGER_", "MEZMO_MCP_", "MEZMO_CODEX_"))
             and key not in CONFIG_OVERRIDES
             and key.lower() not in {"http_proxy", "https_proxy", "all_proxy"}
         }
@@ -1095,25 +1095,45 @@ class CodexTests(DoctorTestCase):
         self.mcp(
             "# Written by Mezmo setup: run it again to change this table, or with --remove to delete it.\n"
             '[mcp_servers.mezmo]\nurl = "MCP_URL"\n'
-            f'http_headers_helper = "python3 {helper}/mezmo_mcp_headers.py"\n'
+            f'http_headers_helper = "{helper}/mezmo_mcp_headers.py"\n'
+            'http_headers_helper_env_vars = ["MEZMO_CODEX_HELPER", "CODEX_HOME"]\n'
             'enabled_tools = ["get_ledger_investigation", "list_ledger_entries"]\ndefault_tools_approval_mode = "auto"\n'
         )
+        (helper / "mezmo_mcp_headers.py").chmod(0o700)
+        # Setup sets the granted variable in Codex's own .env.
+        (self.home / ".codex/.env").write_text("export MEZMO_CODEX_HELPER=1\r\n")
+        # A Codex that grants it.
+        self.agent("codex", "codex-cli 0.174.0")
 
         result = self.doctor()
 
         self.assertIn("(written by setup)", self.assertStatus(result, "Codex MCP", "info"))
-        self.assertIn("http_headers_helper", self.assertStatus(result, "Codex MCP auth", "info"))
+        self.assertIn("with its grant", self.assertStatus(result, "Codex MCP auth", "info"))
+        self.assertNotIn("Codex MCP grant", result.stdout)
         self.assertIn("answered initialize", self.assertStatus(result, "Codex MCP connect", "ok"))
-        # Codex reads the table when a session starts.
-        self.assertIn("start a new Codex session to use the Mezmo MCP", self.assertStatus(result, "Codex MCP session", "info"))
+        # Codex reads .env only when it starts.
+        self.assertIn("quit Codex completely", self.assertStatus(result, "Codex MCP session", "info"))
         (call,) = [request for request in self.stub.requests if request["path"] == "/mcp"]
         self.assertEqual((call["auth"], call["body"]["method"]), (f"Token {PAT}", "initialize"))
+
+        # Without the variable in .env, the helper sends nothing, as in Codex.
+        (self.home / ".codex/.env").write_text("OTHER=1\n")
+        self.assertIn("isn't the one setup saved", self.assertStatus(self.doctor(), "Codex MCP auth", "warn"))
+
+        # An older Codex ignores the grant, so it sends nothing either: doctor says so, and never reports it connected.
+        (self.home / ".codex/.env").write_text("MEZMO_CODEX_HELPER=1\n")
+        self.agent("codex", "codex-cli 0.162.1")
+        result = self.doctor()
+        self.assertIn("older than 0.174.0", self.assertStatus(result, "Codex MCP grant", "warn"))
+        self.assertIn("isn't the one setup saved", self.assertStatus(result, "Codex MCP auth", "warn"))
+        self.assertNotIn("Codex MCP connect", result.stdout)
 
     def test_mcp_problems_warn(self) -> None:
         cases = [
             ("", "Codex MCP", "no mezmo MCP server"),
             ('[mcp_servers.mezmo]\nurl = "MCP_URL"\nbearer_token_env_var = "MEZMO_MCP_KEY"\n', "Codex MCP auth", "does not set"),
             ('[mcp_servers.mezmo]\nurl = "MCP_URL"\nhttp_headers_helper = "exit 3"\n', "Codex MCP auth", "exited 3"),
+            ('[mcp_servers.mezmo]\nurl = "MCP_URL"\nhttp_headers_helper = "exit 3"\n', "Codex MCP grant", "grants its header helper nothing"),
             ('[mcp_servers.mezmo]\nurl = "MCP_URL"\nhttp_headers = { Authorization = "Token wrong" }\n', "Codex MCP connect", "refused the key (HTTP 401)"),
         ]
         for table, subject, words in cases:

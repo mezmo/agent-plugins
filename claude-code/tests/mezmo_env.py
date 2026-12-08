@@ -40,6 +40,8 @@ MACHINE_VARS = (
     "MEZMO_LEDGER_SPOOL",
     "MEZMO_LEDGER_URL",
     "MEZMO_MCP_KEY",
+    # Set in every process a set-up Codex starts, the tests' own included when run from one.
+    "MEZMO_CODEX_HELPER",
     "CLAUDE_PLUGIN_OPTION_API_URL",
     "CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY",
     "CLAUDE_PLUGIN_OPTION_GOVERNANCE_ENABLED",
