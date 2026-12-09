@@ -5,7 +5,7 @@ def BUILD_SLUG = slugify(env.BUILD_TAG)
 
 // Each adapter folder whose tests skip themselves unless its SDK is installed
 // in that folder's .venv (see the Makefile).
-def SDK_DIRS = ['langchain', 'openai-agents', 'claude-agent-sdk/python']
+def SDK_DIRS = ['langchain', 'openai-agents', 'claude-agent-sdk/python', 'strands']
 
 pipeline {
   agent {

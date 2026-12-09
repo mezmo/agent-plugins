@@ -17,7 +17,7 @@ To get access to Mezmo Governance, see [mezmo.com/platform/governance](https://w
 ```text
 Coding agents: Claude Code, Codex, Cursor, Gemini CLI, Antigravity CLI,
                Copilot, Goose, Droid, Windsurf, Pi, OpenCode
-Agent SDKs:    Claude Agent SDK, LangChain, OpenAI Agents SDK, Mastra
+Agent SDKs:    Claude Agent SDK, LangChain, OpenAI Agents SDK, Mastra, Strands (Python)
         │  before the tool runs
         ▼
   plugin  ──POST /governance/workflow/authorize──►  Mezmo Governance
@@ -30,7 +30,7 @@ Agent SDKs:    Claude Agent SDK, LangChain, OpenAI Agents SDK, Mastra
 ## Requirements
 
 - Python 3.9+ for the `mezmo-governance` command and the hook adapters.
-- Python 3.10+ for the LangChain, OpenAI Agents SDK and Claude Agent SDK
+- Python 3.10+ for the LangChain, OpenAI Agents SDK, Strands and Claude Agent SDK
   libraries.
 - Node 22.18+ for Pi, OpenCode, Mastra and the TypeScript Claude Agent SDK,
   and for their tests: they run `.ts` files by type stripping.
@@ -431,7 +431,7 @@ one command, so Gemini asks nothing and adds no folder to `trustedFolders.json`.
 Codex skips its five hook entries until you trust them in `/hooks`. Pi loads the extension
 from this checkout, and Claude Code keeps it as the marketplace, so keep the
 checkout where it is. The
-libraries (LangChain, OpenAI Agents SDK, Claude Agent SDK and Mastra) are set
+libraries (LangChain, OpenAI Agents SDK, Claude Agent SDK, Strands and Mastra) are set
 up in app code; `install` points to their READMEs.
 
 #### doctor
@@ -560,6 +560,7 @@ does not fit your setup.
 | [Antigravity CLI](antigravity/) | `PreToolUse` command hook | yes: a crash, a non-zero exit, output that is not JSON and a timeout all block | copy the script, add the `mezmo-governance` hook from `hooks.example.json` to `~/.gemini/config/hooks.json` |
 | [Pi](pi/) | `tool_call` extension | yes | `pi install ./pi`, or copy the folder to `~/.pi/agent/extensions/` |
 | [OpenCode](opencode/) 1.x and 2.x | `tool.execute.before` plugin | on a crash yes; a plugin that fails to load lets every tool run (on 2.x `opencode plugin list` shows `-` for it) | 2.x: copy the folder, name it in `opencode.json` `plugins` with options; 1.x: copy to `~/.config/opencode/plugins/` |
+| [Strands](strands/) 1.69 (Python) | Native plugin wrapping tool execution; optional Governance and Ledger | yes, for covered calls when Governance is enabled and the plugin is registered as the last execution wrapper | `pip install ./strands` |
 | [LangChain](langchain/) v1 | `AgentMiddleware` (`wrap_tool_call` and `awrap_tool_call`) | yes | `pip install ./langchain` |
 | [OpenAI Agents SDK](openai-agents/) (Python) | tool input guardrail on function and MCP tools; refuses hosted MCP; other hosted tools are not gated | yes | `pip install ./openai-agents` |
 | [Mastra](mastra/) | agent `hooks.beforeToolCall` | yes | copy the files, pass `hooks` |
@@ -682,13 +683,15 @@ installed in `langchain/.venv` (see [langchain/](langchain/)), the
 OpenAI Agents SDK guardrail tests only when the SDK is installed in
 `openai-agents/.venv` (see [openai-agents/](openai-agents/)), and the Claude
 Agent SDK transport tests only with `claude-agent-sdk/python/.venv` (see
-[claude-agent-sdk/](claude-agent-sdk/)). Make each venv once, with
+[claude-agent-sdk/](claude-agent-sdk/)). The Strands tests use an installed
+Strands SDK (see [strands/](strands/)). Make each venv once, with
 Python 3.10+:
 
 ```bash
 (cd langchain && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt)
 (cd openai-agents && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt)
 (cd claude-agent-sdk/python && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt)
+(cd strands && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt)
 ```
 
 What the tests confirm, what they do not, and the live-run table for each

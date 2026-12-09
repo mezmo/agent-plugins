@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mezmo-strands"
+version = "0.1.0"
+description = "Mezmo Governance and Ledger plugin for Python Strands agents"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+dependencies = ["httpx>=0.28.1", "strands-agents>=1.69.0,<1.70"]
+
+[tool.setuptools]
+packages = ["mezmo_strands"]
+
+[tool.setuptools.package-data]
+mezmo_strands = ["py.typed"]
