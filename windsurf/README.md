@@ -125,16 +125,11 @@ VS Code-based editors read your login shell's environment at start, so set
 them in your shell profile, then quit and start Windsurf. Started from the Dock on
 2026-10-17, Windsurf did not pass them to the hook, which blocked the command with
 `MEZMO_GOVERNANCE_URL must be a non-empty string`. Started from a shell that
-exports them (`devin-desktop <folder>`), the hook got them. For a Dock launch, set them
-for the login session and restart Windsurf; verified 2026-10-17:
-
-```bash
-launchctl setenv MEZMO_GOVERNANCE_URL "$MEZMO_GOVERNANCE_URL"
-launchctl setenv MEZMO_GOVERNANCE_TOKEN "$MEZMO_GOVERNANCE_TOKEN"
-```
-
-`launchctl setenv` lasts until logout, and any app you start can read the token. Without them the hook
-denies every call and names the missing variable.
+exports them (`devin-desktop <folder>`), the hook got them, so start Windsurf
+that way. Do not give a Dock launch the token with `launchctl setenv`: that
+puts the token on a command line any local user can read with `ps`, and every
+app you start can read it until logout. Without the variables the hook denies
+every call and names the missing variable.
 
 ## Verify
 
@@ -259,7 +254,7 @@ or an unsupported event.
 
 Run `./mezmo-governance doctor --probe windsurf` from the repository root.
 [Troubleshooting](../README.md#troubleshooting) in the root README lists each
-error and its fix. For Windsurf, trust the workspace: Restricted Mode loads no hook. A Dock launch passes no variables unless you ran `launchctl setenv`.
+error and its fix. For Windsurf, trust the workspace: Restricted Mode loads no hook. A Dock launch passes no variables: start Windsurf from a shell that exports them.
 
 ## Tests
 
