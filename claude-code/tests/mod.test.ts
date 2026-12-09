@@ -44,7 +44,7 @@ function mezmoEnv(key: string): Record<string, string> {
   }
 }
 
-type Request = { url: string; method?: string; headers?: Record<string, string>; body?: string }
+type Request = { url: string; method?: string; headers?: Record<string, string>; body?: string | { readonly base64: string } }
 
 const SETTINGS_FILE = '/home/me/.claude/settings.json'
 
@@ -468,6 +468,7 @@ function govStubs(on: On, w: World, toasts: string[]) {
 
 const BAND_PROPS = {
   hasSurvey: false,
+  isCollapsed: false,
   isWorking: true,
   maxRows: 10,
   bodyColumns: 200,
