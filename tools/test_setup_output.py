@@ -227,3 +227,47 @@ class RunJsonTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReadmeSecretArgvTests(unittest.TestCase):
+    """A README command never puts a key on a command line, where ps and shell history show it."""
+
+    SECRET = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD)")
+    ASSIGN = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+    EXPANSION = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)")
+    # Older lines that sd:13167 fixes: launchctl setenv has no stdin form.
+    KNOWN = {'launchctl setenv MEZMO_GOVERNANCE_TOKEN "$MEZMO_GOVERNANCE_TOKEN"'}
+
+    def blocks(self, text: str) -> list:
+        return re.findall(r"^```(?:bash|sh|shell)\n(.*?)^```", text, flags=re.S | re.M)
+
+    def leaks(self, block: str) -> list:
+        """Each command line that expands a key, or a variable a key went into, outside a here-string."""
+        secret_vars: set = set()
+        found = []
+        for line in block.replace("\\\n", " ").splitlines():
+            code = line.split("#", 1)[0] if line.lstrip().startswith("#") else line
+            assigned = self.ASSIGN.match(code)
+            if assigned:
+                names = set(self.EXPANSION.findall(assigned.group(2)))
+                if any(self.SECRET.search(n) or n in secret_vars for n in names):
+                    secret_vars.add(assigned.group(1))
+                continue
+            argv = code.split("<<<", 1)[0]
+            names = self.EXPANSION.findall(argv)
+            if any(self.SECRET.search(n) or n in secret_vars for n in names):
+                found.append(line.strip())
+        return found
+
+    def test_the_scanner_finds_a_key_on_a_command_line(self) -> None:
+        self.assertEqual(self.leaks('AUTH="Authorization: Token $MEZMO_X_KEY"\ncurl -H "$AUTH" x'),
+                         ['curl -H "$AUTH" x'])
+        self.assertEqual(self.leaks("curl -H @- x <<<\"Authorization: Token $MEZMO_X_KEY\""), [])
+        self.assertEqual(self.leaks('export MEZMO_GOVERNANCE_TOKEN="<token>"'), [])
+
+    def test_no_readme_command_puts_a_key_on_its_command_line(self) -> None:
+        root = README.parent
+        for path in sorted([README, *root.glob("*/README.md"), *root.glob("docs/*.md")]):
+            for block in self.blocks(path.read_text(encoding="utf-8")):
+                with self.subTest(path=str(path.relative_to(root))):
+                    self.assertEqual([line for line in self.leaks(block) if line not in self.KNOWN], [])
