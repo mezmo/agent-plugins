@@ -95,6 +95,15 @@ deny. `--port` sets the port (default 8787).
    lets the agent change its own rules. Use a separate key for
    [`policy apply`](#set-up-rules). An account
    without Governance permissions gets `401 EAUTH` on every call.
+   An agent reads its own decisions through Mezmo MCP with the tool
+   `list_governance_decision`, and the key its MCP connection uses needs
+   `workflow:read`; without it, the tool returns
+   `Insufficient Permissions: workflow:read`. Where an agent's Mezmo MCP
+   uses this service account's token, give the account `workflow:read`
+   too. The permission is read-only, but every session with the token can
+   then read the decision history, including how each rule judged each
+   call. Claude Code and Codex connect Mezmo MCP with your personal access
+   token instead, so there the permission comes with your Mezmo user.
 
    `MEZMO_GOVERNANCE_TOKEN` is the service account's token, a standard Mezmo
    service key, not a key of the agent. Create it under Settings >
@@ -141,8 +150,12 @@ deny. `--port` sets the port (default 8787).
    with no signal, or two, it prints `running in: unknown`, so ask.
    [The table below](#the-mezmo-governance-command)
    says what `install` does for each.
-6. Check your setup. `doctor` reads the two environment variables, even
-   where the agent keeps its own copy, so export them in this shell first:
+6. Check your setup. The hooks of every agent except Claude Code and Codex
+   read the two environment variables, and `doctor` reads them for its
+   Mezmo checks, even where the agent keeps its own copy, so export them in
+   this shell first. Claude Code and Codex read only the token their setup
+   saved: `/mezmo:test` checks it in Claude Code, and Codex setup checks it
+   before it saves it.
 
    ```bash
    ./mezmo-governance doctor
@@ -159,6 +172,44 @@ deny. `--port` sets the port (default 8787).
 
 To remove a plugin, run `./mezmo-governance uninstall <agent> --dry-run`, then
 run it again without `--dry-run`.
+
+### Register an agent
+
+A service account token that Mezmo accepts still needs an agent that uses
+its service account, and that agent needs a policy. Without them, every
+authorize call gets `403 ENOAGENT` or `403 EPOLICYUNASSIGNED`, and the
+plugin blocks every governed tool call. The token check in `doctor` asks
+Mezmo only whether it accepts the token, so a token can pass it and still
+belong to no agent. `./mezmo-governance doctor --probe` sends Mezmo the
+test call `doctor:probe` and tells you. Claude Code and Codex differ: their
+governance setup registers an agent for your personal access token and
+turns governance on only once its test call passes.
+
+In the console, open Governance in [Mezmo](https://app.mezmo.com) and add
+the agent there, as in step 1 above. Through the API, an administrator
+makes the policy first, then the agent, with an admin key, not the agent's
+token (see [Set up rules](#set-up-rules)):
+
+```bash
+API=https://api.mezmo.com/v3/governance
+AUTH="Authorization: Token $MEZMO_GOVERNANCE_ADMIN_KEY"
+# 1. A policy. The answer's data.policy_id names it. The rule allows the
+#    test call doctor:probe; without it the fallthrough holds that call.
+curl -sS -X POST "$API/policy" -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"name": "Claude Code", "default_action": {"recourse": "approval_required"},
+       "rules": [{"recourse": "allow", "namespace": {"op": "eq", "value": "doctor"},
+                  "tool": {"op": "eq", "value": "probe"}}]}'
+# 2. The agent, on the service account whose token the plugin uses.
+curl -sS -X POST "$API/agent" -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"name": "Claude Code on my-laptop", "instance_id": "claude-code-my-laptop",
+       "service_account_id": "<service account id>", "policy_id": "<policy id>"}'
+```
+
+Both answer HTTP 201. Then run `./mezmo-governance doctor --probe`, with
+`MEZMO_GOVERNANCE_TOKEN` exported: its `Mezmo agent` line is `ok`. A
+policy that holds `doctor:probe` for approval gives `warn` instead, with
+the call pending in Mezmo until someone decides. For another environment,
+take the API from [its URLs](#urls-for-each-mezmo-environment).
 
 ### Create a policy
 
