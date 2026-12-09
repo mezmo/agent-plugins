@@ -40,6 +40,10 @@ NOT_SET_UP = (
     "Run /mezmo:setup to set it up."
 )
 BAD_URL = "Mezmo is off in this session: {error}. Fix MEZMO_MCP_URL ({source}), or run /mezmo:setup."
+BAD_URL_GOVERNED = (
+    "Mezmo can't tell this session's environment: {error}. Governance is on elsewhere, so every Bash and MCP call is "
+    "blocked here, /mezmo:setup included. Type /mezmo:governance-off, or fix MEZMO_MCP_URL ({source})."
+)
 NO_PAT = (
     "Mezmo has no personal access token for {host}, so the Mezmo ledger and Mezmo MCP are off here. "
     "Run /mezmo:setup and paste one in: " + mezmo_settings.PAT_WHERE + "."
@@ -155,11 +159,12 @@ def _notice(*, cwd: str, environ: Mapping[str, str]) -> Optional[str]:
     try:
         host = mezmo_settings.api_host(url)
     except mezmo_settings.SettingsError as error:
-        return BAD_URL.format(error=error, source=source)
+        template = BAD_URL_GOVERNED if mezmo_settings.governance_on_for(None) else BAD_URL
+        return template.format(error=error, source=source)
     lines = [ENVIRONMENT.format(host=host, source=source)] if custom else []
     if (mezmo_settings.read_config() or {}).get("unreadable"):
         return " ".join(lines + [UNREADABLE.format(path=mezmo_settings.config_path())])
-    if mezmo_settings.governance_enabled() and not mezmo_settings.saved_key(mezmo_settings.GOVERNANCE, host).value:
+    if mezmo_settings.governance_on_for(host) and not mezmo_settings.saved_key(mezmo_settings.GOVERNANCE, host).value:
         lines.append(NO_GOVERNANCE_KEY.format(host=host))
     if not mezmo_settings.saved_key(mezmo_settings.PAT, host).value:
         lines.append(NO_PAT.format(host=host))

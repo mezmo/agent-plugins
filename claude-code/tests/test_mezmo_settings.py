@@ -123,15 +123,43 @@ class ConfigAndKeyTests(unittest.TestCase):
     def test_never_set_up_means_everything_off(self) -> None:
         self.assertIsNone(ms.read_config())
         self.assertFalse(ms.ledger_enabled())
-        self.assertFalse(ms.governance_enabled())
+        self.assertFalse(ms.governance_on_for("api.mezmo.com"))
+        self.assertFalse(ms.governance_on_for(None))
         self.assertEqual(ms.saved_key(ms.PAT, "api.mezmo.com"), ms.Setting(None, ""))
 
     def test_an_unreadable_config_keeps_governance_failing_closed(self) -> None:
         ms.private_dir()
         ms.config_path().write_text("{not json")
         with patch.object(sys, "stderr", open(os.devnull, "w")):
-            self.assertTrue(ms.governance_enabled())
+            self.assertTrue(ms.governance_on_for("api.mezmo.com"))
+            self.assertTrue(ms.governance_enabled(ms.CLAUDE_CODE))
             self.assertFalse(ms.ledger_enabled())
+
+    def test_an_undecided_environment_is_on_when_governance_is_on_anywhere(self) -> None:
+        # A URL with no Mezmo API can't name its environment: fail closed.
+        ms.write_config({"governance": {"api.use.dev.mezmo.it": True}, "key_store": ms.KEY_FILE})
+        with patch.dict(os.environ, {"MEZMO_MCP_URL": "https://mcp2.example.test/mcp"}):
+            self.assertTrue(ms.governance_enabled(ms.CLAUDE_CODE))
+        # Any other environment with no switch of its own is off, token saved or not: on for dev changes nothing else.
+        with patch.dict(os.environ, {"MEZMO_MCP_URL": "https://mcp.mezmo.com/mcp"}):
+            self.assertFalse(ms.governance_enabled(ms.CLAUDE_CODE))
+            mezmo_env.save_key(self.home, ms.PAT, "sta_prod", "api.mezmo.com")
+            self.assertFalse(ms.governance_enabled(ms.CLAUDE_CODE))
+        # Decided off for prod: only dev is governed.
+        ms.write_config({"governance": {"api.use.dev.mezmo.it": True, "api.mezmo.com": False}})
+        with patch.dict(os.environ, {"MEZMO_MCP_URL": "https://mcp.mezmo.com/mcp"}):
+            self.assertFalse(ms.governance_enabled(ms.CLAUDE_CODE))
+        # The default port and case don't make another environment.
+        for url in ("https://mcp.use.dev.mezmo.it:443/mcp", "https://MCP.use.dev.mezmo.it/mcp"):
+            with self.subTest(url=url), patch.dict(os.environ, {"MEZMO_MCP_URL": url}):
+                self.assertTrue(ms.governance_enabled(ms.CLAUDE_CODE))
+        ms.write_config({"governance": {"API.use.dev.mezmo.it:443": False, "api.mezmo.com": True}})
+        with patch.dict(os.environ, {"MEZMO_MCP_URL": "https://mcp.use.dev.mezmo.it/mcp"}):
+            self.assertFalse(ms.governance_enabled(ms.CLAUDE_CODE))
+        # Off everywhere: nothing is governed, even an undecided environment.
+        ms.write_config({"governance": {"api.use.dev.mezmo.it": False}})
+        with patch.dict(os.environ, {"MEZMO_MCP_URL": "https://mcp2.example.test/mcp"}):
+            self.assertFalse(ms.governance_enabled(ms.CLAUDE_CODE))
 
     def test_config_is_private_and_keys_go_per_host_and_kind(self) -> None:
         ms.write_config({"ledger": True, "governance": True, "key_store": ms.KEY_FILE})

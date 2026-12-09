@@ -85,7 +85,7 @@ script runs it, it asks nothing and needs a token from `--key-file` or
 | `--mcp-url URL` | Another Mezmo environment's MCP URL. Default: the one Codex uses now, else `https://mcp.mezmo.com/mcp` |
 | `--key-file PATH` | Read the personal access token from a private file: mode `0600`, in a `0700` folder, not a symlink. `python3 mezmo_key_file.py create-key-file` makes an empty one and prints its path |
 | `--keep-key` | Use the personal access token saved for this environment |
-| `--governance on\|off` | Turn Mezmo Governance on or off. Default: as saved, else off. Once Codex setup has run, turning it or the ledger off with no other option only saves that switch: no token prompt, nothing sent to Mezmo, nothing else changed |
+| `--governance on\|off` | Turn Mezmo Governance on or off for this MCP URL's Mezmo environment only; others keep their own setting. Default: as saved, else off. Once Codex setup has run, turning it or the ledger off with no other option only saves that switch: no token prompt, nothing sent to Mezmo, nothing else changed |
 | `--governance-key-file PATH` | Read the governance service token from a private file |
 | `--delete-key-file` | Delete the key files afterwards, on failure too |
 | `--ledger on\|off` | Turn the ledger on or off. Default: as saved, else on |
@@ -184,8 +184,10 @@ default_tools_approval_mode = "auto"
   if you run a newer Codex from its app or IDE extension, give
   `--skip-codex-check`.
 - `~/.mezmo/config.json` and the saved tokens are shared with the Claude Code
-  plugin, so turning the ledger or governance on or off, or `--remove`, applies
-  to Claude Code on the same machine too.
+  plugin, so turning the ledger on or off, or `--remove`, applies to Claude
+  Code on the same machine too. Governance is on or off per Mezmo environment,
+  like its token, so it applies to Claude Code only where it uses the same
+  environment.
 
 Tested version: Codex CLI 0.162.1, run live against `tools/mock_governance.py`:
 `Bash` was denied, and with the guard a hook crash blocked the call. The
