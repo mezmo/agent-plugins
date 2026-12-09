@@ -3062,11 +3062,9 @@ class UrlSecretTests(RecordingServerCase):
                         self.assert_refused(result, url)
                         self.assertNotIn("example-only", result.stdout + result.stderr)
 
-    def test_a_url_variable_with_a_secret_is_refused_by_every_verb(self) -> None:
+    def test_a_url_variable_with_a_secret_is_refused_by_every_verb_that_reads_it(self) -> None:
         # setup codex is not here: it reads no URL variable, only the MCP URL Codex keeps.
-        verbs = (("agents",), ("status",), ("install", "--dry-run", "claude-code"),
-                 ("uninstall", "--dry-run", "claude-code"), ("doctor",), ("smoke",),
-                 ("policy", "show"))
+        verbs = (("install", "--dry-run", "claude-code"), ("doctor",), ("smoke",), ("policy", "show"))
         paths = {"MEZMO_GOVERNANCE_URL": "/governance/workflow/authorize", "MEZMO_LEDGER_URL": "/v1/audit/events"}
         for name, path in paths.items():
             for url in self.secret_urls(path):
@@ -3075,6 +3073,21 @@ class UrlSecretTests(RecordingServerCase):
                         result = self.cli(*verb, stdin="", MEZMO_GOVERNANCE_ADMIN_KEY=ADMIN, **{name: url})
                         self.assert_refused(result, url)
                         self.assertIn(name, result.stdout + result.stderr)
+
+    def test_a_url_variable_never_stops_a_verb_that_reads_none(self) -> None:
+        # agents, status and uninstall read no URL: a bad one set for another tool must not stop them.
+        verbs = (("agents",), ("status",), ("uninstall", "--dry-run", "claude-code"))
+        paths = {"MEZMO_GOVERNANCE_URL": "/governance/workflow/authorize", "MEZMO_LEDGER_URL": "/v1/audit/events"}
+        for name, path in paths.items():
+            for url in self.secret_urls(path):
+                for verb in verbs:
+                    with self.subTest(name=name, url=url, verb=verb):
+                        result = self.cli(*verb, stdin="", **{name: url})
+                        said = result.stdout + result.stderr
+                        self.assertEqual(result.returncode, 0, said)
+                        self.assertNotIn("sekrit", said)
+                        self.assertNotIn("query or fragment", said)
+                        self.assertEqual(self.hits, [])
 
     def test_the_doctor_on_its_own_fails_such_a_url_and_sends_nothing(self) -> None:
         import doctor

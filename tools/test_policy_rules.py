@@ -588,13 +588,23 @@ class PlanTests(RulesCase):
         self.assertEqual(self.apply_yes(path, "--drop", legacy["rule_id"]).returncode, 0)
 
     def test_a_key_shaped_value_is_refused_by_field(self) -> None:
-        for value in ("sts_" + "a1b2c3d4e5f6a7b8", "0123456789abcdef" * 2, "Bearer " + "x" * 24, ["ok", "f" * 40]):
+        for value in ("sts_" + "a1b2c3d4e5f6a7b8", "0123456789abcdef" * 2, "Bearer " + "x" * 24, ["ok", "f" * 32]):
             with self.subTest(value=value):
                 path = self.file(self.with_probe(rule("deny", args=[{"field": "token", "op": "eq", "value": value}])))
                 result = self.apply("--rules", path)
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertRegex(result.stdout, r"rules\[1\]\.args\[0\]\.value(\[1\])? looks like a Mezmo key")
                 self.assertNotIn(str(value[-1] if isinstance(value, list) else value), result.stdout)
+
+    def test_a_git_sha_or_a_digest_is_a_usable_value(self) -> None:
+        # A Mezmo key is 32 hex characters; a git SHA has 40, a sha256 digest 64: neither is a key.
+        sha, digest = "0123456789abcdef0123" * 2, "0123456789abcdef" * 4
+        for value in (sha, digest, f"commit {sha}", [sha, digest]):
+            with self.subTest(value=value):
+                path = self.file(self.with_probe(rule("deny", args=[{"field": "ref", "op": "eq", "value": value}])))
+                result = self.apply("--rules", path)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertNotIn("looks like a Mezmo key", result.stdout)
 
     def test_the_same_file_twice_keeps_rule_ids_and_writes_nothing(self) -> None:
         self.mock_policy["rules"] = [self.seeded] + [mock_governance.compiled(rule("deny", {"op": "eq", "value": f"t{n}"}))
