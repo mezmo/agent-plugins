@@ -2179,8 +2179,9 @@ def main(argv: Optional[list] = None) -> int:
     again = command_line(verb, *given)
     if verb == "setup":
         # Ctrl-C ends setup's child too, whose finally block deletes the key files: what is saved is unknown,
-        # so the retry is built as for a failure with no FAIL line, a deleted file named as FILE.
-        again = setup_line(given[1:], "--keep-key" in given)
+        # so the retry is built as for a failure with no FAIL line, a deleted file named as FILE. --keep-key keeps
+        # only the token, and the governance token may not be saved yet: a --governance-key-file given stays.
+        again = setup_line(given[1:], "--keep-key" in given, governance_unsaved=True)
     checks: list = []
     # Fields a command adds to its --json object, such as the doctor's checks.
     extra: dict = {}

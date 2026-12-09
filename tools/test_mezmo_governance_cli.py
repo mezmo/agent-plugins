@@ -1663,6 +1663,20 @@ class CommandTests(CliTestCase):
         self.assertIn("FILE", stop.need)
         self.assertIsNone(command_problem(stop.next_step))
 
+    def test_setup_ctrl_c_step_keeps_the_governance_key_file_given_with_keep_key(self) -> None:
+        # --keep-key keeps only the token: after Ctrl-C the governance token may not be saved, so its file stays.
+        given = ["--governance", "on", "--keep-key", "--governance-key-file", "/tmp/gov"]
+        with mock.patch.object(cli, "run_json", return_value=0) as run:
+            cli.main(["setup", "codex", *given, "--json"])
+        self.assertEqual(run.call_args.args[3], f"{LAUNCHER} setup codex --governance on --governance-key-file /tmp/gov"
+                                                " --keep-key")
+        with mock.patch.object(cli, "run_json", return_value=0) as run:
+            cli.main(["setup", "codex", *given, "--delete-key-file", "--json"])
+        again = run.call_args.args[3]
+        self.assertEqual(again, f"{LAUNCHER} setup codex --governance on --governance-key-file FILE --delete-key-file"
+                                " --keep-key")
+        self.assertIsNone(command_problem(again))
+
     def setup_fails_after_the_save(self, *flags: str) -> dict:
         class Mezmo(BaseHTTPRequestHandler):
             def do_GET(self) -> None:  # governance: a made-up decision is unknown, so the key is accepted
