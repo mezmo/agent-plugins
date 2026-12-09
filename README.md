@@ -290,7 +290,9 @@ shows as its length only. The plan refuses when:
 - `--drop <rule_id>` names a rule whose definition the file also holds:
   take it out of the file or out of `--drop`;
 - any text in the file but `agent` looks like a Mezmo key: Mezmo stores and
-  audits every policy, so never put a secret in one;
+  audits every policy, so never put a secret in one. A run of 32 or more hex
+  characters counts, except that a condition's `value` may hold a longer one,
+  such as a git SHA or a sha256 digest, which the plan shows as `****`;
 - calls can be held for approval and no existing approval channel is selected:
   `--channel <hook_id or channel_id>` picks one from the account's channels, and
   `--no-channel` clears every selected channel and holds calls with no notice.

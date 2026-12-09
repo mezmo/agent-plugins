@@ -43,12 +43,15 @@ CHANNEL_FIELDS = {"slack": ("hook_id",), "teams": ("team_id", "channel_id")}
 # A Teams channel id, 19:<32 hex>@thread.tacv2, is no key: an approval channel is picked by it.
 HEX_RUN = r"(?<![0-9A-Za-z])(?!(?<=19:)[0-9a-fA-F]{32}@thread\.tacv2(?![0-9A-Za-z]))[0-9a-fA-F]{32%s}(?![0-9A-Za-z])"
 OTHER_KEYS = r"sts_[A-Za-z0-9]{8,}|(?i:(?:token|bearer)\s+\S{16,})"
-# What the rules file may not hold: a Mezmo key is a run of exactly 32 hex, so a git SHA (40) or a sha256
-# digest (64) is a value a rule may hold.
-KEY_SHAPE = re.compile(f"{OTHER_KEYS}|{HEX_RUN % ''}")
-# What no printed line shows: any run of 32 or more hex, as a longer one may be a secret too. A rule value the
-# file may hold is still hidden where a line would print it.
-MASK_SHAPE = re.compile(f"{OTHER_KEYS}|{HEX_RUN % ','}")
+# What the rules file may not hold and no printed line shows: any run of 32 or more hex among them, as a
+# longer one may be another service's secret.
+KEY_SHAPE = re.compile(f"{OTHER_KEYS}|{HEX_RUN % ','}")
+# A condition's value alone may hold a longer run: a rule matches on a git SHA (40) or a sha256 digest (64)
+# by it, and a Mezmo key is a run of exactly 32. Messages, codes, names, descriptions and channel ids, which
+# match nothing, stay under KEY_SHAPE; so does every printed line, such a value's own among them.
+VALUE_KEY_SHAPE = re.compile(f"{OTHER_KEYS}|{HEX_RUN % ''}")
+# The paths, as key_shaped builds them, of a condition's value and of an item of its list.
+CONDITION_VALUE = re.compile(r"rules\[\d+\]\.(?:tool|namespace|args\[\d+\])\.value(?:\[\d+\])?")
 STEM_MAX = 96
 # A refusal fixed in Mezmo says where: an open draft, earlier runs' policies, no channel connected. Every other
 # refusal is fixed in the file or the flags.
@@ -211,6 +214,7 @@ def key_shaped(where: str, value: Any) -> None:
     """Refuse any string in the file shaped like a Mezmo key, by its path, never its text.
 
     Every field but agent is printed by the plan or published in the policy, which Mezmo keeps and audits.
+    A condition's value, which a rule matches on, may hold a hex run longer than a key's (VALUE_KEY_SHAPE).
     A name is checked before what it holds, and a path shows only the field names a rules file takes.
     """
     if isinstance(value, dict):
@@ -222,7 +226,7 @@ def key_shaped(where: str, value: Any) -> None:
     elif isinstance(value, list):
         for at, item in enumerate(value):
             key_shaped(f"{where}[{at}]", item)
-    elif isinstance(value, str) and KEY_SHAPE.search(value):
+    elif isinstance(value, str) and (VALUE_KEY_SHAPE if CONDITION_VALUE.fullmatch(where) else KEY_SHAPE).search(value):
         raise Refused(f"{where} looks like a Mezmo key or token; never put a secret in a policy: Mezmo keeps and audits it")
 
 
@@ -465,7 +469,7 @@ def rule_outcomes(kept: dict, file_rules: list) -> tuple:
 
 def masked(text: str) -> str:
     """text with each run shaped like a Mezmo key or token hidden: a server's names and ids are no proof of none."""
-    return MASK_SHAPE.sub("****", text)
+    return KEY_SHAPE.sub("****", text)
 
 
 def safe(value: Any) -> str:

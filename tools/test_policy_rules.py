@@ -603,7 +603,8 @@ class PlanTests(RulesCase):
             with self.subTest(value=value):
                 # The tool condition is printed by its text, an arg value by its size only.
                 tool = {"op": "in" if isinstance(value, list) else "eq", "value": value}
-                path = self.file(self.with_probe(rule("deny", tool, args=[{"field": "ref", "op": "eq", "value": value}])))
+                path = self.file(self.with_probe(rule("deny", tool, namespace=tool,
+                                                      args=[{"field": "ref", "op": "eq", "value": value}])))
                 result = self.apply("--rules", path)
                 self.assertEqual(result.returncode, 0, result.stdout)
                 self.assertNotIn("looks like a Mezmo key", result.stdout)
@@ -1687,7 +1688,8 @@ class SecretEchoTests(RulesCase):
 
     def test_a_key_shaped_field_name_or_value_is_refused_before_any_shape_check(self) -> None:
         base = {"agent": self.agent["name"], "default_action": {"recourse": "deny"}}
-        for secret in (self.KEY, self.HEX):
+        # A hex run of 40 or 64 is refused like one of 32 everywhere but a condition's value.
+        for secret in (self.KEY, self.HEX, self.HEX + "01234567", self.HEX * 2):
             cases = {
                 "top-level name": {**base, "rules": [], secret: 1},
                 "rule name": {**base, "rules": [{"recourse": "deny", secret: 1}]},
@@ -1702,12 +1704,46 @@ class SecretEchoTests(RulesCase):
                 "file is a list": [secret],
             }
             for label, content in cases.items():
-                with self.subTest(secret=secret[:4], case=label):
+                with self.subTest(secret=secret[:4], length=len(secret), case=label):
                     result = self.run_file(content)
                     self.assertEqual(result.returncode, 1, result.stdout)
                     self.assertIn("looks like a Mezmo key or token", result.stdout)
+                    self.assertEqual(self.governance["calls"], [])
                     for shown in (secret, self.KEY + "v", secret[:12], secret[-12:]):
                         self.assertNotIn(shown, result.stdout + result.stderr)
+
+    def test_a_long_hex_run_is_published_only_as_a_condition_value(self) -> None:
+        # A rule matches on a git SHA or a digest by a condition's value. Every other text of a well-shaped
+        # file, a message, a code, a name, a description, a channel id, is refused before any request, with
+        # or without --yes: Mezmo would keep a secret pasted there.
+        ok = rule("deny")
+        for secret in (self.HEX + "01234567", self.HEX * 2, f"sha256:{self.HEX * 2}"):
+            cases = {
+                "rules[1].error_message": {"rules": [ok, {**ok, "error_message": secret}]},
+                "rules[1].code": {"rules": [ok, {**ok, "code": secret}]},
+                "rules[1].name": {"rules": [ok, {**ok, "name": secret}]},
+                "rules[1].args[0].field": {"rules": [ok, {**ok, "args": [{"field": secret, "op": "eq", "value": "x"}]}]},
+                "rules[1].tool.op": {"rules": [ok, {**ok, "tool": {"op": secret, "value": "x"}}]},
+                "rules[1].tool.value.<unknown field>": {"rules": [ok, {**ok, "tool": {"op": "eq", "value": {"note": secret}}}]},
+                "rules[1].args[0].value[0][0]": {"rules": [ok, {**ok, "args": [{"field": "a", "value": [[secret]]}]}]},
+                "default_action.error_message": {"rules": [ok], "default_action": {"recourse": "deny", "error_message": secret}},
+                "default_action.code": {"rules": [ok], "default_action": {"recourse": "deny", "code": secret}},
+                "description": {"rules": [ok], "description": secret},
+                "hitl_approval_channels[0].hook_id": {"rules": [ok], "hitl_approval_channels": [{"type": "slack", "hook_id": secret}]},
+                "hitl_approval_channels[0].team_id": {"rules": [ok], "hitl_approval_channels": [
+                    {"type": "teams", "team_id": secret, "channel_id": "c"}]},
+                "value": {"rules": [ok], "value": secret},
+            }
+            for where, content in cases.items():
+                for yes in ((), ("--yes", "--expect-revision", f"{self.revision()}@unreviewed")):
+                    with self.subTest(length=len(secret), where=where, yes=bool(yes)):
+                        (self.tmp / "leak.json").write_text(json.dumps(
+                            {"agent": self.agent["name"], "default_action": {"recourse": "deny"}, **content}))
+                        result = self.apply("--rules", "leak.json", *yes)
+                        self.assertEqual(result.returncode, 1, result.stdout)
+                        self.assertIn(f"{where} looks like a Mezmo key or token", result.stdout)
+                        self.assertNotIn(self.HEX, result.stdout + result.stderr)
+                        self.assertEqual(self.governance["calls"], [])
 
     def test_an_unknown_field_is_named_by_its_path_only(self) -> None:
         base = {"agent": self.agent["name"], "default_action": {"recourse": "deny"}}
