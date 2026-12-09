@@ -53,8 +53,10 @@ What Mezmo does with this data is covered by the
    [governance](#governance) and [telemetry](#telemetry). Then run `/reload-plugins`, or start a
    new session.
 4. **Check it**: `/mezmo:test`. It shows the Mezmo environment in use, the ledger's last send, such
-   as `Ledger: last send 16:14:40 UTC to api.mezmo.com, HTTP 202, 2 events`, and whether the
-   `mezmo` MCP server connects.
+   as `Ledger: last send 16:14:40 UTC to api.mezmo.com, HTTP 202, 2 events`, whether the
+   `mezmo` MCP server connects, and this session's id (from `CLAUDE_CODE_SESSION_ID`), which
+   Claude passes to `list_ledger_entries` to read back its own calls.
+   Each environment's URLs: [URLs for each Mezmo environment](../README.md#urls-for-each-mezmo-environment).
 5. **Investigate**: ask Claude to investigate an incident. It joins the incident's
    [investigation](#investigations) and reads the ledger first, so it sees what other agents and
    people already did. `/mezmo:investigate <incident>` does the same by name.
