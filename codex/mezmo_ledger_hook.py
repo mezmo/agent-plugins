@@ -42,7 +42,7 @@ from itertools import islice
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 from urllib.error import HTTPError
-from urllib.parse import urlparse
+from urllib.parse import quote, quote_plus, urlparse
 from urllib.request import Request, build_opener
 
 # Python puts a script's folder first on sys.path, except with PYTHONSAFEPATH set. The governance
@@ -1327,8 +1327,9 @@ def post_ledger_events(*, events: Sequence[Mapping[str, Any]], key: Optional[str
         except (HTTPException, OSError):
             return error.code, b""
     except HTTPException as error:
-        # A reply cut short is a network failure too.
-        raise OSError(str(error) or type(error).__name__) from error
+        # A reply cut short is a network failure too. Its text can quote the server's bytes, such as
+        # BadStatusLine's line, and this error is kept in session state: name it by its type only.
+        raise OSError(type(error).__name__) from error
 
 
 def _ledger_statuses(body: Any) -> Optional[Dict[int, str]]:
@@ -1479,6 +1480,20 @@ def recording_http(*, ledger_http: LedgerHttp, outcome: Dict[str, Any]) -> Ledge
     return send
 
 
+def without_key(text: str, key: str) -> str:
+    """TEXT with the key, and its bare form after a Token or Bearer prefix, replaced by <key>: each also
+    as an error may quote it, JSON-escaped or URL-encoded. The longest goes first, so a form inside
+    another goes with it. A blank key masks nothing."""
+    value = (key or "").strip()
+    bare = value.split(None, 1)[1].strip() if value.lower().startswith(("token ", "bearer ")) else value
+    forms = {form for item in (value, bare) if item for form in (
+        item, json.dumps(item)[1:-1], json.dumps(item, ensure_ascii=False)[1:-1],
+        quote(item), quote(item, safe=""), quote_plus(item))}
+    for form in sorted(forms, key=len, reverse=True):
+        text = text.replace(form, "<key>")
+    return text
+
+
 def last_send(*, config: LedgerConfig, sends: Sequence[Tuple[int, Mapping[str, Any]]]) -> Dict[str, Any]:
     """What the session state keeps of one run's sends, each (event count, its recording_http outcome).
 
@@ -1493,7 +1508,7 @@ def last_send(*, config: LedgerConfig, sends: Sequence[Tuple[int, Mapping[str, A
         error = f"no answer within {LEDGER_TIMEOUT_SECONDS:g} seconds"
     if error is not None:
         if config.key:
-            error = error.replace(config.key, "<key>")
+            error = without_key(error, config.key)
         error = _one_line(error)[:MAX_LEDGER_MESSAGE_CHARACTERS]
     return {
         "error": error,

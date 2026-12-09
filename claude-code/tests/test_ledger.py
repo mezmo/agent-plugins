@@ -1626,6 +1626,25 @@ class SettingsTests(LedgerTestCase):
                 self.assertEqual(headers.get("Accept"), "application/json")
                 self.assertEqual(recorder.requests[-1]["body"], [{"a": 1}])
 
+    def test_a_bad_status_line_is_kept_by_its_type_not_the_servers_text(self) -> None:
+        # sd:12865: BadStatusLine's text is the server's line; the error is kept in session state and shown.
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        self.addCleanup(listener.close)
+
+        def answer() -> None:
+            connection, _ = listener.accept()
+            with connection:
+                connection.recv(65536)
+                connection.sendall(b"server-line-example\r\n\r\n")
+
+        threading.Thread(target=answer, daemon=True).start()
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}/v1/audit/events"
+        with patch.dict(os.environ, {"NO_PROXY": "*"}), self.assertRaises(OSError) as raised:
+            ledger.post_ledger_events(events=[{"a": 1}], key="abc", timeout=2.0, url=url)
+        self.assertEqual(str(raised.exception), "BadStatusLine")
+
     def sent_authorization(self, name: str = "PostToolUse") -> Optional[str]:
         """The Authorization header ledger_hook.handle sends to a server defined here."""
         recorder = Recorder()
@@ -1841,6 +1860,26 @@ class LastSendTests(LedgerTestCase):
         self.set_pat(self.SECRET_KEY)
         self.run_hook(hook_input("PreToolUse"), self.fake(OSError(f"refused for {self.SECRET_KEY}")))
         self.assertEqual((self.last()["status"], self.last()["error"]), (None, "refused for <key>"))
+
+    def test_a_network_error_holds_the_key_in_no_encoded_form(self) -> None:
+        # sd:12815: an error may quote the key URL- or JSON-encoded, or bare after a Token prefix.
+        bare = 'sts_ab/c+d"e\\f\u00e9 gh'
+        key = "Token " + bare
+        forms = {bare, urllib.parse.quote(bare), urllib.parse.quote(bare, safe=""), urllib.parse.quote_plus(bare), json.dumps(bare)[1:-1],
+                 json.dumps(bare, ensure_ascii=False)[1:-1], key}
+        for form in sorted(forms):
+            with self.subTest(form=form):
+                sent = [(1, {"status": None, "error": f"refused for {form} at once"})]
+                error = ledger.last_send(config=ledger.LedgerConfig(key, "https://api.example.test/v1/audit/events"),
+                                         sends=sent)["error"]
+                self.assertEqual(error, "refused for <key> at once")
+
+    def test_a_blank_key_masks_no_text(self) -> None:
+        # A key of spaces only would otherwise replace each run of spaces in the error.
+        sent = [(1, {"status": None, "error": "refused at once"})]
+        error = ledger.last_send(config=ledger.LedgerConfig(" ", "https://api.example.test/v1/audit/events"),
+                                 sends=sent)["error"]
+        self.assertEqual(error, "refused at once")
 
     def test_a_send_with_no_answer_by_the_deadline_is_kept_as_one(self) -> None:
         self.timeout(0.1)

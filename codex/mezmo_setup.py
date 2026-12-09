@@ -35,10 +35,11 @@ import shutil
 import subprocess
 import sys
 import uuid
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Tuple
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlparse
+from urllib.parse import ParseResult, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 # mezmo_settings.py sits beside this file, a folder PYTHONSAFEPATH keeps off sys.path.
@@ -101,7 +102,14 @@ def http(method: str, url: str, key: str, body: Optional[bytes]) -> Tuple[int, A
         with build_opener(RefuseRedirect).open(request, timeout=REQUEST_SECONDS) as response:
             status, raw = response.status, response.read()
     except HTTPError as error:
-        status, raw = error.code, error.read()
+        status = error.code
+        try:
+            raw = error.read()
+        except (HTTPException, OSError):
+            raw = b""
+    except HTTPException as error:
+        # A reply cut short. Its text can quote the server's bytes, such as BadStatusLine's line: name its type.
+        raise SetupError(f"{shown_url(url)} sent a reply cut short: {type(error).__name__}") from error
     except (URLError, OSError) as error:
         raise SetupError(f"{shown_url(url)} was not reached: {getattr(error, 'reason', error)}") from error
     try:
@@ -110,14 +118,28 @@ def http(method: str, url: str, key: str, body: Optional[bytes]) -> Tuple[int, A
         return status, None
 
 
+def readable_url(url: str) -> Optional[ParseResult]:
+    """URL parsed, or None when urlparse or its port cannot read it, such as an unclosed IPv6 bracket."""
+    try:
+        parsed = urlparse(url)
+        parsed.port  # noqa: B018 - raises ValueError on a port it cannot read
+    except ValueError:
+        return None
+    return parsed
+
+
 def shown_url(url: str) -> str:
-    parsed = urlparse(url)
+    parsed = readable_url(url)
+    if parsed is None:
+        return "(a URL that cannot be read)"
     return f"{parsed.scheme}://{parsed.hostname or ''}{f':{parsed.port}' if parsed.port else ''}{parsed.path}"
 
 
 def check_url(url: str, name: str = "the API URL") -> str:
     url = url.strip().rstrip("/")
-    parsed = urlparse(url)
+    parsed = readable_url(url)
+    if parsed is None:
+        raise SetupError(f"{name} cannot be read as a URL")
     if parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise SetupError(f"{name} must have no user name, password, query or fragment")
     if parsed.scheme == "https" and parsed.hostname:
