@@ -1,6 +1,6 @@
 {
   "name": "mezmo-governance",
-  "description": "Record Codex tool calls in the Mezmo ledger and connect the Mezmo MCP, and optionally check them with Mezmo Governance",
+  "description": "Keep a shared activity record across agents, draw on memory of past investigations when Codex works an incident, and optionally govern Codex's local tool calls with your Mezmo policies.",
   "version": "0.12.3",
   "author": {
     "name": "Mezmo"

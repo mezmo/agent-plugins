@@ -1,5 +1,5 @@
 {
   "name": "mezmo-governance",
   "version": "0.2.0",
-  "description": "Ask Mezmo Governance before each tool call runs; block it on deny"
+  "description": "Govern Gemini CLI's terminal tool calls with your Mezmo policies, so they're allowed, blocked or sent for approval before they run."
 }

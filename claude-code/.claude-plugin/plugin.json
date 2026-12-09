@@ -2,7 +2,7 @@
   "name": "mezmo",
   "displayName": "Mezmo",
   "version": "0.12.3",
-  "description": "Check Claude Code's Bash and MCP tool calls with Mezmo Governance, record them in the Mezmo ledger, connect Claude to Mezmo MCP, and send Claude Code telemetry to Mezmo.",
+  "description": "Keep a shared activity record across agents, give Claude live production insights from Mezmo, draw on memory of past investigations when it works an incident, and optionally govern its commands and MCP tools with your Mezmo policies.",
   "author": {
     "name": "Mezmo",
     "url": "https://www.mezmo.com"
