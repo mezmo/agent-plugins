@@ -120,17 +120,11 @@ Windsurf has no headless mode, so you type the prompts in Cascade.
 3. Trust the folder. In Restricted Mode no hook loads.
 4. Type the two prompts in Cascade.
 
-To test a Dock launch, set the variables for the login session, quit
-Windsurf, and start it from the Dock:
-
-```bash
-launchctl setenv MEZMO_GOVERNANCE_URL "$MEZMO_GOVERNANCE_URL"
-launchctl setenv MEZMO_GOVERNANCE_TOKEN "$MEZMO_GOVERNANCE_TOKEN"
-```
-
-A Dock launch without them must block every call with
-`MEZMO_GOVERNANCE_URL must be a non-empty string`. Remove them after the
-test with `launchctl unsetenv`.
+To test a Dock launch, quit Windsurf and start it from the Dock. It gets
+neither variable, so every call must be blocked with
+`MEZMO_GOVERNANCE_URL must be a non-empty string`. Do not give it the token
+with `launchctl setenv`: that puts the token on a command line any local
+user can read with `ps`, and every app you start can read it after.
 
 ### Antigravity CLI
 
@@ -219,8 +213,8 @@ CODEX_HOME="$S/codex" codex   # log in, trust the five Mezmo hook entries in /ho
 
 A GUI app started from the Dock reads no terminal exports. The Cursor editor,
 VS Code and Zed read the variables from your login shell, so export them in
-your shell profile. Windsurf reads only `launchctl setenv` (see
-[Windsurf](#windsurf-devin-desktop)).
+your shell profile. Windsurf reads neither from the Dock: start it from a
+shell (see [Windsurf](#windsurf-devin-desktop)).
 
 1. Export `MEZMO_GOVERNANCE_URL` and `MEZMO_GOVERNANCE_TOKEN` in your shell
    profile, such as `~/.zprofile`. Point them at the mock or at production.
@@ -315,8 +309,7 @@ it. The read must be blocked, and the mock must print no line for it. This
 test covers only the agents whose example hook command reads
 `MEZMO_GOVERNANCE_HOOK`: Codex, Cursor, Gemini CLI (`settings.example.json`),
 Copilot, Droid, Windsurf and Antigravity CLI.
-For Windsurf from the Dock, set it with `launchctl setenv MEZMO_GOVERNANCE_HOOK ...`
-instead. For Goose, which runs `${PLUGIN_ROOT}/mezmo_governance_hook.py`, replace
+Start Windsurf from the shell that exports it. For Goose, which runs `${PLUGIN_ROOT}/mezmo_governance_hook.py`, replace
 that file in the plugin folder with the crash script, and restore it after. Unset `MEZMO_GOVERNANCE_HOOK` afterwards, or every call stays blocked.
 
 ## 4. Hook timeout
@@ -401,7 +394,7 @@ cd codex && MEZMO_CODEX_LIVE="$(command -v codex)" python3 -m unittest test_setu
 unset MEZMO_GOVERNANCE_HOOK MEZMO_GOVERNANCE_ADMIN_KEY MEZMO_GOVERNANCE_URL \
   MEZMO_GOVERNANCE_TOKEN MEZMO_GOVERNANCE_TIMEOUT_SECONDS
 rm -rf "$T"
-# macOS, only if you set them for a Dock launch:
+# macOS, only if an older guide had you set them for a Dock launch:
 launchctl unsetenv MEZMO_GOVERNANCE_URL; launchctl unsetenv MEZMO_GOVERNANCE_TOKEN
 ```
 
