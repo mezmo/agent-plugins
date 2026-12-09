@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -172,6 +173,19 @@ class SecretTests(unittest.TestCase):
         for value in (None, "", "abc"):
             so.keep_secret(value)
         self.assertEqual(so.one_line("abc and more"), "abc and more")
+
+    def test_no_doc_puts_a_secret_on_a_launchctl_command_line(self) -> None:
+        # launchctl setenv takes the value as an argument, which any local user's ps shows (sd:13167).
+        root = README.parent
+        setenv = re.compile(r"launchctl\s+setenv\s+[A-Z0-9_]*(?:TOKEN|KEY|SECRET|PASSWORD)\b")
+        found = []
+        for path in sorted(root.rglob("*.md")):
+            if {".git", "node_modules"} & set(path.relative_to(root).parts):
+                continue
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if setenv.search(line):
+                    found.append(f"{path.relative_to(root)}:{number}")
+        self.assertEqual(found, [])
 
 
 class RunJsonTests(unittest.TestCase):
