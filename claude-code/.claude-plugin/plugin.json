@@ -3,11 +3,17 @@
   "displayName": "Mezmo",
   "version": "0.12.3",
   "description": "Check Claude Code's Bash and MCP tool calls with Mezmo Governance, record them in the Mezmo ledger, connect Claude to Mezmo MCP, and send Claude Code telemetry to Mezmo.",
+  "icon": "./assets/icon.png",
   "author": {
     "name": "Mezmo",
     "url": "https://www.mezmo.com"
   },
   "homepage": "https://docs.mezmo.com/telemetry-pipelines/open-telemetry-source",
+  "repository": "https://github.com/mezmo/agent-plugins",
+  "license": "Apache-2.0",
+  "privacyPolicyUrl": "https://www.mezmo.com/privacy-policy",
+  "termsOfServiceUrl": "https://www.mezmo.com/terms-of-service",
+  "supportUrl": "https://www.mezmo.com/support",
   "keywords": [
     "mezmo",
     "governance",

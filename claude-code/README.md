@@ -12,6 +12,30 @@ Each is optional and set up separately.
 A small status display in the prompt footer tells you whether governance and telemetry are
 working.
 
+## What it sends, and where
+
+Until you run `/mezmo:setup`, the plugin sends nothing. After that it sends only to Mezmo, and
+only for the parts you turned on. Every destination comes from the [MCP URL](#mezmo-mcp),
+`https://mcp.mezmo.com/mcp` by default, whose Mezmo API is `https://api.mezmo.com`. The plugin
+sends nothing to Anthropic or to anyone else.
+
+| Part | On when | Sends to | What it sends |
+| --- | --- | --- | --- |
+| [Mezmo MCP](#mezmo-mcp) | Setup saves a personal access token | `https://mcp.mezmo.com/mcp` | The calls Claude makes to the `mezmo` server's tools, with their arguments, and your personal access token |
+| [Ledger](#ledger) | Setup saves a personal access token. `/mezmo:setup ledger` turns it off | `https://api.mezmo.com/v1/audit/events` | A record when each tool call starts and one when it ends: the session id, the tool's name, and whether it ran. For Bash and MCP calls, their arguments, exit status and duration, and their output only for the tools you list (by default, the `mezmo` server's). For other tools, such as Read or WebFetch, only the file path, search path, URL host, description or subagent type, never file contents, patterns, prompts or results. Arguments and output are cut at 4,096 characters and are not redacted. In an [investigation](#investigations), also what Claude writes between its calls, up to 2,000 characters each |
+| [Governance](#governance) | You turn it on with `/mezmo:setup governance` | `https://api.mezmo.com/governance/workflow/authorize` | Each Bash command, split into its parts, and each MCP tool call with its arguments, before it runs, and the governance service token |
+| [Telemetry](#telemetry) | You turn it on with `/mezmo:setup telemetry` | `https://logs.mezmo.com/otel` | Claude Code's own OpenTelemetry metrics, events and traces, sent by Claude Code from the settings setup writes. Prompt text, response text and tool details only if you opt in. Once per session the status display checks the ingestion key with an empty request |
+| Setup and `/mezmo:test` | You run them | The Mezmo API | Checks that record nothing: an empty batch to the ledger, and a status read of a made-up governance decision |
+
+On your machine, setup keeps each token in the macOS Keychain, the Linux keyring or a file under
+`~/.mezmo/keys` readable only by you, and its settings in `~/.mezmo/config.json`. Ledger records
+that couldn't be sent wait in `~/.mezmo/ledger-spool.jsonl`, also readable only by you.
+`/mezmo:remove` deletes the settings and the current environment's tokens. Delete the retry file
+yourself to discard what's waiting there.
+
+What Mezmo does with this data is covered by the
+[Mezmo Privacy Policy](https://www.mezmo.com/privacy-policy).
+
 ## Getting started
 
 1. **Install** from inside Claude Code:
@@ -609,7 +633,7 @@ Validation also lists every event the mod hooks and every call it makes. To type
 use the config Claude Code generates when it validates or tests the plugin:
 
 ```bash
-npx -p typescript tsc -p .claude-plugin/types/tsconfig.json
+npx -p typescript@7.0.2 tsc -p .claude-plugin/types/tsconfig.json
 ```
 
 `scripts/` holds the Python that runs the governance and ledger hooks, the MCP header helper, and
