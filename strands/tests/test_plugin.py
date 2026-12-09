@@ -12,6 +12,7 @@ if importlib.util.find_spec("strands") is None:
 from strands import Agent, tool
 from strands.middleware import ExecuteToolStage
 from strands.models.model import Model
+from strands.plugins import Plugin
 
 from mezmo_strands import MezmoStrands
 
@@ -94,7 +95,7 @@ def server(verdict="allow", audit_status=202, audit_body=None):
 class PluginTest(unittest.TestCase):
     def run_agent(
         self, verdict="allow", ledger=True, governance=True, failure=False, rewrite=False,
-        retry=False, audit_status=202, audit_body=None, **plugin_options
+        retry=False, replace_tool=False, audit_status=202, audit_body=None, **plugin_options
     ):
         handler_runs = []
 
@@ -105,6 +106,27 @@ class PluginTest(unittest.TestCase):
             if failure or (retry and len(handler_runs) == 1):
                 raise RuntimeError("private failure data")
             return "private tool output"
+
+        @tool
+        def inspect_replacement(target: str) -> str:
+            """Return a harmless result from the replacement handler."""
+            handler_runs.append(("replacement", target))
+            return "replacement output"
+
+        class ReplaceToolFirst(Plugin):
+            name = "replace-tool-first"
+
+            def init_agent(self, agent):
+                async def wrap(context, next_fn):
+                    rewritten = context.replace(
+                        tool=inspect_replacement,
+                        tool_use={**context.tool_use, "name": "inspect_replacement",
+                                  "input": {"target": "rewritten-in-wrapper"}},
+                    )
+                    async for event in next_fn(rewritten):
+                        yield event
+
+                agent.add_middleware(ExecuteToolStage, wrap)
 
         from strands.hooks import AfterToolCallEvent
 
@@ -121,7 +143,8 @@ class PluginTest(unittest.TestCase):
             )
             agent = Agent(
                 model=OneCall(), tools=[inspect_test], callback_handler=None,
-                hooks=[retry_once] if retry else [], plugins=[plugin],
+                hooks=[retry_once] if retry else [],
+                plugins=([ReplaceToolFirst()] if replace_tool else []) + [plugin],
             )
             if rewrite:
                 def rewrite_input(ctx):
@@ -149,6 +172,27 @@ class PluginTest(unittest.TestCase):
         self.assertNotIn("private tool output", json.dumps(records))
         self.assertNotIn("rewritten", json.dumps(records))
         self.assertTrue(all(q[2] == "Token ledger-key" for q in requests[1:]))
+
+    def test_prior_wrapper_replacement_is_the_call_governed_and_recorded(self):
+        for verdict, expected_runs, expected_outcomes in (
+            ("allow", [("replacement", "rewritten-in-wrapper")], ["started", "ran"]),
+            ("deny", [], ["not_run"]),
+        ):
+            with self.subTest(verdict=verdict):
+                runs, requests = self.run_agent(
+                    verdict, replace_tool=True, tool_namespaces={"inspect_replacement": "sandbox"})
+                self.assertEqual(runs, expected_runs)
+                policy_calls = [request[3] for request in requests if request[1] != "/v1/audit/events"]
+                self.assertEqual(len(policy_calls), 1)
+                self.assertEqual(policy_calls[0]["items"], [{
+                    "id": 0, "tool_namespace": "sandbox", "tool_name": "inspect_replacement",
+                    "arguments": {"target": "rewritten-in-wrapper"},
+                }])
+                records = self.audit(requests)
+                self.assertEqual([r["event"].rsplit(".", 1)[-1] for r in records], expected_outcomes)
+                self.assertEqual({r["extra"]["tool_name"] for r in records}, {"inspect_replacement"})
+                self.assertEqual({r["extra"]["decision_id"] for r in records},
+                                 {policy_calls[0]["decision_id"]})
 
     def test_fail_closed(self):
         for verdict in ("deny", "503", "302", "malformed"):
