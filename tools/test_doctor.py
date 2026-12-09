@@ -514,6 +514,23 @@ class HiddenPrerequisiteTests(DoctorTestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertStatus(result, "Copilot CLI smoke", "ok")
 
+    def test_a_smoke_id_fails_when_the_shell_gives_its_hook_a_bad_url(self) -> None:
+        # The smoke points the hook at a URL of its own; the hook the agent runs reads the shell's,
+        # which the settings FAIL refuses. A targeted smoke fails as the full report does.
+        self.agent("copilot", "GitHub Copilot CLI 1.0.95.")
+        self.copy_hook("copilot", ".copilot/hooks/mezmo_governance_hook.py")
+        good = json.loads((REPO / "copilot/hooks.example.json").read_text())["hooks"]["preToolUse"][0]
+        self.write(".copilot/hooks/mezmo-governance.json", {"version": 1, "hooks": {"preToolUse": [good]}})
+        bad = {"MEZMO_GOVERNANCE_URL": "http://governance.example.test/authorize"}
+        full = self.doctor(**bad)
+        self.assertStatus(full, "MEZMO_GOVERNANCE_URL", "FAIL")
+        self.assertStatus(full, "Copilot CLI smoke", "ok")
+        for check, subject in (("smoke.copilot-cli-smoke", "copilot-cli-smoke"), ("smoke", "smoke")):
+            with self.subTest(check=check):
+                result = self.doctor("--check", check, **bad)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("settings.mezmo-governance-url", self.assertStatus(result, subject, "FAIL"))
+
     def test_a_blocked_check_names_only_the_failures_that_stopped_it(self) -> None:
         # A bad timeout fails the settings but does not stop the Mezmo check; the missing URL does.
         result = self.doctor("--check", "mezmo", MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TIMEOUT_SECONDS="nan")

@@ -280,7 +280,7 @@ class Report:
         it, as those judge what the smoke ran, and when any line of its agent failed, stopping
         or not: the smoke runs the script by hand, so it passes while the agent never runs the
         hook, as with disableAllHooks, a disabled plugin or a managed switch, and the full report
-        fails there; so does a settings FAIL that names its agent as a reader of an unset shell
+        fails there; so does a settings FAIL that names its agent as a reader of an unset or refused shell
         variable, whose hook gets no key while the smoke gave it one. The smoke group fails the same
         way for any agent it smoked. A warn there gives a warn. A skip the check gave as its own
         result stays a skip, and a check that ran nothing else is a skip, so a typo still shows.
@@ -680,6 +680,10 @@ def check_settings(report: Report, agents: tuple = ()) -> bool:
             problem = url_problem(value)
             if problem:
                 report.line("FAIL", name, f"{shown_url(value)} {problem}", f"use {DEFAULT_URL}")
+                if readers:
+                    # Their smokes point the hook at a URL of their own, not this one: void such a pass too.
+                    report.unkeyed = readers
+                    report.unkeyed_ids.append(check_id(report.group, name))
                 ready = False
             else:
                 local = " (local mock)" if local_url(value) else ""

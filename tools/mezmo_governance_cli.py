@@ -156,8 +156,9 @@ Settings:
   FACTORY_HOME_OVERRIDE (Droid), else HOME.
   policy reads MEZMO_GOVERNANCE_ADMIN_KEY, or asks for it, and never MEZMO_GOVERNANCE_TOKEN: every
   governed agent can read that one. --url BASE sets the policy API, else it comes from
-  MEZMO_GOVERNANCE_URL, else https://api.mezmo.com/v3/governance. Every command refuses a --url,
-  MEZMO_GOVERNANCE_URL or MEZMO_LEDGER_URL with a user, password, query or fragment in it.
+  MEZMO_GOVERNANCE_URL, else https://api.mezmo.com/v3/governance. Every command but agents,
+  status and uninstall, which read no URL, refuses a --url, MEZMO_GOVERNANCE_URL or
+  MEZMO_LEDGER_URL with a user, password, query or fragment in it.
 
 Libraries ({', '.join(name for name, _ in LIBRARIES)}) are set up in app code: see each README.
 `python3 tools/doctor.py` is the same check as `doctor`.
@@ -174,6 +175,8 @@ class Usage(Exception):
 
 # The URL variables a command or its doctor reads.
 URL_ENVS = ("MEZMO_GOVERNANCE_URL", "MEZMO_LEDGER_URL")
+# Verbs that read no URL variable: a bad one, set for another tool, never stops them.
+LOCAL_VERBS = ("agents", "status", "uninstall")
 
 
 def url_inputs(url: Optional[str], label: str = "--url", envs: Sequence[str] = URL_ENVS) -> None:
@@ -2195,7 +2198,8 @@ def main(argv: Optional[list] = None) -> int:
         else:
             if verb not in FLAGS:
                 raise Usage(f"unknown command: {verb}")
-            url_inputs(None)
+            if verb not in LOCAL_VERBS:
+                url_inputs(None)
             flags = [arg for arg in args if arg.startswith("-")]
             names = [arg for arg in args if not arg.startswith("-")]
             if set(flags) - FLAGS[verb]:
