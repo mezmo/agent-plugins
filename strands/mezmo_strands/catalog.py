@@ -107,7 +107,8 @@ async def publish_catalog(*, base_url: str, token: str, agent, tool_namespace) -
 
     try:
         reply = await asyncio.wait_for(send(), _CATALOG_TIMEOUT)
-    except (httpx.HTTPError, TimeoutError):
+    # Python 3.10 raises a distinct asyncio.TimeoutError from wait_for.
+    except (httpx.HTTPError, asyncio.TimeoutError, TimeoutError):
         raise CatalogSyncError("Could not reach the Mezmo Governance catalog") from None
     if reply.status_code != 202:
         raise CatalogSyncError(f"Mezmo Governance catalog refused the inventory (HTTP {reply.status_code})")
