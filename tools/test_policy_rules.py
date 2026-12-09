@@ -828,6 +828,24 @@ class FreshAgentTests(RulesCase):
         self.assertIn("nothing to change", result.stdout)
         self.assertEqual(self.writes(), [])
 
+    def test_an_earlier_policy_with_an_open_draft_is_never_assigned(self) -> None:
+        self.governance["lose"].add("POST")
+        self.apply_yes(self.path, "--channel", "hook-example-1")
+        self.governance["lose"].discard("POST")
+        token = self.token(self.path, "--channel", "hook-example-1")
+        # Someone opened a draft on the earlier run's policy after the preview: the assign would govern
+        # the agent by a policy whose next revision no one reviewed.
+        (earlier,) = self.ours()
+        earlier["draft"] = "draft-example-1"
+        for args in ((), ("--yes", "--expect-revision", token)):
+            with self.subTest(args=args):
+                self.governance["calls"].clear()
+                result = self.apply("--rules", self.path, *args, "--channel", "hook-example-1")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("draft draft-example-1 is already open on policy", result.stdout)
+                self.assertEqual(self.writes(), [])
+        self.assertIsNone(self.agent.get("policy_id"))
+
     def test_a_lookalike_policy_is_never_reused(self) -> None:
         self.governance["lose"].add("POST")
         self.apply_yes(self.path, "--channel", "hook-example-1")

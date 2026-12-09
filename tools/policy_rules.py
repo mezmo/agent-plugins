@@ -790,6 +790,11 @@ def plan(path: str, http: Http, picked: list, drops: list, no_channel: bool) -> 
             reuse = matches[0]
             lines[0] = (f"{target} no policy yet: apply assigns policy \"{safe(reuse.get('name'))}\""
                         f" ({safe(reuse.get('policy_id'))}), an earlier run's")
+            held = draft_id_of(reuse)
+            if held:
+                # Its next revision is a draft no one reviewed: assigned, the agent would take it on accept.
+                refusals.append(f"draft {safe(held)} is already open on policy {safe(reuse.get('policy_id'))}, an earlier"
+                                " run's; finish or delete it in Mezmo, then run this again")
         if any(item.get("name") == name for item in map(as_dict, policies)):
             refusals.append(f"a policy is already named \"{name}\"; run again for another name")
     description = data.get("description", (policy or {}).get("description"))
