@@ -112,11 +112,13 @@ Commands:
   policy show              print the Mezmo agents, policies and rules, and which rule covers each
                            installed agent's shell and read tool
   policy apply [agent...]  add a deny rule for each shell tool and an allow rule for each read tool
-                           that no rule covers; --yes writes them through a Mezmo draft
+                           that no rule covers; --yes writes them into a Mezmo draft and stops:
+                           a person accepts the draft in Mezmo, as apply never publishes
   policy apply --rules FILE
                            print the plan for a rules file a person wrote: one Mezmo agent, its default
-                           and rules. --yes --expect-revision REV (the plan prints it) writes it: a new
-                           policy for an agent without one, else a draft on that revision. --drop ID
+                           and rules. --yes --expect-revision REV (the plan prints it) writes it into a
+                           draft on that revision and stops there; an agent with no policy is refused,
+                           as apply never creates or assigns one. --drop ID
                            leaves out a conflicting rule; --channel ID picks an approval channel;
                            --no-channel holds calls with no notice
                            Both take --agent NAME|ID: the Mezmo agent whose policy applies to every
@@ -1724,9 +1726,10 @@ def policy_show(records: list, policies: list, fixed: Optional[dict]) -> int:
 
 
 def write_rules(base: str, key: str, policy: dict, names: list, show: str = "./mezmo-governance policy show") -> tuple:
-    """Open a draft, write the kept rules plus the starter rules, accept it; on a failure, delete the draft.
+    """Open a draft, write the kept rules plus the starter rules, check it holds them; on a failure, delete it.
 
-    Returns (added, kept). A run stopped between steps leaves the draft open, and the next run stops on it.
+    The run stops at the draft: a person accepts it in Mezmo, as an agent holding the key may not publish a
+    policy (LOG-25744). Returns (added, kept, draft_id). The next run stops on the open draft.
     A reply that is no wanted status and no 4xx, such as a gateway's 502, is read back like no answer at all.
     """
     http = rules_http(base, key)
@@ -1748,8 +1751,6 @@ def write_rules(base: str, key: str, policy: dict, names: list, show: str = "./m
     draft_id = str(draft.get("draft_id") or "")
     if not draft_id:
         raise Failure("Mezmo opened a draft but sent no draft_id; finish or delete it in Mezmo")
-    # Set as the accept is sent: from then on the accept may have landed, so a Ctrl-C leaves the draft.
-    accepting = False
     try:
         try:
             # The write replaces the draft's rules: a draft read wrong would drop every rule it kept.
@@ -1782,14 +1783,6 @@ def write_rules(base: str, key: str, policy: dict, names: list, show: str = "./m
             policy_rules.confirm_draft(http, path, draft_id, content, written)
         except policy_rules.Refused as error:
             raise Failure(str(error)) from error
-        accepting = True
-        status, body, _ = policy_rules.sent(http, "accept the draft", "PATCH", path, {"draft_id": draft_id})
-        # A 200 that shows no policy at the draft's revision holding the written content is read back like no
-        # answer at all: the revision id alone does not show the rules Mezmo kept.
-        unknown = not policy_rules.settled(status, (200,)) or (
-            status == 200 and not policy_rules.published(body, draft_id, content, str(policy.get("policy_id"))))
-        if not unknown:
-            answer((status, as_dict(body)), 200, "accept the draft")
     except Exception as error:
         # Any stop after the draft opened, an unexpected one too, deletes it: left open, it blocks every later apply.
         # Any reply to the delete, even none, is checked by a read-back: it alone says the draft and the policy now.
@@ -1798,20 +1791,10 @@ def write_rules(base: str, key: str, policy: dict, names: list, show: str = "./m
         stop = error if isinstance(error, Failure) else policy_rules.unexpected("write the draft", error)
         raise Failure(f"{stop}; {policy_rules.standing(http, parent, path, draft_id, show)}") from error
     except BaseException:
-        # Ctrl-C before the accept was sent: delete the draft too, then let the interrupt end the run.
-        if not accepting:
-            policy_rules.drop_draft(http, f"{path}/draft/{quote(draft_id, safe='')}")
+        # Ctrl-C before the draft holds the rules: delete it too, then let the interrupt end the run.
+        policy_rules.drop_draft(http, f"{path}/draft/{quote(draft_id, safe='')}")
         raise
-    if unknown:
-        # The accept may have landed: only the revision read-back certifies it, and the draft stays open otherwise.
-        try:
-            policy_rules.settle_accept(http, str(policy.get("revision_id") or "none"), path, draft_id, content, show)
-        except policy_rules.Refused as error:
-            raise Failure(str(error)) from error
-        except Exception as error:
-            raise Failure(f"{policy_rules.unexpected('accept the draft', error)}; its result is unknown, and draft"
-                          f" {draft_id} may be open or published. Run {show}") from error
-    return added, kept
+    return added, kept, draft_id
 
 
 def policy_apply(base: str, key: str, records: list, policies: list, fixed: Optional[dict], names: list, yes: bool,
@@ -1841,14 +1824,16 @@ def policy_apply(base: str, key: str, records: list, policies: list, fixed: Opti
         if not yes:
             continue
         try:
-            added, kept = write_rules(base, key, policy, chosen, show)
+            added, kept, draft_id = write_rules(base, key, policy, chosen, show)
         except Failure as error:
             print(f"FAIL  {policy.get('name')}: {error}", flush=True)
             failed = True
             continue
-        print(f"ok    {policy.get('name')}: {len(added)} rule{'' if len(added) == 1 else 's'} added, {len(kept)} kept", flush=True)
+        print(f"ok    {policy.get('name')}: {len(added)} rule{'' if len(added) == 1 else 's'} added, {len(kept)} kept;"
+              f" draft {policy_rules.safe(draft_id)} holds them, unpublished: accept it in Mezmo to publish them", flush=True)
     if planned and not yes:
-        print("Nothing changed. Run again with --yes to add these rules through a Mezmo draft.", flush=True)
+        print("Nothing changed. Run again with --yes to write these rules into a Mezmo draft; a person accepts it"
+              " in Mezmo.", flush=True)
     return 1 if failed else 0
 
 

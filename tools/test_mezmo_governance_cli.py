@@ -2104,7 +2104,7 @@ def flat(tool: dict, recourse: str, namespace: dict = None) -> dict:
 
 
 class StarterDraftInterruptTests(unittest.TestCase):
-    """policy apply's starter-rule draft: Ctrl-C before the accept is sent deletes the draft (sd:12994)."""
+    """policy apply's starter-rule draft: Ctrl-C before it holds the rules deletes the draft (sd:12994)."""
 
     def run_write(self, fail_on: str) -> list:
         calls: list = []
@@ -2128,12 +2128,6 @@ class StarterDraftInterruptTests(unittest.TestCase):
     def test_ctrl_c_during_the_write_deletes_the_draft_and_goes_on(self) -> None:
         calls = self.run_write("PUT")
         self.assertEqual(calls[-1], ("DELETE", "/v3/governance/policy/p1/draft/d1"))
-
-    def test_ctrl_c_during_the_accept_leaves_the_draft(self) -> None:
-        calls = self.run_write("PATCH")
-        self.assertIn("PATCH", [method for method, _ in calls])
-        self.assertNotIn("DELETE", [method for method, _ in calls])
-
 
 class PolicyTests(CliTestCase):
     """policy show and apply against the mock's in-memory agent and policy."""
@@ -2164,6 +2158,12 @@ class PolicyTests(CliTestCase):
 
     def writes(self) -> list:
         return [(method, path) for method, path, _, _ in self.governance["calls"] if method != "GET"]
+
+    def accept(self) -> None:
+        """Accept each open draft, as a person does in Mezmo: policy apply stops before this step."""
+        for policy in self.governance["policies"]:
+            if policy["draft"]:
+                self.call("PATCH", f"/policy/{policy['policy_id']}", {"draft_id": policy["draft"]})
 
     def test_show_prints_agents_rules_default_and_coverage(self) -> None:
         self.cli("install", "claude-code", "codex")
@@ -2243,6 +2243,25 @@ class PolicyTests(CliTestCase):
         self.assertEqual(json.dumps(self.governance["policies"]), before)
         self.assertEqual(self.writes(), [])
 
+    def test_apply_yes_stops_at_the_draft_and_never_publishes(self) -> None:
+        # LOG-25744: an agent may write a draft, never publish one; a person accepts it in Mezmo.
+        self.cli("install", "claude-code")
+        before = (self.mock_policy["revision_id"], json.dumps(self.mock_policy["rules"]))
+        result = self.policy("apply", "--yes")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("PATCH", [method for method, _ in self.writes()])
+        self.assertEqual((self.mock_policy["revision_id"], json.dumps(self.mock_policy["rules"])), before)
+        draft = self.mock_policy["draft"]
+        self.assertTrue(draft)
+        self.assertIn({"op": "in", "value": ["Bash"]}, [rule["definition"]["tool"] for rule in self.governance["drafts"][draft]["rules"]])
+        self.assertIn(f"draft {draft} holds them, unpublished: accept it in Mezmo", result.stdout)
+        # A second run stops on the open draft and writes nothing more.
+        self.governance["calls"].clear()
+        again = self.policy("apply", "--yes")
+        self.assertEqual(again.returncode, 1, again.stdout)
+        self.assertIn(f"draft {draft} is already open", again.stdout)
+        self.assertEqual(self.writes(), [])
+
     def test_apply_yes_writes_through_a_draft_and_keeps_every_rule(self) -> None:
         self.cli("install", "claude-code")
         kept = flat({"op": "eq", "value": "Write"}, "approval_required")
@@ -2251,7 +2270,8 @@ class PolicyTests(CliTestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         root = f"/v3/governance/policy/{self.mock_policy['policy_id']}"
         draft = self.governance["calls"][3][1].rsplit("/", 1)[1]
-        self.assertEqual(self.writes(), [("POST", f"{root}/draft"), ("PUT", f"{root}/draft/{draft}"), ("PATCH", root)])
+        self.assertEqual(self.writes(), [("POST", f"{root}/draft"), ("PUT", f"{root}/draft/{draft}")])
+        self.accept()
         self.assertIsNone(self.mock_policy["draft"])
         self.assertEqual(self.mock_policy["description"], "A stand-in for trying policy show and apply")
         rules = self.mock_policy["rules"]
@@ -2265,7 +2285,7 @@ class PolicyTests(CliTestCase):
             ],
         )
         self.assertIn("  add      deny in claude_code tool in Bash: Shell blocked by Mezmo policy", result.stdout)
-        self.assertIn("ok    Mock policy: 1 rule added, 2 kept", result.stdout)
+        self.assertIn(f"ok    Mock policy: 1 rule added, 2 kept; draft {draft} holds them, unpublished", result.stdout)
         # A second run finds Bash covered and opens no draft.
         self.governance["calls"].clear()
         again = self.policy("apply", "--yes")
@@ -2278,6 +2298,7 @@ class PolicyTests(CliTestCase):
         self.cli("install", "claude-code", "copilot", "pi")
         result = self.policy("apply", "--yes")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.accept()
         deny = {"recourse": "deny", "code": "FORBIDDEN_TOOL", "error_message": "Shell blocked by Mezmo policy"}
         self.assertEqual(
             [rule["definition"] for rule in self.mock_policy["rules"][1:]],
@@ -2296,6 +2317,7 @@ class PolicyTests(CliTestCase):
         self.cli("install", "claude-code", "codex")
         result = self.policy("apply", "--yes")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.accept()
         self.assertNotIn("apply_patch", result.stdout)
         self.assertEqual(
             [rule["definition"] for rule in self.mock_policy["rules"][1:]],
@@ -2328,6 +2350,7 @@ class PolicyTests(CliTestCase):
         self.cli("install", "codex")
         result = self.policy("apply", "--yes")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.accept()
         self.assertIn(f"policy  Mock policy ({self.mock_policy['policy_id']}) for codex:", result.stdout)
         tools = [rule["definition"]["tool"]["value"] for rule in self.mock_policy["rules"][1:]]
         self.assertEqual(tools, [["Bash"]])
@@ -2351,6 +2374,8 @@ class PolicyTests(CliTestCase):
                 self.assertIn(f"cover   codex in {policy}: shell Bash not covered", result.stdout)
         result = self.policy("apply", "--agent", "Cursor on example.test", "--yes")
         self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIsNone(self.mock_policy["draft"])
+        self.accept()
         self.assertEqual(len(other["rules"]), 2)
         self.assertEqual(self.mock_policy["rules"], [self.seeded])
         result = self.policy("show", "--agent", "nobody")
@@ -2394,6 +2419,7 @@ class PolicyTests(CliTestCase):
                 self.call("DELETE", f"/policy/{self.mock_policy['policy_id']}/draft/{draft}")
         result = self.policy("apply", "--yes")
         self.assertEqual(result.returncode, 0, result.stdout)
+        self.accept()
         # The seeded rule plus the Bash deny.
         self.assertEqual(len(self.mock_policy["rules"]), 2)
 
@@ -2409,12 +2435,9 @@ class PolicyTests(CliTestCase):
         self.assertEqual([method for method, _ in self.writes()], ["POST"])
         self.assertIn(draft, self.governance["drafts"])
 
-    def test_a_failed_write_or_accept_deletes_the_draft(self) -> None:
+    def test_a_failed_write_deletes_the_draft(self) -> None:
         self.cli("install", "claude-code")
-        for method, step, calls in (
-            ("PUT", "write the draft", ["POST", "PUT", "DELETE"]),
-            ("PATCH", "accept the draft", ["POST", "PUT", "PATCH", "DELETE"]),
-        ):
+        for method, step, calls in (("PUT", "write the draft", ["POST", "PUT", "DELETE"]),):
             with self.subTest(method=method):
                 self.governance["calls"].clear()
                 self.governance["fail"] = {method: 400}
@@ -2458,31 +2481,8 @@ class PolicyTests(CliTestCase):
         self.governance["land"] = {"PUT": 200}
         result = self.policy("apply", "--yes")
         self.assertEqual(result.returncode, 0, result.stdout)
+        self.accept()
         self.assertEqual(len(self.mock_policy["rules"]), 2)
-
-    def test_an_accept_answered_200_without_landing_is_not_reported_done(self) -> None:
-        self.cli("install", "claude-code")
-        self.governance["fail"] = {"PATCH": 200}
-        result = self.policy("apply", "--yes")
-        self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertNotIn("rule added", result.stdout)
-        self.assertIn("left open", result.stdout)
-        self.assertEqual(self.mock_policy["rules"], [self.seeded])
-
-    def test_an_accept_that_keeps_the_old_rules_is_not_reported_done(self) -> None:
-        # The accept's 200 shows the draft's revision id, but the policy holds its old rules: the id alone is
-        # no proof, so the reply's content, then a read-back, decides.
-        self.cli("install", "claude-code")
-        root = f"/v3/governance/policy/{self.mock_policy['policy_id']}"
-        seeded = self.seeded
-
-        def kept(state: dict) -> None:
-            state["policies"][0]["rules"] = [seeded]
-        self.governance["on"][("PATCH", root)] = kept
-        result = self.policy("apply", "--yes")
-        self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertNotIn("rule added", result.stdout)
-        self.assertIn("rules differ from this plan", result.stdout)
 
     def test_a_json_stop_masks_the_admin_key_a_reply_echoes(self) -> None:
         # A server that echoes the Authorization header in its error, the key at the 300-character cut.
@@ -2528,38 +2528,6 @@ class PolicyTests(CliTestCase):
         stop, = [json.loads(line) for line in result.stdout.splitlines()]
         self.assertIn("codex", stop["failed"])
 
-    def test_an_accept_with_no_answer_is_unknown_and_the_draft_is_left_open(self) -> None:
-        # No revision has the draft's id: the accept may still land, so the draft stays for a person.
-        self.cli("install", "claude-code")
-        self.governance["fail"] = {"PATCH": 0}
-        result = self.policy("apply", "--yes")
-        self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn("FAIL  Mock policy: accept the draft: its result is unknown", result.stdout)
-        self.assertIn("left open", result.stdout)
-        # The recovery reads the server the apply wrote to, not the default one.
-        self.assertIn(f"Run {LAUNCHER} policy show --url {self.base}, then", result.stdout)
-        self.assertNotIn("DELETE", [method for method, _ in self.writes()])
-        self.assertEqual(self.mock_policy["rules"], [self.seeded])
-
-    def test_an_accept_a_gateway_answers_502_is_settled_from_the_revision(self) -> None:
-        # The service publishes the draft, then a gateway answers 502: the read-back proves the rules landed.
-        self.cli("install", "claude-code")
-        self.governance["land"] = {"PATCH": 502}
-        result = self.policy("apply", "--yes")
-        self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn("ok    Mock policy: 1 rule added, 1 kept", result.stdout)
-        self.assertNotIn("DELETE", [method for method, _ in self.writes()])
-        self.assertEqual(len(self.mock_policy["rules"]), 2)
-
-    def test_an_accept_refused_by_a_502_leaves_the_draft_and_claims_nothing(self) -> None:
-        self.cli("install", "claude-code")
-        self.governance["fail"] = {"PATCH": 502}
-        result = self.policy("apply", "--yes")
-        self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn("left open", result.stdout)
-        self.assertNotIn("deleted the draft", result.stdout)
-        self.assertNotIn("DELETE", [method for method, _ in self.writes()])
-
     def test_a_delete_is_reported_by_the_read_back_not_the_reply(self) -> None:
         self.cli("install", "claude-code")
         for table, done in (("land", "deleted the draft"), ("fail", "is still open; delete it in Mezmo")):
@@ -2596,6 +2564,7 @@ class PolicyTests(CliTestCase):
         before = json.dumps(other)
         result = self.policy("apply", "--yes")
         self.assertEqual(result.returncode, 0, result.stdout)
+        self.accept()
         self.assertNotIn("Codex policy", result.stdout)
         self.assertEqual(json.dumps(other), before)
         # The seeded rule plus the Bash deny.
@@ -2722,10 +2691,10 @@ class PolicyTests(CliTestCase):
         self.assertEqual(puts[0].get("description"), "Guards the shell")
         self.assertEqual(self.mock_policy["description"], "Guards the shell")
 
-    def test_a_draft_write_or_accept_error_quoting_the_key_is_masked(self) -> None:
+    def test_a_draft_write_error_quoting_the_key_is_masked(self) -> None:
         # policy apply --yes prints a policy's FAIL line in text mode: a server's error text that quotes the
         # key must reach it masked, as it does in a --json stop.
-        for method in ("PUT", "PATCH"):
+        for method in ("PUT",):
             with self.subTest(method=method):
                 self.setUp()
                 self.cli("install", "claude-code")
