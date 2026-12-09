@@ -24,8 +24,6 @@ REPO = DOCTOR.parent.parent
 # Mezmo setup's files under a temporary HOME, as the plugin tests write them.
 sys.path.insert(0, str(REPO / "codex"))
 import support_settings  # noqa: E402
-# The shape of what ledger_investigation.py launch sets MEZMO_LEDGER_LAUNCHED to: the name of its one-time claim.
-LAUNCH_MARKER = "0123456789abcdef" * 2
 CANARY = "canary-key-7f3e9b21"
 # The personal access token holds the canary too, so the check that output never holds it covers both keys.
 PAT = CANARY + "-pat"
@@ -950,14 +948,15 @@ class ClaudeCodeTests(DoctorTestCase):
 
         line = self.assertStatus(result, "Claude Code incident key", "warn")
         self.assertIn("MEZMO_LEDGER_INCIDENT_KEY=pagerduty:TEST-1 is set in this shell", line)
-        self.assertIn("the ledger hooks ignore it", line)
+        self.assertIn("but no longer read", line)
+        self.assertIn("Fix: unset it", self.line(result, "Claude Code incident key"))
         self.assertIn("unused since 0.6.0", self.assertStatus(result, "Claude Code ledger account", "warn"))
         self.assertIn("Fix: remove it", self.line(result, "Claude Code ledger account"))
-        # From settings.json too, and a marker for another key does not vouch for it.
+        # From settings.json too.
         settings = json.loads((self.home / ".claude/settings.json").read_text())
         settings["env"] = {"MEZMO_LEDGER_INCIDENT_KEY": "jira:LOG-1"}
         self.write(".claude/settings.json", settings)
-        result = self.doctor(MEZMO_LEDGER_LAUNCHED=LAUNCH_MARKER)
+        result = self.doctor()
         self.assertIn("jira:LOG-1 is set under env in ~/.claude/settings.json", self.assertStatus(result, "Claude Code incident key", "warn"))
 
         # A project's settings outrank the user's, and are checked too.
@@ -967,11 +966,6 @@ class ClaudeCodeTests(DoctorTestCase):
         line = self.assertStatus(self.doctor(), "Claude Code incident key", "warn")
         self.assertIn("jira:LOG-2 is set under env in", line)
         (project / "settings.json").unlink()
-
-        del settings["env"]
-        self.write(".claude/settings.json", settings)
-        result = self.doctor(MEZMO_LEDGER_INCIDENT_KEY="pagerduty:TEST-1", MEZMO_LEDGER_LAUNCHED=LAUNCH_MARKER)
-        self.assertIn("set by ledger_investigation.py launch", self.assertStatus(result, "Claude Code incident key", "info"))
 
     def test_a_malformed_ledger_key_never_appears_in_the_output(self) -> None:
         # A saved token with a stray newline makes the request itself fail; the error names the header.
@@ -1346,13 +1340,11 @@ class CodexTests(DoctorTestCase):
 
         self.assertEqual(result.returncode, 0, result.stdout)
         line = self.assertStatus(result, "Codex incident key", "warn")
-        self.assertIn("the ledger hooks ignore it", line)
+        self.assertIn("but no longer read", line)
         self.assertIn('pkill -f "codex app-server"', line)
         line = self.assertStatus(result, "Codex ledger account", "warn")
         self.assertIn("unused since 0.6.0", line)
         self.assertIn('pkill -f "codex app-server"', line)
-        result = self.doctor(MEZMO_LEDGER_INCIDENT_KEY="pagerduty:TEST-1", MEZMO_LEDGER_LAUNCHED=LAUNCH_MARKER)
-        self.assertStatus(result, "Codex incident key", "info")
 
     def test_an_untrusted_ledger_handler_fails_no_check(self) -> None:
         # install adds the ledger handler after the governance handler; until the user trusts it, only the ledger is off.

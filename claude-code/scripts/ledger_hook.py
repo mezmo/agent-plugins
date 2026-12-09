@@ -10,14 +10,16 @@ Bash and MCP group, and Claude Code runs the two in parallel:
   after a deny.
 - Off until /mezmo:setup turns the ledger on and saves a personal access token for the API host
   (ledger.load_ledger_config): then it exits at once.
-- A Bash call that ran ledger_investigation.py's join or close puts the session in that
-  investigation, or takes it out, in the session state, and sends `joined` or `closed`.
+- The Mezmo server's open_investigation, close_investigation and reopen_investigation replies
+  put the session in an investigation, or take it out, in the session state, before the call's
+  end event is built. Every event sent while the session holds an investigation carries its
+  `investigation_id`.
 - A Mezmo Memory brief or Insights read that ran adds its references to the session state, so
   the next call's `started` carries what the agent knew when it acted.
 - Each run, and a Stop hook at the end of each turn, reads the transcript from where the last run
-  stopped and sends what Claude wrote as `agent.investigation.step`, at most MAX_STEPS_PER_HOOK a
-  run, each under the investigation the session was in when Claude wrote it. Text written outside
-  every investigation isn't sent. With the ledger off, it only moves past what is there.
+  stopped and sends what Claude wrote as `agent.session.step`, at most MAX_STEPS_PER_HOOK a run,
+  each under the investigation the session held when Claude wrote it. Text written outside every
+  investigation isn't sent. With the ledger off, it only moves past what is there.
 - It never prints hook output and always exits 0, so it can never block or change a tool call.
 - Each run sends its events and resends saved ones on their own threads, waits for all of them up
   to one short deadline, and saves what it couldn't send to ~/.mezmo/ledger-spool.jsonl for a
@@ -36,11 +38,11 @@ from functools import partial
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 import ledger
-from governance_hook import CLAUDE_APP_SERVERS, MCP_TOOL_PREFIX, session_state_path, update_session_state
+from governance_hook import CLAUDE_APP_SERVERS, MCP_TOOL_PREFIX, update_session_state
 
 LEDGER_EVENTS = frozenset({"PermissionDenied", "PostToolUse", "PostToolUseFailure", "PreToolUse"})
-# The longest a join, a close or a reference write waits for the session state's lock. Past it the
-# change is not made.
+# The longest an investigation change or a reference write waits for the session state's lock.
+# Past it the change is not made.
 INVESTIGATION_STATE_TIMEOUT_SECONDS = 1.0
 
 # The longest the last send's record waits for the session state's lock. Past it, it isn't kept.
@@ -103,103 +105,45 @@ def _new_event(*, config: ledger.LedgerConfig, hook_input: Mapping[str, Any]) ->
         return None
 
 
-def _state_incident_key(*, hook_input: Mapping[str, Any]) -> Any:
-    """The incident key of the investigation in this session's state, or None. Never raises."""
-    try:
-        state = json.loads(session_state_path(hook_input["session_id"].strip()).read_text(encoding="utf-8"))
-        return state["investigation"]["incident_key"]
-    except Exception:
-        return None
-
-
 def _lock_timeout(*, deadline: float) -> float:
     """How long a state change may wait for the session state's lock: never past `deadline`."""
     return max(0.0, min(INVESTIGATION_STATE_TIMEOUT_SECONDS, deadline - time.monotonic()))
 
 
-def _join(
-    *,
-    config: ledger.LedgerConfig,
-    deadline: float,
-    hook_input: Mapping[str, Any],
-    incident_key: str,
-    service: Optional[str],
-) -> Optional[Dict[str, Any]]:
-    """Put the session in the investigation, then build `joined`. None when the state didn't take it.
+def _apply_investigation_reply(*, change: Tuple[str, str], deadline: float, hook_input: Mapping[str, Any]) -> None:
+    """Apply what this call's investigation tool reply changes to the session state. Never raises.
 
-    Never raises.
+    Holding another investigation closes the one held before. The first investigation a session
+    holds moves the transcript offset to the end: nothing written before it is filed under one.
     """
-    try:
-        joined_at = datetime.now(timezone.utc).isoformat()
-        investigation = {"incident_key": incident_key, "joined_at": joined_at}
-        if service is not None:
-            investigation["service"] = service
-        path = hook_input.get("transcript_path")
+    action, investigation_id = change
+    at = datetime.now(timezone.utc).isoformat()
+    path = hook_input.get("transcript_path")
 
-        def join(state: Dict[str, Any]) -> None:
-            if not ledger.investigation_windows(state) and isinstance(path, str) and path:
-                # Nothing before the join is filed under it, so there's no need to read it.
-                try:
-                    state[ledger.TRANSCRIPT_OFFSET_FIELD] = os.path.getsize(path)
-                except OSError:
-                    pass
-            # Joining another investigation ends the one the session was in.
-            ledger.close_investigation(state, closed_at=joined_at)
-            state["investigation"] = investigation
+    def apply(state: Dict[str, Any]) -> None:
+        if (ledger.held_investigation(state) == investigation_id) == (action == "hold"):
+            return
+        if action == "hold" and not ledger.investigation_windows(state) and isinstance(path, str) and path:
+            try:
+                state[ledger.TRANSCRIPT_OFFSET_FIELD] = os.path.getsize(path)
+            except OSError:
+                pass
+        ledger.close_investigation(state, closed_at=at)
+        if action == "hold":
+            state["investigation"] = {"investigation_id": investigation_id, "joined_at": at}
 
-        update_session_state(hook_input, join, lock_timeout=_lock_timeout(deadline=deadline))
-        if _state_incident_key(hook_input=hook_input) != incident_key:
-            ledger.ledger_warn(message=f"Mezmo ledger could not join {incident_key}: the session state was not written")
-            return None
-        return ledger.investigation_event(
-            action="joined",
-            config=config,
-            hook_input=hook_input,
-            incident_key=incident_key,
-            service=service,
+    update_session_state(hook_input, apply, lock_timeout=_lock_timeout(deadline=deadline))
+    held = ledger.held_investigation(ledger._session_state(hook_input=hook_input))
+    if (held == investigation_id) != (action == "hold"):
+        ledger.ledger_warn(
+            message=f"Mezmo ledger could not {action} investigation {investigation_id}: the session state was not written"
         )
-    except Exception as error:
-        ledger.ledger_warn(message=f"Mezmo ledger could not join {incident_key}: {str(error) or type(error).__name__}")
-        return None
-
-
-def _close(
-    *,
-    closing: Optional[Mapping[str, str]],
-    config: ledger.LedgerConfig,
-    deadline: float,
-    hook_input: Mapping[str, Any],
-    incident_key: str,
-) -> Optional[Dict[str, Any]]:
-    """Build `closed`, then take the session out of the investigation when it is in this one.
-
-    `closed` is sent either way. Never raises.
-    """
-    closed: Optional[Dict[str, Any]] = None
-    try:
-        closed = ledger.investigation_event(
-            action="closed", closing=closing, config=config, hook_input=hook_input, incident_key=incident_key
-        )
-
-        def leave(state: Dict[str, Any]) -> None:
-            investigation = state.get("investigation")
-            if isinstance(investigation, dict) and investigation.get("incident_key") == incident_key:
-                ledger.close_investigation(state, closed_at=datetime.now(timezone.utc).isoformat())
-
-        # No write for another investigation, so a close can't create a state file.
-        if _state_incident_key(hook_input=hook_input) == incident_key:
-            update_session_state(hook_input, leave, lock_timeout=_lock_timeout(deadline=deadline))
-            if _state_incident_key(hook_input=hook_input) == incident_key:
-                ledger.ledger_warn(message=f"Mezmo ledger could not close {incident_key} in the session state")
-    except Exception as error:
-        ledger.ledger_warn(message=f"Mezmo ledger could not close {incident_key}: {str(error) or type(error).__name__}")
-    return closed
 
 
 def _steps(*, deadline: float, hook_input: Mapping[str, Any]) -> List[Dict[str, Any]]:
     """The step events for what Claude wrote since the last read, at most MAX_STEPS_PER_HOOK. Never raises.
 
-    Each goes to the investigation whose join and close bracket the time Claude wrote it. The
+    Each goes to the investigation whose hold and close bracket the time Claude wrote it. The
     offset is saved without the lock having to be won: two runs reading the same text send it with
     the same step_id, and readers keep one.
     """
@@ -223,11 +167,11 @@ def _steps(*, deadline: float, hook_input: Mapping[str, Any]) -> List[Dict[str, 
             step = ledger.transcript_step(record)
             if step is not None:
                 text, step_id, written_at = step
-                for incident_key, joined_at, closed_at in reversed(windows):
+                for investigation_id, joined_at, closed_at in reversed(windows):
                     if joined_at <= written_at and (closed_at is None or written_at <= closed_at):
                         event = ledger.step_event(
                             hook_input=hook_input,
-                            incident_key=incident_key,
+                            investigation_id=investigation_id,
                             step_id=step_id,
                             text=text,
                             written_at=written_at,
@@ -262,14 +206,12 @@ def _steps(*, deadline: float, hook_input: Mapping[str, Any]) -> List[Dict[str, 
 
 def _skip_transcript(*, hook_input: Mapping[str, Any]) -> None:
     """With the ledger off, move past what Claude wrote, so turning it back on doesn't send what
-    was written while it was off. Only for a session that has steps to send, or a launched one that
-    may join when the ledger comes on. Never raises."""
+    was written while it was off. Only for a session that has steps to send. Never raises."""
     try:
         path = hook_input.get("transcript_path")
         if not isinstance(path, str) or not path:
             return
-        if not ledger.investigation_windows(ledger._session_state(hook_input=hook_input)) \
-                and ledger._setting(ledger.LEDGER_INCIDENT_KEY_ENV) is None:
+        if not ledger.investigation_windows(ledger._session_state(hook_input=hook_input)):
             return
 
         def change(state: Dict[str, Any]) -> None:
@@ -285,7 +227,8 @@ def _record_references(*, deadline: float, hook_input: Mapping[str, Any]) -> Non
     """Add the references this call gives to the session state. Never raises, and never warns.
 
     A call that gives none writes nothing, so it never creates or rewrites a state file. The merge
-    runs on the state update_session_state read under its lock, which it waits for as a join does.
+    runs on the state update_session_state read under its lock, which it waits for as an
+    investigation change does.
     """
     try:
         references = ledger.tool_references(hook_input=hook_input, read_at=datetime.now(timezone.utc).isoformat())
@@ -350,13 +293,13 @@ def _record_last_send(
 def handle(event: Mapping[str, Any], *, ledger_http: Optional[ledger.LedgerHttp] = None) -> None:
     """Send this call's events while resending saved ones, and wait up to one deadline. Never raises.
 
-    A join is written to the session state before the call's event is built, so the join's own
-    `ran` carries the investigation, and a close is cleared after. A call that ran and read Mezmo
-    Memory or Insights adds its references to the state once the requests are started, so its own
-    `ran` doesn't carry them. Each waits for the state's lock at most
-    INVESTIGATION_STATE_TIMEOUT_SECONDS and never past the deadline. The call's event and an
-    investigation event each go in a request of their own, so one's refusal or retry never touches
-    another, and the steps go together in one more. Only this thread saves the new events, each
+    An investigation tool's reply that holds an investigation changes the session state before the
+    call's end event is built and one that closes it after, so both `ran`s carry it. A call that ran and read
+    Mezmo Memory or Insights adds its references to the state once the requests are started, so its
+    own `ran` doesn't carry them. Each waits for the state's lock at most
+    INVESTIGATION_STATE_TIMEOUT_SECONDS and never past the deadline. The call's event goes in a
+    request of its own, so a refusal or retry of the steps never touches it, and the steps go
+    together in one more. Only this thread saves the new events, each
     request's by its own result, so each is saved at most once and never by a thread os._exit
     could cut off. A thread still running at the deadline is abandoned, and the duplicate it may
     still deliver is accepted.
@@ -367,7 +310,10 @@ def handle(event: Mapping[str, Any], *, ledger_http: Optional[ledger.LedgerHttp]
         stop = event.get("hook_event_name") == "Stop"
         if not stop and (event.get("hook_event_name") not in LEDGER_EVENTS or not _recorded(event)):
             return
-        if not stop and ledger._skip_ledger_mcp_tool(hook_input=event):
+        # A skipped read still closes the investigation its reply says another session closed.
+        skip = not stop and ledger._skip_ledger_mcp_tool(hook_input=event)
+        change = ledger.investigation_change(hook_input=event)
+        if skip and change is None:
             return
         try:
             config = ledger.load_ledger_config()
@@ -380,32 +326,14 @@ def handle(event: Mapping[str, Any], *, ledger_http: Optional[ledger.LedgerHttp]
         # events are built and the state written, so a slow git lookup or lock can't push the save
         # past it.
         deadline = time.monotonic() + ledger.LEDGER_TIMEOUT_SECONDS
-        ledger.adopt_launched_investigation(
-            hook_input=event,
-            update=lambda change: update_session_state(event, change, lock_timeout=_lock_timeout(deadline=deadline)),
-        )
-        investigation = ledger.investigation_action(hook_input=event)
-        investigation_event: Optional[Dict[str, Any]] = None
-        if investigation is not None and investigation[0] == "joined":
-            investigation_event = _join(
-                config=config,
-                deadline=deadline,
-                hook_input=event,
-                incident_key=investigation[1],
-                service=investigation[2],
-            )
-        new_event = None if stop else _new_event(config=config, hook_input=event)
-        if investigation is not None and investigation[0] == "closed":
-            investigation_event = _close(
-                closing=investigation[3],
-                config=config,
-                deadline=deadline,
-                hook_input=event,
-                incident_key=investigation[1],
-            )
+        if change is not None and change[0] == "hold":
+            _apply_investigation_reply(change=change, deadline=deadline, hook_input=event)
+        new_event = None if stop or skip else _new_event(config=config, hook_input=event)
+        if change is not None and change[0] == "close":
+            _apply_investigation_reply(change=change, deadline=deadline, hook_input=event)
         steps = _steps(deadline=deadline, hook_input=event)
-        # The call's own record first, each in a request of its own; the steps together in one more.
-        batches = [[new] for new in (new_event, investigation_event) if new is not None] + ([steps] if steps else [])
+        # The call's own record first, in a request of its own; the steps together in one more.
+        batches = ([[new_event]] if new_event is not None else []) + ([steps] if steps else [])
         sends: List[Tuple[List[Dict[str, Any]], List[ledger.LedgerSendResult], Dict[str, Any]]] = [
             (batch, [], {}) for batch in batches
         ]

@@ -39,7 +39,7 @@ Arguments: $ARGUMENTS
    | `MCP URL: ... (the environment)` | `MEZMO_MCP_URL` comes from the shell or managed settings, not a settings file setup writes. |
    | `This session still uses ...` | The settings changed after this session started. Start a new session for them to apply. |
    | `... config.json can't be read` | The ledger is off and every Bash and MCP call is blocked. Fix or delete `~/.mezmo/config.json`, then run `/mezmo:setup`. |
-   | `Warning: MEZMO_LEDGER_INCIDENT_KEY=... is set ...` | Say this loudly. It isn't from `ledger_investigation.py launch`, so the hooks ignore it rather than file every call under that incident. Remove it where it's set, then restart Claude Code. To work on an incident, use `/mezmo:investigate`. |
+   | `Warning: MEZMO_LEDGER_INCIDENT_KEY=... is set ...` | Say this loudly. The hooks no longer read it. Remove it where it's set, then restart Claude Code. To work on an incident, use `/mezmo:investigate`. |
    | `can't tell the Mezmo API from the MCP URL` | The URL's host must start with `mcp.`. Nothing is sent until it does. |
    | `Not set up` | Run `/mezmo:setup`. |
    | `Personal access token for <host>: none` | The ledger and Mezmo MCP are off in this environment. Tell the user to create a token in Mezmo under **User Preferences > Access Tokens**, then run `/mezmo:setup`. |
