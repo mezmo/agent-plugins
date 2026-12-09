@@ -40,11 +40,15 @@ RULE_FIELDS = {"name", "tool", "namespace", "args", "recourse", "code", "error_m
 DEFAULT_FIELDS = {"recourse", "code", "error_message"}
 CHANNEL_FIELDS = {"slack": ("hook_id",), "teams": ("team_id", "channel_id")}
 # Mezmo service keys and tokens: rules are stored and audited in Mezmo, so a key in one would be kept there.
-# A Mezmo key is a run of exactly 32 hex: a git SHA (40) or a sha256 digest (64) is a value a rule may hold.
 # A Teams channel id, 19:<32 hex>@thread.tacv2, is no key: an approval channel is picked by it.
-KEY_SHAPE = re.compile(r"sts_[A-Za-z0-9]{8,}"
-                       r"|(?<![0-9A-Za-z])(?!(?<=19:)[0-9a-fA-F]{32}@thread\.tacv2(?![0-9A-Za-z]))[0-9a-fA-F]{32}(?![0-9A-Za-z])"
-                       r"|(?i:(?:token|bearer)\s+\S{16,})")
+HEX_RUN = r"(?<![0-9A-Za-z])(?!(?<=19:)[0-9a-fA-F]{32}@thread\.tacv2(?![0-9A-Za-z]))[0-9a-fA-F]{32%s}(?![0-9A-Za-z])"
+OTHER_KEYS = r"sts_[A-Za-z0-9]{8,}|(?i:(?:token|bearer)\s+\S{16,})"
+# What the rules file may not hold: a Mezmo key is a run of exactly 32 hex, so a git SHA (40) or a sha256
+# digest (64) is a value a rule may hold.
+KEY_SHAPE = re.compile(f"{OTHER_KEYS}|{HEX_RUN % ''}")
+# What no printed line shows: any run of 32 or more hex, as a longer one may be a secret too. A rule value the
+# file may hold is still hidden where a line would print it.
+MASK_SHAPE = re.compile(f"{OTHER_KEYS}|{HEX_RUN % ','}")
 STEM_MAX = 96
 # A refusal fixed in Mezmo says where: an open draft, earlier runs' policies, no channel connected. Every other
 # refusal is fixed in the file or the flags.
@@ -461,7 +465,7 @@ def rule_outcomes(kept: dict, file_rules: list) -> tuple:
 
 def masked(text: str) -> str:
     """text with each run shaped like a Mezmo key or token hidden: a server's names and ids are no proof of none."""
-    return KEY_SHAPE.sub("****", text)
+    return MASK_SHAPE.sub("****", text)
 
 
 def safe(value: Any) -> str:
