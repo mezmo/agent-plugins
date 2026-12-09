@@ -1562,6 +1562,29 @@ class CommandTests(CliTestCase):
         self.assertIn("--governance-key-file", stop.need)
         self.assertIsNone(command_problem(stop.next_step))
 
+    def test_a_keep_key_retry_keeps_the_new_governance_token(self) -> None:
+        # --keep-key keeps only the personal access token: a retry that dropped --governance-key-file would
+        # quietly reuse an older saved governance token, or have none. A failure that saved nothing, and Ctrl-C
+        # (built the same way), keep the file, or name it FILE when setup deleted it.
+        gov = ["--governance", "on", "--governance-key-file", "/tmp/gov"]
+        refused = "FAIL  Mezmo Governance did not accept the service token (HTTP 401). Nothing was saved.\n"
+        cases = (
+            (cli.setup_stop(refused, ["--keep-key", *gov]).next_step,
+             "--governance on --governance-key-file /tmp/gov --keep-key"),
+            (cli.json_default("setup", ["codex", "--keep-key", *gov]).next_step,
+             "--governance on --governance-key-file /tmp/gov --keep-key"),
+            (cli.setup_line(["--keep-key", *gov, "--delete-key-file"], True),
+             "--governance on --governance-key-file FILE --delete-key-file --keep-key"),
+        )
+        for line, tail in cases:
+            with self.subTest(tail=tail):
+                self.assertEqual(line, f"{LAUNCHER} setup codex {tail}")
+                self.assertIsNone(command_problem(line))
+        # Once this run saved both keys, the retry needs neither file.
+        saved = "saved the keys for api.example.test in /h/.mezmo/config.json\nFAIL  the Mezmo MCP was not set up: x\n"
+        self.assertEqual(cli.setup_stop(saved, ["--keep-key", *gov]).next_step,
+                         f"{LAUNCHER} setup codex --governance on --keep-key")
+
     def test_no_retry_names_a_key_file_setup_deleted(self) -> None:
         # --delete-key-file deletes the files on failure too. Each retry keeps a saved key with --keep-key and
         # names the option of a key not saved with FILE, for the person to write again: never the deleted path,
