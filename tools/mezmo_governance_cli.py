@@ -2019,17 +2019,20 @@ REFILL = (f"; --delete-key-file deleted the key files: write each key the next s
           f" to a new file and give its path in place of {KEY_FILE_AGAIN}")
 
 
-def setup_line(options: Sequence[str], keep_key: bool, governance_unsaved: bool = False) -> str:
+def setup_line(
+    options: Sequence[str], keep_key: bool, governance_unsaved: bool = False, keys_saved: bool = False,
+) -> str:
     """setup codex again with every option given, value and all: --no-ledger left out would save the ledger as on.
     Only --keep-key is the retry's own: there once the keys are saved, gone when none is saved so a run can ask for one.
-    With the keys saved, the key-file options go too: setup takes --keep-key or --key-file, never both. With
-    GOVERNANCE_UNSAVED only the token is saved: --governance-key-file stays. A key file --delete-key-file deleted
-    is never named: its option takes KEY_FILE_AGAIN, as a run with no file would take an older saved key off a
-    terminal."""
+    With the keys saved (KEYS_SAVED, this run saved them), the key-file options go too: setup takes --keep-key or
+    --key-file, never both. With GOVERNANCE_UNSAVED only the token is saved: --governance-key-file stays. A
+    --keep-key the user gave keeps only the personal access token, so their --governance-key-file stays too. A key
+    file --delete-key-file deleted is never named: its option takes KEY_FILE_AGAIN, as a run with no file would take
+    an older saved key off a terminal."""
     pairs = setup_pairs(options)
     deleted = any(name == "--delete-key-file" for name, _ in pairs)
     drop = {"--keep-key", *(("--key-file",) if keep_key else ())}
-    if keep_key and not governance_unsaved:
+    if keys_saved and not governance_unsaved:
         drop.add("--governance-key-file")
     files = [name for name, _ in pairs if name in ("--key-file", "--governance-key-file") and name not in drop]
     if not files:
@@ -2279,11 +2282,12 @@ def setup_stop(output: str, flags: Sequence[str] = ()) -> setup_output.Stop:
     stop = stop._replace(failed="; ".join(fails) or stop.failed)
     if any(TOKEN_SAVED in fail for fail in fails):
         # The token is saved and the governance token is not: a retry must take it again, never an older one.
-        return with_refill(stop._replace(need=GOVERNANCE_AGAIN, next_step=setup_line(flags, True, governance_unsaved=True)))
+        return with_refill(stop._replace(need=GOVERNANCE_AGAIN,
+                                         next_step=setup_line(flags, True, governance_unsaved=True, keys_saved=True)))
     given_files = any(name in ("--key-file", "--governance-key-file") for name, _ in setup_pairs(flags))
     if any(line.startswith(KEY_SAVED) for line in lines) or (given_files and any(SETTINGS_UNSAVED in f for f in fails)):
         return stop._replace(need="the cause the FAIL line names fixed; the keys are saved, and --keep-key uses them",
-                             next_step=setup_line(flags, True))
+                             next_step=setup_line(flags, True, keys_saved=True))
     if any(line.startswith(NO_KEY_TO_KEEP) for line in lines):
         return with_refill(stop._replace(need=ASK_FOR_KEY, next_step=setup_line(flags, False)))
     if fails and not any(fail.startswith(NO_KEY_TO_ASK) for fail in fails):
