@@ -30,6 +30,24 @@ agent = Agent(model=model, tools=tools, plugins=[*existing_plugins, mezmo])
 
 With a sandbox policy assigned, use `MezmoStrands.from_env(ledger=True, governance=True)`. Use `governance=True` alone for policy checks without Ledger. Missing credentials for an enabled feature stop setup. Governance is opt-in and blocks dispatch on denial, malformed decisions, timeout, or loss of the policy service. An approval that is still pending never counts as allowed. Policies use the `strands` tool namespace by default; if a registered name belongs to another namespace, set it explicitly (for example, `tool_namespaces={"list_pipelines": "mezmo"}`). This mapping is application configuration, not model-controlled routing.
 
+## Publish the Governance catalog
+
+Once the MCP tools are discovered and attached to the agent, explicitly publish a snapshot. For example, if the agent already exposes the MCP tool `list_pipelines`, set its Governance namespace to the server name and call:
+
+```python
+mezmo = MezmoStrands.from_env(
+    governance=True, tool_namespaces={"list_pipelines": "mezmo"}
+)
+agent = Agent(model=model, tools=tools, plugins=[*existing_plugins, mezmo])
+receipt = await mezmo.sync_catalog(agent)
+```
+
+The sync uses the same registered agent service key as tool authorization and sends to `/v3/governance/catalog` on the configured Mezmo API host. The service identifies the agent from the key. Configure distinct namespaces for different MCP servers; a single unmapped server uses the same `strands` default as authorization. The snapshot includes names, descriptions, and declared input schemas, not call arguments, results, or MCP connection credentials. Review tool definitions for sensitive content before publishing.
+
+Sync is opt-in: it doesn't run on startup or in the tool execution path. It inventories already registered MCP tools without reconnecting or invoking them; it is not a server health check. Native Python tools are not included. Resync after a tool or schema change. An empty local inventory is refused, and omitting a server does not delete its prior entries.
+
+A receipt contains the event ID and submitted counts. HTTP 202 means accepted for processing, not that all rows are visible. Check the catalog as an authorized operator before relying on it. In dev, use a never-run harmless tool, wait until its schema appears, create a deny rule for its catalog namespace/name, and then verify its first attempted call never reaches the handler.
+
 ## Verify in a sandbox
 
 1. Enable Ledger, then run one uniquely named, harmless tool call through the existing agent. Find the Strands call in Ledger from a separate authorized client and confirm the actor, timestamp, and outcome. An HTTP success, successful tool discovery, or a tool result alone is not readback.

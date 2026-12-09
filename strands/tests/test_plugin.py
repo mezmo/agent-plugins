@@ -1,10 +1,11 @@
+import asyncio
 import importlib.util
 import json
 import threading
 import unittest
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 if importlib.util.find_spec("strands") is None:
     raise unittest.SkipTest("Install strands/requirements.txt to run the Strands plugin tests")
@@ -13,8 +14,10 @@ from strands import Agent, tool
 from strands.middleware import ExecuteToolStage
 from strands.models.model import Model
 from strands.plugins import Plugin
+from strands.tools.mcp import MCPAgentTool
+from mcp.types import Tool as MCPTool
 
-from mezmo_strands import MezmoStrands
+from mezmo_strands import CatalogSyncError, MezmoStrands
 
 
 class OneCall(Model):
@@ -46,7 +49,7 @@ class OneCall(Model):
 
 
 @contextmanager
-def server(verdict="allow", audit_status=202, audit_body=None):
+def server(verdict="allow", audit_status=202, audit_body=None, catalog_status=202, denied_pairs=()):
     requests = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -66,6 +69,14 @@ def server(verdict="allow", audit_status=202, audit_body=None):
             requests.append((self.command, self.path, self.headers.get("Authorization"), data))
             if self.path == "/v1/audit/events":
                 self.reply(audit_status, audit_body or {})
+                return
+            if self.path == "/v3/governance/catalog":
+                self.reply(catalog_status, {})
+                return
+            if verdict == "catalog_rule":
+                item = data["items"][0]
+                pair = (item["tool_namespace"], item["tool_name"])
+                self.reply(200, {"approved": pair not in denied_pairs})
                 return
             if verdict == "allow":
                 self.reply(200, {"approved": True})
@@ -241,6 +252,81 @@ class PluginTest(unittest.TestCase):
             runs, _ = self.run_agent(audit_status=207, audit_body={"events":[{"index":0,"status":"rejected"}]})
         self.assertEqual(runs, ["sandbox"])
         self.assertEqual(len(logs.records), 2)
+
+    @staticmethod
+    def mcp_tool(wire, *, native_name="remote_list", exposed_name="list_for_agent"):
+        definition = MCPTool.model_validate({
+            "name": native_name,
+            "description": "List harmless fixtures",
+            "inputSchema": {
+                "type": "object", "properties": {"target": {"type": "string"}},
+                "required": ["target"],
+            },
+        })
+        return MCPAgentTool(definition, wire, name_override=exposed_name)
+
+    def test_catalog_before_first_call_then_deny_by_published_identity(self):
+        wire = Mock(call_tool_async=AsyncMock())
+        remote = self.mcp_tool(wire, exposed_name="inspect_test")
+
+        @tool
+        def native_tool() -> str:
+            """Native Python tool, not part of this catalog."""
+            return "unused"
+
+        deny_rules = []
+        with server("catalog_rule", denied_pairs=deny_rules) as (url, requests):
+            plugin = MezmoStrands(
+                mcp_url=url, governance_token="governance-key",
+                tool_namespaces={"inspect_test": "sandbox_mcp"},
+            )
+            agent = Agent(model=OneCall(), callback_handler=None,
+                          tools=[native_tool, remote], plugins=[plugin])
+
+            receipt = asyncio.run(plugin.sync_catalog(agent))
+            wire.call_tool_async.assert_not_awaited()
+            self.assertEqual(len(requests), 1)
+            method, path, credential, manifest = requests[0]
+            self.assertEqual((method, path, credential),
+                             ("POST", "/v3/governance/catalog", "Token governance-key"))
+            self.assertEqual(set(manifest), {"event", "version", "event_id", "emitted_at", "agent"})
+            self.assertEqual((manifest["event"], manifest["version"], manifest["event_id"]),
+                             ("mcp_catalog", "1", receipt.event_id))
+            self.assertEqual((receipt.submitted_servers, receipt.submitted_tools), (1, 1))
+            self.assertEqual(manifest["agent"]["mcp_servers"], [{
+                "name": "sandbox_mcp", "status": "connected", "tools": [{
+                    "name": "inspect_test", "description": "List harmless fixtures",
+                    "input_schema": {"type": "object", "properties": {"target": {"type": "string"}},
+                                     "required": ["target"]},
+                }],
+            }])
+
+            # The test receiver exposes the snapshot to the simulated operator, who uses its
+            # namespace and agent-facing name (not the backend MCP name) to configure the rule.
+            published = manifest["agent"]["mcp_servers"][0]
+            deny_rules.append((published["name"], published["tools"][0]["name"]))
+            agent("Try one harmless remote call")
+            wire.call_tool_async.assert_not_awaited()
+            self.assertEqual(len(requests), 2)
+            item = requests[1][3]["items"][0]
+            self.assertEqual((item["tool_namespace"], item["tool_name"]), deny_rules[0])
+
+    def test_catalog_refuses_wrong_scope_and_propagates_http_failure(self):
+        first = self.mcp_tool(Mock(call_tool_async=AsyncMock()))
+        other = self.mcp_tool(Mock(call_tool_async=AsyncMock()), exposed_name="another_server_tool")
+        with server(catalog_status=403) as (url, requests):
+            ledger = MezmoStrands(mcp_url=url, ledger_token="ledger-key")
+            with self.assertRaisesRegex(ValueError, "Governance service credential"):
+                asyncio.run(ledger.sync_catalog(Agent(model=OneCall(), tools=[first])))
+            gov = MezmoStrands(mcp_url=url, governance_token="governance-key")
+            with self.assertRaisesRegex(ValueError, "No MCP tools"):
+                asyncio.run(gov.sync_catalog(Agent(model=OneCall())))
+            with self.assertRaisesRegex(ValueError, "Multiple MCP servers"):
+                asyncio.run(gov.sync_catalog(Agent(model=OneCall(), tools=[first, other])))
+            self.assertEqual(requests, [])
+            with self.assertRaisesRegex(CatalogSyncError, "HTTP 403"):
+                asyncio.run(gov.sync_catalog(Agent(model=OneCall(), tools=[first])))
+            self.assertEqual(len(requests), 1)
 
     def test_configuration_fails_early(self):
         for endpoint in ("https://example.net/mcp", "http://mcp.use.dev.mezmo.it/mcp",

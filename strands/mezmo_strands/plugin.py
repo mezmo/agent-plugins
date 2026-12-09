@@ -20,6 +20,7 @@ from strands.plugins import Plugin
 from strands.types.events import ToolResultEvent
 
 from . import client
+from .catalog import CatalogSyncReceipt, publish_catalog
 
 LOG = logging.getLogger(__name__)
 VERSION = "0.1.0"
@@ -106,11 +107,23 @@ class MezmoStrands(Plugin):
         # and its inputs, including any changes by hooks or wrapping middleware.
         agent.add_middleware(ExecuteToolStage, wrap)
 
+    def _tool_namespace(self, tool_name: str) -> str:
+        return self._namespaces.get(tool_name, "strands")
+
+    async def sync_catalog(self, agent) -> CatalogSyncReceipt:
+        """Publish registered MCP tools without invoking them. Call after tool discovery."""
+        if self._governance_token is None:
+            raise ValueError("Catalog sync requires the registered agent's Governance service credential")
+        return await publish_catalog(
+            base_url=self._base, token=self._governance_token,
+            agent=agent, tool_namespace=self._tool_namespace,
+        )
+
     async def _execute(self, session, context, next_fn):
         use = context.tool_use
         requested = use["name"]
         name = context.tool.tool_name if context.tool is not None else requested
-        namespace = self._namespaces.get(name, "strands")
+        namespace = self._tool_namespace(name)
         # Give each execution attempt its own decision and audit pair, even if Strands retries
         # the same model tool ID. The client's poll requests keep this attempt's decision ID.
         attempt = f"{use['toolUseId']}:{uuid.uuid4().hex}"
