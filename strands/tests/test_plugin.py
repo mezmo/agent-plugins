@@ -328,6 +328,19 @@ class PluginTest(unittest.TestCase):
                 asyncio.run(gov.sync_catalog(Agent(model=OneCall(), tools=[first])))
             self.assertEqual(len(requests), 1)
 
+    def test_catalog_deadline_raises_catalog_sync_error(self):
+        async def stalled_post(*args, **kwargs):
+            await asyncio.Event().wait()
+
+        wire = Mock(call_tool_async=AsyncMock())
+        agent = Agent(model=OneCall(), tools=[self.mcp_tool(wire)])
+        plugin = MezmoStrands(mcp_url="http://127.0.0.1/mcp", governance_token="governance-key")
+        with patch("mezmo_strands.catalog._CATALOG_TIMEOUT", 0.01), patch(
+            "mezmo_strands.catalog.httpx.AsyncClient.post", stalled_post
+        ), self.assertRaisesRegex(CatalogSyncError, "Could not reach"):
+            asyncio.run(plugin.sync_catalog(agent))
+        wire.call_tool_async.assert_not_awaited()
+
     def test_configuration_fails_early(self):
         for endpoint in ("https://example.net/mcp", "http://mcp.use.dev.mezmo.it/mcp",
                          "https://mcp.mezmo.com/mcp?token=secret", "https://x@mcp.mezmo.com/mcp"):
