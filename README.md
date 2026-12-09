@@ -192,17 +192,20 @@ token (see [Set up rules](#set-up-rules)):
 
 ```bash
 API=https://api.mezmo.com/v3/governance
-AUTH="Authorization: Token $MEZMO_GOVERNANCE_ADMIN_KEY"
+# curl reads the key's header from stdin (-H @-), so the key is never in
+# its command line, where ps would show it.
 # 1. A policy. The answer's data.policy_id names it. The rule allows the
 #    test call doctor:probe; without it the fallthrough holds that call.
-curl -sS -X POST "$API/policy" -H "$AUTH" -H 'Content-Type: application/json' \
+curl -sS -X POST "$API/policy" -H @- -H 'Content-Type: application/json' \
   -d '{"name": "Claude Code", "default_action": {"recourse": "approval_required"},
        "rules": [{"recourse": "allow", "namespace": {"op": "eq", "value": "doctor"},
-                  "tool": {"op": "eq", "value": "probe"}}]}'
+                  "tool": {"op": "eq", "value": "probe"}}]}' \
+  <<<"Authorization: Token $MEZMO_GOVERNANCE_ADMIN_KEY"
 # 2. The agent, on the service account whose token the plugin uses.
-curl -sS -X POST "$API/agent" -H "$AUTH" -H 'Content-Type: application/json' \
+curl -sS -X POST "$API/agent" -H @- -H 'Content-Type: application/json' \
   -d '{"name": "Claude Code on my-laptop", "instance_id": "claude-code-my-laptop",
-       "service_account_id": "<service account id>", "policy_id": "<policy id>"}'
+       "service_account_id": "<service account id>", "policy_id": "<policy id>"}' \
+  <<<"Authorization: Token $MEZMO_GOVERNANCE_ADMIN_KEY"
 ```
 
 Both answer HTTP 201. Then run `./mezmo-governance doctor --probe`, with
