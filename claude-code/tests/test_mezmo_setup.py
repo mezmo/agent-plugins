@@ -159,6 +159,30 @@ class CheckAndStatusTests(SetupTestCase):
         self.assertIn("MCP URL:    https://mcp.mezmo.com/mcp (default)", out)
         self.assertIn("Not set up: run /mezmo:setup.", out)
 
+    def test_status_names_the_calling_session_for_the_ledger_read(self) -> None:
+        # sd:12350: list_ledger_entries reads one session's calls; Claude Code gives Bash the id.
+        ms.write_config({"ledger": True, "governance": False})
+        sid = "3f1c2b9e-5a7d-4e10-9c3b-0d2e8f6a1b44"
+        os.environ["CLAUDE_CODE_SESSION_ID"] = f" {sid}\n"
+        code, out, _ = self.run_setup("status")
+        self.assertEqual(code, 0)
+        self.assertIn(f"This session: {sid}", out)
+        self.assertIn(f"list_ledger_entries with session_id {sid}", out)
+
+    def test_status_says_when_the_calling_session_is_unknown(self) -> None:
+        # Absent, empty, or not an id's shape (markup, a newline inside, too long, non-ASCII): never echoed.
+        ms.write_config({"ledger": True, "governance": False})
+        for value in (None, "", "   ", "<b>x</b>", "a\nb", "x" * 300, "\u00fcn\u00ef"):
+            with self.subTest(value=value):
+                os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+                if value is not None:
+                    os.environ["CLAUDE_CODE_SESSION_ID"] = value
+                code, out, _ = self.run_setup("status")
+                self.assertEqual(code, 0)
+                self.assertIn("This session: unknown", out)
+                if value and value.strip():
+                    self.assertNotIn(value.strip(), out)
+
 
 class KeepOutputForTests(SetupTestCase):
     def test_set_saves_resets_and_warns(self) -> None:

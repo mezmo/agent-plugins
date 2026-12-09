@@ -324,6 +324,17 @@ def state_dir() -> pathlib.Path:
     return governance_hook.state_dir()
 
 
+# Claude Code gives hooks and Bash the session's id, the one the ledger records each call under.
+SESSION_ENV = "CLAUDE_CODE_SESSION_ID"
+SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+
+
+def this_session(environ: Mapping[str, str]) -> Optional[str]:
+    """The calling session's id from SESSION_ENV, or None when it is unset or not an id's shape."""
+    value = (environ.get(SESSION_ENV) or "").strip()
+    return value if SESSION_ID.fullmatch(value) else None
+
+
 def status(claude: ClaudeRunner = mc.run_claude, cwd: Optional[pathlib.Path] = None, override: Optional[str] = None) -> int:
     cwd = cwd or pathlib.Path.cwd()
     url, source = current_url(override, cwd)
@@ -366,6 +377,13 @@ def status(claude: ClaudeRunner = mc.run_claude, cwd: Optional[pathlib.Path] = N
         print(ms.keep_output_line())
         if ms.keeps_outside_default():
             print(f"  Warning: {ms.KEEP_OUTPUT_WARNING}")
+        session_id = this_session(os.environ)
+        if session_id:
+            print(f"This session: {session_id}. Read back its calls with the Mezmo MCP tool list_ledger_entries"
+                  f" with session_id {session_id}.")
+        else:
+            print(f"This session: unknown ({SESSION_ENV} is unset or not an id). Ask the person for the session id"
+                  " before reading the ledger.")
     print(f"Governance: {'on' if governance_on else 'off'}")
     if governance_on:
         if governance_key.value:

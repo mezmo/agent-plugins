@@ -45,6 +45,8 @@ Arguments: $ARGUMENTS
    | `Ledger: last send ..., HTTP 202` | The ledger hook's last send worked: each tool call is recorded. |
    | `FAIL: Ledger: last send ..., HTTP 401` (or `403`) | The ledger rejected the token. Records wait in the retry file and are resent once a working token is saved. |
    | `FAIL: Ledger: last send ... failed` | The hook couldn't reach Mezmo. Check the proxy, VPN or firewall. |
+   | `This session: <id>. Read back its calls ...` | The id the ledger records this session's calls under. To read back this session's calls, call the Mezmo MCP tool `list_ledger_entries` with that `session_id`; never ask the user for it. |
+   | `This session: unknown ...` | Claude Code did not pass its session id (`CLAUDE_CODE_SESSION_ID`). Ask the user for the session id, or pass a `target` instead. |
    | `Ledger: no send recorded yet` | In a new session, ask Claude to run `printf 'mezmo-onboarding-test\n'`, then run `/mezmo:test` again. |
    | `Output kept for: mezmo (the default)` | Every call is recorded; only the Mezmo MCP server's tools keep their output. Bash and other tools are recorded without it. `/mezmo:setup ledger` can add tools. |
    | `Output kept for: ...` with a warning | Say it plainly: the user added tools, so whatever they print, secrets included, is stored in the ledger, on the user's responsibility. `set --keep-output-for default` undoes it. |
