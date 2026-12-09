@@ -67,14 +67,8 @@ DENY_STDOUT = (
     json.dumps(hook.deny_output(f"Mezmo Governance denied this exact tool call: {DENY_REASON}"), separators=(",", ":"))
     + "\n"
 ).encode()
-INCIDENT_KEY = "pagerduty:Q34FCCWSTU9OI2"
-SUMMARY = "The operator ran out of memory at its 128 MiB limit. Raised it to 256 MiB; no restarts since. The chart default is a follow-up for the platform team."
-
-
-def launched(incident_key: str) -> dict[str, str]:
-    """The environment ledger_investigation.py launch gives its command for `incident_key`, with its claim left."""
-    return {"MEZMO_LEDGER_INCIDENT_KEY": incident_key, "MEZMO_LEDGER_LAUNCHED": ledger.record_launch(incident_key)}
-
+INVESTIGATION_ID = "inv_7c1e9b2a5d3f4e60"
+OTHER_INVESTIGATION_ID = "inv_0b9d2f4c6e8a1357"
 DROP = object()
 
 
@@ -92,16 +86,15 @@ MEMORY_REFERENCE = BRIEF_REFERENCES[0]
 # The first template_id in test_fixtures/find_log_patterns.synthetic.json.
 PATTERN_ID = "3647542932298209019"
 
-# What audit-service's schema/audit-event.js enforces. The ledger service sets an investigation event's
-# entity_id before it validates, so the plugin sends one only on a tool-call event.
+# What audit-service's schema/audit-event.js enforces, and the investigation the session holds.
 REQUIRED_FIELDS = {"actor", "application", "entity_type", "event", "internal", "message", "timestamp"}
-TOP_LEVEL_FIELDS = REQUIRED_FIELDS | {"entity_id", "extra"}
+TOP_LEVEL_FIELDS = REQUIRED_FIELDS | {"entity_id", "extra", "investigation_id"}
 EVENT_NAME = re.compile(r"^[a-z0-9]+(?:[_-][a-z0-9]+)*(?:\.[a-z0-9]+(?:[_-][a-z0-9]+)*){2}$")
 # Every key the epic allows in `extra`.
 EXTRA_KEYS = {
     "access", "agent", "arguments", "call_id", "decision_id", "duration_ms", "entry_key", "exit_status",
-    "incident_key", "intent_source", "output", "references", "request_id", "service", "session_id",
-    "status", "step_id", "summary", "target", "text", "tool_name", "tool_namespace",
+    "intent_source", "output", "references", "request_id", "session_id", "step_id", "target", "text",
+    "tool_name", "tool_namespace",
 }
 
 
@@ -153,6 +146,30 @@ def patch_input(name: str = "PreToolUse", **fields: Any) -> dict[str, Any]:
     if name == "PostToolUse":
         fields.setdefault("tool_response", PATCH_RESPONSE)
     return hook_input(name, **fields)
+
+
+def opened(result: str = "joined", investigation_id: str | None = INVESTIGATION_ID) -> dict[str, Any]:
+    """open_investigation's reply object, as mcp-service gives it: `choose` has no id and no state."""
+    state = None if result == "choose" else "closed" if result == "closed" else "open"
+    return {"investigation_id": None if result == "choose" else investigation_id, "result": result, "state": state}
+
+
+def reply(value: Any, is_error: bool = False) -> dict[str, Any]:
+    """Codex's tool_response for an MCP tool: {content, isError}, the reply in the first text block."""
+    text = value if isinstance(value, str) else json.dumps(value)
+    return {"content": [{"text": text, "type": "text"}], "isError": is_error, "structuredContent": None}
+
+
+def investigation_call(
+    tool: str, name: str = "PostToolUse", answer: Any = None, server: str = "mezmo", **fields: Any
+) -> dict[str, Any]:
+    """A hook input for one of the Mezmo server's investigation tools. On PostToolUse its tool_response
+    is `answer` in Codex's shape, unless `fields` gives one."""
+    fields.setdefault("tool_input", {"investigation_id": INVESTIGATION_ID} if tool != "open_investigation" else {})
+    fields.setdefault("tool_use_id", f"{tool}-1")
+    if name == "PostToolUse":
+        fields.setdefault("tool_response", reply(answer if answer is not None else {}))
+    return hook_input(name, tool_name=f"mcp__{server}__{tool}", **fields)
 
 
 def identity(event: Mapping[str, Any]) -> hook.CallIdentity:
@@ -477,17 +494,20 @@ class LedgerTestCase(unittest.TestCase):
         """What audit-service's schema enforces, applied to every event a test captures."""
         self.assertEqual(REQUIRED_FIELDS - set(event), set(), event)
         self.assertEqual(set(event) - TOP_LEVEL_FIELDS, set(), event)
-        # The ledger service sets the account and the investigation from the key and the incident key.
+        # The ledger service sets the account from the key. No event is the investigation's own, and
+        # none names it by incident key: it is a top-level investigation_id, present only with a value.
         self.assertEqual(set(event["actor"]), {"pk", "type"})
-        self.assertEqual("entity_id" in event, event["entity_type"] != "investigation")
-        if event["entity_type"] == "investigation":
-            self.assertTrue(event["extra"]["incident_key"])
+        self.assertNotEqual(event["entity_type"], "investigation")
+        self.assertIn("entity_id", event)
+        if "investigation_id" in event:
+            self.assertIsInstance(event["investigation_id"], str)
+            self.assertTrue(event["investigation_id"].strip())
         self.assertEqual(event["actor"]["type"], "agent")
         self.assertEqual(set(event["application"]) - {"name", "version"}, set())
         for value in (
             event["application"].get("name"),
             event["application"].get("version"),
-            event.get("entity_id", "set by the ledger service"),
+            event["entity_id"],
             event["entity_type"],
             event["message"],
         ):
@@ -630,6 +650,17 @@ class EventTests(LedgerTestCase):
         self.assertEqual(fake.calls, [])
         self.assertEqual(ledger.LEDGER_THREADS, [])
 
+    def test_the_investigation_reads_on_the_mezmo_server_are_not_recorded(self) -> None:
+        fake = self.fake()
+        for tool_name in ("get_investigation", "list_investigations"):
+            for event_name in ("PreToolUse", "PostToolUse"):
+                with self.subTest(tool_name=tool_name, event_name=event_name):
+                    self.assertIsNone(self.run_hook(investigation_call(tool_name, event_name, opened()), fake))
+        self.assertEqual(fake.calls, [])
+        # On another server, a tool of that name is an ordinary call.
+        self.run_hook(investigation_call("get_investigation", "PreToolUse", server="other"), fake)
+        self.assertEqual([event["extra"]["tool_namespace"] for event in fake.events()], ["other"])
+
     def test_non_mcp_ledger_tool_names_are_recorded(self) -> None:
         fake = self.fake()
         self.run_hook(hook_input(tool_name="get_ledger_investigation"), fake)
@@ -685,27 +716,6 @@ class FieldTests(LedgerTestCase):
                 for event in (started, ran, failed, not_run):
                     self.assert_valid(event)
                     self.assertEqual(event["extra"]["intent_source"], "none")
-
-    def test_investigation_join_and_close_are_named_for_what_they_record(self) -> None:
-        cli = "python3 ~/.codex/hooks/ledger_investigation.py"
-        echo = f"echo {cli} close --incident-key {INCIDENT_KEY}"
-        config = ledger.load_ledger_config()
-        for command, intent, source in (
-            (f"{cli} close --incident-key {INCIDENT_KEY}", "Investigation closed", "investigation"),
-            (f"{cli} join --incident-key {INCIDENT_KEY} --service checkout", "Investigation joined", "investigation"),
-            (echo, "codex.Bash: " + echo[:80], "none"),
-        ):
-            with self.subTest(command=command):
-                fields = {"tool_input": {"command": command}}
-                started = ledger.ledger_event(config=config, hook_input=hook_input("PreToolUse", **fields), kind="started")
-                ran = ledger.ledger_event(
-                    config=config, hook_input=hook_input("PostToolUse", tool_response="done", **fields), kind="ran"
-                )
-                self.assertEqual(started["message"], intent)
-                self.assertEqual(ran["message"], f"{intent}: ran - done")
-                for event in (started, ran):
-                    self.assert_valid(event)
-                    self.assertEqual(event["extra"]["intent_source"], source)
 
     def test_the_envelope_names_codex_as_an_agent(self) -> None:
         fake = self.fake()
@@ -880,12 +890,12 @@ class InvestigationTests(LedgerTestCase):
 
     def test_investigation_and_references_come_from_session_state(self) -> None:
         self.write_state({
-            "investigation": {"incident_key": "jira:LOG-1", "joined_at": "2026-11-09T00:00:00Z"},
+            "investigation": {"investigation_id": f" {INVESTIGATION_ID} ", "joined_at": "2026-11-09T00:00:00Z"},
             "references": [MEMORY_REFERENCE],
         })
         for name in ("PreToolUse", "PostToolUse"):
             event = self.sent(name)
-            self.assertEqual(event["extra"]["incident_key"], "jira:LOG-1")
+            self.assertEqual(event["investigation_id"], INVESTIGATION_ID)
             self.assertEqual(event["extra"]["references"], [MEMORY_REFERENCE])
 
     def test_the_state_file_is_the_codex_one(self) -> None:
@@ -903,296 +913,224 @@ class InvestigationTests(LedgerTestCase):
         self.run_hook(hook_input("PostToolUse"))
         state = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(sorted(state), ["ledger_last_send", "session_id", "updated", "version"])
-        self.write_state({"investigation": {"incident_key": "jira:LOG-1"}})
+        self.write_state({"investigation": {"investigation_id": INVESTIGATION_ID}})
         self.run_hook(hook_input("PostToolUse"))
         state = json.loads(path.read_text(encoding="utf-8"))
-        self.assertEqual(state["investigation"], {"incident_key": "jira:LOG-1"})
+        self.assertEqual(state["investigation"], {"investigation_id": INVESTIGATION_ID})
         self.assertEqual(sorted(state), ["investigation", "ledger_last_send", "session_id", "updated", "version"])
 
-    def test_session_state_wins_over_the_environment(self) -> None:
-        os.environ.update(launched(INCIDENT_KEY))
-        self.write_state({"investigation": {"incident_key": " jira:LOG-1 "}})
-        self.assertEqual(self.sent()["extra"]["incident_key"], "jira:LOG-1")
-
-    def test_an_environment_key_launch_did_not_set_is_not_sent(self) -> None:
-        for environment in (
-            {"MEZMO_LEDGER_INCIDENT_KEY": INCIDENT_KEY},
-            {**launched(INCIDENT_KEY), "MEZMO_LEDGER_LAUNCHED": "1"},
-            {**launched("jira:LOG-1"), "MEZMO_LEDGER_INCIDENT_KEY": INCIDENT_KEY},
-        ):
-            with self.subTest(environment=environment), patch.dict(os.environ, environment):
-                self.assertNotIn("incident_key", self.sent()["extra"])
-
-    def test_an_ignored_environment_key_warns_once_per_session_and_key(self) -> None:
-        os.environ["MEZMO_LEDGER_INCIDENT_KEY"] = INCIDENT_KEY
-        warning = f"Mezmo ledger ignores MEZMO_LEDGER_INCIDENT_KEY={INCIDENT_KEY}"
-        self.sent()
-        self.assertIn(warning, self.stderr)
-        self.assertIn("ledger_investigation.py launch", self.stderr)
-        self.sent("PostToolUse")
-        self.assertNotIn(warning, self.stderr)
-        self.run_hook(hook_input(session_id="session-2"), self.fake())
-        self.assertIn(warning, self.stderr)
-        os.environ["MEZMO_LEDGER_INCIDENT_KEY"] = "jira:LOG-2"
-        self.sent()
-        self.assertIn("MEZMO_LEDGER_INCIDENT_KEY=jira:LOG-2", self.stderr)
-
-    def test_a_launched_environment_key_and_none_at_all_never_warn(self) -> None:
-        self.sent()
-        self.assertEqual(self.stderr, "")
-        os.environ.update(launched(INCIDENT_KEY))
-        self.sent()
-        self.assertEqual(self.stderr, "")
-
-    def test_a_launched_session_joins_without_a_state_investigation(self) -> None:
+    def test_a_state_without_a_usable_id_sends_no_investigation_id(self) -> None:
         for state in (
-            None, {"investigation": None}, {"investigation": {"incident_key": "  "}},
-            {"investigation": {"thread_id": "from-an-older-release"}}, {"investigation": "x"}, [1],
+            {"investigation": None}, {"investigation": {"investigation_id": "  "}},
+            {"investigation": {"investigation_id": None}}, {"investigation": {"investigation_id": 7}},
+            # An incident key an older release kept is not an investigation id.
+            {"investigation": {"incident_key": "jira:LOG-1", "joined_at": "2026-11-09T00:00:00Z"}},
+            {"investigation": "x"}, [1],
         ):
             with self.subTest(state=state):
-                os.environ.update(launched(INCIDENT_KEY))
-                if state is not None:
-                    self.write_state(state)
-                self.assertEqual(self.sent()["extra"]["incident_key"], INCIDENT_KEY)
-                self.assertEqual(json.loads(ledger.session_state_path("session-1").read_text(encoding="utf-8"))["investigation"]["incident_key"], INCIDENT_KEY)
+                self.write_state(state)
+                event = self.sent()
+                self.assertNotIn("investigation_id", event)
+                self.assertNotIn("jira:LOG-1", json.dumps(event))
 
-    def test_a_launch_is_joined_by_its_first_session_only(self) -> None:
-        # A long-lived process, such as Codex's app-server, hands the same environment to every session.
-        os.environ.update(launched(INCIDENT_KEY))
-        self.assertEqual(self.sent()["extra"]["incident_key"], INCIDENT_KEY)
-        self.assertEqual(self.sent("PostToolUse")["extra"]["incident_key"], INCIDENT_KEY)
+    def test_the_incident_key_variables_launch_set_are_not_read(self) -> None:
+        os.environ.update({"MEZMO_LEDGER_INCIDENT_KEY": "pagerduty:Q34FCCWSTU9OI2", "MEZMO_LEDGER_LAUNCHED": "0" * 32})
+        event = self.sent()
+        self.assertNotIn("investigation_id", event)
+        self.assertNotIn("Q34FCCWSTU9OI2", json.dumps(event))
         self.assertEqual(self.stderr, "")
-        later = self.fake()
-        self.run_hook(hook_input(session_id="session-2"), later)
-        self.assertNotIn("incident_key", later.events()[0]["extra"])
-        self.assertIn(f"Mezmo ledger ignores MEZMO_LEDGER_INCIDENT_KEY={INCIDENT_KEY}", self.stderr)
-
-    def test_a_closed_launch_files_nothing_more_under_it(self) -> None:
-        os.environ.update(launched(INCIDENT_KEY))
-        self.assertEqual(self.sent()["extra"]["incident_key"], INCIDENT_KEY)
-        line = json.dumps({"action": "closed", "incident_key": INCIDENT_KEY})
-        close = {"command": f"python3 ~/.codex/hooks/ledger_investigation.py close --incident-key {INCIDENT_KEY}"}
-        self.run_hook(hook_input("PostToolUse", tool_input=close, tool_response=f"{line}\n"), self.fake())
         self.assertNotIn("investigation", json.loads(ledger.session_state_path("session-1").read_text(encoding="utf-8")))
-        self.assertNotIn("incident_key", self.sent()["extra"])
-        # Its own launch, closed: nothing to warn about.
-        self.assertEqual(self.stderr, "")
-
-    def test_a_launch_claim_survives_a_state_save_that_fails(self) -> None:
-        os.environ.update(launched(INCIDENT_KEY))
-        claim = ledger.launches_dir() / os.environ["MEZMO_LEDGER_LAUNCHED"]
-
-        def unsaved(*, change: Any, lock_timeout: Any, session_id: str) -> None:
-            change({})  # applied, then never written, as when the disk is full
-
-        with patch.object(ledger, "update_session_state", unsaved):
-            self.assertNotIn("incident_key", self.sent()["extra"])
-        self.assertTrue(claim.exists())
-        self.assertEqual(self.sent()["extra"]["incident_key"], INCIDENT_KEY)
-        self.assertEqual(list(ledger.launches_dir().iterdir()), [])
-
-    def test_a_stale_launch_claim_is_not_joined(self) -> None:
-        os.environ.update(launched(INCIDENT_KEY))
-        claim = ledger.launches_dir() / os.environ["MEZMO_LEDGER_LAUNCHED"]
-        old = time.time() - ledger.LAUNCH_CLAIM_MAX_AGE_SECONDS - 60
-        os.utime(claim, (old, old))
-        self.assertNotIn("incident_key", self.sent()["extra"])
-        self.assertFalse(claim.exists())
-
-    def test_a_launch_claim_is_private_and_launch_drops_stale_ones(self) -> None:
-        marker = ledger.record_launch(INCIDENT_KEY)
-        claim = ledger.launches_dir() / marker
-        self.assertTrue(ledger.is_launch_marker(marker))
-        self.assertEqual(claim.read_text(encoding="utf-8"), INCIDENT_KEY + "\n")
-        self.assertEqual(stat.S_IMODE(claim.stat().st_mode), 0o600)
-        old = time.time() - ledger.LAUNCH_CLAIM_MAX_AGE_SECONDS - 60
-        os.utime(claim, (old, old))
-        fresh = ledger.record_launch(INCIDENT_KEY)
-        self.assertNotEqual(fresh, marker)
-        self.assertEqual(sorted(path.name for path in ledger.launches_dir().iterdir()), [fresh])
-        for marker in ("", "../x", "ABC", "a" * 31, "a" * 33):
-            self.assertFalse(ledger.is_launch_marker(marker))
 
     def test_an_unreadable_state_file_means_no_investigation(self) -> None:
         self.state_dir.mkdir(parents=True)
         ledger.session_state_path("session-1").write_text("{not json", encoding="utf-8")
         event = self.sent()
-        self.assertNotIn("incident_key", event["extra"])
+        self.assertNotIn("investigation_id", event)
         self.assertNotIn("references", event["extra"])
 
     def test_an_older_investigation_id_in_the_environment_is_not_sent(self) -> None:
         os.environ["MEZMO_LEDGER_INVESTIGATION_ID"] = "env-thread"
         event = self.sent()
-        self.assertNotIn("incident_key", event["extra"])
+        self.assertNotIn("investigation_id", event)
         self.assertNotIn("env-thread", json.dumps(event))
 
     def test_no_investigation_fields_without_a_source(self) -> None:
         self.write_state({"references": MEMORY_REFERENCE})
         event = self.sent()
-        for field in ("incident_key", "references"):
-            self.assertNotIn(field, event["extra"])
+        self.assertNotIn("investigation_id", event)
+        self.assertNotIn("references", event["extra"])
 
 
 class InvestigationChangeTests(LedgerTestCase):
-    """A Bash call that runs ledger_investigation.py join or close, and prints its result line."""
+    """The Mezmo server's investigation tools, whose replies set the session's investigation."""
 
-    def cli_input(self, command: str, action: str) -> dict[str, Any]:
-        printed: dict[str, Any] = {"action": action, "incident_key": INCIDENT_KEY}
-        arguments = f"--incident-key {INCIDENT_KEY}"
-        if command == "close":
-            printed.update(status="resolved", summary=SUMMARY)
-            arguments += f' --status resolved --summary "{SUMMARY}"'
-        line = json.dumps(printed)
-        cli = "python3 ~/.codex/hooks/ledger_investigation.py"
-        return hook_input(
-            "PostToolUse",
-            tool_input={"command": f"{cli} {command} {arguments}"},
-            tool_response=f"starting\n{line}\n",
-        )
+    CLOSED = {"investigation_id": INVESTIGATION_ID, "result": "closed", "state": "closed"}
 
     def state(self) -> dict[str, Any]:
-        return json.loads(ledger.session_state_path("session-1").read_text(encoding="utf-8"))
+        path = ledger.session_state_path("session-1")
+        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
-    def assert_investigation_event(self, event: Mapping[str, Any], action: str) -> None:
-        self.assertEqual(event["event"], f"agent.investigation.{action}")
-        self.assertEqual(event["entity_type"], "investigation")
-        self.assertNotIn("entity_id", event)
-        closing = {"status": "resolved", "summary": SUMMARY} if action == "closed" else {}
-        self.assertEqual(
-            event["extra"], {"agent": "codex", "incident_key": INCIDENT_KEY, "session_id": "session-1", **closing}
-        )
+    def held(self) -> str | None:
+        return ledger.held_investigation(self.state())
 
-    def test_only_a_real_join_or_close_with_its_own_key_is_recognized(self) -> None:
-        # Compact: claude-code/tests/test_ledger.py covers _investigation_call, which is the same text.
-        cli = "python3 ~/.codex/hooks/ledger_investigation.py"
-        joined = json.dumps({"action": "joined", "incident_key": INCIDENT_KEY})
-        runbook = f"{cli} join --incident-key {INCIDENT_KEY}\n{joined}\n"
-        cases = (
-            (f"{cli} join --incident-key {INCIDENT_KEY}", ("joined", INCIDENT_KEY, None, None)),
-            (f"{cli} join --incident-key={INCIDENT_KEY} 2>&1", ("joined", INCIDENT_KEY, None, None)),
-            (f"{cli} join --incident-key {INCIDENT_KEY} | tail -n 5", ("joined", INCIDENT_KEY, None, None)),
-            (f"{cli} join --incident-key jira:OPS-1", None),
-            (f'{cli} join --incident-key "$KEY"', None),
-            # The printed line names no service, though the command gave one.
-            (f"{cli} join --incident-key {INCIDENT_KEY} --service checkout", None),
-            (f"cd /tmp && {cli} join --incident-key {INCIDENT_KEY}", None),
-            (f"tee runbook.md <<'EOF'\n{runbook}EOF", None),
-            (f"printf '%s\\n' '(example)' {cli} join --incident-key {INCIDENT_KEY} '{joined}'", None),
-        )
-        for command, expected in cases:
-            with self.subTest(command=command):
-                event = hook_input("PostToolUse", tool_input={"command": command}, tool_response=f"run\n{joined}\n")
-                self.assertEqual(ledger.investigation_action(hook_input=event), expected)
+    def hold(self, investigation_id: str | None) -> None:
+        self.write_state({"investigation": {"investigation_id": investigation_id, "joined_at": "2026-11-09T00:00:00+00:00"}}
+                         if investigation_id else {})
 
-    def test_a_close_whose_quoted_summary_starts_with_punctuation_is_recognized(self) -> None:
-        line = json.dumps({"action": "closed", "incident_key": INCIDENT_KEY, "status": "mitigated", "summary": SUMMARY})
-        for summary in ("(Mitigated) Restarted checkout; follow-up remains.", "; a | b & c", "<none>"):
-            with self.subTest(summary=summary):
-                command = f'python3 ~/.codex/hooks/ledger_investigation.py close --summary "{summary}" --status mitigated --incident-key {INCIDENT_KEY}'
-                event = hook_input("PostToolUse", tool_input={"command": command}, tool_response=f"{line}\n")
-                self.assertEqual(
-                    ledger.investigation_action(hook_input=event),
-                    ("closed", INCIDENT_KEY, None, {"status": "mitigated", "summary": SUMMARY}),
-                )
-        # A real separator still ends the command: the key after it is not the CLI's.
-        command = f"python3 ~/.codex/hooks/ledger_investigation.py close --status mitigated ; echo --incident-key {INCIDENT_KEY}"
-        self.assertIsNone(ledger.investigation_action(hook_input=hook_input("PostToolUse", tool_input={"command": command}, tool_response=f"{line}\n")))
+    def test_each_reply_changes_the_state_as_the_table_says(self) -> None:
+        reopened = {"investigation_id": OTHER_INVESTIGATION_ID, "result": "reopened", "state": "open"}
+        # (tool, reply, held before, held after)
+        rows = [
+            ("open_investigation", opened("joined"), None, INVESTIGATION_ID),
+            ("open_investigation", opened("created"), None, INVESTIGATION_ID),
+            ("open_investigation", opened("joined", OTHER_INVESTIGATION_ID), INVESTIGATION_ID, OTHER_INVESTIGATION_ID),
+            ("open_investigation", opened("joined"), INVESTIGATION_ID, INVESTIGATION_ID),
+            ("open_investigation", opened("closed", OTHER_INVESTIGATION_ID), INVESTIGATION_ID, INVESTIGATION_ID),
+            ("open_investigation", opened("closed"), None, None),
+            ("open_investigation", opened("choose"), INVESTIGATION_ID, INVESTIGATION_ID),
+            ("open_investigation", opened("choose"), None, None),
+            ("close_investigation", self.CLOSED, INVESTIGATION_ID, None),
+            ("close_investigation", {**self.CLOSED, "result": "already_closed"}, INVESTIGATION_ID, None),
+            ("close_investigation", {**self.CLOSED, "investigation_id": OTHER_INVESTIGATION_ID}, INVESTIGATION_ID,
+             INVESTIGATION_ID),
+            ("close_investigation", {**self.CLOSED, "state": "open"}, INVESTIGATION_ID, INVESTIGATION_ID),
+            ("reopen_investigation", reopened, None, OTHER_INVESTIGATION_ID),
+            ("reopen_investigation", reopened, INVESTIGATION_ID, OTHER_INVESTIGATION_ID),
+            ("reopen_investigation", {**reopened, "state": "closed"}, None, None),
+            # Another session closed the one held.
+            ("add_investigation_finding", self.CLOSED, INVESTIGATION_ID, None),
+            ("add_investigation_finding", {**self.CLOSED, "state": "open"}, INVESTIGATION_ID, INVESTIGATION_ID),
+            ("add_investigation_finding", {**self.CLOSED, "investigation_id": OTHER_INVESTIGATION_ID},
+             INVESTIGATION_ID, INVESTIGATION_ID),
+            ("add_investigation_finding", self.CLOSED, None, None),
+            ("get_investigation", self.CLOSED, INVESTIGATION_ID, None),
+            ("get_investigation", {**self.CLOSED, "state": "open"}, INVESTIGATION_ID, INVESTIGATION_ID),
+            ("get_investigation", {**self.CLOSED, "investigation_id": OTHER_INVESTIGATION_ID}, INVESTIGATION_ID,
+             INVESTIGATION_ID),
+        ]
+        for tool, answer, before, after in rows:
+            with self.subTest(tool=tool, answer=answer, before=before):
+                self.hold(before)
+                fake = self.fake()
+                self.run_hook(investigation_call(tool, answer=answer), fake)
+                self.assertEqual(self.held(), after)
+                if tool == "get_investigation":
+                    self.assertEqual(fake.events(), [])
+                    continue
+                # A reply that holds an id changes the state before the call's ran, one that clears it after.
+                (ran,) = fake.events()
+                self.assertEqual((ran["event"], ran.get("investigation_id")), ("agent.tool_call.ran", after or before))
+        # A new hold keeps only the id and when it began.
+        self.hold(None)
+        self.run_hook(investigation_call("open_investigation", answer=opened()), self.fake())
+        investigation = self.state()["investigation"]
+        self.assertEqual(set(investigation), {"investigation_id", "joined_at"})
+        self.assertEqual(datetime.fromisoformat(investigation["joined_at"]).utcoffset().total_seconds(), 0)
 
-    def test_a_close_without_a_valid_status_and_summary_sends_neither(self) -> None:
-        cli = "python3 ~/.codex/hooks/ledger_investigation.py"
-        for printed in (
-            {},
-            {"status": "fixed", "summary": SUMMARY},
-            {"status": "resolved", "summary": "  "},
-            {"status": "resolved", "summary": 7},
-            {"status": "resolved"},
+    def test_an_error_reply_or_a_first_block_that_is_not_json_changes_nothing(self) -> None:
+        for tool, answer in (
+            ("open_investigation", opened("joined", OTHER_INVESTIGATION_ID)),
+            ("close_investigation", self.CLOSED),
+            ("add_investigation_finding", self.CLOSED),
+            ("get_investigation", self.CLOSED),
         ):
-            with self.subTest(printed=printed):
-                line = json.dumps({"action": "closed", "incident_key": INCIDENT_KEY, **printed})
-                event = hook_input("PostToolUse", tool_input={"command": f"{cli} close --incident-key {INCIDENT_KEY}"}, tool_response=f"{line}\n")
-                self.assertEqual(ledger.investigation_action(hook_input=event), ("closed", INCIDENT_KEY, None, None))
-        line = json.dumps({"action": "closed", "incident_key": INCIDENT_KEY, "status": "ongoing", "summary": " a\n b "})
-        event = hook_input("PostToolUse", tool_input={"command": f"{cli} close --incident-key {INCIDENT_KEY}"}, tool_response=f"{line}\n")
+            text = json.dumps(answer)
+            for response in (
+                reply(text, is_error=True),
+                {"content": [{"text": "Done.", "type": "text"}, {"text": text, "type": "text"}], "isError": False},
+                reply(text[:-1]),
+                reply([answer]),
+                reply({**answer, "investigation_id": "  "}),
+                {"content": [], "isError": False},
+                {"content": text, "isError": False},
+                text,
+            ):
+                for before in (None, INVESTIGATION_ID):
+                    with self.subTest(tool=tool, response=response, before=before):
+                        self.hold(before)
+                        self.run_hook(investigation_call(tool, tool_response=response), self.fake())
+                        self.assertEqual(self.held(), before)
+
+    def test_a_tool_of_that_name_on_another_server_is_an_ordinary_call(self) -> None:
+        for server in ("other", "mezmo_staging", "plugin_mezmo_mezmo"):
+            with self.subTest(server=server):
+                self.hold(None)
+                fake = self.fake()
+                self.run_hook(investigation_call("open_investigation", "PreToolUse", server=server), fake)
+                self.run_hook(investigation_call("open_investigation", answer=opened(), server=server), fake)
+                self.assertIsNone(self.held())
+                self.assertEqual(sorted(event["event"] for event in fake.events()),
+                                 ["agent.tool_call.ran", "agent.tool_call.started"])
+                for event in fake.events():
+                    self.assertEqual(event["extra"]["tool_namespace"], server)
+                    self.assertNotIn("investigation_id", event)
+
+    def test_the_id_is_on_every_event_from_the_opens_end_to_the_closes_end(self) -> None:
+        sequence = [
+            (None, hook_input("PreToolUse", tool_use_id="bash-1")),
+            (None, hook_input("PostToolUse", tool_use_id="bash-1")),
+            (None, investigation_call("open_investigation", "PreToolUse")),
+            (INVESTIGATION_ID, investigation_call("open_investigation", answer=opened())),
+            (INVESTIGATION_ID, hook_input("PreToolUse", tool_use_id="bash-2")),
+            (INVESTIGATION_ID, hook_input("PostToolUse", tool_use_id="bash-2")),
+            (INVESTIGATION_ID, investigation_call("add_investigation_finding", "PreToolUse")),
+            (INVESTIGATION_ID, investigation_call("add_investigation_finding", answer={**self.CLOSED, "state": "open"})),
+            (INVESTIGATION_ID, investigation_call("close_investigation", "PreToolUse")),
+            (INVESTIGATION_ID, investigation_call("close_investigation", answer=self.CLOSED)),
+            (None, hook_input("PreToolUse", tool_use_id="bash-3")),
+        ]
+        fake = self.fake()
+        for _, event in sequence:
+            self.run_hook(event, fake)
+        self.assertEqual([event.get("investigation_id") for event in fake.events()], [held for held, _ in sequence])
+        # The writes are ordinary calls on the Mezmo server.
         self.assertEqual(
-            ledger.investigation_action(hook_input=event),
-            ("closed", INCIDENT_KEY, None, {"status": "ongoing", "summary": "a b"}),
+            [event["extra"]["tool_name"] for event in fake.events() if event["extra"]["tool_namespace"] == "mezmo"],
+            ["open_investigation"] * 2 + ["add_investigation_finding"] * 2 + ["close_investigation"] * 2,
         )
 
-    def test_a_join_with_a_service_keeps_it_in_the_state_and_on_joined(self) -> None:
-        line = json.dumps({"action": "joined", "incident_key": INCIDENT_KEY, "service": "checkout"})
-        event = hook_input(
-            "PostToolUse",
-            tool_input={
-                "command": f"python3 ~/.codex/hooks/ledger_investigation.py join --incident-key {INCIDENT_KEY} "
-                "--service checkout"
-            },
-            tool_response=f"{line}\n",
-        )
-        self.assertEqual(ledger.investigation_action(hook_input=event), ("joined", INCIDENT_KEY, "checkout", None))
-        fake = self.fake()
-        self.run_hook(event, fake)
-        self.assertEqual(self.state()["investigation"]["service"], "checkout")
-        (joined,) = [sent for sent in fake.events() if sent["event"] == "agent.investigation.joined"]
-        self.assertEqual(joined["extra"]["service"], "checkout")
+    def test_a_close_by_another_session_drops_the_id_after_the_calls_end(self) -> None:
+        for tool, held in (
+            ("add_investigation_finding", [INVESTIGATION_ID, INVESTIGATION_ID, None]),
+            # Not recorded, but its reply is read.
+            ("get_investigation", [None]),
+        ):
+            with self.subTest(tool=tool):
+                self.hold(INVESTIGATION_ID)
+                fake = self.fake()
+                self.run_hook(investigation_call(tool, "PreToolUse"), fake)
+                self.run_hook(investigation_call(tool, answer=self.CLOSED), fake)
+                self.run_hook(hook_input("PreToolUse", tool_use_id="bash-1"), fake)
+                self.assertEqual([event.get("investigation_id") for event in fake.events()], held)
+                self.assertIsNone(self.held())
 
-    def test_a_join_writes_the_state_and_sends_joined(self) -> None:
+    def test_a_session_that_holds_no_id_sends_no_investigation_id(self) -> None:
         fake = self.fake()
-        self.run_hook(self.cli_input("join", "joined"), fake)
-        state = self.state()
-        joined_at = state["investigation"]["joined_at"]
-        datetime.fromisoformat(joined_at)
-        self.assertEqual(state["investigation"], {"incident_key": INCIDENT_KEY, "joined_at": joined_at})
-        self.assertEqual((state["session_id"], state["version"]), ("session-1", 1))
-        if os.name != "nt":
-            self.assertEqual(stat.S_IMODE(self.state_dir.stat().st_mode), 0o700)
-            self.assertEqual(stat.S_IMODE(ledger.session_state_path("session-1").stat().st_mode), 0o600)
-        # One request each, and the join call's own event is stamped with the investigation it joined.
-        self.assertEqual([len(call["events"]) for call in fake.new_calls()], [1, 1])
-        joined, ran = sorted(fake.events(), key=lambda event: event["event"])
-        self.assert_investigation_event(joined, "joined")
-        self.assertEqual(ran["event"], "agent.tool_call.ran")
-        self.assertEqual(ran["extra"]["incident_key"], INCIDENT_KEY)
-        self.assertEqual(self.spool_lines(), [])
-        self.assertEqual(self.stderr, "")
+        for event in (
+            hook_input("PreToolUse"), hook_input("PostToolUse"), mcp_input("PreToolUse"), mcp_input("PostToolUse"),
+            investigation_call("open_investigation", answer=opened("choose")),
+            investigation_call("close_investigation", answer=self.CLOSED),
+        ):
+            self.run_hook(event, fake)
+        self.assertEqual(len(fake.events()), 6)
+        for event in fake.events():
+            self.assertNotIn("investigation_id", event)
 
-    def test_a_close_clears_the_state_and_sends_closed(self) -> None:
-        references = [MEMORY_REFERENCE]
-        joined_at = "2026-11-09T00:00:00+00:00"
-        self.write_state({
-            "investigation": {"incident_key": INCIDENT_KEY, "joined_at": joined_at},
-            "references": references,
-        })
-        fake = self.fake()
-        self.run_hook(self.cli_input("close", "closed"), fake)
-        state = self.state()
-        self.assertNotIn("investigation", state)
-        self.assertEqual(state["references"], references)
-        self.assertEqual([len(call["events"]) for call in fake.new_calls()], [1, 1])
-        closed, ran = sorted(fake.events(), key=lambda event: event["event"])
-        self.assert_investigation_event(closed, "closed")
-        # Built before the state was cleared.
-        self.assertEqual(ran["extra"]["incident_key"], INCIDENT_KEY)
-        self.assertEqual(self.spool_lines(), [])
-        self.assertEqual(self.stderr, "")
-        # A session that never joined still sends `closed`, and its state gets no investigation from it.
-        never_joined = self.fake()
-        self.run_hook({**self.cli_input("close", "closed"), "session_id": "session-2"}, never_joined)
-        self.assertIn("agent.investigation.closed", [event["event"] for event in never_joined.events()])
-        other = json.loads(ledger.session_state_path("session-2").read_text(encoding="utf-8"))
-        self.assertNotIn("investigation", other)
-        self.assertEqual(other["ledger_last_send"]["events"], 2)
+    def test_a_change_the_state_did_not_take_warns(self) -> None:
+        for action, event in (
+            ("hold", investigation_call("open_investigation", answer=opened())),
+            ("close", investigation_call("close_investigation", answer=self.CLOSED)),
+        ):
+            with self.subTest(action=action):
+                self.hold(None if action == "hold" else INVESTIGATION_ID)
+                fake = self.fake()
+                with patch.object(ledger, "update_session_state", lambda *, change, lock_timeout, session_id: None):
+                    self.run_hook(event, fake)
+                self.assertIn(f"could not {action} investigation {INVESTIGATION_ID}", self.stderr)
+                (ran,) = fake.events()
+                self.assertEqual(ran.get("investigation_id"), None if action == "hold" else INVESTIGATION_ID)
 
-    def test_a_join_the_state_did_not_take_warns_and_sends_only_the_calls_event(self) -> None:
-        # The environment names the same investigation, so only a check of the state itself fails here.
-        os.environ.update(launched(INCIDENT_KEY))
-        fake = self.fake()
-        with patch.object(ledger, "update_session_state", lambda *, change, lock_timeout, session_id: None):
-            self.run_hook(self.cli_input("join", "joined"), fake)
-        self.assertIn(f"did not join investigation {INCIDENT_KEY}", self.stderr)
-        self.assertEqual([event["event"] for event in fake.events()], ["agent.tool_call.ran"])
-        self.assertEqual(self.spool_lines(), [])
-
-    def test_a_join_that_outwaits_the_state_lock_is_never_written(self) -> None:
+    def test_an_open_that_outwaits_the_state_lock_is_never_written(self) -> None:
         try:
             import fcntl
         except ImportError:
@@ -1209,25 +1147,14 @@ class InvestigationChangeTests(LedgerTestCase):
             self.addCleanup(release.cancel)
             release.start()
             fake = self.fake()
-            self.run_hook(self.cli_input("join", "joined"), fake)
-        self.assertIn(f"did not join investigation {INCIDENT_KEY}", self.stderr)
+            self.run_hook(investigation_call("open_investigation", answer=opened()), fake)
+        self.assertIn(f"could not hold investigation {INVESTIGATION_ID}", self.stderr)
         self.assertEqual([event["event"] for event in fake.events()], ["agent.tool_call.ran"])
         # Once the lock is free, nothing left over from the hook may still write the state.
         release.join(5)
         for thread in ledger.LEDGER_THREADS:
             thread.join(5)
-        state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-        self.assertNotIn("investigation", state)
-
-    def test_only_the_refused_event_is_saved_for_retry(self) -> None:
-        names = ["agent.investigation.joined", "agent.tool_call.ran"]
-        for refused in names:
-            with self.subTest(refused=refused):
-                fake = self.fake(by_event={refused: (503, b"")})
-                self.run_hook(self.cli_input("join", "joined"), fake)
-                self.assertEqual(sorted(event["event"] for event in fake.events()), names)
-                self.assertEqual([event["event"] for event in self.spooled()], [refused])
-                self.spool.unlink()
+        self.assertNotIn("investigation", self.state())
 
 
 class RolloutTests(LedgerTestCase):
@@ -1312,25 +1239,24 @@ class RolloutTests(LedgerTestCase):
         self.assertEqual(self.sent(self.mcp("Stop")), [])
 
     def test_what_the_agent_says_in_an_investigation_is_sent_once_as_steps(self) -> None:
-        self.write_state({"investigation": {"incident_key": INCIDENT_KEY}})
+        self.write_state({"investigation": {"investigation_id": INVESTIGATION_ID}})
         self.append(self.said("I'll check PagerDuty."), self.said("  "))
         events = self.sent(self.mcp())
-        self.assertEqual([event["event"] for event in events], ["agent.investigation.step", "agent.tool_call.started"])
+        self.assertEqual([event["event"] for event in events], ["agent.session.step", "agent.tool_call.started"])
         step, call = events
-        self.assertEqual(step["entity_type"], "investigation")
-        self.assertNotIn("entity_id", step)
+        self.assertEqual((step["entity_type"], step["entity_id"]), ("agent_step", "session-1"))
+        self.assertEqual(step["investigation_id"], INVESTIGATION_ID)
         self.assertEqual(step["message"], "I'll check PagerDuty.")
         self.assertEqual(
             step["extra"],
-            {"agent": "codex", "incident_key": INCIDENT_KEY, "session_id": "session-1", "step_id": "msg-I'll ",
-             "text": "I'll check PagerDuty."},
+            {"agent": "codex", "session_id": "session-1", "step_id": "msg-I'll ", "text": "I'll check PagerDuty."},
         )
         # The call keeps its own intent: the narration is never a call's reason.
         self.assertEqual(call["message"], "pagerduty.get_past_incidents")
         self.append(self.said("Raised the limit.\nIt held.", "final_answer"))
         stopped = self.sent(self.mcp("Stop"))
         # The call itself never reported back either, so Stop ends it too.
-        self.assertEqual([event["event"] for event in stopped], ["agent.investigation.step", "agent.tool_call.no_result"])
+        self.assertEqual([event["event"] for event in stopped], ["agent.session.step", "agent.tool_call.no_result"])
         final = stopped[0]
         self.assertEqual((final["message"], final["extra"]["text"]), ("Raised the limit. It held.", "Raised the limit.\nIt held."))
         self.assertEqual(self.sent(self.mcp("Stop")), [])
@@ -1340,7 +1266,27 @@ class RolloutTests(LedgerTestCase):
         self.assertEqual([event["event"] for event in self.sent(self.mcp())], ["agent.tool_call.started"])
         # Read past, so joining later doesn't send what was said before.
         self.write_state({**json.loads(ledger.session_state_path("session-1").read_text()),
-                          "investigation": {"incident_key": INCIDENT_KEY}})
+                          "investigation": {"investigation_id": INVESTIGATION_ID}})
+        self.assertEqual([event["event"] for event in self.sent(self.mcp(tool_use_id="exec-2"))], ["agent.tool_call.started"])
+
+    def test_steps_go_under_the_id_held_when_the_rollout_is_read(self) -> None:
+        open_call = investigation_call("open_investigation", answer=opened(), transcript_path=str(self.rollout))
+        self.append(self.said("Before the open."))
+        # Read before the open changes the state, so it goes under no investigation.
+        self.assertEqual([event["event"] for event in self.sent(open_call)], ["agent.tool_call.ran"])
+        self.append(self.said("After the open."))
+        step, _ = self.sent(self.mcp())
+        self.assertEqual((step["event"], step["investigation_id"], step["extra"]["text"]),
+                         ("agent.session.step", INVESTIGATION_ID, "After the open."))
+        self.append(self.said("Closing it."))
+        close_call = investigation_call(
+            "close_investigation", answer={"investigation_id": INVESTIGATION_ID, "state": "closed"},
+            transcript_path=str(self.rollout),
+        )
+        step, ran = self.sent(close_call)
+        self.assertEqual((step["event"], step["investigation_id"]), ("agent.session.step", INVESTIGATION_ID))
+        self.assertEqual(ran["investigation_id"], INVESTIGATION_ID)
+        self.append(self.said("After the close."))
         self.assertEqual([event["event"] for event in self.sent(self.mcp(tool_use_id="exec-2"))], ["agent.tool_call.started"])
 
     def test_a_missing_or_garbled_rollout_never_stops_the_calls_own_event(self) -> None:
@@ -1355,33 +1301,33 @@ class RolloutTests(LedgerTestCase):
                 )
 
     def test_an_ending_belongs_to_the_investigation_its_call_started_under(self) -> None:
-        self.write_state({"investigation": {"incident_key": INCIDENT_KEY}})
+        self.write_state({"investigation": {"investigation_id": INVESTIGATION_ID}})
         (started,) = self.sent(self.mcp())
-        self.assertEqual(started["extra"]["incident_key"], INCIDENT_KEY)
+        self.assertEqual(started["investigation_id"], INVESTIGATION_ID)
         # The session moves to another investigation while the call is still open.
         self.write_state({**json.loads(ledger.session_state_path("session-1").read_text()),
-                          "investigation": {"incident_key": "jira:OPS-2"}})
+                          "investigation": {"investigation_id": OTHER_INVESTIGATION_ID}})
         self.append(self.failed())
         ended = [event for event in self.sent(self.mcp("Stop")) if event["event"] == "agent.tool_call.failed"]
-        self.assertEqual([event["extra"]["incident_key"] for event in ended], [INCIDENT_KEY])
+        self.assertEqual([event["investigation_id"] for event in ended], [INVESTIGATION_ID])
         # A call started outside any investigation ends outside one too.
         state = json.loads(ledger.session_state_path("session-1").read_text())
         self.write_state({key: value for key, value in state.items() if key != "investigation"})
         self.sent(self.mcp(tool_use_id="exec-2"))
         self.write_state({**json.loads(ledger.session_state_path("session-1").read_text()),
-                          "investigation": {"incident_key": "jira:OPS-2"}})
+                          "investigation": {"investigation_id": OTHER_INVESTIGATION_ID}})
         (no_result,) = [event for event in self.sent(self.mcp("Stop")) if event["event"] == "agent.tool_call.no_result"]
-        self.assertNotIn("incident_key", no_result["extra"])
+        self.assertNotIn("investigation_id", no_result)
 
     def test_an_oversized_line_is_skipped_not_read_forever(self) -> None:
-        self.write_state({"investigation": {"incident_key": INCIDENT_KEY}})
+        self.write_state({"investigation": {"investigation_id": INVESTIGATION_ID}})
         with patch.object(ledger, "MAX_ROLLOUT_READ_BYTES", 300):
             self.rollout.write_text(json.dumps({"payload": {"type": "item_completed", "item": self.said("x" * 2000)}}) + "\n")
             self.append(self.said("After the long line."))
             texts = []
             for attempt in range(12):
                 texts += [event["message"] for event in self.sent(self.mcp(tool_use_id=f"exec-{attempt}"))
-                          if event["event"] == "agent.investigation.step"]
+                          if event["event"] == "agent.session.step"]
         self.assertEqual(texts, ["After the long line."])
 
     def shell(self, name: str = "PreToolUse", tool_use_id: str = "exec-sh", **fields: Any) -> dict[str, Any]:
@@ -1459,14 +1405,14 @@ class RolloutTests(LedgerTestCase):
                          [("agent.tool_call.failed", 1)])
 
     def test_a_partial_last_line_waits_for_the_next_read(self) -> None:
-        self.write_state({"investigation": {"incident_key": INCIDENT_KEY}})
+        self.write_state({"investigation": {"investigation_id": INVESTIGATION_ID}})
         line = json.dumps({"payload": {"type": "item_completed", "item": self.said("Half way.")}})
         self.rollout.write_text(line[:20], encoding="utf-8")
         self.assertEqual([event["event"] for event in self.sent(self.mcp())], ["agent.tool_call.started"])
         self.rollout.write_text(line + "\n", encoding="utf-8")
         self.assertEqual(
             [event["event"] for event in self.sent(self.mcp(tool_use_id="exec-2"))],
-            ["agent.investigation.step", "agent.tool_call.started"],
+            ["agent.session.step", "agent.tool_call.started"],
         )
 
 
@@ -3191,18 +3137,13 @@ class ResolveTargetTests(unittest.TestCase):
 
 # Both plugins read and write ~/.mezmo/ledger-spool.jsonl, so the code that touches the file or
 # sends a batch must stay identical to claude-code/scripts/ledger.py: a fix in one reaches the
-# other, and neither can leave a line the other misreads. The same holds for how both read a join
-# or close and derive an investigation's thread id, and for how both read a call's references.
+# other, and neither can leave a line the other misreads. The same holds for how both read an
+# investigation tool's reply and the investigation the session holds, and a call's references.
 CLAUDE_CODE_LEDGER_DEFINITIONS = (
     "DEFAULT_LEDGER_SPOOL",
     "INSIGHTS_ID_FIELDS",
     "INSIGHTS_TOOL_NAMES",
-    "INVESTIGATION_ACTIONS",
-    "IGNORED_INCIDENT_KEY_FIELD",
-    "INVESTIGATION_SCRIPT",
     "LEDGER_DRAIN_BATCH",
-    "LEDGER_INCIDENT_KEY_ENV",
-    "LEDGER_LAUNCHED_ENV",
     "LEDGER_SPOOL_ENV",
     "LEDGER_SPOOL_MAX_LINES",
     "LEDGER_TIMEOUT_SECONDS",
@@ -3218,14 +3159,11 @@ CLAUDE_CODE_LEDGER_DEFINITIONS = (
     "MAX_REFERENCE_VALUES",
     "MAX_REFERENCE_VERSION",
     "MEMORY_BRIEF_TOOL_NAME",
-    "PYTHON_FLAGS",
-    "PYTHON_INTERPRETER",
-    "SHELL_ASSIGNMENT",
     "SKIP_LEDGER_MCP_TOOL_NAMES",
+    "SKIP_MEZMO_TOOL_NAMES",
     "SPOOL_LOCK",
     "_drain_lock",
     "_insights_id",
-    "_investigation_call",
     "_ledger_statuses",
     "_open_retry_file",
     "_read_lines",
@@ -3235,15 +3173,13 @@ CLAUDE_CODE_LEDGER_DEFINITIONS = (
     "_response_object",
     "_retryable",
     "_session_state",
-    "_hold_launch_claim",
-    "adopt_launched_investigation",
-    "is_launch_marker",
-    "launches_dir",
-    "record_launch",
     "_skip_ledger_mcp_tool",
     "_spool_ledger_events",
     "_spool_locked",
     "drain_ledger_spool",
+    "held_investigation",
+    "investigation_change",
+    "investigation_reply",
     "_one_line",
     "key_fingerprint",
     "last_send",

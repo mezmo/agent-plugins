@@ -73,8 +73,6 @@ hook = load_hook()
 codex_settings = hook.mezmo_settings
 import mezmo_setup  # noqa: E402
 import setup_output  # noqa: E402  (beside this file)
-# The ledger hook beside it, for the marker ledger_investigation.py launch sets beside the incident key.
-import mezmo_ledger_hook  # noqa: E402
 
 CODEX = codex_settings.CODEX
 CODEX_LEDGER_FILE = "mezmo_ledger_hook.py"
@@ -1076,6 +1074,7 @@ def ledger_last_send(report: Report, subject: str, folder: Path, agent: str, fix
 
 
 LEDGER_ACCOUNT_ENV = "MEZMO_LEDGER_ACCOUNT"
+LEDGER_INCIDENT_KEY_ENV = "MEZMO_LEDGER_INCIDENT_KEY"
 CODEX_DAEMON = (
     "; Codex's app-server daemon keeps the environment it started with, even for a new terminal,"
     ' so also run pkill -f "codex app-server" to reset it'
@@ -1085,27 +1084,22 @@ CODEX_DAEMON = (
 def ledger_leftovers(report: Report, agent: str, sources: list, fix: str = "") -> None:
     """Warn about ledger variables in `sources`, [(where, environment)], highest first: what the ledger hooks would see.
 
-    Only the first session ledger_investigation.py launch starts joins MEZMO_LEDGER_INCIDENT_KEY's investigation,
-    through the one-time claim its marker names, and 0.6.0 and later never read MEZMO_LEDGER_ACCOUNT.
+    The ledger hooks never read MEZMO_LEDGER_INCIDENT_KEY: they take the investigation from the Mezmo
+    investigation tools' replies. 0.6.0 and later never read MEZMO_LEDGER_ACCOUNT.
     """
 
     def found(name: str) -> Optional[tuple]:
         return next(((where, str(env[name]).strip()) for where, env in sources if str(env.get(name) or "").strip()), None)
 
-    incident = found(mezmo_ledger_hook.LEDGER_INCIDENT_KEY_ENV)
+    incident = found(LEDGER_INCIDENT_KEY_ENV)
     if incident is not None:
         where, key = incident
-        marker = found(mezmo_ledger_hook.LEDGER_LAUNCHED_ENV)
-        # launch sets both in one environment, so a marker from another source never vouches for the key.
-        if marker is not None and marker[0] == where and mezmo_ledger_hook.is_launch_marker(marker[1]):
-            report.line("info", f"{agent} incident key", f"{key} {where}, set by ledger_investigation.py launch: only the first session started with it joins its investigation")
-        else:
-            report.line(
-                "warn", f"{agent} incident key",
-                f"MEZMO_LEDGER_INCIDENT_KEY={key} is set {where}, but not by ledger_investigation.py launch,"
-                " so the ledger hooks ignore it: calls outside an investigation are not filed under it",
-                f"unset it{fix}",
-            )
+        report.line(
+            "warn", f"{agent} incident key",
+            f"{LEDGER_INCIDENT_KEY_ENV}={key} is set {where}, but no longer read: the ledger hooks take the"
+            " investigation from the Mezmo investigation tools",
+            f"unset it{fix}",
+        )
     account = found(LEDGER_ACCOUNT_ENV)
     if account is not None:
         report.line("warn", f"{agent} ledger account", f"{LEDGER_ACCOUNT_ENV} is set {account[0]}, but unused since 0.6.0", f"remove it{fix}")

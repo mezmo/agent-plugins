@@ -401,60 +401,48 @@ and output, and is readable only by you. Delete it to discard what's waiting.
 ### Investigations
 
 Agents working on the same incident file their tool calls under one investigation, so each can
-read what the others already did before it acts. Each record of a session in an investigation
-carries the incident's key, `pagerduty:<incident id>`, `jira:<issue key>` or `slack:<channel id>`,
-and the ledger service files it under the investigation it works out from that key and the
-token's account, so every agent of the account that starts from the same key lands in the same one.
+read what the others already did before it acts. The session holds an investigation's id once a
+tool of [Mezmo MCP](#mezmo-mcp) says it is in one, and every record the hook sends while it holds
+one carries that id as a top-level `investigation_id`. A record sent while it holds none has no
+`investigation_id`. No record carries an incident key.
 
-| Event | When |
+The hook reads the reply of five of the Mezmo server's tools after they run. An open or reopen
+changes the session before the hook sends the call's own `ran`; a close changes it after:
+
+| Tool and reply | Session |
 | --- | --- |
-| `agent.investigation.closed` | The session left the investigation, saying where things stand: `extra.status` (`resolved`, `mitigated`, `ongoing` or `no_action`) and `extra.summary` |
-| `agent.investigation.joined` | The session joined the investigation |
-| `agent.investigation.opened` | The launcher started a command in the investigation |
-| `agent.investigation.step` | Claude wrote text between its calls: `extra.text`, at most 2,000 characters, and `extra.step_id`, the transcript record's id |
+| `open_investigation`, `result` `joined` or `created` | holds its `investigation_id`; one held before is closed |
+| `open_investigation`, `result` `closed` or `choose` | unchanged |
+| `close_investigation`, `state` `closed`, of the investigation held | holds none |
+| `reopen_investigation`, `state` `open` | holds its `investigation_id`, as for an open |
+| `add_investigation_finding` or `get_investigation`, `state` `closed`, of the investigation held | holds none: another session closed it |
 
-While the session is in an investigation, the ledger hook reads the session's transcript and
+So the open's `started` has no id and its `ran` has it, and the close's `started` and `ran` both
+have it. A reply that is an error, or whose first text block isn't a JSON object, changes
+nothing; so does a tool of the same name on another server. `get_investigation` and
+`list_investigations` aren't recorded, as `get_ledger_investigation` and `list_ledger_entries`
+aren't: reading the investigation is no work on it. The hook still reads `get_investigation`'s
+reply. The other investigation tools are recorded as
+ordinary calls.
+
+While the session holds an investigation, the ledger hook reads the session's transcript and
 sends what Claude writes between its calls as steps, at the time Claude wrote it, the way the
-Codex plugin records Codex's messages. A `Stop` hook sends the turn's last words. Each step goes
-to the investigation the session was in when Claude wrote it, so text written before a join or
-after a close isn't sent. A hook sends at most 50 steps and leaves the rest to the next one, so a
-session that ends with more unsent than that loses the remainder. A step can be sent twice, with
-the same `step_id`, and readers keep one. Nothing Claude writes while the ledger is off is sent,
-even after it's turned back on. Claude's thinking isn't recorded: the transcript keeps it without
-its text. Nor is a subagent's side of the conversation.
+Codex plugin records Codex's messages:
 
-`/mezmo:investigate <incident>` works out the incident's key, preferring the PagerDuty incident
-when a Slack channel or Jira issue has one, then joins. It runs
-`python3 scripts/ledger_investigation.py join --incident-key <key> --service <name>`, and the
-ledger hook, seeing that command print its result line for the same key and service, puts the
-session in the investigation and sends `joined`. `--service` is optional: the deployment or app
-the incident is about, such as `checkout`, as a DNS label. `joined` carries it, so the
-investigation names its service even when no tool call targets it. The hook takes only a Bash call that starts by running the CLI with a Python
-interpreter, with the key written out, so `join` and `close` are each run on their own as the
-whole call: one after a `cd ... &&`, or with a key passed through a shell variable such as
-`"$KEY"`, is not recognized. Claude then reads the
-investigation with the `get_ledger_investigation` tool of [Mezmo MCP](#mezmo-mcp) before changing
-anything, runs one command per Bash call, and at the end runs
-`close --incident-key <key> --status <status> --summary "<text>"`, which sends `closed` with the
-status and summary and takes the session out of it. `close` refuses to run without both, so every
-close says what happened, what was changed and what's left. Both need ledger sending on.
+| Field | Value |
+| --- | --- |
+| `event` | `agent.session.step` |
+| `entity_type` | `agent_step` |
+| `entity_id` | the session id |
+| `investigation_id` | the investigation the session held when Claude wrote it |
+| `extra` | `agent`, `session_id`, `text` (at most 2,000 characters) and `step_id`, the transcript record's id |
 
-To start an agent inside an investigation, such as from an alert, use the launcher:
-
-```bash
-python3 scripts/ledger_investigation.py launch --incident-key <key> [--service <name>] -- <command...>
-```
-
-It sends `opened` with `opened_by: "alert"` and the service when given, then runs the command with
-`MEZMO_LEDGER_INCIDENT_KEY` set, so a `claude -p` it starts files every call under the
-investigation. It also sets `MEZMO_LEDGER_LAUNCHED` to a one-time claim. The first session to see it
-joins the investigation, as `join` would, and `close` ends it for good: no later session, and no
-call after the close, is filed under the key. A `MEZMO_LEDGER_INCIDENT_KEY` set any other way, such
-as one left from testing, is ignored instead of filing every call outside an investigation under it.
-The hook says so once per session, and `/mezmo:test` warns of it. Its exit code is the command's. It
-uses the same setup as the hooks: the personal access token saved for the environment
-`MEZMO_MCP_URL` names, so export `MEZMO_MCP_URL` in its shell for an environment other than
-production. Without a token for that environment it runs nothing.
+A `Stop` hook sends the turn's last words. Text written before the session held an investigation
+or after it closed one isn't sent. A hook sends at most 50 steps and leaves the rest to the next
+one, so a session that ends with more unsent than that loses the remainder. A step can be sent
+twice, with the same `step_id`, and readers keep one. Nothing Claude writes while the ledger is off
+is sent, even after it's turned back on. Claude's thinking isn't recorded: the transcript keeps it
+without its text. Nor is a subagent's side of the conversation.
 
 ### References
 
@@ -653,7 +641,7 @@ environment by setting `MEZMO_MCP_URL` in the managed settings' `env`, which win
 | `get_ledger_investigation` isn't available right after setup | The session started before setup. Run `/reload-plugins`, or start a new session |
 | Telemetry checks pass, but nothing shows up in Mezmo | Start a new session, make sure a pipeline has an OpenTelemetry source, and give metrics a minute |
 | Telemetry setup reports conflicting settings | Your settings already send OpenTelemetry somewhere else. Claude Code only exports to one endpoint |
-| `/mezmo:test` warns that `MEZMO_LEDGER_INCIDENT_KEY` is ignored | It is set, but not by the [launcher](#investigations), so calls outside an investigation aren't filed under it. Remove it where status says it's set |
+| `/mezmo:test` warns that `MEZMO_LEDGER_INCIDENT_KEY` is set | The hooks no longer read it: the session's [investigation](#investigations) comes from the Mezmo investigation tools. Remove it where status says it's set |
 
 To see Claude Code's own telemetry export log:
 
