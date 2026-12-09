@@ -194,7 +194,7 @@ class PlanTests(RulesCase):
 
     def test_the_printed_command_never_names_another_file(self) -> None:
         # The last mask would print rules-****.json: a command for another file. Print none instead.
-        for name in (f"rules-{'0123456789abcdef' * 2}.json", "rules\x1b[2K.json"):
+        for name in (f"rules-{'0123456789abcdef' * 2}.json", f"rules-{'0123456789abcdef' * 4}.json", "rules\x1b[2K.json"):
             with self.subTest(name=name):
                 result = self.apply("--rules", self.file(self.with_probe(rule("deny")), name=name))
                 self.assertEqual(result.returncode, 1, result.stdout)
@@ -204,9 +204,9 @@ class PlanTests(RulesCase):
 
     def test_the_printed_command_is_never_broken_by_the_mask(self) -> None:
         # A masked revision or flag value would print a command whose token or plan no longer matches.
-        hexed = "0123456789abcdef" * 2
-        for case in ("revision", "drop"):
-            with self.subTest(case=case):
+        for case, hexed in (("revision", "0123456789abcdef" * 2), ("drop", "0123456789abcdef" * 2),
+                            ("revision", "0123456789abcdef" * 4), ("drop", "0123456789abcdef" * 4)):
+            with self.subTest(case=case, length=len(hexed)):
                 self.setUp()
                 args: tuple = ()
                 if case == "revision":
@@ -601,10 +601,15 @@ class PlanTests(RulesCase):
         sha, digest = "0123456789abcdef0123" * 2, "0123456789abcdef" * 4
         for value in (sha, digest, f"commit {sha}", [sha, digest]):
             with self.subTest(value=value):
-                path = self.file(self.with_probe(rule("deny", args=[{"field": "ref", "op": "eq", "value": value}])))
+                # The tool condition is printed by its text, an arg value by its size only.
+                tool = {"op": "in" if isinstance(value, list) else "eq", "value": value}
+                path = self.file(self.with_probe(rule("deny", tool, args=[{"field": "ref", "op": "eq", "value": value}])))
                 result = self.apply("--rules", path)
                 self.assertEqual(result.returncode, 0, result.stdout)
                 self.assertNotIn("looks like a Mezmo key", result.stdout)
+                # Allowed in a rule, but a long hex run may be a secret: no line shows it.
+                self.assertNotIn(sha, result.stdout)
+                self.assertNotIn(digest, result.stdout)
 
     def test_the_same_file_twice_keeps_rule_ids_and_writes_nothing(self) -> None:
         self.mock_policy["rules"] = [self.seeded] + [mock_governance.compiled(rule("deny", {"op": "eq", "value": f"t{n}"}))
@@ -1779,6 +1784,9 @@ class SecretEchoTests(RulesCase):
         self.assertEqual(policy_rules.masked(f"--channel {teams}"), f"--channel {teams}")
         for keyish in (hexrun, f"19:{hexrun}", f"{hexrun}@thread.tacv2", f"{teams} {hexrun}"):
             self.assertNotIn(hexrun, policy_rules.masked(keyish).replace(teams, ""), keyish)
+        # A rule may hold a 40 or 64 hex value, but a printed line still hides any run of 32 or more.
+        for long in (hexrun + "01234567", hexrun * 2, hexrun.upper() * 2):
+            self.assertEqual(policy_rules.masked(f"value {long}."), "value ****.", long)
         self.governance["channels"].append({"type": "teams", "team_id": "00000000-0000-0000-0000-000000000001",
                                             "channel_id": teams, "channel": "approvals"})
         path = self.file(self.with_probe())
