@@ -367,6 +367,19 @@ class RemoveTests(SetupTestCase):
         settings = json.loads((self.home / ".claude" / "settings.json").read_text())
         self.assertNotIn("MEZMO_MCP_URL", settings.get("env", {}))
 
+    def test_remove_takes_out_the_opencode_entry_and_its_key_file(self) -> None:
+        mezmo_env.write_settings(str(self.home), governance=False, ledger=True, pat="sta", host="api.mezmo.com")
+        self.run_setup("url", "--mcp-url", "https://mcp.mezmo.com/mcp")
+        os.environ["XDG_CONFIG_HOME"] = str(self.home / "xdg")
+        config = ms.set_opencode_mcp("https://mcp.mezmo.com/mcp", "api.mezmo.com")
+        data = json.loads(config.read_text())
+        config.write_text(json.dumps({**data, "theme": "dark"}))
+        code, out, err = self.run_setup("remove")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(json.loads(config.read_text()), {"theme": "dark"})
+        self.assertFalse(ms.key_path(ms.PAT, "api.mezmo.com").exists())
+        self.assertIn(f"ok    removed the mezmo MCP server from {config}", out)
+
     def test_remove_here_only_clears_this_directory(self) -> None:
         mezmo_env.write_settings(str(self.home), governance=False, ledger=True, host="api.mezmo.com")
         self.run_setup("url", "--mcp-url", DEV, "--here")

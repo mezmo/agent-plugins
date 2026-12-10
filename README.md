@@ -463,10 +463,18 @@ Once the token is saved, signup sets up each agent it finds, or those
 after `/reload-plugins`. For Codex, found by its `codex` binary or its
 `CODEX_HOME` (else `~/.codex`) folder, signup runs `setup codex
 --mcp-url <url> --keep-key`, which reads the token from the shared key
-store and writes Codex's MCP entry. The last message says, per agent,
-set up, skipped or failed with the reason and the command that finishes
-it. A failed agent undoes nothing: the token stays saved, and the other
-agents stay set up.
+store and writes Codex's MCP entry. For OpenCode 2.x, found by its
+`opencode` binary or its `$XDG_CONFIG_HOME/opencode` (else
+`~/.config/opencode`) folder, signup writes `mcp.servers.mezmo` in
+`opencode.json`. Its `Authorization` header reads the token from
+`~/.mezmo/keys/<api host>.pat` with a `{file:...}` reference, so
+`opencode.json` holds no token. With the Keychain or keyring, that file is a 0600 copy: saving a
+new token rewrites it, and `/mezmo:remove` or `setup codex --remove`
+deletes it and the entry. Signup refuses OpenCode 1.x, and leaves alone
+a `mezmo` MCP entry it did not write. The last message says, per agent,
+set up, skipped or failed with the reason and, where one exists, the
+command that finishes it. A failed agent undoes nothing: the token
+stays saved, and the other agents stay set up.
 
 #### doctor
 

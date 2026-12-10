@@ -95,7 +95,8 @@ class SettingsCase(unittest.TestCase):
         self.codex = Path(scratch.name) / ".codex"
         for patcher in (
             patch.object(mezmo_settings, "settings_dir", lambda: self.dir),
-            patch.dict(os.environ, {"CODEX_HOME": str(self.codex), "HOME": scratch.name}),
+            patch.dict(os.environ, {"CODEX_HOME": str(self.codex), "HOME": scratch.name,
+                                    "XDG_CONFIG_HOME": str(Path(scratch.name) / "xdg")}),
             # Never the developer's own codex: a Codex new enough for the helper's grant.
             patch.object(mezmo_setup, "codex_version", lambda run=None: mezmo_setup.MIN_CODEX),
         ):
@@ -388,6 +389,19 @@ class NonInteractiveTests(NonInteractiveCase):
         self.assertIsNone(mezmo_settings.saved_key(mezmo_settings.PAT, PRODUCTION_HOST).value)
         self.assertFalse((self.dir / "config.json").exists())
         self.assertNotIn("[mcp_servers.mezmo]", self.codex_config())
+
+    def test_remove_takes_out_the_opencode_entry_and_its_key_file(self) -> None:
+        self.assertEqual(self.main("--key-file", str(self.key_file()), "--delete-key-file")[0], 0)
+        config = mezmo_settings.set_opencode_mcp("https://mcp.mezmo.com/mcp", PRODUCTION_HOST)
+        theirs = {"type": "local", "command": ["x"]}
+        data = json.loads(config.read_text())
+        data["mcp"]["servers"]["other"] = theirs
+        config.write_text(json.dumps(data))
+        code, text = self.main("--remove")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(json.loads(config.read_text()), {"mcp": {"servers": {"other": theirs}}})
+        self.assertFalse(mezmo_settings.key_path(mezmo_settings.PAT, PRODUCTION_HOST).exists())
+        self.assertIn(f"deleted the mezmo MCP server from {config}, OpenCode's config", text)
 
     def test_production_writes_the_mezmo_mcp_server_and_keeps_the_rest_of_config_toml(self) -> None:
         self.codex.mkdir()

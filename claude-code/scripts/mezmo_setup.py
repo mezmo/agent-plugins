@@ -417,6 +417,17 @@ def check(send: Transport = mc.http_request, cwd: Optional[pathlib.Path] = None,
     return 1 if failed else 0
 
 
+def remove_opencode(host: str) -> None:
+    """Take out the OpenCode MCP entry signup wrote for host: its key file went with the key."""
+    try:
+        path = ms.remove_opencode_mcp(host)
+    except (ms.SettingsError, OSError) as error:
+        print(f"warn  the mezmo MCP server stays in OpenCode's config: {error}", file=sys.stderr)
+        return
+    if path:
+        print(f"ok    removed the mezmo MCP server from {path}")
+
+
 def remove(here: bool, cwd: pathlib.Path) -> int:
     url, _ = current_url(None, cwd)
     if here:
@@ -433,6 +444,7 @@ def remove(here: bool, cwd: pathlib.Path) -> int:
         for kind in ms.KINDS:
             if ms.delete_key(store, kind, host):
                 print(f"ok    deleted the {kind} key for {host} ({store})")
+        remove_opencode(host)
     if os.path.lexists(ms.config_path()):
         ms.config_path().unlink()
         print(f"ok    deleted {ms.config_path()}")

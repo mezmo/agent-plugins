@@ -117,6 +117,8 @@ test -d ~/mezmo-agent-plugins || git clone https://github.com/mezmo/agent-plugin
 When it prints `ok`, run status again and go on at the switch above. It also sets up Codex when
 Codex is installed (`--agents claude-code` leaves Codex alone): a `FAIL  codex:` line says why
 Codex was not set up, and the `next` line under it finishes Codex alone; the token stays saved.
+It also gives OpenCode 2.x the Mezmo MCP, its token read from a 0600 file: a `FAIL  opencode:`
+line says why it did not (OpenCode 1.x, or a `mezmo` MCP entry the user wrote); tell the user.
 When it stops, read its `need` and `next` lines to the user. It sets up no Governance: offer section 5 as an optional
 later step, which needs a service token for now.
 

@@ -260,7 +260,7 @@ class SignupCase(unittest.TestCase):
         for agent in result.get("agents", []):
             if agent.get("nextStep") is not None:
                 self.assertIsNone(command_problem(agent["nextStep"], anywhere=True), agent["nextStep"])
-        if result.get("nextStep") not in (None, signup.RELOAD, signup.CODEX_RESTART):
+        if result.get("nextStep") not in (None, *signup.RESTARTS.values()):
             self.assertIsNone(command_problem(result["nextStep"], anywhere=True), result["nextStep"])
         return code, result, err.getvalue()
 
@@ -991,7 +991,7 @@ class AgentTests(SignupCase):
         saved = [("pat", KEY, self.mcp)]
         self.assertEqual(self.ran, [("claude-code", self.mcp, saved), ("codex", self.mcp, saved)])
         self.assertEqual([(a["agent"], a["state"]) for a in result["agents"]],
-                         [("claude-code", signup.SET_UP), ("codex", signup.SET_UP)])
+                         [("claude-code", signup.SET_UP), ("codex", signup.SET_UP), ("opencode", signup.SKIPPED)])
         self.assertIn("Codex is set up", result["userMessage"])
 
     def test_agents_picks_which_agents_are_set_up(self) -> None:
@@ -1026,7 +1026,7 @@ class AgentTests(SignupCase):
         # Nothing is undone: the token stays minted and saved, and Claude Code stays set up.
         self.assertEqual((self.saved, len(self.app.live_tokens())), ([("pat", KEY, self.mcp)], 1))
         self.assertEqual(self.calls("DELETE", "/v3/auth/token/" + self.app.tokens[NEW_ACCT][0]["token_id"]), [])
-        claude, codex = result["agents"]
+        claude, codex, _ = result["agents"]
         self.assertEqual(claude["state"], signup.SET_UP)
         self.assertEqual((codex["state"], codex["detail"]), (signup.FAILED, "the Mezmo MCP was not set up"))
         self.assertEqual(codex["nextStep"],
@@ -1179,6 +1179,17 @@ class DetectTests(unittest.TestCase):
                 self.assertTrue(signup.detected("claude-code"))
 
 
+class OpenCodeDetectTests(unittest.TestCase):
+    def test_opencode_counts_as_installed_by_its_binary_or_its_config_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            xdg, empty = Path(root) / "xdg", Path(root) / "bin"
+            empty.mkdir()
+            with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(xdg), "PATH": str(empty)}):
+                self.assertFalse(signup.detected("opencode"))
+                (xdg / "opencode").mkdir(parents=True)
+                self.assertTrue(signup.detected("opencode"))
+
+
 class RealCodexSetupTests(SignupCase):
     """The token reaches Codex's own setup, which writes its MCP entry with the key left in the store."""
 
@@ -1210,6 +1221,116 @@ class RealCodexSetupTests(SignupCase):
         self.assertNotIn(True, config.get("governance", {}).values())
         # Signup's wait, the save path's check, then Codex's own check of the kept token: three empty batches.
         self.assertEqual(len(self.calls("POST", "/v1/audit/events")), 3)
+
+
+class OpenCodeTests(SignupCase):
+    """OpenCode 2.x gets mcp.servers.mezmo, its header read from the token's 0600 file: never the token."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.home)
+        (self.home / ".mezmo").mkdir(mode=0o700)
+        self.store = "file"
+        (self.home / ".mezmo" / "config.json").write_text(json.dumps({"key_store": self.store}))
+        self.config = self.home / "xdg" / "opencode" / "opencode.json"
+        self.config.parent.mkdir(parents=True)
+        self.installed = {"claude-code", "opencode"}
+        self.version = (2, 4, 5)
+        env = mock.patch.dict(os.environ, {"HOME": str(self.home), "XDG_CONFIG_HOME": str(self.home / "xdg")})
+        env.start()
+        self.addCleanup(env.stop)
+        signup.ms._cached_key.cache_clear()
+        self.host = urlsplit(self.origin).netloc
+        self.key_file = self.home / ".mezmo" / "keys" / f"{self.host.replace(':', '_')}.pat"
+
+    def setups(self) -> dict:
+        def opencode(env, out):
+            return signup.set_up_opencode(env, out, version=lambda: self.version)
+
+        return {**signup.SETUPS, "opencode": opencode}
+
+    def run_signup(self, *args: str) -> tuple:
+        return self.signup("--email", EMAIL, *args, save=signup.save_key, setups=self.setups())
+
+    def entry(self) -> dict:
+        return json.loads(self.config.read_text())["mcp"]["servers"]["mezmo"]
+
+    def test_opencode_gets_the_mcp_entry_with_the_token_read_from_its_file(self) -> None:
+        self.config.write_text(json.dumps({"theme": "dark", "mcp": {"servers": {"other": {"type": "local"}}}}))
+        code, result, err = self.run_signup()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(result["agents"][2]["agent"], "opencode")
+        self.assertEqual(result["agents"][2]["state"], signup.SET_UP, result["agents"][2])
+        self.assertEqual(self.entry(), {"type": "remote", "url": self.mcp,
+                                        "headers": {"Authorization": f"Token {{file:{self.key_file}}}"}})
+        data = json.loads(self.config.read_text())
+        self.assertEqual((data["theme"], data["mcp"]["servers"]["other"]), ("dark", {"type": "local"}))
+        self.assertNotIn(KEY, self.config.read_text())
+        self.assertEqual(self.key_file.read_text().strip(), KEY)
+        self.assertEqual(self.key_file.stat().st_mode & 0o777, 0o600)
+        self.assertIn("OpenCode is set up: quit OpenCode and start it again.", result["userMessage"])
+
+    def test_a_mezmo_entry_setup_did_not_write_is_left_alone(self) -> None:
+        theirs = {"mcp": {"servers": {"mezmo": {"type": "remote", "url": "https://mcp.example.test/mcp",
+                                                "headers": {"Authorization": "Token {env:MY_TOKEN}"}}}}}
+        for config in (theirs, {"mcp": {"mezmo": {"type": "remote", "url": "https://mcp.example.test/mcp"}}}):
+            with self.subTest(config=config):
+                self.app.users.clear()
+                self.config.write_text(json.dumps(config))
+                code, result, err = self.run_signup("--replace-key")
+                self.assertEqual(code, 0, err)
+                opencode = result["agents"][2]
+                self.assertEqual(opencode["state"], signup.FAILED)
+                self.assertIn("already has an MCP server named mezmo that setup did not write", opencode["detail"])
+                self.assertEqual(json.loads(self.config.read_text()), config)
+                # The other agents and the saved token stay.
+                self.assertEqual(result["agents"][0]["state"], signup.SET_UP)
+                self.assertTrue(self.key_file.exists())
+
+    def test_opencode_1_is_refused_with_nothing_written(self) -> None:
+        self.version = (1, 14, 2)
+        code, result, err = self.run_signup()
+        self.assertEqual(code, 0, err)
+        opencode = result["agents"][2]
+        self.assertEqual(opencode["state"], signup.FAILED)
+        self.assertIn("OpenCode 1.14.2 is 1.x, and signup sets up only OpenCode 2.x", opencode["detail"])
+        self.assertNotIn("nextStep", opencode)
+        self.assertFalse(self.config.exists())
+
+    def test_a_config_it_cannot_read_is_never_rewritten(self) -> None:
+        self.config.write_text('{ // a comment\n "theme": "dark" }')
+        code, result, err = self.run_signup()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(result["agents"][2]["state"], signup.FAILED)
+        self.assertIn("can't be read as JSON", result["agents"][2]["detail"])
+        self.assertEqual(self.config.read_text(), '{ // a comment\n "theme": "dark" }')
+
+    def test_a_keychain_token_gets_a_0600_copy_and_a_rerun_keeps_the_entry(self) -> None:
+        keychain = {}
+        signup.ms.write_config({"key_store": signup.ms.KEYCHAIN})
+
+        def read_key(store, kind, host):
+            return keychain.get((kind, host))
+
+        def security(args, stdin=""):
+            # `security -i` with add-generic-password on stdin: the Keychain takes the -w value.
+            account, key = re.search(r'-a "([^"]+)".* -w "([^"]+)"', stdin).groups()
+            host, kind = account.rsplit(" ", 1)
+            keychain[(kind, host)] = key
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        with mock.patch.object(signup.ms, "read_key", read_key), mock.patch.object(signup.ms, "_run", security):
+            code, result, err = self.run_signup()
+            self.assertEqual(code, 0, err)
+            self.assertEqual(result["agents"][2]["state"], signup.SET_UP, result["agents"][2])
+            self.assertEqual(self.key_file.read_text().strip(), KEY)
+            # A second run with a new token rewrites the copy: the copy and the Keychain never disagree.
+            self.app.users.clear()
+            code, result, err = self.run_signup("--replace-key")
+            self.assertEqual(code, 0, err)
+            self.assertEqual(result["agents"][2]["state"], signup.SET_UP, result["agents"][2])
+            self.assertEqual(self.key_file.read_text().strip(), keychain[("pat", self.host)])
 
 
 class SessionSecretTests(unittest.TestCase):

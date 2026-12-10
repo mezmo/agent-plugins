@@ -16,7 +16,8 @@ once the save path runs the store may hold it, so a failure there keeps it and n
 
 Then signup sets up each agent this machine has (--agents picks them): Claude Code reads the saved
 token as it is; Codex runs its own setup (codex/mezmo_setup.py --keep-key) for the same MCP URL, which
-reads the token from the shared key store, so it is in no command line or environment either. The
+reads the token from the shared key store, so it is in no command line or environment either; OpenCode
+2.x gets an MCP entry whose header reads the token's 0600 file (mezmo_settings.set_opencode_mcp). The
 report says, per agent, set up, skipped or failed with the reason; one failing undoes no other, and
 the token stays saved.
 
@@ -116,9 +117,12 @@ LAUNCHER = shlex.quote(str(REPO / "mezmo-governance"))
 AGAIN = f"{LAUNCHER} signup"
 RELOAD = "/reload-plugins in Claude Code, or a new session"
 CODEX_RESTART = "quit Codex completely and start it again"
+OPENCODE_RESTART = "quit OpenCode and start it again"
+# What a person does once each agent is set up, in the order the top-level next step prefers them.
+RESTARTS = {"claude-code": RELOAD, "codex": CODEX_RESTART, "opencode": OPENCODE_RESTART}
 # The agents signup sets up, in the order it sets them up.
-AGENTS = ("claude-code", "codex")
-AGENT_NAMES = {"claude-code": "Claude Code", "codex": "Codex"}
+AGENTS = ("claude-code", "codex", "opencode")
+AGENT_NAMES = {"claude-code": "Claude Code", "codex": "Codex", "opencode": "OpenCode"}
 CODEX_SETUP = REPO / "codex" / "mezmo_setup.py"
 # Codex's setup asks the ledger (15 s) and runs codex --version (20 s): room for both and its writes.
 CODEX_SETUP_S = 120
@@ -783,6 +787,8 @@ def detected(agent: str) -> bool:
     setup looks (CLAUDE_CONFIG_DIR, CODEX_HOME, else the home folder)."""
     if agent == "codex":
         return bool(shutil.which("codex")) or ms.codex_config_path().parent.is_dir()
+    if agent == "opencode":
+        return bool(shutil.which("opencode")) or ms.opencode_config_path().parent.is_dir()
     return bool(shutil.which("claude")) or setup.user_settings_path().parent.is_dir()
 
 
@@ -827,7 +833,33 @@ def set_up_codex(env: Env, out: Output, script: Path = CODEX_SETUP, timeout: flo
     return AgentResult("codex", FAILED, failed or "; ".join(fails) or f"Codex setup exited {proc.returncode}", again)
 
 
-SETUPS: Mapping[str, AgentSetup] = {"claude-code": set_up_claude_code, "codex": set_up_codex}
+def opencode_version() -> Optional[tuple]:
+    """OpenCode's version, or None when its binary is not on PATH or does not say."""
+    import doctor  # only here: the doctor is large, and only this step needs it
+
+    binary = shutil.which("opencode")
+    return doctor.binary_version(binary) if binary else None
+
+
+def set_up_opencode(env: Env, out: Output, version: Callable[[], Optional[tuple]] = opencode_version) -> AgentResult:
+    """OpenCode 2.x's mcp.servers.mezmo entry for the MCP URL. Its header names the 0600 file that holds the
+    saved token, so opencode.json holds no token. 1.x reads another shape, so it is refused."""
+    found = version()
+    if found is not None and found[0] < 2:
+        return AgentResult("opencode", FAILED, f"OpenCode {'.'.join(map(str, found))} is 1.x, and signup sets up only"
+                           " OpenCode 2.x, so OpenCode has no Mezmo MCP")
+    out.say("wait  opencode: adding the Mezmo MCP to OpenCode")
+    try:
+        path = ms.set_opencode_mcp(env.mcp, ms.api_host(env.mcp))
+    except ms.SettingsError as e:
+        return AgentResult("opencode", FAILED, clean(str(e), 300))
+    except OSError as e:
+        return AgentResult("opencode", FAILED, f"opencode.json could not be written ({type(e).__name__})")
+    return AgentResult("opencode", SET_UP, f"restart OpenCode to use the Mezmo MCP in {path}")
+
+
+SETUPS: Mapping[str, AgentSetup] = {"claude-code": set_up_claude_code, "codex": set_up_codex,
+                                    "opencode": set_up_opencode}
 
 
 def set_up_agents(chosen: Optional[Sequence[str]], env: Env, setups: Mapping[str, AgentSetup],
@@ -1020,7 +1052,8 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Dict[str, str]]
         for agent in result["agents"]:
             if agent["state"] == FAILED:
                 print(f"FAIL  {agent['agent']}: {agent['detail']}", flush=True)
-                print(f"next  {agent['nextStep']}", flush=True)
+                if agent.get("nextStep"):
+                    print(f"next  {agent['nextStep']}", flush=True)
             else:
                 label = "ok   " if agent["state"] == SET_UP else "skip "
                 print(f"{label} {agent['agent']}: {agent['state']}: {agent['detail']}", flush=True)
@@ -1046,9 +1079,10 @@ def agents_message(agents: Sequence[AgentResult]) -> str:
         name = AGENT_NAMES[a.agent]
         if a.state == SET_UP:
             said.append(f"{name} is set up: " + ("run /reload-plugins." if a.agent == "claude-code" else
-                                                   f"{CODEX_RESTART}."))
+                                                   f"{RESTARTS[a.agent]}."))
         elif a.state == FAILED:
-            said.append(f"{name} failed: {clean(a.detail, 300)}; finish it with {a.next_step}")
+            said.append(f"{name} failed: {clean(a.detail, 300)}" + (f"; finish it with {a.next_step}" if a.next_step
+                                                                       else "."))
         elif a.detail == "not installed":
             said.append(f"{name} is not installed, so it was skipped.")
     return " ".join(said)
@@ -1059,8 +1093,8 @@ def report(made: Made, token: Token, env: Env, agents: Sequence[AgentResult] = (
     message = (f"Mezmo account {made.account} is ready, and personal access token {token.name} is saved for "
                f"{host}: the ledger and Mezmo MCP use it. {agents_message(agents)} {GOVERNANCE_LATER}")
     states = {a.agent: a.state for a in agents}
-    # What to do now: reload Claude Code where it was set up, else restart Codex where it was.
-    next_step = CODEX_RESTART if states.get("codex") == SET_UP and states.get("claude-code") != SET_UP else RELOAD
+    # What to do now: reload Claude Code where it was set up, else restart the first agent that was.
+    next_step = next((RESTARTS[agent] for agent in AGENTS if states.get(agent) == SET_UP), RELOAD)
     shown = [{"agent": a.agent, "state": a.state, "detail": clean(a.detail, 300),
               **({"nextStep": a.next_step} if a.next_step else {})} for a in agents]
     return {"ok": True, "command": "signup", "account": made.account, "token": token.name, "tokenId": token.id,

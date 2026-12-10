@@ -586,12 +586,19 @@ def write_key(store: str, kind: str, host: str, key: str) -> None:
         # security -i's exit code doesn't say whether its command worked, so read the key back.
         if result.returncode != 0 or read_key(KEYCHAIN, kind, host) != key:
             raise SettingsError("the Keychain did not take the key")
+        refresh_copy(kind, host, key)
         return
     if store == SECRET_TOOL:
         result = _run(["secret-tool", "store", f"--label={label}", *secret_tool_attributes(kind, host)], stdin=key)
         if result.returncode != 0:
             raise SettingsError("secret-tool did not take the key; is a keyring unlocked?")
+        refresh_copy(kind, host, key)
         return
+    write_key_file(kind, host, key)
+
+
+def write_key_file(kind: str, host: str, key: str) -> None:
+    """The key in its 0600 file under a 0700 folder: the file store, or the copy OpenCode reads."""
     private_dir()
     folder = key_path(kind, host).parent
     folder.mkdir(mode=0o700, exist_ok=True)
@@ -600,10 +607,30 @@ def write_key(store: str, kind: str, host: str, key: str) -> None:
     write_private(key_path(kind, host), key + "\n")
 
 
+def refresh_copy(kind: str, host: str, key: str) -> None:
+    """With the key in the Keychain or keyring, rewrite the file copy OpenCode reads, when there is one, so the
+    two never disagree. A copy that can't be rewritten is deleted: OpenCode then sends no key rather than an
+    old one. Raises SettingsError when it can be neither."""
+    path = key_path(kind, host)
+    if kind != PAT or not os.path.lexists(path):
+        return
+    try:
+        write_key_file(kind, host, key)
+    except OSError as error:
+        try:
+            path.unlink()
+        except OSError:
+            raise SettingsError(f"the store took the key, but {path}, the copy OpenCode reads, could neither be"
+                                f" rewritten nor deleted ({error})") from error
+
+
 def delete_key(store: str, kind: str, host: str) -> bool:
     """Delete the key. True when one was there. Raises SettingsError when the store couldn't be changed."""
     _cached_key.cache_clear()
     try:
+        path = key_path(kind, host)
+        if kind == PAT and store in (KEYCHAIN, SECRET_TOOL) and os.path.lexists(path):
+            path.unlink()  # the copy OpenCode reads goes with the key
         if store == KEYCHAIN:
             code = _run(keychain_command("delete-generic-password", kind, host)).returncode
             if code == 44:  # the item is not there
@@ -617,13 +644,107 @@ def delete_key(store: str, kind: str, host: str) -> bool:
             if code != 0:
                 raise SettingsError(f"secret-tool exited {code}")
             return True
-        path = key_path(kind, host)
         if not os.path.lexists(path):
             return False
         path.unlink()
         return True
     except (OSError, subprocess.SubprocessError) as error:
         raise SettingsError(str(error) or type(error).__name__) from error
+
+
+# --- OpenCode's MCP entry ------------------------------------------------------------------------
+
+# OpenCode 2.x reads mcp.servers.<name> in opencode.json and replaces {file:PATH} with the file's text, so
+# the entry names the key's file, never the key. Setup's entry is the one whose header names a file in
+# ~/.mezmo/keys: anything else under the name mezmo is the user's own.
+
+
+def opencode_config_path() -> Path:
+    home = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    return (Path(home).expanduser() if home else Path.home() / ".config") / "opencode" / "opencode.json"
+
+
+def opencode_header(host: str) -> str:
+    return f"Token {{file:{key_path(PAT, host)}}}"
+
+
+def opencode_entry(url: str, host: str) -> dict:
+    return {"type": "remote", "url": url, "headers": {"Authorization": opencode_header(host)}}
+
+
+def opencode_owned(entry: object) -> bool:
+    """Whether an mcp.servers.mezmo entry is one setup wrote: its header reads a key file of setup's."""
+    headers = entry.get("headers") if isinstance(entry, dict) else None
+    value = headers.get("Authorization") if isinstance(headers, dict) else None
+    folder = re.escape(str(settings_dir() / "keys"))
+    return isinstance(value, str) and re.fullmatch(rf"Token \{{file:{folder}/[^/{{}}]+\.{PAT}\}}", value) is not None
+
+
+def read_opencode() -> Tuple[Path, dict]:
+    """(the real opencode.json, its object), following a symlink. Raises SettingsError for one that is not a
+    JSON object, such as one with comments: setup never rewrites what it can't read."""
+    path = Path(os.path.realpath(opencode_config_path()))
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return path, {}
+    except (OSError, UnicodeError, ValueError) as error:
+        raise SettingsError(f"{path} can't be read as JSON ({error}); nothing was changed") from error
+    if not isinstance(data, dict) or not isinstance(data.get("mcp", {}), dict) \
+            or not isinstance(data.get("mcp", {}).get("servers", {}), dict):
+        raise SettingsError(f"{path} is not the JSON object OpenCode documents; nothing was changed")
+    return path, data
+
+
+def write_opencode(path: Path, data: dict) -> None:
+    mode = path.stat().st_mode & 0o777 if path.exists() else 0o600
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_private(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    os.chmod(path, mode)
+
+
+def set_opencode_mcp(url: str, host: str) -> Path:
+    """Write mcp.servers.mezmo for url into opencode.json, with the saved personal access token in its 0600
+    file: the store's own file, or a copy when the key is in the Keychain or keyring. Every other key stays.
+    Raises SettingsError, with nothing changed, for an entry setup did not write, or no saved token."""
+    path, data = read_opencode()
+    mcp = data.get("mcp", {})
+    servers = mcp.get("servers", {})
+    if "mezmo" in mcp or ("mezmo" in servers and not opencode_owned(servers["mezmo"])):
+        raise SettingsError(f"{path} already has an MCP server named mezmo that setup did not write; nothing was"
+                            " changed")
+    key = saved_key(PAT, host).value
+    if not key:
+        raise SettingsError(missing_key_reason(PAT, host))
+    copied = key_store() != KEY_FILE and not os.path.lexists(key_path(PAT, host))
+    if key_store() != KEY_FILE:
+        write_key_file(PAT, host, key)
+    try:
+        write_opencode(path, {**data, "mcp": {**mcp, "servers": {**servers, "mezmo": opencode_entry(url, host)}}})
+    except OSError:
+        if copied:
+            key_path(PAT, host).unlink(missing_ok=True)
+        raise
+    return path
+
+
+def remove_opencode_mcp(host: str) -> Optional[Path]:
+    """Delete the mcp.servers.mezmo entry setup wrote for host's key. Returns opencode.json when it changed.
+    Raises SettingsError for a file it can't read, or OSError."""
+    path, data = read_opencode()
+    servers = dict(data.get("mcp", {}).get("servers", {}))
+    entry = servers.get("mezmo")
+    if not opencode_owned(entry) or entry["headers"]["Authorization"] != opencode_header(host):
+        return None
+    del servers["mezmo"]
+    mcp = {**data["mcp"], "servers": servers}
+    if not servers:
+        del mcp["servers"]
+    rest = {**data, "mcp": mcp}
+    if not mcp:
+        del rest["mcp"]
+    write_opencode(path, rest)
+    return path
 
 
 # --- Codex's setup launcher ----------------------------------------------------------------------

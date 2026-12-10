@@ -3,6 +3,7 @@
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -206,6 +207,103 @@ class ConfigAndKeyTests(unittest.TestCase):
         self.assertEqual(commands[0][0], ["security", "-i"])
         self.assertIn('-a "api.example.test pat"', commands[0][1])
         self.assertEqual(commands[2][0][-4:], ["service", "mezmo", "account", "api.example.test governance"])
+
+
+class OpenCodeKeyCopyTests(unittest.TestCase):
+    """The 0600 copy OpenCode reads follows the key in the Keychain or keyring: rewritten, then deleted."""
+
+    def setUp(self) -> None:
+        self.home = tempfile.mkdtemp()
+        env = patch.dict(os.environ, {"HOME": self.home, "XDG_CONFIG_HOME": os.path.join(self.home, "xdg")})
+        env.start()
+        self.addCleanup(env.stop)
+        ms._cached_key.cache_clear()
+        self.keychain = {}
+        run = patch.object(ms, "_run", self.security)
+        run.start()
+        self.addCleanup(run.stop)
+        read = patch.object(ms, "read_key", lambda store, kind, host: self.keychain.get((kind, host)))
+        read.start()
+        self.addCleanup(read.stop)
+        ms.write_config({"key_store": ms.KEYCHAIN})
+        self.copy = ms.key_path(ms.PAT, "api.example.test")
+
+    def security(self, args, stdin=""):  # type: ignore[no-untyped-def]
+        if args[:2] == ["security", "-i"]:
+            account, key = re.search(r'-a "([^"]+)".* -w "([^"]+)"', stdin).groups()
+            host, kind = account.rsplit(" ", 1)
+            self.keychain[(kind, host)] = key
+            return subprocess.CompletedProcess(args, 0, "", "")
+        found = self.keychain.pop((args[-1].rsplit(" ", 1)[1], args[-1].rsplit(" ", 1)[0]), None)
+        return subprocess.CompletedProcess(args, 0 if found else 44, "", "")
+
+    def test_no_copy_is_made_until_opencode_needs_one(self) -> None:
+        ms.write_key(ms.KEYCHAIN, ms.PAT, "api.example.test", "sta_one")
+        self.assertFalse(self.copy.exists())
+
+    def test_a_new_key_rewrites_the_copy_and_removing_it_deletes_the_copy(self) -> None:
+        ms.write_key(ms.KEYCHAIN, ms.PAT, "api.example.test", "sta_one")
+        config = ms.set_opencode_mcp("https://mcp.example.test/mcp", "api.example.test")
+        self.assertEqual((self.copy.read_text().strip(), self.copy.stat().st_mode & 0o777), ("sta_one", 0o600))
+        ms.write_key(ms.KEYCHAIN, ms.PAT, "api.example.test", "sta_two")
+        self.assertEqual(self.copy.read_text().strip(), "sta_two")
+        self.assertTrue(ms.delete_key(ms.KEYCHAIN, ms.PAT, "api.example.test"))
+        self.assertFalse(self.copy.exists())
+        self.assertEqual(ms.remove_opencode_mcp("api.example.test"), config)
+        self.assertEqual(json.loads(config.read_text()), {})
+
+    def test_a_copy_that_cannot_be_rewritten_is_deleted(self) -> None:
+        ms.write_key(ms.KEYCHAIN, ms.PAT, "api.example.test", "sta_one")
+        ms.set_opencode_mcp("https://mcp.example.test/mcp", "api.example.test")
+        with patch.object(ms, "write_private", side_effect=OSError("disk full")):
+            ms.write_key(ms.KEYCHAIN, ms.PAT, "api.example.test", "sta_two")
+        self.assertFalse(self.copy.exists())
+
+    def test_a_failed_config_write_takes_back_the_copy_it_made(self) -> None:
+        ms.write_key(ms.KEYCHAIN, ms.PAT, "api.example.test", "sta_one")
+        with patch.object(ms, "write_opencode", side_effect=PermissionError("read-only")), \
+                self.assertRaises(PermissionError):
+            ms.set_opencode_mcp("https://mcp.example.test/mcp", "api.example.test")
+        self.assertFalse(self.copy.exists())
+        # A copy an earlier run made stays: the entry that run wrote still reads it.
+        ms.set_opencode_mcp("https://mcp.example.test/mcp", "api.example.test")
+        with patch.object(ms, "write_opencode", side_effect=PermissionError("read-only")), \
+                self.assertRaises(PermissionError):
+            ms.set_opencode_mcp("https://mcp.example.test/mcp", "api.example.test")
+        self.assertTrue(self.copy.exists())
+
+    def test_only_an_entry_naming_setups_key_file_counts_as_setups(self) -> None:
+        keys = ms.settings_dir() / "keys"
+        for value, owned in (
+            (f"Token {{file:{keys}/api.example.test.pat}}", True),
+            (f"Token {{file:{keys}/../elsewhere/api.example.test.pat}}", False),
+            (f"Token {{file:{keys}/api.example.test.governance}}", False),
+            ("Token {file:~/.mezmo/keys/api.example.test.pat}", False),
+            ("Token {env:MEZMO_TOKEN}", False),
+            ("Token sta_inline", False),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(ms.opencode_owned({"headers": {"Authorization": value}}), owned)
+        for entry in (None, [], {"headers": []}, {"headers": {"Authorization": 1}}):
+            self.assertFalse(ms.opencode_owned(entry))
+
+    def test_a_mezmo_entry_of_the_users_own_is_never_replaced_or_removed(self) -> None:
+        ms.write_key(ms.KEYCHAIN, ms.PAT, "api.example.test", "sta_one")
+        path = pathlib.Path(self.home) / "xdg" / "opencode" / "opencode.json"
+        path.parent.mkdir(parents=True)
+        theirs = {"mcp": {"servers": {"mezmo": {"type": "remote", "url": "https://mcp.example.test/mcp"}}}}
+        path.write_text(json.dumps(theirs))
+        with self.assertRaisesRegex(ms.SettingsError, "setup did not write"):
+            ms.set_opencode_mcp("https://mcp.example.test/mcp", "api.example.test")
+        self.assertIsNone(ms.remove_opencode_mcp("api.example.test"))
+        self.assertEqual(json.loads(path.read_text()), theirs)
+        self.assertFalse(self.copy.exists())
+
+    def test_another_hosts_entry_stays_on_remove(self) -> None:
+        ms.write_key(ms.KEYCHAIN, ms.PAT, "api.example.test", "sta_one")
+        config = ms.set_opencode_mcp("https://mcp.example.test/mcp", "api.example.test")
+        self.assertIsNone(ms.remove_opencode_mcp("api.other.example.test"))
+        self.assertIn("mezmo", json.loads(config.read_text())["mcp"]["servers"])
 
 
 class KeepOutputForTests(unittest.TestCase):
