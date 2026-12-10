@@ -11,7 +11,8 @@ put in a command line or written to a file. An address that already has an accou
 and mints the token in the account it lands on, or the one --account names.
 
 A new token is refused (403) for its first seconds, so signup asks the ledger again with backoff,
-up to TOKEN_WAIT_S seconds, before it saves. If the save fails, signup deletes the token it minted.
+up to TOKEN_WAIT_S seconds, before it saves. A failure before the save deletes the token it minted;
+once the save path runs the store may hold it, so a failure there keeps it and names it.
 
 Then signup sets up each agent this machine has (--agents picks them): Claude Code reads the saved
 token as it is; Codex runs its own setup (codex/mezmo_setup.py --keep-key) for the same MCP URL, which
@@ -22,10 +23,11 @@ the token stays saved.
 Signup makes no service key, Governance agent or policy: Governance stays its own optional step,
 /mezmo:setup governance.
 
-The environment is /mezmo:setup's: --mcp-url, else MEZMO_MCP_URL from the settings files or the
-shell, else production. The API is its api. sibling and the web app its app. sibling, or
-MEZMO_APP_URL, which must be of the same environment. Every check runs before the password is
-sent anywhere.
+The environment is --mcp-url, else MEZMO_MCP_URL in the user's own Claude Code settings, else
+production: never a project's settings or the shell, which a cloned repository can set. Its API
+must be on a Mezmo host (*.mezmo.com, *.mezmo.it). The API is the MCP URL's api. sibling and the
+web app its app. sibling, or MEZMO_APP_URL, which must be of the same environment. Every check runs
+before the password is sent anywhere.
 
 --test-run RUN tags the address (you+RUN@domain) and the token's name for test runs.
 """
@@ -53,7 +55,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import setup_output as so  # noqa: E402
@@ -65,6 +67,7 @@ if str(CLAUDE_SCRIPTS) not in sys.path:
     sys.path.append(str(CLAUDE_SCRIPTS))
 import mezmo_common as mc  # noqa: E402
 import mezmo_settings as ms  # noqa: E402
+import setup_notice  # noqa: E402
 
 
 def load_setup() -> Any:
@@ -91,7 +94,7 @@ MAX_REDIRECTS = 5
 MINT_RETRY_WAIT_S = 5
 MINT_RETRY_S = 60
 # The token lives this long; Mezmo refuses an expiry under one day.
-TOKEN_DAYS = 90
+TOKEN_DAYS = 30
 # A new token answers 403 for its first ~1-6 s: the pauses before each next ledger check.
 TOKEN_WAITS = (1, 2, 4, 8)
 TOKEN_WAIT_S = sum(TOKEN_WAITS)
@@ -375,8 +378,21 @@ def sibling(url: str, have: str, want: str, label: str) -> str:
     return f"{u.scheme}://{want}.{u.netloc[len(have) + 1:]}"
 
 
+MEZMO_DOMAINS = ("mezmo.com", "mezmo.it")
+
+
+def mezmo_host(url: str) -> bool:
+    """Whether URL is https on a host under a Mezmo domain: the only place signup sends a password."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return False
+    return parts.scheme == "https" and any(host.endswith("." + domain) for domain in MEZMO_DOMAINS)
+
+
 def resolve_env(mcp_url: str, environ: Mapping[str, str], serves_signin: Callable[[str], bool],
-                allow_prod: bool) -> Env:
+                allow_prod: bool, trusted: Callable[[str], bool] = mezmo_host) -> Env:
     """The one Mezmo environment of MCP_URL, the URL /mezmo:setup saves keys for; checked before any
     password is sent. A token made in one environment must never be saved for another."""
     try:
@@ -384,6 +400,10 @@ def resolve_env(mcp_url: str, environ: Mapping[str, str], serves_signin: Callabl
     except ms.SettingsError as e:
         raise Stop(f"the Mezmo MCP URL: {clean(e)}", "MEZMO_MCP_URL or --mcp-url set to the environment's MCP URL",
                    so.WHO_YOU, AGAIN) from None
+    if not trusted(api):
+        raise Stop(f"the Mezmo MCP URL {shown_url(mcp_url)} is not a Mezmo host (*.{', *.'.join(MEZMO_DOMAINS)}); "
+                   "signup sends your password only to Mezmo, so nothing was sent", "--mcp-url set to a Mezmo "
+                   "environment's MCP URL", so.WHO_YOU)
     if api == PROD_API and not allow_prod:
         raise Stop("signup is a dev and preview path, and Mezmo sign-up is not public in production; nothing "
                    "was sent", "--mcp-url set to a dev or preview environment's MCP URL, or --allow-prod once "
@@ -395,7 +415,7 @@ def resolve_env(mcp_url: str, environ: Mapping[str, str], serves_signin: Callabl
         if parts.path not in ("", "/") or parts.query or parts.fragment:
             raise Stop(f"{APP_ENV} {shown_url(set_app)} has a path or query", f"{APP_ENV} set to the origin only",
                        so.WHO_YOU, AGAIN)
-        if sibling(app, "app", "api", APP_ENV) != api:
+        if sibling(app, "app", "api", APP_ENV) != api or not trusted(app):
             raise Stop(f"{APP_ENV} {shown_url(app)} and the MCP URL {shown_url(mcp_url)} name two Mezmo "
                        "environments", f"{APP_ENV} unset, or set to the MCP URL's environment", so.WHO_YOU, AGAIN)
         return Env(app, api, mcp_url)
@@ -415,9 +435,19 @@ def serves_signin(app: str) -> bool:
         return False
 
 
-def setup_url(override: Optional[str]) -> str:
-    """The MCP URL /mezmo:setup saves keys for: --mcp-url, the settings files, the shell, or production."""
-    return setup.current_url(override)[0]
+def setup_url(override: Optional[str], cwd: Optional[Path] = None) -> str:
+    """Where the password may go: --mcp-url, else MEZMO_MCP_URL in the user's own Claude Code settings, else
+    production. Never a project's settings, which a cloned repository supplies, nor the shell, which such a
+    project can set; CWD is taken only to name the user's file the way Claude Code does."""
+    if override:
+        return override.strip()
+    user = setup_notice.settings_files(str(cwd or Path.cwd()), os.environ)[-1]
+    try:
+        env = setup._read_settings(user).get("env")
+    except setup.SetupError as e:
+        raise Stop(clean(str(e)), "--mcp-url set to the environment's MCP URL", so.WHO_YOU, AGAIN) from None
+    value = str(env.get(ms.MCP_URL_ENV) or "").strip() if isinstance(env, dict) else ""
+    return value or ms.PRODUCTION_MCP_URL
 
 
 # --- talking to the person ---------------------------------------------------------------------
@@ -634,7 +664,8 @@ def mint_token(s: Session, made: Made, run: str, out: Output) -> Token:
                    out.again(account=made.account))
     d = answer(raw)
     # Kept before any check, so no later line, stop or echo shows it.
-    key = out.keep(d.get("data", {}).get("access_key") if isinstance(d.get("data"), dict) else None)
+    given = d["data"].get("access_key") if isinstance(d.get("data"), dict) else None
+    key = out.keep(given) if isinstance(given, str) else None
     tid = field(d, "data.token_id", "personal access token")
     if not key or not TOKEN_RE.fullmatch(key):
         gone = delete_token(s, made.account, tid)
@@ -693,21 +724,42 @@ def save_key(kind: str, key: str, mcp_url: str) -> None:
 SAVE_ERRORS = (setup.SetupError, ms.SettingsError, ValueError, OSError, subprocess.SubprocessError)
 
 
+def failure(e: BaseException, doing: str) -> str:
+    """What failed, for a stop. Only the save path's own errors show their text; any other exception, such as
+    an http.client error or a bug, shows its type alone, as its text may quote a reply."""
+    if isinstance(e, Stop):
+        return e.stop.failed
+    if isinstance(e, KeyboardInterrupt):
+        return "interrupted"
+    return f"{doing} failed: {clean(e)}" if isinstance(e, SAVE_ERRORS) else f"{doing} failed ({type(e).__name__})"
+
+
+def status_line(mcp_url: str) -> str:
+    """/mezmo:setup's status for MCP_URL, as one line that runs from any folder."""
+    script = CLAUDE_SCRIPTS / "mezmo_setup.py"
+    return " ".join(shlex.quote(word) for word in (sys.executable, str(script), "status", "--mcp-url", mcp_url))
+
+
 def save_token(s: Session, made: Made, token: Token, env: Env, check: Check, save: Save, out: Output) -> None:
-    """Wait until the ledger takes the token, then save it. Any stop deletes the token, which nothing else
-    holds: the retry mints a new one."""
+    """Wait until the ledger takes the token, then save it. A stop or crash before the save deletes the token,
+    which nothing else holds, and the retry mints a new one. Once the save path runs, the key store may hold
+    the token, so a failure there never deletes it: deleting would leave a dead key saved."""
     try:
         wait_accepted(token.key, env.api, check, out)
-        save(ms.PAT, token.key, env.mcp)
-    except (Stop, KeyboardInterrupt, *SAVE_ERRORS) as e:
-        failed = e.stop.failed if isinstance(e, Stop) else (
-            "interrupted" if isinstance(e, KeyboardInterrupt) else f"saving the token failed: {clean(e)}")
+    except (KeyboardInterrupt, Exception) as e:
         need, who = (e.stop.need, e.stop.who) if isinstance(e, Stop) else ("the cause above fixed", so.WHO_YOU)
         gone = delete_token(s, made.account, token.id)
         left = ("; the token was deleted, so nothing is saved" if gone else
                 f"; token {token.name} ({token.id}) is unsaved and could not be deleted: delete it under {TOKENS_PAGE}")
-        raise Stop(failed + left, need + ", then signup run again: it signs in and mints a new token", who,
-                   out.again(account=made.account)) from None
+        raise Stop(failure(e, "checking the token") + left, need + ", then signup run again: it signs in and "
+                   "mints a new token", who, out.again(account=made.account)) from None
+    try:
+        save(ms.PAT, token.key, env.mcp)
+    except (KeyboardInterrupt, Exception) as e:
+        raise Stop(failure(e, "saving the token") + f"; token {token.name} ({token.id}) may be saved here, so it "
+                   "was kept", "the status to show whether a personal access token is saved; if none is, delete "
+                   f"token {token.name} under {TOKENS_PAGE} and run signup again", so.WHO_YOU,
+                   status_line(env.mcp)) from None
 
 
 Send = Callable[..., Tuple[int, str]]  # mezmo_common.http_request
@@ -855,27 +907,38 @@ def chosen_agents(args: argparse.Namespace) -> Optional[Tuple[str, ...]]:
     return None if args.agents is None else tuple(name.strip() for name in args.agents.split(","))
 
 
-Held = Callable[[str, str], Optional[bool]]  # (kind, API host) -> a key is saved, or None: unknown
+Held = Callable[[str, str], Union[bool, str]]  # (kind, API host) -> a key is saved, or why the store can't tell
 
 
-def held_key(kind: str, host: str) -> Optional[bool]:
+def held_key(kind: str, host: str) -> Union[bool, str]:
+    """Whether a key of KIND is saved for HOST, or why that cannot be told. mezmo_settings reads an unreadable
+    config.json or key store as no key; here that is unknown, never no."""
     try:
-        return bool(ms.saved_key(kind, host).value)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
+        config = ms.read_config()
+        if config is not None and config.get("unreadable"):
+            return ms.missing_key_reason(kind, host)
+        if ms.saved_key(kind, host).value:
+            return True
+        if ms.KEY_PROBLEMS.get((kind, host, str(ms.settings_dir()))):
+            return ms.missing_key_reason(kind, host)
+    except (OSError, ValueError, ms.SettingsError, subprocess.SubprocessError) as e:
+        return f"the key store couldn't be read ({type(e).__name__})"
+    return False
 
 
 def refuse_held_key(env: Env, held: Held, out: Output) -> None:
-    """Stop before anything is made while a key this run would save over is saved, or that cannot be told:
+    """Stop before anything is made while a token this run would save over is saved, or that cannot be told:
     no script reads a saved key back. Only the person's --replace-key lets the run save over it."""
     host = urllib.parse.urlsplit(env.api).netloc
     state = held(ms.PAT, host)
     if state is False:
         return
-    what = ("already holds a personal access token" if state else
-            "may hold a personal access token (the key store could not tell)")
-    raise Stop(f"this machine {what} for {host}; this sign-up would save its new token over it, and the old key "
-               "cannot be shown again; nothing was made", "your yes to replace that key", so.WHO_YOU,
+    if state is True:
+        failed = (f"this machine already holds a personal access token for {host}; this sign-up would save its new "
+                  "token over it, and the old key cannot be shown again; nothing was made")
+    else:
+        failed = f"this machine may hold a personal access token for {host}: {clean(str(state))}; nothing was made"
+    raise Stop(failed, "the store fixed, or your yes to replace any saved key", so.WHO_YOU,
                out.again(replace_key=True))
 
 
@@ -900,7 +963,7 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Dict[str, str]]
          prompt: Optional[Prompt] = None, app_probe: Callable[[str], bool] = serves_signin,
          url_source: Callable[[Optional[str]], str] = setup_url, held: Held = held_key,
          check: Optional[Check] = None, save: Save = save_key, send: Send = mc.http_request,
-         setups: Mapping[str, AgentSetup] = SETUPS) -> int:
+         trusted: Callable[[str], bool] = mezmo_host, setups: Mapping[str, AgentSetup] = SETUPS) -> int:
     env: Dict[str, str] = os.environ if environ is None else environ  # type: ignore[assignment]
     try:
         args = parser().parse_args(argv)
@@ -914,7 +977,7 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Dict[str, str]]
     check = check or (lambda key, base: setup.check_pat(key, base, send))
     try:
         check_args(args)
-        where = resolve_env(url_source(args.mcp_url), env, app_probe, args.allow_prod)
+        where = resolve_env(url_source(args.mcp_url), env, app_probe, args.allow_prod, trusted)
         if not args.replace_key:
             refuse_held_key(where, held, out)
         so.emit_notice()  # on stderr, so --json output stays one object and an agent still sees it

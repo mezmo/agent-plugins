@@ -443,12 +443,15 @@ refuses the production API unless `--allow-prod` is given. Run it in a
 plain terminal: it asks for your address, a password and the 6-digit
 code Mezmo mails you. It makes and activates the trial account, then the
 signed-in web session mints a personal access token named
-`mezmo-setup-<run>` that expires in 90 days, and saves it the way
-`/mezmo:setup` does, for the API of one MCP URL (`--mcp-url`, else
-`MEZMO_MCP_URL`). The token is never printed, put in a command line or
-written to a file. A new token is refused for its first seconds, so
-signup asks the ledger again for up to 15 seconds before it saves; if
-the save fails, it deletes the token. An address that already has an
+`mezmo-setup-<run>` that expires in 30 days, and saves it the way
+`/mezmo:setup` does, for the API of one MCP URL: `--mcp-url`, else
+`MEZMO_MCP_URL` in your own `~/.claude/settings.json`, never a
+project's settings or the shell. It sends your password only to a
+Mezmo host (`*.mezmo.com`, `*.mezmo.it`). The token is never printed,
+put in a command line or written to a file. A new token is refused for
+its first seconds, so signup asks the ledger again for up to 15
+seconds before it saves. A failure before the save deletes the token;
+a failed save keeps it and names it, as the key store may hold it. An address that already has an
 account signs in instead and mints the token there (`--account ID` picks
 one). It makes no Governance agent, service key or policy. Its last
 message says why Governance still needs a service key and how to turn
