@@ -167,7 +167,9 @@ tokens from inside Claude Code.
 
 Setup takes each token from a private file, so no token is ever in a Bash command, which the ledger
 records. `python3 scripts/mezmo_common.py create-key-file` creates an empty file (0600) in a private
-directory (0700). Fill it locally, or through Claude's Write tool, then pass its path with
+directory (0700). Setup asks which way you want: fill it yourself (recommended, for example
+`! pbpaste > "<path>"` on macOS), or paste the token in the chat for Claude's Write tool. A
+pasted token stays in the conversation's transcript, so setup warns first. Then pass its path with
 `--key-file "<path>" --delete-key-file`. Never fill it with a Bash command containing the token.
 Use a fresh file for each command.
 

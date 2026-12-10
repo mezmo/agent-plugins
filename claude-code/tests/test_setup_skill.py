@@ -32,6 +32,17 @@ class SetupSkillTests(unittest.TestCase):
         self.assertIn("even when the user chose only", before_on)
         self.assertIn("save-key --kind pat", before_on)
 
+    def test_the_user_picks_the_file_or_the_chat_and_is_warned_about_the_chat(self) -> None:
+        step = self.text[self.text.index("### Pass new tokens through a private file"):self.text.index("## 4. ")]
+        own = step.index("**Recommended: fill the file yourself.**")
+        chat = step.index("**Or paste it in the chat.**")
+        self.assertLess(own, chat)
+        self.assertIn('`! pbpaste > "<KEY_FILE>"`', step)
+        warning = step[chat:]
+        for words in ("stays in this conversation's transcript", "model provider", "local session log"):
+            self.assertIn(words, warning)
+        self.assertIn("If the user pastes a token without being asked, give the same warning once", step)
+
     def test_no_token_goes_in_a_command_line(self) -> None:
         self.assertNotIn("--key ", self.text.replace("--key-file", ""))
         self.assertNotIn("--use-saved-key", self.text)

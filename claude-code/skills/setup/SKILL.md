@@ -83,9 +83,18 @@ Bash arguments. For each command that needs a new token:
 1. Finish prerequisite checks before requesting the token. Run
    `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_common.py" create-key-file`.
    It prints only a path to an empty 0600 file inside a private 0700 directory.
-2. Have the user fill that file locally, or use Claude's Write file tool under its normal
-   permissions to write only the token to that exact existing file. Write refuses a file
-   it has not read, so first read the empty file with the Read tool, then write the token.
+2. Ask the user how they want to hand over the token, and offer both ways:
+   - **Recommended: fill the file yourself.** Copy the token in Mezmo, then type
+     `! pbpaste > "<KEY_FILE>"` here (macOS), or open the file in an editor, paste the
+     token and save. The token never enters the chat. Wait until they say it is done.
+   - **Or paste it in the chat.** Warn first: "A token pasted here stays in this
+     conversation's transcript: it goes to the model provider and stays in the local
+     session log. Filling the file yourself avoids that." If they still paste it, use
+     Claude's Write file tool under its normal permissions to write only the token to that
+     exact existing file. Write refuses a file it has not read, so first read the empty
+     file with the Read tool, then write the token.
+
+   If the user pastes a token without being asked, give the same warning once, then use it.
    Do not use Bash to write the contents. Do not display or read the file back once it
    holds the token.
 3. Pass the quoted path as `--key-file "<KEY_FILE>" --delete-key-file`. The script checks
