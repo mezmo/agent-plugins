@@ -221,6 +221,18 @@ class KeyFileTests(unittest.TestCase):
         self.assertIsNone(saved)
         self.assertFalse(self.path.exists())
 
+    def test_a_sign_in_only_flag_still_cleans_the_private_file(self):
+        send = FakeSend()
+        home = self.root / "home"
+        home.mkdir(exist_ok=True)
+        with patch.dict(os.environ, {"HOME": str(home)}):
+            code, _, err = self.capture(lambda: setup.main(
+                ["save-key", "--kind", "pat", *self.args(), "--expire-days", "30"], send=send))
+        self.assertEqual(code, 1)
+        self.assertIn("--expire-days goes with --sign-in", err)
+        self.assertEqual(send.calls, [])
+        self.assertFalse(self.path.exists())
+
     def test_setup_takes_no_key_on_the_command_line(self):
         send = FakeSend()
         with patch.dict(os.environ, {"HOME": str(self.root)}), contextlib.redirect_stderr(io.StringIO()), \

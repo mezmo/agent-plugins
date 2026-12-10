@@ -7,7 +7,9 @@ governance go to the Mezmo API derived from it. Production unless MEZMO_MCP_URL 
   preflight  check Python and Claude Code, before any key is read
   url        set or clear MEZMO_MCP_URL, for this user or (--here) only this directory
   save-key   check a key against Mezmo, then save it for the API host: the personal access token
-             (--kind pat), for the ledger and MCP, or the governance service token (--kind governance)
+             (--kind pat), for the ledger and MCP, or the governance service token (--kind governance).
+             --sign-in (a preview) signs in in the browser and makes the personal access token instead
+             (mezmo_signin.py)
   set        turn the ledger or governance on or off
   status     the MCP URL in effect and where it came from, what is on, which keys are saved, and the
              last governance result and ledger send
@@ -30,16 +32,20 @@ import pathlib
 import re
 import sys
 import subprocess
+import time
 import uuid
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple
 
 import mezmo_common as mc
 import mezmo_settings as ms
+import mezmo_signin
 
 SERVER = "plugin:mezmo:mezmo"
 LAST_SEND_FIELD = "ledger_last_send"
 TEST_COMMAND = "printf 'mezmo-onboarding-test\\n'"
 MIN_CLAUDE = (2, 1, 295)
+# A new token is refused (403 EACCESS) for its first seconds, until Mezmo has it everywhere.
+READY_SECONDS = 15.0
 
 Transport = Callable[..., Tuple[int, str]]
 ClaudeRunner = Callable[[Sequence[str], Optional[str]], Tuple[int, str]]
@@ -228,11 +234,29 @@ def current_url(override: Optional[str], cwd: Optional[pathlib.Path] = None) -> 
     return url.value or "", "the environment" if url.source != "default" else "default"
 
 
-def save_key(kind: str, key: str, url: str, send: Transport = mc.http_request, platform: Optional[str] = None) -> str:
-    """Check the key against the API for url, then save it for that host. Returns the host."""
+def check_until_ready(kind: str, key: str, base: str, send: Transport, ready_seconds: float) -> CheckResult:
+    """CHECKS[kind], asked again after 1, 2, 4... seconds while it answers 401 or 403, for up to ready_seconds."""
+    result = CHECKS[kind](key, base, send)
+    waited, delay = 0.0, 1.0
+    while not result.ok and result.status in (401, 403) and waited < ready_seconds:
+        if not waited:
+            print(f"...   Mezmo doesn't accept the new token yet; checking again for up to {int(ready_seconds)} s")
+        step = min(delay, ready_seconds - waited)
+        time.sleep(step)
+        waited, delay = waited + step, delay * 2
+        result = CHECKS[kind](key, base, send)
+    return result
+
+
+def save_key(kind: str, key: str, url: str, send: Transport = mc.http_request, platform: Optional[str] = None,
+             shown: Optional[str] = None, ready_seconds: float = 0.0) -> str:
+    """Check the key against the API for url, then save it for that host. Returns the host.
+
+    shown names the key in the output in place of its first and last characters; ready_seconds is how long
+    a new key that is refused is checked again."""
     base = ms.api_base(url)
     host = ms.api_host(url)
-    result = CHECKS[kind](key, base, send)
+    result = check_until_ready(kind, key, base, send, ready_seconds)
     print(("ok    " if result.ok else "FAIL  ") + result.detail)
     if not result.ok:
         raise SetupError("Nothing was saved.")
@@ -255,7 +279,7 @@ def save_key(kind: str, key: str, url: str, send: Transport = mc.http_request, p
         data = ms.with_governance_decided(data, host)
     ms.write_config(data)
     print(f"ok    saved the {'personal access token' if kind == ms.PAT else 'governance service token'} "
-          f"{mc.mask(key)} for {host} ({store})")
+          f"{shown or mc.mask(key)} for {host} ({store})")
     return host
 
 
@@ -459,7 +483,13 @@ def _parser() -> argparse.ArgumentParser:
     url.add_argument("--here", action="store_true", help="only this directory (.claude/settings.local.json)")
     save = sub.add_parser("save-key", help="Check a key against Mezmo and save it for the API host", allow_abbrev=False)
     save.add_argument("--kind", choices=ms.KINDS, required=True)
-    save.add_argument("--key-file", type=pathlib.Path, required=True, help="a private 0600 file holding the key")
+    source = save.add_mutually_exclusive_group(required=True)
+    source.add_argument("--key-file", type=pathlib.Path, help="a private 0600 file holding the key")
+    source.add_argument("--sign-in", action="store_true",
+                        help="preview: sign in in the browser and make a Readonly personal access token (--kind pat)")
+    save.add_argument("--expire-days", type=mezmo_signin.parse_days, default=None,
+                      help=f"with --sign-in: days until the new token expires, 1 to {mezmo_signin.MAX_DAYS} "
+                      f"(default {mezmo_signin.DEFAULT_DAYS})")
     save.add_argument("--delete-key-file", action="store_true", help="delete the key file afterwards, even on failure")
     save.add_argument("--mcp-url", help="save it for this MCP URL's environment instead of the current one")
     toggle = sub.add_parser("set", help="Turn the ledger or governance on or off")
@@ -498,8 +528,26 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
             print(f"ok    {what} in {path}" + ("" if changed else ", already so"))
             print("Start a new Claude Code session (or /reload-plugins) for it to apply.")
             return 0
+        if args.command == "save-key" and args.sign_in:
+            if args.kind != ms.PAT:
+                raise SetupError("--sign-in makes a personal access token: use it with --kind pat.")
+            url = current_url(args.mcp_url, cwd)[0]
+
+            def save(key: str, name: str) -> None:
+                save_key(ms.PAT, key, url, send, shown=f"'{name}'", ready_seconds=READY_SECONDS)
+
+            def stored(key: str) -> bool:
+                # Read the stores, not config.json, which a failed save may not have written. save_key falls back
+                # to the file store when another store refuses the key.
+                stores = {ms.key_store() or ms.best_store(), ms.KEY_FILE}
+                return any(ms.read_key(store, ms.PAT, ms.api_host(url)) == key for store in stores)
+
+            mezmo_signin.sign_in(url, save, stored, days=args.expire_days or mezmo_signin.DEFAULT_DAYS, send=send)
+            return 0
         if args.command == "save-key":
             try:
+                if args.expire_days is not None:
+                    raise SetupError("--expire-days goes with --sign-in.")
                 key = mc.read_key_file(args.key_file)
                 save_key(args.kind, key, current_url(args.mcp_url, cwd)[0], send)
             finally:
@@ -560,7 +608,8 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
             return check(send, cwd, args.mcp_url)
         if args.command == "remove":
             return remove(args.here, cwd)
-    except (SetupError, ms.SettingsError, ValueError, OSError, subprocess.SubprocessError) as error:
+    except (SetupError, mezmo_signin.SignInError, ms.SettingsError, ValueError, OSError,
+            subprocess.SubprocessError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
     return 2

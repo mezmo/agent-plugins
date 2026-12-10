@@ -1,0 +1,335 @@
+"""Tests for save-key --kind pat --sign-in: sign in in the browser, mint a personal access token, save it.
+
+Mezmo and the browser are fakes. The browser fake calls the loopback callback for real, on 127.0.0.1.
+"""
+
+import contextlib
+import datetime
+import io
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+from unittest.mock import patch
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+import mezmo_env  # noqa: E402
+import mezmo_settings as ms  # noqa: E402
+import mezmo_setup as setup  # noqa: E402
+import setup_notice  # noqa: E402
+
+MCP_URL = mezmo_env.MCP_URL
+API = mezmo_env.API_URL
+HOST = mezmo_env.API_HOST
+IDENTITY = "https://identity.example.test"
+MINTED = "sta_" + "a1" * 20
+OAUTH = "sto_" + "b2" * 20
+REFRESH = "str_" + "c3" * 20
+SECRETS = (MINTED, OAUTH, REFRESH)
+
+
+class FakeMezmo:
+    """Mezmo's discovery, OAuth, role, token and ledger answers, by method and URL; records every call."""
+
+    def __init__(self, ledger=((202, '{"accepted": 0}'),), scope="access_token:write role:read", answers=None):
+        self.calls = []
+        self.ledger = list(ledger)
+        self.answers = {
+            ("GET", "https://mcp.example.test/.well-known/oauth-protected-resource/mcp"):
+                (200, json.dumps({"resource": MCP_URL, "authorization_servers": [IDENTITY]})),
+            ("GET", IDENTITY + "/.well-known/oauth-authorization-server"): (200, json.dumps({
+                "issuer": IDENTITY, "authorization_endpoint": IDENTITY + "/authorize",
+                "token_endpoint": IDENTITY + "/token", "registration_endpoint": IDENTITY + "/register",
+                "revocation_endpoint": IDENTITY + "/revoke", "code_challenge_methods_supported": ["S256"],
+            })),
+            ("POST", IDENTITY + "/register"): (201, json.dumps({"client_id": "client-1"})),
+            ("POST", IDENTITY + "/token"): (200, json.dumps({
+                "access_token": OAUTH, "refresh_token": REFRESH, "token_type": "Bearer", "scope": scope,
+            })),
+            ("GET", API + "/v3/auth/role"): (200, json.dumps({"data": [
+                {"role_id": "role-admin", "slug": "admin", "system": True},
+                {"role_id": "role-custom", "slug": "readonly", "system": False},
+                {"role_id": "role-readonly", "slug": "readonly", "system": True},
+            ]})),
+            ("POST", API + "/v3/auth/token"): (201, json.dumps({"data": {"token_id": "token-1", "access_key": MINTED}})),
+            ("DELETE", API + "/v3/auth/token/token-1"): (204, ""),
+            ("POST", IDENTITY + "/revoke"): (200, ""),
+        }
+        self.answers.update(answers or {})
+
+    def __call__(self, method, url, headers, body=None, timeout=None):  # type: ignore[no-untyped-def]
+        self.calls.append((method, url, dict(headers), body))
+        if (method, url) == ("POST", API + ms.LEDGER_PATH):
+            return self.ledger.pop(0) if len(self.ledger) > 1 else self.ledger[0]
+        if (method, url) not in self.answers:
+            raise AssertionError(f"unexpected call {method} {url}")
+        answer = self.answers[(method, url)]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def called(self, method, url):  # type: ignore[no-untyped-def]
+        return [call for call in self.calls if call[0] == method and call[1] == url]
+
+    def form(self, url):  # type: ignore[no-untyped-def]
+        return [urllib.parse.parse_qs(call[3].decode()) for call in self.called("POST", url)]
+
+
+class FakeBrowser:
+    """Opens nothing: calls the redirect URI the way the browser would after consent."""
+
+    def __init__(self, answer=None, state=None):
+        self.answer, self.state, self.opened, self.replies = answer, state, [], []
+
+    def __call__(self, url):  # type: ignore[no-untyped-def]
+        self.opened.append(url)
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+        params = dict(self.answer or {"code": "code-1"})
+        params["state"] = self.state or query["state"][0]
+        target = query["redirect_uri"][0] + "?" + urllib.parse.urlencode(params)
+
+        def visit() -> None:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            try:
+                with opener.open(target, timeout=10) as reply:
+                    self.replies.append((reply.status, reply.read().decode()))
+            except urllib.error.HTTPError as error:
+                self.replies.append((error.code, error.read().decode()))
+
+        threading.Thread(target=visit, daemon=True).start()
+        return True
+
+
+class SignInTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.home = pathlib.Path(tempfile.mkdtemp())
+        self.cwd = self.home / "project"
+        self.cwd.mkdir()
+        env = patch.dict(os.environ, mezmo_env.clean_environment(
+            str(self.home), CLAUDE_CONFIG_DIR=str(self.home / ".claude"),
+            MEZMO_GOVERNANCE_STATE_DIR=str(self.home / "sessions"),
+        ), clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+        ms._cached_key.cache_clear()
+        managed = patch.object(setup_notice, "managed_dir", lambda: self.home / "managed")
+        managed.start()
+        self.addCleanup(managed.stop)
+        # Keys go to the file store under this HOME, never the Keychain.
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
+        sleep = patch("time.sleep")
+        self.sleep = sleep.start()
+        self.addCleanup(sleep.stop)
+
+    def sign_in(self, *extra, mezmo=None, browser=None):  # type: ignore[no-untyped-def]
+        self.mezmo = mezmo or FakeMezmo()
+        self.browser = browser or FakeBrowser()
+        out, err = io.StringIO(), io.StringIO()
+        with patch("webbrowser.open", self.browser), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = setup.main(["save-key", "--kind", "pat", "--sign-in", *extra], send=self.mezmo, cwd=self.cwd)
+        self.out, self.err = out.getvalue(), err.getvalue()
+        return code
+
+    def assert_no_secret_shown(self) -> None:
+        for secret in SECRETS:
+            self.assertNotIn(secret, self.out + self.err)
+            self.assertNotIn(secret[:4] + "…" + secret[-4:], self.out + self.err)
+
+    def saved(self):  # type: ignore[no-untyped-def]
+        ms._cached_key.cache_clear()
+        return ms.read_key(ms.KEY_FILE, ms.PAT, HOST)
+
+
+class SignInTests(SignInTestCase):
+    def test_sign_in_mints_a_readonly_token_and_saves_it_without_showing_it(self) -> None:
+        now = datetime.datetime.now(datetime.timezone.utc)
+        self.assertEqual(self.sign_in(), 0, self.err)
+        self.assertEqual(self.saved(), MINTED)
+        self.assert_no_secret_shown()
+
+        # The browser was sent to the authorization endpoint with PKCE, for the two scopes only.
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.browser.opened[0]).query)
+        self.assertTrue(self.browser.opened[0].startswith(IDENTITY + "/authorize?"))
+        self.assertEqual(query["scope"], ["access_token:write role:read"])
+        self.assertEqual(query["code_challenge_method"], ["S256"])
+        self.assertEqual(query["response_type"], ["code"])
+        self.assertIn(self.browser.opened[0], self.out, "the URL is printed for a browser that doesn't open")
+        self.assertEqual(self.browser.replies[0][0], 200)
+
+        # A public client on a loopback redirect, for those two scopes.
+        registered = json.loads(self.mezmo.called("POST", IDENTITY + "/register")[0][3])
+        self.assertEqual(registered["token_endpoint_auth_method"], "none")
+        self.assertEqual(registered["scope"], "access_token:write role:read")
+        redirect = urllib.parse.urlsplit(registered["redirect_uris"][0])
+        self.assertEqual((redirect.scheme, redirect.hostname, redirect.path), ("http", "127.0.0.1", "/callback"))
+
+        # The code is exchanged with the verifier whose challenge the browser carried.
+        exchange = self.mezmo.form(IDENTITY + "/token")[0]
+        self.assertEqual(exchange["grant_type"], ["authorization_code"])
+        self.assertEqual(exchange["code"], ["code-1"])
+        self.assertEqual(exchange["client_id"], ["client-1"])
+        import base64
+        import hashlib
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(exchange["code_verifier"][0].encode()).digest())
+        self.assertEqual(query["code_challenge"], [challenge.decode().rstrip("=")])
+
+        # The new token carries the system Readonly role, not the user's own rights, and expires in 30 days.
+        method, url, headers, body = self.mezmo.called("POST", API + "/v3/auth/token")[0]
+        self.assertEqual(headers["Authorization"], "Bearer " + OAUTH)
+        minted = json.loads(body)
+        self.assertEqual(minted["roles"], ["role-readonly"])
+        expires = datetime.datetime.strptime(minted["expire_at"], "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=datetime.timezone.utc)
+        self.assertGreater(expires - now, datetime.timedelta(days=30))
+        self.assertLess(expires - now, datetime.timedelta(days=30, hours=1))
+
+        # The ledger check used the new token; the sign-in's tokens were revoked; nothing was deleted.
+        self.assertEqual(self.mezmo.called("POST", API + ms.LEDGER_PATH)[0][2]["Authorization"], "Token " + MINTED)
+        revoked = [form["token"][0] for form in self.mezmo.form(IDENTITY + "/revoke")]
+        self.assertEqual(sorted(revoked), sorted([OAUTH, REFRESH]))
+        self.assertEqual(self.mezmo.called("DELETE", API + "/v3/auth/token/token-1"), [])
+        self.assertIn("Readonly", self.out)
+
+    def test_a_new_token_refused_at_first_is_checked_again(self) -> None:
+        refused = (403, '{"code": "EACCESS", "error": "Insufficient Permissions"}')
+        mezmo = FakeMezmo(ledger=(refused, refused, (202, '{"accepted": 0}')))
+        self.assertEqual(self.sign_in(mezmo=mezmo), 0, self.err)
+        self.assertEqual(self.saved(), MINTED)
+        self.assertEqual(len(mezmo.called("POST", API + ms.LEDGER_PATH)), 3)
+        self.assertEqual([call.args[0] for call in self.sleep.call_args_list], [1.0, 2.0])
+        self.assert_no_secret_shown()
+
+    def test_a_token_still_refused_after_15_seconds_is_deleted_and_nothing_is_saved(self) -> None:
+        mezmo = FakeMezmo(ledger=((403, '{"code": "EACCESS"}'),))
+        self.assertEqual(self.sign_in(mezmo=mezmo), 1)
+        self.assertIsNone(self.saved())
+        self.assertEqual(sum(call.args[0] for call in self.sleep.call_args_list), 15.0)
+        delete = mezmo.called("DELETE", API + "/v3/auth/token/token-1")
+        self.assertEqual(len(delete), 1)
+        # A bodiless DELETE with a JSON content type is refused (FST_ERR_CTP_EMPTY_JSON_BODY).
+        self.assertNotIn("Content-Type", delete[0][2])
+        self.assertIsNone(delete[0][3])
+        self.assertEqual(len(mezmo.called("POST", IDENTITY + "/revoke")), 2)
+        self.assertIn("Nothing was saved", self.err)
+        self.assert_no_secret_shown()
+
+    def test_a_store_that_fails_deletes_the_new_token(self) -> None:
+        with patch.object(ms, "write_key", side_effect=ms.SettingsError("the store is locked")):
+            self.assertEqual(self.sign_in(), 1)
+        self.assertEqual(len(self.mezmo.called("DELETE", API + "/v3/auth/token/token-1")), 1)
+        self.assertEqual(len(self.mezmo.called("POST", IDENTITY + "/revoke")), 2)
+        self.assert_no_secret_shown()
+
+    def test_a_token_the_store_took_is_kept_when_a_later_step_fails(self) -> None:
+        # The Keychain has it; deleting it in Mezmo would leave a dead token saved.
+        with patch.object(ms, "write_config", side_effect=OSError("disk full")):
+            self.assertEqual(self.sign_in(), 1)
+        self.assertEqual(self.saved(), MINTED)
+        self.assertEqual(self.mezmo.called("DELETE", API + "/v3/auth/token/token-1"), [])
+        self.assertIn("disk full", self.err)
+        self.assert_no_secret_shown()
+
+    def test_an_interrupt_after_the_mint_deletes_the_new_token(self) -> None:
+        with patch.object(setup, "save_key", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.sign_in()
+        self.assertEqual(len(self.mezmo.called("DELETE", API + "/v3/auth/token/token-1")), 1)
+        self.assertEqual(len(self.mezmo.called("POST", IDENTITY + "/revoke")), 2)
+
+    def test_expiry_is_a_flag_of_one_to_365_days(self) -> None:
+        now = datetime.datetime.now(datetime.timezone.utc)
+        self.assertEqual(self.sign_in("--expire-days", "1"), 0, self.err)
+        minted = json.loads(self.mezmo.called("POST", API + "/v3/auth/token")[0][3])
+        expires = datetime.datetime.strptime(minted["expire_at"], "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=datetime.timezone.utc)
+        # The service refuses under one day, counted when it gets the request: a few minutes to spare.
+        self.assertGreater(expires - now, datetime.timedelta(days=1, minutes=1))
+        for days in ("0", "366", "x"):
+            with self.subTest(days=days), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    self.sign_in("--expire-days", days)
+                self.assertEqual(self.mezmo.calls, [])
+
+    def test_sign_in_is_only_for_the_personal_access_token(self) -> None:
+        self.assertEqual(self.sign_in_kind("governance"), 1)
+        self.assertIn("--kind pat", self.err)
+        self.assertEqual(self.mezmo.calls, [])
+
+    def sign_in_kind(self, kind):  # type: ignore[no-untyped-def]
+        self.mezmo = FakeMezmo()
+        err = io.StringIO()
+        with patch("webbrowser.open", FakeBrowser()), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(err):
+            code = setup.main(["save-key", "--kind", kind, "--sign-in"], send=self.mezmo, cwd=self.cwd)
+        self.err = err.getvalue()
+        return code
+
+    def test_a_key_file_and_sign_in_are_not_both_taken(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.sign_in("--key-file", str(self.home / "key"))
+
+
+class SignInRefusalTests(SignInTestCase):
+    def test_a_role_that_cannot_make_tokens_asks_for_readonly_and_mints_nothing(self) -> None:
+        mezmo = FakeMezmo(scope="board:read")
+        self.assertEqual(self.sign_in(mezmo=mezmo), 1)
+        self.assertIn("Readonly", self.err)
+        self.assertEqual(mezmo.called("POST", API + "/v3/auth/token"), [])
+        self.assertEqual(len(mezmo.called("POST", IDENTITY + "/revoke")), 2)
+        self.assertIsNone(self.saved())
+
+    def test_a_denied_consent_stops_before_any_token(self) -> None:
+        browser = FakeBrowser(answer={"error": "access_denied"})
+        self.assertEqual(self.sign_in(browser=browser), 1)
+        self.assertIn("access_denied", self.err)
+        self.assertEqual(self.mezmo.called("POST", IDENTITY + "/token"), [])
+
+    def test_a_callback_with_another_state_is_refused(self) -> None:
+        browser = FakeBrowser(state="not-the-state")
+        with patch("mezmo_signin.SIGN_IN_SECONDS", 1.0):
+            self.assertEqual(self.sign_in(browser=browser), 1)
+        self.assertEqual(browser.replies[0][0], 400)
+        self.assertEqual(self.mezmo.called("POST", IDENTITY + "/token"), [])
+        self.assertIn("didn't finish", self.err)
+
+    def test_an_authorization_server_that_names_another_issuer_is_refused(self) -> None:
+        mezmo = FakeMezmo(answers={("GET", IDENTITY + "/.well-known/oauth-authorization-server"): (200, json.dumps({
+            "issuer": "https://identity.other.test", "authorization_endpoint": IDENTITY + "/authorize",
+            "token_endpoint": IDENTITY + "/token", "registration_endpoint": IDENTITY + "/register",
+        }))})
+        self.assertEqual(self.sign_in(mezmo=mezmo), 1)
+        self.assertIn("issuer", self.err)
+        self.assertEqual(mezmo.called("POST", IDENTITY + "/register"), [])
+
+    def test_a_plain_http_authorization_server_is_refused(self) -> None:
+        mezmo = FakeMezmo(answers={("GET", "https://mcp.example.test/.well-known/oauth-protected-resource/mcp"): (
+            200, json.dumps({"authorization_servers": ["http://identity.example.test"]}))})
+        self.assertEqual(self.sign_in(mezmo=mezmo), 1)
+        self.assertIn("https://", self.err)
+        self.assertEqual(len(mezmo.calls), 1)
+
+    def test_an_environment_without_client_registration_says_to_make_a_token_by_hand(self) -> None:
+        mezmo = FakeMezmo(answers={("POST", IDENTITY + "/register"): (404, json.dumps({
+            "error": "not_found", "error_description": "Dynamic client registration is not enabled"}))})
+        self.assertEqual(self.sign_in(mezmo=mezmo), 1)
+        self.assertIn("User Preferences > Access Tokens", self.err)
+
+    def test_a_user_without_the_readonly_role_is_told_and_nothing_is_saved(self) -> None:
+        mezmo = FakeMezmo(answers={("POST", API + "/v3/auth/token"): (403, json.dumps({
+            "code": "EACCESS", "error": "Access denied to some of the roles"}))})
+        self.assertEqual(self.sign_in(mezmo=mezmo), 1)
+        self.assertIn("Access denied to some of the roles", self.err)
+        self.assertEqual(len(mezmo.called("POST", IDENTITY + "/revoke")), 2)
+        self.assertIsNone(self.saved())
+        self.assert_no_secret_shown()
+
+
+if __name__ == "__main__":
+    unittest.main()

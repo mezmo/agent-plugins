@@ -98,8 +98,28 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" save-key --kind pat --key
 ```
 
 It checks the token with the ledger (an empty batch, so nothing is recorded) before saving it. On
-`FAIL`, show the message: it says what to fix. Then turn the ledger on, or off if the user only wants
-Mezmo MCP:
+`FAIL`, show the message: it says what to fix.
+
+#### Preview: sign in instead
+
+When you ask how to hand over the personal access token, offer a third way after the others,
+labeled as a preview: **Sign in to Mezmo in the browser (preview)**. Setup then makes the token
+itself, so nobody copies one. A token made by hand stays the default; use the sign-in only when the
+user picks it. It needs a browser on this machine, so don't offer it over SSH.
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" save-key --kind pat --sign-in [--mcp-url <url>]
+```
+
+Run it with a Bash timeout of 600000 ms: it waits up to 5 minutes for the browser. Before running
+it, tell the user that a browser tab opens, to choose the account there and check only
+**Readonly**. If no browser opens, the command ends after 5 minutes with an error. The new token
+holds only the Readonly role: Mezmo MCP can read logs and settings with it but not change pipelines
+or alerts, which needs a token made by hand. It expires in 30 days; `--expire-days <1-365>` changes
+that. The script checks the token with the ledger, saves it and never shows it. On `FAIL` or
+`Error`, show the message and offer the token made by hand.
+
+Then turn the ledger on, or off if the user only wants Mezmo MCP:
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" set --ledger on
