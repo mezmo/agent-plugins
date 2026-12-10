@@ -135,6 +135,18 @@ under **Organization > API Keys**. In Mezmo Governance, that service account mus
 agent, and the agent must have a policy; until then every call is refused with `ENOAGENT` or
 `EPOLICYUNASSIGNED`.
 
+**Why a second token, for now.** Tell the user plainly: the personal access token covers the
+ledger and Mezmo MCP, but Mezmo Governance can't register an agent with a personal access token yet,
+and there is no default policy that new agents get on their own. So Governance still needs a service
+account bound to an agent with a policy. This step goes away once Governance takes the personal
+access token and gives each new agent the account's default policy; setup will then turn
+Governance on with the token the user already gave.
+
+A new trial account has none of these yet. Tell the user the steps in Mezmo, in order: create a
+service account and its token under **Organization > API Keys**, register an agent in Governance
+bound to that service account, and assign it a policy. If they would rather wait, skip this
+section: the ledger and Mezmo MCP work without it.
+
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" save-key --kind governance --key-file "<KEY_FILE>" --delete-key-file [--mcp-url <url>]
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" set --governance on [--mcp-url <url>]

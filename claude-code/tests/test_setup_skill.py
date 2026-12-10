@@ -25,6 +25,14 @@ class SetupSkillTests(unittest.TestCase):
         self.assertIn("save-key --kind governance --key-file", governance)
         self.assertIn("set --governance on", governance)
 
+    def test_governance_says_why_it_needs_a_service_token_and_that_this_goes_away(self) -> None:
+        governance = self.text[self.text.index("## 5. "):self.text.index("## 6. ")]
+        self.assertIn("**Why a second token, for now.**", governance)
+        self.assertIn("can't register an agent with a personal access token yet", governance)
+        self.assertIn("no default policy", governance)
+        self.assertIn("This step goes away", governance)
+        self.assertIn("A new trial account has none of these yet", governance)
+
     def test_no_token_goes_in_a_command_line(self) -> None:
         self.assertNotIn("--key ", self.text.replace("--key-file", ""))
         self.assertNotIn("--use-saved-key", self.text)
