@@ -115,9 +115,7 @@ test -d ~/mezmo-agent-plugins || git clone https://github.com/mezmo/agent-plugin
 ```
 
 When it prints `ok`, run status again and go on at the switch above. When it stops, read its
-`need` and `next` lines to the user. With `--governance` it also registers an agent bound to the
-token and saves the token for Governance; once that agent has a policy, `set --governance on`
-turns Governance on with no service token.
+`need` and `next` lines to the user. It sets up no Governance: that stays section 5.
 
 ### Which tools' output is recorded
 

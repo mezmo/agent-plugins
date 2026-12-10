@@ -103,7 +103,7 @@ Commands:
                            --governance on|off and the key-file options go to it as they are
   signup [option...]       dev and preview only: make a Mezmo trial (or sign in to your account), mint a
                            personal access token and save it for the Claude Code and Codex plugins;
-                           --governance also registers an agent bound to it; --help lists the options
+                           no Governance agent or key; --help lists the options
   doctor [agent...]        check the settings, Mezmo and each agent; --probe sends Mezmo one test call;
                            --check GROUP|ID (repeatable) shows only those checks, --list-checks names
                            the groups, --json adds the lines shown as checks, --mws runs fabric doctor

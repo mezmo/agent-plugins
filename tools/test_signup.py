@@ -40,13 +40,12 @@ EMAIL = "operator@example.test"
 
 
 class FakeApp:
-    """The web app routes signup uses, and the two API routes a personal access token reaches."""
+    """The web app routes signup uses, and the ledger route a personal access token reaches."""
 
     def __init__(self) -> None:
         self.users = {}  # email -> (password, account)
         self.calls = []
         self.tokens = {NEW_ACCT: [], OLD_ACCT: []}
-        self.agents = []
         self.next_id = 0
         self.signin_status = 200
         self.current = None  # the address the session signed in as
@@ -58,7 +57,6 @@ class FakeApp:
         self.token_delete_status = 204
         self.ledger_403 = 0  # ledger checks answered 403 before the first 202
         self.ledger_reply = None  # (status, body) every ledger check answers instead
-        self.agent_reply = None  # (status, body) the agent create answers instead
         self.locations = {}  # (method, path) -> the Location a 302, or (status, Location), answers instead
         self.verify_status = None  # a status the code check answers, its error echoing the code
         self.verify_pad = 0  # characters before the echoed code
@@ -110,15 +108,6 @@ class FakeApp:
                     self.ledger_403 -= 1
                     return send(403, {"error": "Insufficient Permissions", "code": "EACCESS"})
                 return send(202, {"accepted": len(json.loads(raw))})
-            if method == "POST" and url.path == "/v3/governance/agent":
-                if self.agent_reply is not None:
-                    return send(*self.agent_reply)
-                d = json.loads(raw)
-                if not live or d.get("user_id") != USER_ID or "service_account_id" in d:
-                    return send(400, {"error": "register a user-bound agent with its token", "code": "EINVAL"})
-                aid = self.oid()
-                self.agents.append({"agent_id": aid, "body": d, "auth": auth})
-                return send(201, {"data": {"agent_id": aid, "user_id": USER_ID}})
             return send(404, {"error": "no route"})
         if method == "GET" and url.path == "/account/signin":
             return send(self.signin_status, html=page)
@@ -285,7 +274,6 @@ class NewTrialTests(SignupCase):
         paths = [path for _, path, _, _ in self.app.calls]
         self.assertNotIn("/v3/auth/service-account", paths)
         self.assertNotIn("/v3/governance/agent", paths)
-        self.assertIsNone(result["agent"])
         # The ledger took the token with its own key before the save.
         check, = self.calls("POST", "/v1/audit/events")
         self.assertEqual((check[2]["authorization"], check[3]), (f"Token {KEY}", "[]"))
@@ -478,45 +466,20 @@ class RealSaveTests(SignupCase):
 
 
 class GovernanceTests(SignupCase):
-    def test_governance_registers_an_agent_bound_to_the_token_and_leaves_the_switch_off(self) -> None:
-        code, result, err = self.signup("--email", EMAIL, "--test-run", "run1", "--governance")
+    """Signup makes no service key, agent or policy: Governance stays a separate step (operator ruling, sd:12507)."""
+
+    def test_signup_offers_no_governance_option_and_registers_nothing(self) -> None:
+        code, result, err = self.signup("--email", EMAIL)
         self.assertEqual(code, 0, err)
-        agent, = self.app.agents
-        self.assertEqual(result["agent"], agent["agent_id"])
-        # Sent with the token itself, for the user it belongs to: no service account, no web session.
-        self.assertEqual(agent["auth"], f"Token {KEY}")
-        self.assertEqual(agent["body"]["user_id"], USER_ID)
-        self.assertEqual((agent["body"]["name"], agent["body"]["instance_id"]), ("mezmo-setup-run1",) * 2)
-        self.assertNotIn("service_account_id", agent["body"])
-        register, = self.calls("POST", "/v3/governance/agent")
-        self.assertNotIn("cookie", register[2])
-        self.assertEqual(self.calls("POST", "/v3/auth/service-account"), [])
-        # The token is saved for the ledger and for Governance; nothing turns Governance on.
-        self.assertEqual(self.saved, [("pat", KEY, self.mcp), ("governance", KEY, self.mcp)])
-        self.assertIn("Governance stays off", result["userMessage"])
-
-    def test_without_governance_no_agent_is_registered(self) -> None:
-        code, _, err = self.signup("--email", EMAIL)
-        self.assertEqual(code, 0, err)
-        self.assertEqual((self.app.agents, [k for k, _, _ in self.saved]), ([], ["pat"]))
-
-    def test_a_refused_agent_keeps_the_saved_token_and_says_governance_stays_off(self) -> None:
-        # An ai-governance-service before 9.18 asks for a service_account_id.
-        self.app.agent_reply = (400, {"error": "body must have required property 'service_account_id'"})
-        code, stop, _ = self.signup("--email", EMAIL, "--governance")
-        self.assertEqual(code, 1)
-        self.assertIn("governance agent: HTTP 400", stop["failed"])
-        self.assertIn("the personal access token is saved, so the ledger and Mezmo MCP work, and Governance stays "
-                      "off", stop["failed"])
-        self.assertEqual(self.saved, [("pat", KEY, self.mcp)])
-        self.assertEqual(len(self.app.live_tokens()), 1)
-
-    def test_a_token_answer_with_no_user_registers_no_agent(self) -> None:
-        self.app.mint_reply = (201, {"data": {"token_id": "t" * 24, "access_key": KEY}}, True)
-        code, stop, _ = self.signup("--email", EMAIL, "--governance")
-        self.assertEqual(code, 1)
-        self.assertIn("names no user_id", stop["failed"])
+        self.assertNotIn("agent", result)
+        self.assertEqual([k for k, _, _ in self.saved], ["pat"])
         self.assertEqual(self.calls("POST", "/v3/governance/agent"), [])
+        self.assertNotIn("--governance", signup.parser().format_help())
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = signup.main(["--json", "--email", EMAIL, "--governance"], environ={}, prompt=Prompt({}))
+        self.assertEqual(code, 2, err.getvalue())
+        self.assertIn("--governance", json.loads(out.getvalue())["failed"])
 
 
 class HeldKeyTests(SignupCase):
@@ -530,13 +493,10 @@ class HeldKeyTests(SignupCase):
                 self.assertEqual(stop["nextStep"], again("--test-run", "run1", "--replace-key"))
                 self.assertEqual((self.app.calls, self.prompt.asked), ([], []))
 
-    def test_governance_also_checks_the_governance_key(self) -> None:
+    def test_a_held_governance_key_does_not_stop_signup(self) -> None:
         self.held = {"governance": True}
         code, _, err = self.signup("--email", EMAIL)
         self.assertEqual(code, 0, err)
-        code, stop, _ = self.signup("--email", "new@example.test", "--governance")
-        self.assertEqual(code, 1)
-        self.assertEqual(stop["nextStep"], again("--governance", "--replace-key"))
 
     def test_replace_key_saves_over_a_held_key(self) -> None:
         self.held = {"pat": True}
@@ -791,8 +751,7 @@ class RetryTests(SignupCase):
         given = [
             (("--email", EMAIL, "--test-run", "run1", "--replace-key"), ("--test-run", "run1", "--replace-key")),
             (("--email", EMAIL, "--account", OLD_ACCT), ("--account", OLD_ACCT)),
-            (("--account", OLD_ACCT, "--test-run", "run1", "--governance"),
-             ("--account", OLD_ACCT, "--test-run", "run1", "--governance")),
+            (("--account", OLD_ACCT, "--test-run", "run1"), ("--account", OLD_ACCT, "--test-run", "run1")),
             (("--mcp-url", "https://mcp.dev.example.test/mcp", "--allow-prod"),
              ("--mcp-url", "https://mcp.dev.example.test/mcp", "--allow-prod")),
         ]
@@ -869,6 +828,7 @@ class CommandTests(unittest.TestCase):
         listed = subprocess.run([str(TOOLS.parent / "mezmo-governance"), "help"], stdin=subprocess.DEVNULL,
                                 capture_output=True, text=True, timeout=60, check=False)
         self.assertIn("signup [option...]       dev and preview only", listed.stdout)
+        self.assertIn("no Governance agent or key", listed.stdout)
 
     def test_a_bad_option_with_json_is_one_json_object(self) -> None:
         out = io.StringIO()

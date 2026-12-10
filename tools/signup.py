@@ -13,10 +13,8 @@ and mints the token in the account it lands on, or the one --account names.
 A new token is refused (403) for its first seconds, so signup asks the ledger again with backoff,
 up to TOKEN_WAIT_S seconds, before it saves. If the save fails, signup deletes the token it minted.
 
---governance also registers a Mezmo Governance agent bound to that token (POST
-/v3/governance/agent with the caller's user_id, sent with the token itself) and saves the token as
-the governance token too. The Governance switch stays off: the agent has no policy yet, and with
-none Mezmo refuses every call.
+Signup makes no service key, Governance agent or policy: Governance stays its own optional step,
+/mezmo:setup governance.
 
 The environment is /mezmo:setup's: --mcp-url, else MEZMO_MCP_URL from the settings files or the
 shell, else production. The API is its api. sibling and the web app its app. sibling, or
@@ -127,7 +125,7 @@ def again_line(args: Optional[argparse.Namespace], account: Optional[str] = None
                         ("--mcp-url", args.mcp_url), ("--test-run", args.test_run)):
         if value is not None:
             words += [flag, value]
-    words += [flag for flag, on in (("--governance", args.governance), ("--allow-prod", args.allow_prod),
+    words += [flag for flag, on in (("--allow-prod", args.allow_prod),
                                     ("--replace-key", replace_key or args.replace_key)) if on]
     return " ".join([AGAIN, *(shlex.quote(word) for word in words)])
 
@@ -590,7 +588,6 @@ class Token(NamedTuple):
     key: str
     id: str
     name: str
-    user: Optional[str]  # the user the token is for, as the answer names it
 
 
 def expiry(now: float, days: int = TOKEN_DAYS) -> str:
@@ -629,9 +626,8 @@ def mint_token(s: Session, made: Made, run: str, out: Output) -> Token:
         raise Stop("personal access token: the answer lacks a usable data.access_key" + (
             "; the token was deleted" if gone else f"; delete token {name} ({tid}) under {TOKENS_PAGE}"),
             "Mezmo to answer as it documents", so.WHO_MEZMO)
-    user = d["data"].get("user_id")
     out.say(f"ok    personal access token {name} ({tid}), {TOKEN_DAYS} days")
-    return Token(key, tid, name, user if isinstance(user, str) and ID_RE.fullmatch(user) else None)
+    return Token(key, tid, name)
 
 
 def delete_token(s: Session, acct: str, tid: str) -> bool:
@@ -702,47 +698,6 @@ def save_token(s: Session, made: Made, token: Token, env: Env, check: Check, sav
 Send = Callable[..., Tuple[int, str]]  # mezmo_common.http_request
 
 
-def agent_note(run: str) -> str:
-    return f"Made by mezmo-governance signup, run {run}; the owner assigns its policy"
-
-
-def register_agent(token: Token, env: Env, run: str, send: Send) -> str:
-    """A Governance agent bound to TOKEN: sent with the token itself, for the user it belongs to."""
-    if token.user is None:
-        raise Stop("governance agent: the token answer names no user_id to bind the agent to",
-                   "Mezmo to answer as it documents", so.WHO_MEZMO)
-    name = run_tag(run)
-    body = {"name": name, "instance_id": name, "user_id": token.user, "description": agent_note(run)}
-    headers = {"Authorization": ms.authorization(token.key), "Content-Type": "application/json",
-               "Accept": "application/json"}
-    try:
-        status, raw = send("POST", env.api + "/v3/governance/agent", headers, json.dumps(body).encode(), TIMEOUT_S)
-    except OSError as e:
-        raise Stop(f"governance agent: no answer from {env.api} ({clean(e)}); agent {name} may exist all the same",
-                   "Mezmo Governance to answer", so.WHO_MEZMO) from None
-    if status != 201:
-        raise Stop(f"governance agent: HTTP {status}{why(raw)}", "Governance on for this account, with agents a "
-                   "personal access token can register (ai-governance-service 9.18 or later)", so.WHO_MEZMO)
-    return field(answer(raw), "data.agent_id", "governance agent")
-
-
-def governance(token: Token, env: Env, run: str, send: Send, save: Save, out: Output) -> str:
-    """The agent and the governance token, once the ledger token is saved. A stop says that part stays."""
-    kept = ("; the personal access token is saved, so the ledger and Mezmo MCP work, and Governance stays off. "
-            "To govern later, use /mezmo:setup governance with a service token")
-    agent = None
-    try:
-        agent = register_agent(token, env, run, send)
-        out.say(f"ok    governance agent {run_tag(run)} ({agent}), bound to the token, no policy")
-        save(ms.GOVERNANCE, token.key, env.mcp)
-    except Stop as e:
-        raise Stop(e.stop.failed + kept, e.stop.need, e.stop.who) from None
-    except SAVE_ERRORS as e:
-        raise Stop(f"saving the governance token failed: {clean(e)}; agent {run_tag(run)} ({agent}) has no policy"
-                   + kept, "the cause above fixed", so.WHO_YOU) from None
-    return agent
-
-
 # --- the command -------------------------------------------------------------------------------
 
 
@@ -760,8 +715,6 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--email", help="your address (asked when left out)")
     p.add_argument("--account", help="an existing account to add the token in, when you have several")
     p.add_argument("--mcp-url", help="the Mezmo MCP URL of the environment, as /mezmo:setup takes it")
-    p.add_argument("--governance", action="store_true", help="also register a Governance agent bound to the "
-                   "token, and save the token for Governance; the switch stays off until the agent has a policy")
     p.add_argument("--allow-prod", action="store_true", help="sign up in production, once Mezmo opens sign-up there")
     p.add_argument("--test-run", metavar="RUN", help="test runs only: sign up as you+RUN@domain and tag with RUN")
     p.add_argument("--replace-key", action="store_true", help="save the new token even when one is already "
@@ -806,15 +759,15 @@ def held_key(kind: str, host: str) -> Optional[bool]:
         return None
 
 
-def refuse_held_key(env: Env, governance_too: bool, held: Held, out: Output) -> None:
+def refuse_held_key(env: Env, held: Held, out: Output) -> None:
     """Stop before anything is made while a key this run would save over is saved, or that cannot be told:
     no script reads a saved key back. Only the person's --replace-key lets the run save over it."""
     host = urllib.parse.urlsplit(env.api).netloc
-    kinds = (ms.PAT, ms.GOVERNANCE) if governance_too else (ms.PAT,)
-    states = [held(kind, host) for kind in kinds]
-    if all(state is False for state in states):
+    state = held(ms.PAT, host)
+    if state is False:
         return
-    what = "already holds a Mezmo key" if any(states) else "may hold a Mezmo key (the key store could not tell)"
+    what = ("already holds a personal access token" if state else
+            "may hold a personal access token (the key store could not tell)")
     raise Stop(f"this machine {what} for {host}; this sign-up would save its new token over it, and the old key "
                "cannot be shown again; nothing was made", "your yes to replace that key", so.WHO_YOU,
                out.again(replace_key=True))
@@ -856,7 +809,7 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Dict[str, str]]
         check_args(args)
         where = resolve_env(url_source(args.mcp_url), env, app_probe, args.allow_prod)
         if not args.replace_key:
-            refuse_held_key(where, args.governance, held, out)
+            refuse_held_key(where, held, out)
         so.emit_notice()  # on stderr, so --json output stays one object and an agent still sees it
         out.say(f"info  Mezmo web app {where.app}, API {where.api}")
         prompt = prompt or Prompt(env)  # type: ignore[arg-type]
@@ -866,8 +819,7 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Dict[str, str]]
         made = account_for(s, args, email, run, prompt, env, out)
         token = mint_token(s, made, run, out)
         save_token(s, made, token, where, check, save, out)
-        agent = governance(token, where, run, send, save, out) if args.governance else None
-        result = report(made, token, agent, where)
+        result = report(made, token, where)
     except Stop as e:
         retry = out.again() if e.stop.next_step == AGAIN else e.stop.next_step
         so.emit_stop(e.stop._replace(failed=out.mask(e.stop.failed), next_step=retry), "signup", args.json)
@@ -884,16 +836,12 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Dict[str, str]]
     return 0
 
 
-def report(made: Made, token: Token, agent: Optional[str], env: Env) -> dict:
+def report(made: Made, token: Token, env: Env) -> dict:
     host = urllib.parse.urlsplit(env.api).netloc
     message = (f"Mezmo account {made.account} is ready, and personal access token {token.name} is saved for "
                f"{host}: the ledger and Mezmo MCP use it. Run /reload-plugins.")
-    if agent is not None:
-        message += (f" Governance agent {token.name} is bound to the token with no policy, so Governance stays "
-                    "off: publish and assign a policy to it in Mezmo Governance, then turn Governance on with "
-                    "/mezmo:setup governance.")
     return {"ok": True, "command": "signup", "account": made.account, "token": token.name, "tokenId": token.id,
-            "agent": agent, "api": env.api, "app": env.app, "nextStep": RELOAD, "userMessage": message}
+            "api": env.api, "app": env.app, "nextStep": RELOAD, "userMessage": message}
 
 
 if __name__ == "__main__":
