@@ -306,7 +306,7 @@ class NewTrialTests(SignupCase):
         self.assertEqual(self.slept, list(signup.TOKEN_WAITS))
         self.assertEqual(sum(self.slept), 15)
         self.assertIn(f"after {signup.TOKEN_WAIT_S} s (HTTP 403)", stop["failed"])
-        self.assertIn("the token was deleted, so nothing is saved", stop["failed"])
+        self.assertIn("was deleted, so nothing is saved", stop["failed"])
         self.assertEqual((self.saved, self.app.live_tokens()), ([], []))
         # The retry signs in to the account the run made: no second trial.
         self.assertEqual(stop["nextStep"], again("--account", NEW_ACCT))
@@ -346,7 +346,7 @@ class NewTrialTests(SignupCase):
                 code, stop, _ = self.signup("--email", EMAIL, check=check)
                 self.assertEqual(code, 1)
                 self.assertIn(type(error).__name__, stop["failed"])
-                self.assertIn("the token was deleted, so nothing is saved", stop["failed"])
+                self.assertIn("was deleted, so nothing is saved", stop["failed"])
                 self.assertEqual((self.saved, self.app.live_tokens()), ([], []))
 
     def test_a_token_that_cannot_be_deleted_is_named_for_the_web_app(self) -> None:
@@ -400,6 +400,15 @@ class NewTrialTests(SignupCase):
         self.assertEqual(code, 1)
         self.assertIn("lacks a usable data.access_key", stop["failed"])
         self.assertEqual(len(self.calls("DELETE", "/v3/auth/token/" + "t" * 24)), 1)
+        self.assertEqual(self.saved, [])
+
+    def test_a_mint_answer_with_a_key_but_no_token_id_says_where_to_revoke_it(self) -> None:
+        self.app.mint_reply = (201, {"data": {"access_key": KEY}}, True)
+        code, stop, _ = self.signup("--email", EMAIL, "--test-run", "run1")
+        self.assertEqual(code, 1)
+        self.assertIn("lacks a usable data.token_id", stop["failed"])
+        self.assertIn("token mezmo-setup-run1 exists and works", stop["failed"])
+        self.assertIn("User Preferences > Access Tokens", stop["failed"])
         self.assertEqual(self.saved, [])
 
     def test_a_mint_answer_whose_key_is_not_a_string_deletes_the_token(self) -> None:
@@ -497,6 +506,39 @@ class RealSaveTests(SignupCase):
         self.assertFalse(hasattr(signup, "tempfile"))
 
 
+class SaveCheckTests(SignupCase):
+    """/mezmo:setup's save path checks the token again before it writes: a refusal there is that stage."""
+
+    def test_a_refusal_by_the_save_paths_own_check_is_named_and_the_token_deleted(self) -> None:
+        home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home)
+        (home / ".mezmo").mkdir(mode=0o700)
+        (home / ".mezmo" / "config.json").write_text(json.dumps({"key_store": "file"}))
+        answers = iter([(202, {"accepted": 0}), (401, {"error": "unauthorized"})])
+        real = self.app.handle
+
+        def handle(h, method):
+            if h.path == "/v1/audit/events":
+                h.rfile.read(int(h.headers.get("Content-Length") or 0))
+                status, body = next(answers)
+                data = json.dumps(body).encode()
+                h.send_response(status)
+                h.send_header("Content-Length", str(len(data)))
+                h.end_headers()
+                h.wfile.write(data)
+                return None
+            return real(h, method)
+
+        self.app.handle = handle
+        with mock.patch.dict(os.environ, {"HOME": str(home)}):
+            code, stop, _ = self.signup("--email", EMAIL, save=signup.save_key)
+        self.assertEqual(code, 1)
+        self.assertIn("the save path's own check refused the token", stop["failed"])
+        self.assertIn("was deleted, so nothing is saved", stop["failed"])
+        self.assertEqual(self.app.live_tokens(), [])
+        self.assertFalse((home / ".mezmo" / "keys").exists())
+
+
 class GovernanceTests(SignupCase):
     """Signup makes no service key, agent or policy: Governance stays a separate step (operator ruling, sd:12507)."""
 
@@ -583,8 +625,8 @@ class HeldKeyTests(SignupCase):
 
     def test_a_key_store_command_that_fails_is_refused_and_nothing_is_saved(self) -> None:
         # A locked macOS keychain, and a secret-tool that cannot reach a keyring: never read as "no key".
-        for store, code, stderr in (("keychain", 51, "security: SecKeychainSearchCopyNext: User interaction is not "
-                                     "allowed."),
+        for store, code, stderr in (("keychain", 51, ("security: SecKeychainSearchCopyNext: User interaction is "
+                                                        "not allowed.")),
                                     ("secret-tool", 1, "secret-tool: Cannot autolaunch D-Bus without X11 $DISPLAY"),
                                     ("secret-tool", 1, "secret-tool: Cannot get secret of a locked object")):
             with self.subTest(store=store, stderr=stderr):
@@ -610,6 +652,34 @@ class HeldKeyTests(SignupCase):
         code, _, err = self.signup("--email", EMAIL, held=signup.held_key)
         self.assertEqual(code, 0, err)
 
+    def test_a_key_saved_while_signup_waits_survives_and_signup_stops(self) -> None:
+        # Another session saves a token while signup waits on the person: the real held-key check and
+        # the real save path, with the file store.
+        home = self.home(json.dumps({"key_store": "file"}))
+        host = urlsplit(self.origin).netloc
+        theirs = "theirs-" + "k" * 40
+        asked = self.prompt.ask
+
+        def ask(text: str, secret: bool = False) -> str:
+            if text.startswith("Password"):
+                keys = home / ".mezmo" / "keys"
+                keys.mkdir(mode=0o700, exist_ok=True)
+                path = keys / f"{host.replace(':', '_')}.pat"
+                path.write_text(theirs + "\n")
+                path.chmod(0o600)
+            return asked(text, secret)
+
+        self.prompt.ask = ask
+        code, stop, _ = self.signup("--email", EMAIL, "--test-run", "run1", held=signup.held_key,
+                                    save=signup.save_key)
+        self.assertEqual(code, 1)
+        self.assertEqual((home / ".mezmo" / "keys" / f"{host.replace(':', '_')}.pat").read_text().strip(), theirs)
+        self.assertIn("already holds a personal access token", stop["failed"])
+        self.assertEqual(len(self.calls("POST", "/v3/auth/token")), 1)
+        self.assertIn("token mezmo-setup-run1", stop["failed"])
+        self.assertEqual(self.app.live_tokens(), [])
+        self.assertEqual(stop["nextStep"], again("--account", NEW_ACCT, "--test-run", "run1", "--replace-key"))
+
     def test_a_held_governance_key_does_not_stop_signup(self) -> None:
         self.held = {"governance": True}
         code, _, err = self.signup("--email", EMAIL)
@@ -629,6 +699,14 @@ class ProductionTests(SignupCase):
         self.assertIn("signup is a dev and preview path", stop["failed"])
         self.assertIn("--allow-prod", stop["needs"])
         self.assertEqual((self.app.calls, self.prompt.asked), ([], []))
+
+    def test_production_with_its_port_written_out_is_still_production(self) -> None:
+        for url in ("https://mcp.mezmo.com:443/mcp", "https://MCP.Mezmo.com/mcp"):
+            with self.subTest(url=url):
+                code, stop, _ = self.signup("--email", EMAIL, url=url, env={})
+                self.assertEqual(code, 1)
+                self.assertIn("signup is a dev and preview path", stop["failed"])
+                self.assertEqual((self.app.calls, self.prompt.asked), ([], []))
 
     def test_allow_prod_signs_up_in_production(self) -> None:
         where = signup.resolve_env("https://mcp.mezmo.com/mcp", {}, lambda app: app == "https://app.mezmo.com", True)
@@ -920,6 +998,77 @@ class SecretTests(SignupCase):
             signup.save_key("pat", KEY, self.mcp)
         self.assertEqual(out.getvalue(), "")
         self.assertIn("store said Token ***", err.getvalue())
+
+
+class UrlSecretTests(SignupCase):
+    """A URL the person gives or the settings name is shown as scheme://host[:port]/path at most: never its
+    user, password, query or fragment, and never a parser's text about it."""
+
+    def run_main(self, args: list, env: dict, url_source, as_json: bool) -> str:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            signup.main((["--json"] if as_json else []) + args, environ=env, prompt=self.prompt,
+                        app_probe=lambda _: True, url_source=url_source, held=lambda kind, host: False,
+                        save=self.save, trusted=lambda url: url.startswith(self.origin) or signup.mezmo_host(url))
+        return out.getvalue() + err.getvalue()
+
+    def test_no_canary_in_a_url_reaches_the_output_at_any_stage(self) -> None:
+        bad = [f"https://user:{URL_CANARY}@mcp.preview.mezmo.it/mcp",
+               f"https://mcp.preview.mezmo.it/mcp?token={URL_CANARY}",
+               f"https://mcp.preview.mezmo.it/mcp#{URL_CANARY}",
+               f"https://mcp.mezmo.com/mcp?token={URL_CANARY}",
+               f"https://mcp.mezmo.com:443/mcp?token={URL_CANARY}",
+               f"https://mcp.example.test/mcp?token={URL_CANARY}",
+               f"https://mcp.preview.mezmo.it:99999/mcp?token={URL_CANARY}",
+               f"http://mcp.preview.mezmo.it/mcp?token={URL_CANARY}",
+               f"https://portal.preview.mezmo.it/mcp?token={URL_CANARY}",
+               f"{self.mcp}?token={URL_CANARY}",
+               f"{self.mcp}#{URL_CANARY}"]
+        for url in bad:
+            for as_json in (True, False):
+                for given in ("option", "settings"):
+                    with self.subTest(url=url, json=as_json, given=given):
+                        self.app.calls.clear()
+                        self.saved.clear()
+                        args = ["--email", EMAIL] + (["--mcp-url", url] if given == "option" else [])
+                        shown = self.run_main(args, dict(self.env), lambda option, url=url: option or url, as_json)
+                        self.assertNotIn(URL_CANARY[:6], shown + repr(self.saved))
+                        if not url.startswith(self.origin):  # the loopback app is the one place this runs on
+                            self.assertEqual((self.app.calls, self.saved), ([], []))
+        for env in ({"MEZMO_APP_URL": f"https://app.preview.mezmo.it/?token={URL_CANARY}"},
+                    {"MEZMO_APP_URL": f"https://user:{URL_CANARY}@app.preview.mezmo.it"},
+                    {"MEZMO_APP_URL": f"https://app.preview.mezmo.it/#{URL_CANARY}"}):
+            for as_json in (True, False):
+                with self.subTest(env=env, json=as_json):
+                    shown = self.run_main(["--email", EMAIL], env, lambda _: "https://mcp.preview.mezmo.it/mcp",
+                                          as_json)
+                    self.assertNotIn(URL_CANARY[:6], shown)
+        for as_json in (True, False):
+            with self.subTest(usage=True, json=as_json):
+                shown = self.run_main(["--mcp-urll", f"https://mcp.preview.mezmo.it/?token={URL_CANARY}"],
+                                      dict(self.env), lambda _: self.mcp, as_json)
+                self.assertNotIn(URL_CANARY[:6], shown)
+
+    def test_a_retry_or_status_line_carries_the_url_without_its_secrets(self) -> None:
+        self.save_error = OSError("store locked")
+        code, stop, _ = self.signup("--email", EMAIL, "--mcp-url", self.mcp)
+        self.assertEqual(code, 1)
+        self.assertIn(f"status --mcp-url {self.mcp}", stop["nextStep"])
+
+    def test_safe_url_keeps_scheme_host_port_and_path_only(self) -> None:
+        for url, want in ((f"https://u:{URL_CANARY}@mcp.preview.mezmo.it:8443/mcp?a={URL_CANARY}#x",
+                           "https://mcp.preview.mezmo.it:8443/mcp"),
+                          (f"https://[::1]:443/mcp?{URL_CANARY}", "https://[::1]:443/mcp"),
+                          (f"  HTTPS://MCP.Preview.Mezmo.IT/#{URL_CANARY}", "https://mcp.preview.mezmo.it/"),
+                          (f"https://mcp.preview.mezmo.it:99999/?{URL_CANARY}", None),
+                          (f"https://[::1/{URL_CANARY}", None),
+                          (f"mcp.preview.mezmo.it/mcp?{URL_CANARY}", None),
+                          (f"https://{URL_CANARY}@/x", None),
+                          ("", None),
+                          ("https://" + "a" * 5000 + ".test/" + "p" * 5000,) * 2):
+            with self.subTest(url=url[:60]):
+                self.assertEqual(signup.safe_url(url), want)
+                self.assertNotIn(URL_CANARY, signup.shown_url(url))
 
 
 class RetryTests(SignupCase):
