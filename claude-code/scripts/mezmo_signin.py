@@ -231,7 +231,7 @@ def discover(mcp_url: str, send: Transport) -> Endpoints:
     issuer = _secure(servers[0], "authorization server")
     issuer = issuer.rstrip("/")
     meta = _get(_well_known(issuer, "oauth-authorization-server"), "Mezmo's authorization server", send)
-    if meta.get("issuer") != issuer:
+    if str(meta.get("issuer") or "").rstrip("/") != issuer:
         raise SignInError("Mezmo's authorization server names another issuer than the one asked; not signing in.")
     methods = meta.get("code_challenge_methods_supported")
     if isinstance(methods, list) and "S256" not in methods:

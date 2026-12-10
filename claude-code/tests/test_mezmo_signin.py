@@ -419,6 +419,17 @@ class SignInFailurePathTests(SignInTestCase):
         self.assertEqual(hidden.redact(""), "")
         self.assertEqual(mezmo_signin.Hidden().redact("plain"), "plain")
 
+    def test_an_issuer_with_a_trailing_slash_is_taken(self) -> None:
+        meta = json.loads(FakeMezmo().answers[("GET", IDENTITY + "/.well-known/oauth-authorization-server")][1])
+        mezmo = FakeMezmo(answers={
+            ("GET", "https://mcp.example.test/.well-known/oauth-protected-resource/mcp"):
+                (200, json.dumps({"authorization_servers": [IDENTITY + "/"]})),
+            ("GET", IDENTITY + "/.well-known/oauth-authorization-server"):
+                (200, json.dumps({**meta, "issuer": IDENTITY + "/"})),
+        })
+        self.assertEqual(self.sign_in(mezmo=mezmo), 0, self.err)
+        self.assertEqual(self.saved(), MINTED)
+
 
 
 if __name__ == "__main__":
