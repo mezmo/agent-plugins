@@ -129,6 +129,17 @@ name does not match it. To gate MCP tools by server, use `beforeMCPExecution`,
 which always sends `mcp_server_name`. The hook denies a call from an MCP server
 named `cursor`: its tools would pass as built-ins.
 
+## Mezmo MCP
+
+`mezmo-governance signup` adds the Mezmo MCP to `~/.cursor/mcp.json` as
+`mcpServers.mezmo`, with `url` and an `Authorization` header of
+`Token ${env:MEZMO_MCP_TOKEN}`. Cursor resolves `${env:NAME}` in
+headers ([docs](https://cursor.com/docs/context/mcp)); a remote server
+gets no `envFile`, so the file holds no token. Set `MEZMO_MCP_TOKEN` as
+signup's last message says, start Cursor from a terminal (or use
+`launchctl setenv` on macOS), and restart it. `/mezmo:remove` deletes
+the entry.
+
 ## Windows
 
 Cursor's docs do not say which shell runs a hook command on Windows. The

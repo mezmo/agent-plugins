@@ -468,13 +468,33 @@ store and writes Codex's MCP entry. For OpenCode 2.x, found by its
 `~/.config/opencode`) folder, signup writes `mcp.servers.mezmo` in
 `opencode.json`. Its `Authorization` header reads the token from
 `~/.mezmo/keys/<api host>.pat` with a `{file:...}` reference, so
-`opencode.json` holds no token. With the Keychain or keyring, that file is a 0600 copy: saving a
-new token rewrites it, and `/mezmo:remove` or `setup codex --remove`
-deletes it and the entry. Signup refuses OpenCode 1.x, and leaves alone
+`opencode.json` holds no token. With the Keychain or keyring, that
+file is a 0600 copy: saving a new token rewrites it, and `/mezmo:remove`
+or `setup codex --remove` deletes it and the entry. Signup refuses OpenCode 1.x, and leaves alone
 a `mezmo` MCP entry it did not write. The last message says, per agent,
 set up, skipped or failed with the reason and, where one exists, the
 command that finishes it. A failed agent undoes nothing: the token
 stays saved, and the other agents stay set up.
+
+Some agents read an MCP header only from an environment variable. For
+these, found by a binary on `PATH` or their config folder, signup
+writes a `mezmo` entry whose `Authorization` header names
+`MEZMO_MCP_TOKEN`, so no file holds the token:
+
+- Cursor: `~/.cursor/mcp.json`, `mcpServers.mezmo`, header
+  `Token ${env:MEZMO_MCP_TOKEN}`.
+
+The last message then says, once for all of them, how to set
+`MEZMO_MCP_TOKEN` from the store that holds the token: an `export` line
+for the shell startup file, which reads the Keychain (`security`), the
+keyring (`secret-tool`) or the key file (`cat`) without showing the
+token. An editor started from the Dock or a menu doesn't see shell
+variables: start it from a terminal, or, on macOS, run the
+`launchctl setenv` line it prints (it lasts until you log out). Then
+restart each agent. Signup leaves alone a `mezmo` entry whose header
+is not exactly that reference, and a file that is not plain JSON;
+`/mezmo:remove` and `setup codex --remove` delete only setup's entry
+for that environment.
 
 #### doctor
 

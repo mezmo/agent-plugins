@@ -118,10 +118,13 @@ RELOAD = "/reload-plugins in Claude Code, or a new session"
 CODEX_RESTART = "quit Codex completely and start it again"
 OPENCODE_RESTART = "quit OpenCode and start it again"
 # What a person does once each agent is set up, in the order the top-level next step prefers them.
-RESTARTS = {"claude-code": RELOAD, "codex": CODEX_RESTART, "opencode": OPENCODE_RESTART}
+RESTARTS = {"claude-code": RELOAD, "codex": CODEX_RESTART, "opencode": OPENCODE_RESTART,
+            **{a.name: f"quit {a.label} and start it again" for a in ms.MCP_AGENTS}}
 # The agents signup sets up, in the order it sets them up.
-AGENTS = ("claude-code", "codex", "opencode")
-AGENT_NAMES = {"claude-code": "Claude Code", "codex": "Codex", "opencode": "OpenCode"}
+# Then the agents that read the token from MEZMO_MCP_TOKEN: mezmo_settings.MCP_AGENTS, in its order.
+AGENTS = ("claude-code", "codex", "opencode", *(a.name for a in ms.MCP_AGENTS))
+AGENT_NAMES = {"claude-code": "Claude Code", "codex": "Codex", "opencode": "OpenCode",
+               **{a.name: a.label for a in ms.MCP_AGENTS}}
 CODEX_SETUP = REPO / "codex" / "mezmo_setup.py"
 # Codex's setup asks the ledger (15 s) and runs codex --version (20 s): room for both and its writes.
 CODEX_SETUP_S = 120
@@ -851,6 +854,7 @@ class AgentResult(NamedTuple):
     state: str  # SET_UP, SKIPPED or FAILED
     detail: str
     next_step: Optional[str] = None  # a command that finishes a failed setup
+    token_env: bool = False  # set up to read the token from MEZMO_MCP_TOKEN, which the user sets
 
 
 AgentSetup = Callable[[Env, Output], AgentResult]
@@ -863,6 +867,9 @@ def detected(agent: str) -> bool:
         return bool(shutil.which("codex")) or ms.codex_config_path().parent.is_dir()
     if agent == "opencode":
         return bool(shutil.which("opencode")) or ms.opencode_config_path().parent.is_dir()
+    row = next((a for a in ms.MCP_AGENTS if a.name == agent), None)
+    if row is not None:
+        return any(shutil.which(b) for b in row.binaries) or any(f.is_dir() for f in row.folders())
     return bool(shutil.which("claude")) or setup.user_settings_path().parent.is_dir()
 
 
@@ -932,8 +939,28 @@ def set_up_opencode(env: Env, out: Output, version: Callable[[], Optional[tuple]
     return AgentResult("opencode", SET_UP, f"restart OpenCode to use the Mezmo MCP in {path}")
 
 
+def set_up_env_agent(name: str) -> AgentSetup:
+    """The setup for an agent that reads an MCP header only from the environment: its entry names
+    MEZMO_MCP_TOKEN, and the report says how to set it from the key store."""
+
+    def set_up(env: Env, out: Output) -> AgentResult:
+        label = AGENT_NAMES[name]
+        out.say(f"wait  {name}: adding the Mezmo MCP to {label}")
+        try:
+            path = ms.set_agent_mcp(name, env.mcp)
+        except ms.SettingsError as e:
+            return AgentResult(name, FAILED, clean(str(e), 300))
+        except OSError as e:
+            return AgentResult(name, FAILED, f"its config could not be written ({type(e).__name__})")
+        return AgentResult(name, SET_UP, f"its Mezmo MCP in {path} reads the token from {ms.MCP_TOKEN_ENV}",
+                           token_env=True)
+
+    return set_up
+
+
 SETUPS: Mapping[str, AgentSetup] = {"claude-code": set_up_claude_code, "codex": set_up_codex,
-                                    "opencode": set_up_opencode}
+                                    "opencode": set_up_opencode,
+                                    **{a.name: set_up_env_agent(a.name) for a in ms.MCP_AGENTS}}
 
 
 def set_up_agents(chosen: Optional[Sequence[str]], env: Env, setups: Mapping[str, AgentSetup],
@@ -1138,6 +1165,8 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Dict[str, str]]
     if args.json:
         print(json.dumps(result), flush=True)
     else:
+        for line in token_env_lines(result["agents"]):
+            print(line, flush=True)
         for agent in result["agents"]:
             if agent["state"] == FAILED:
                 print(f"FAIL  {agent['agent']}: {agent['detail']}", flush=True)
@@ -1161,11 +1190,63 @@ GOVERNANCE_LATER = (
     "default policy.")
 
 
-def agents_message(agents: Sequence[AgentResult]) -> str:
+def token_command(host: str, store: Optional[str]) -> str:
+    """A command that prints the saved token from the store that holds it: the token is never shown."""
+    if store == ms.KEYCHAIN:
+        account = shlex.quote(ms.keychain_account(ms.PAT, host))
+        return f"security find-generic-password -s {ms.KEYCHAIN_SERVICE} -a {account} -w"
+    if store == ms.SECRET_TOOL:
+        return " ".join(["secret-tool", "lookup", *(shlex.quote(w) for w in ms.secret_tool_attributes(ms.PAT, host))])
+    return f"cat {shlex.quote(str(ms.key_path(ms.PAT, host)))}"
+
+
+def startup_file() -> str:
+    shell = Path(os.environ.get("SHELL", "")).name
+    bash = "~/.bash_profile" if sys.platform == "darwin" else "~/.bashrc"
+    return {"zsh": "~/.zshrc", "bash": bash}.get(shell, "your shell's startup file")
+
+
+def token_env(host: str) -> Dict[str, str]:
+    """How to set MEZMO_MCP_TOKEN from the key store, as commands: for the agents that read it."""
+    command = token_command(host, ms.key_store())
+    shown = {"name": ms.MCP_TOKEN_ENV, "startupFile": startup_file(),
+             "export": f'export {ms.MCP_TOKEN_ENV}="$({command})"'}
+    if sys.platform == "darwin":
+        # An app started from the Dock or a menu sees launchd's variables, not the shell's.
+        shown["launchctl"] = f'launchctl setenv {ms.MCP_TOKEN_ENV} "$({command})"'
+    return shown
+
+
+def token_env_steps(env: Mapping[str, str]) -> List[str]:
+    """The three steps, in words with their commands: set it, reach GUI editors, restart."""
+    steps = [f"add this line to {env['startupFile']}: {env['export']}"]
+    if "launchctl" in env:
+        steps.append("an editor started from the Dock or a menu doesn't see shell variables: start it from a "
+                     f"terminal, or run {env['launchctl']} (it lasts until you log out)")
+    else:
+        steps.append("start an editor from a terminal that has it, so the editor sees it")
+    steps.append("then quit each of these agents and start it again")
+    return steps
+
+
+def token_env_lines(agents: Sequence[Mapping[str, Any]]) -> List[str]:
+    """The text report's one block for every agent that reads MEZMO_MCP_TOKEN, before the per-agent lines."""
+    readers = [a for a in agents if a.get("tokenEnv")]
+    if not readers:
+        return []
+    names = ", ".join(AGENT_NAMES[a["agent"]] for a in readers)
+    lines = [f"info  {names} read the token from {ms.MCP_TOKEN_ENV}. To set it:"]
+    return lines + [f"info  {n}. {step}" for n, step in enumerate(token_env_steps(readers[0]["tokenEnv"]), 1)]
+
+
+def agents_message(agents: Sequence[AgentResult], env: Optional[Mapping[str, str]] = None) -> str:
     """One sentence per agent: set up and what to do next, or why it failed and how to finish it."""
     said = []
+    readers = [AGENT_NAMES[a.agent] for a in agents if a.state == SET_UP and a.token_env]
     for a in agents:
         name = AGENT_NAMES[a.agent]
+        if a.state == SET_UP and a.token_env:
+            continue  # said once, below
         if a.state == SET_UP:
             said.append(f"{name} is set up: " + ("run /reload-plugins." if a.agent == "claude-code" else
                                                    f"{RESTARTS[a.agent]}."))
@@ -1174,18 +1255,23 @@ def agents_message(agents: Sequence[AgentResult]) -> str:
                                                                        else "."))
         elif a.detail == "not installed":
             said.append(f"{name} is not installed, so it was skipped.")
+    if readers and env:
+        said.append(f"{', '.join(readers)} {'is' if len(readers) == 1 else 'are'} set up and read the token from "
+                    f"{ms.MCP_TOKEN_ENV}: " + "; ".join(token_env_steps(env)) + ".")
     return " ".join(said)
 
 
 def report(made: Made, token: Token, env: Env, agents: Sequence[AgentResult] = ()) -> dict:
     host = urllib.parse.urlsplit(env.api).netloc
+    readers = token_env(ms.api_host(env.mcp)) if any(a.token_env for a in agents) else None
     message = (f"Mezmo account {made.account} is ready, and personal access token {token.name} is saved for "
-               f"{host}: the ledger and Mezmo MCP use it. {agents_message(agents)} {GOVERNANCE_LATER}")
+               f"{host}: the ledger and Mezmo MCP use it. {agents_message(agents, readers)} {GOVERNANCE_LATER}")
     states = {a.agent: a.state for a in agents}
     # What to do now: reload Claude Code where it was set up, else restart the first agent that was.
     next_step = next((RESTARTS[agent] for agent in AGENTS if states.get(agent) == SET_UP), RELOAD)
     shown = [{"agent": a.agent, "state": a.state, "detail": clean(a.detail, 300),
-              **({"nextStep": a.next_step} if a.next_step else {})} for a in agents]
+              **({"nextStep": a.next_step} if a.next_step else {}),
+              **({"tokenEnv": readers} if readers and a.token_env else {})} for a in agents]
     return {"ok": True, "command": "signup", "account": made.account, "token": token.name, "tokenId": token.id,
             "api": env.api, "app": env.app, "agents": shown, "nextStep": next_step, "userMessage": message}
 

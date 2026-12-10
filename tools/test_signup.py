@@ -1181,7 +1181,8 @@ class AgentTests(SignupCase):
         saved = [("pat", KEY, self.mcp)]
         self.assertEqual(self.ran, [("claude-code", self.mcp, saved), ("codex", self.mcp, saved)])
         self.assertEqual([(a["agent"], a["state"]) for a in result["agents"]],
-                         [("claude-code", signup.SET_UP), ("codex", signup.SET_UP), ("opencode", signup.SKIPPED)])
+                         [("claude-code", signup.SET_UP), ("codex", signup.SET_UP),
+                          *((agent, signup.SKIPPED) for agent in signup.AGENTS[2:])])
         self.assertIn("Codex is set up", result["userMessage"])
 
     def test_agents_picks_which_agents_are_set_up(self) -> None:
@@ -1216,7 +1217,7 @@ class AgentTests(SignupCase):
         # Nothing is undone: the token stays minted and saved, and Claude Code stays set up.
         self.assertEqual((self.saved, len(self.app.live_tokens())), ([("pat", KEY, self.mcp)], 1))
         self.assertEqual(self.calls("DELETE", "/v3/auth/token/" + self.app.tokens[NEW_ACCT][0]["token_id"]), [])
-        claude, codex, _ = result["agents"]
+        claude, codex = result["agents"][:2]
         self.assertEqual(claude["state"], signup.SET_UP)
         self.assertEqual((codex["state"], codex["detail"]), (signup.FAILED, "the Mezmo MCP was not set up"))
         self.assertEqual(codex["nextStep"],
@@ -1240,7 +1241,7 @@ class AgentTests(SignupCase):
         self.assertIn(f"next  {signup.codex_again(self.mcp)}", lines)
 
     def test_an_unknown_agent_stops_before_anything_is_sent(self) -> None:
-        for given in ("claude-code,cursor", "", ","):
+        for given in ("claude-code,nosuch", "", ","):
             with self.subTest(given=given):
                 code, stop, _ = self.signup("--email", EMAIL, "--agents", given, setups=self.setups())
                 self.assertEqual(code, 1)
@@ -1367,6 +1368,171 @@ class DetectTests(unittest.TestCase):
                 self.assertFalse(signup.detected("claude-code"))
                 folder.mkdir()
                 self.assertTrue(signup.detected("claude-code"))
+
+
+# Each agent that reads the token from MEZMO_MCP_TOKEN: (its config file under HOME, its servers key, the
+# entry setup writes with "{url}" for the MCP URL), as its vendor documents it.
+ENV_AGENTS = {
+    "cursor": (".cursor/mcp.json", "mcpServers",
+               {"url": "{url}", "headers": {"Authorization": "Token ${env:MEZMO_MCP_TOKEN}"}}),
+}
+
+
+def filled(entry: dict, url: str) -> dict:
+    return json.loads(json.dumps(entry).replace('"{url}"', json.dumps(url)))
+
+
+class EnvAgentTests(SignupCase):
+    """Agents that read an MCP header only from the environment get an entry naming MEZMO_MCP_TOKEN, and the
+    report says how to set it from the key store: no file and no output holds the token."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.home)
+        (self.home / ".mezmo").mkdir(mode=0o700)
+        (self.home / ".mezmo" / "config.json").write_text(json.dumps({"key_store": "file"}))
+        env = mock.patch.dict(os.environ, {"HOME": str(self.home), "XDG_CONFIG_HOME": str(self.home / ".config"),
+                                           "SHELL": "/bin/zsh"})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("COPILOT_HOME", None)
+        signup.ms._cached_key.cache_clear()
+        self.host = urlsplit(self.origin).netloc
+        self.key_file = self.home / ".mezmo" / "keys" / f"{self.host.replace(':', '_')}.pat"
+
+    def config(self, agent: str) -> Path:
+        return self.home / ENV_AGENTS[agent][0]
+
+    def run_signup(self, *args: str) -> tuple:
+        return self.signup("--email", EMAIL, *args, save=signup.save_key)
+
+    def result_for(self, result: dict, agent: str) -> dict:
+        return next(a for a in result["agents"] if a["agent"] == agent)
+
+    def test_each_agent_gets_an_entry_that_names_the_variable_and_no_token(self) -> None:
+        for agent, (_, servers, entry) in ENV_AGENTS.items():
+            with self.subTest(agent=agent):
+                self.app.users.clear()
+                self.installed = {"claude-code", agent}
+                path = self.config(agent)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps({"keep": 1, servers: {"other": {"url": "https://other.example.test"}}}))
+                code, result, err = self.run_signup("--replace-key")
+                self.assertEqual(code, 0, err)
+                mine = self.result_for(result, agent)
+                self.assertEqual(mine["state"], signup.SET_UP, mine)
+                data = json.loads(path.read_text())
+                self.assertEqual(data[servers]["mezmo"], filled(entry, self.mcp))
+                self.assertEqual((data["keep"], data[servers]["other"]), (1, {"url": "https://other.example.test"}))
+                self.assertNotIn(KEY, path.read_text())
+                self.assertEqual(mine["tokenEnv"]["export"],
+                                 f'export MEZMO_MCP_TOKEN="$(cat {shlex.quote(str(self.key_file))})"')
+                self.assertEqual(mine["tokenEnv"]["startupFile"], "~/.zshrc")
+                self.assertIn("read the token from MEZMO_MCP_TOKEN", result["userMessage"])
+                self.assertIn(mine["tokenEnv"]["export"], result["userMessage"])
+
+    def test_a_mezmo_entry_setup_did_not_write_or_a_file_it_cannot_read_is_left_alone(self) -> None:
+        for agent, (_, servers, entry) in ENV_AGENTS.items():
+            theirs = json.dumps({servers: {"mezmo": {**filled(entry, self.mcp),
+                                                     "headers": {"Authorization": "Token my-own"}}}})
+            for text, reason in ((theirs, "setup did not write"), ('{ // mine\n }', "can't be read as JSON"),
+                                 ("[]", "is not the JSON object")):
+                with self.subTest(agent=agent, text=text):
+                    self.app.users.clear()
+                    self.installed = {"claude-code", agent}
+                    path = self.config(agent)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(text)
+                    code, result, err = self.run_signup("--replace-key")
+                    self.assertEqual(code, 0, err)
+                    mine = self.result_for(result, agent)
+                    self.assertEqual(mine["state"], signup.FAILED)
+                    self.assertIn(reason, mine["detail"])
+                    self.assertNotIn("tokenEnv", mine)
+                    self.assertEqual(path.read_text(), text)
+                    self.assertEqual(result["agents"][0]["state"], signup.SET_UP)
+
+    def test_the_variable_is_read_from_the_store_that_holds_the_token(self) -> None:
+        host = "api.example.test"
+        with mock.patch.object(signup.ms, "key_store", return_value=signup.ms.KEYCHAIN):
+            self.assertEqual(signup.token_command(host, signup.ms.KEYCHAIN),
+                             "security find-generic-password -s mezmo -a 'api.example.test pat' -w")
+        self.assertEqual(signup.token_command(host, signup.ms.SECRET_TOOL),
+                         "secret-tool lookup service mezmo account 'api.example.test pat'")
+        self.assertEqual(signup.token_command(host, signup.ms.KEY_FILE),
+                         f"cat {self.home}/.mezmo/keys/api.example.test.pat")
+        with mock.patch.object(signup.sys, "platform", "darwin"):
+            self.assertEqual(signup.token_env(host)["launchctl"],
+                             f'launchctl setenv MEZMO_MCP_TOKEN "$(cat {self.home}/.mezmo/keys/api.example.test.pat)"')
+        with mock.patch.object(signup.sys, "platform", "linux"):
+            self.assertNotIn("launchctl", signup.token_env(host))
+        for shell, startup in (("/bin/bash", "~/.bashrc"), ("/usr/bin/fish", "your shell's startup file")):
+            with mock.patch.dict(os.environ, {"SHELL": shell}), mock.patch.object(signup.sys, "platform", "linux"):
+                self.assertEqual(signup.startup_file(), startup)
+
+    def test_text_mode_gives_one_block_then_one_line_per_agent(self) -> None:
+        self.installed = {"claude-code", *ENV_AGENTS}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch.object(signup.sys, "platform", "darwin"):
+            code = signup.main(["--email", EMAIL], environ=dict(self.env), prompt=self.prompt,
+                               app_probe=lambda _: False, url_source=lambda given: self.mcp,
+                               held=lambda kind, host: False, save=signup.save_key,
+                               trusted=lambda url: url.startswith(self.origin))
+        self.assertEqual(code, 0)
+        text = out.getvalue()
+        self.assertNotIn(KEY, text)
+        lines = text.splitlines()
+        names = ", ".join(signup.AGENT_NAMES[a] for a in signup.AGENTS if a in ENV_AGENTS)
+        start = lines.index(f"info  {names} read the token from MEZMO_MCP_TOKEN. To set it:")
+        self.assertEqual(lines[start + 1],
+                         f"info  1. add this line to ~/.zshrc: export MEZMO_MCP_TOKEN=\"$(cat {self.key_file})\"")
+        self.assertIn("launchctl setenv MEZMO_MCP_TOKEN", lines[start + 2])
+        self.assertEqual(lines[start + 3], "info  3. then quit each of these agents and start it again")
+        for agent in ENV_AGENTS:
+            self.assertEqual(sum(line.startswith(f"ok    {agent}: set up: ") for line in lines), 1, agent)
+            self.assertLess(start, next(i for i, line in enumerate(lines) if line.startswith(f"ok    {agent}:")))
+
+    def test_remove_takes_out_only_setups_entry_for_that_environment(self) -> None:
+        for agent, (_, servers, entry) in ENV_AGENTS.items():
+            with self.subTest(agent=agent):
+                path = self.config(agent)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps({servers: {"other": {"url": "https://other.example.test"}}}))
+                signup.ms.set_agent_mcp(agent, "https://mcp.example.test/mcp")
+                other = {label: changed for label, changed, _ in signup.ms.remove_mcp_entries("api.other.example.test")}
+                self.assertIsNone(other[signup.AGENT_NAMES[agent]])
+                self.assertIn("mezmo", json.loads(path.read_text())[servers])
+                removed = {label: changed for label, changed, _ in signup.ms.remove_mcp_entries("api.example.test")}
+                self.assertEqual(removed[signup.AGENT_NAMES[agent]], path.resolve())
+                self.assertEqual(json.loads(path.read_text()), {servers: {"other": {"url": "https://other.example.test"}}})
+                # The user's own entry under that name stays.
+                theirs = {servers: {"mezmo": {"url": "https://mcp.example.test/mcp"}}}
+                path.write_text(json.dumps(theirs))
+                self.assertIsNone(signup.ms.remove_agent_mcp(agent, "api.example.test"))
+                self.assertEqual(json.loads(path.read_text()), theirs)
+
+
+class EnvAgentDetectTests(unittest.TestCase):
+    def test_each_agent_counts_as_installed_by_a_binary_or_its_config_folder(self) -> None:
+        for agent, (relative, _, _) in ENV_AGENTS.items():
+            row = signup.ms.mcp_agent(agent)
+            with self.subTest(agent=agent), tempfile.TemporaryDirectory() as root:
+                home, empty = Path(root), Path(root) / "bin"
+                empty.mkdir()
+                env = {"HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"), "PATH": str(empty)}
+                with mock.patch.dict(os.environ, env):
+                    os.environ.pop("COPILOT_HOME", None)
+                    self.assertFalse(signup.detected(agent))
+                    (home / relative).parent.mkdir(parents=True)
+                    self.assertTrue(signup.detected(agent))
+                    shutil.rmtree(home / relative.split("/")[0])
+                    self.assertFalse(signup.detected(agent))
+                    binary = empty / row.binaries[0]
+                    binary.write_text("#!/bin/sh\n")
+                    binary.chmod(0o755)
+                    self.assertTrue(signup.detected(agent))
 
 
 class OpenCodeDetectTests(unittest.TestCase):

@@ -831,13 +831,12 @@ def remove() -> int:
                 return 1
             if found:
                 print(f"deleted the {kind} key for {host} from {store_name(store, kind, host)}")
-        try:
-            opencode = mezmo_settings.remove_opencode_mcp(host)
-        except (mezmo_settings.SettingsError, OSError) as error:
-            print(f"warn  the mezmo MCP server stays in OpenCode's config: {error}", file=sys.stderr)
-        else:
-            if opencode:
-                print(f"deleted the mezmo MCP server from {opencode}, OpenCode's config")
+        # Other agents' entries that signup wrote for this environment (OpenCode, Cursor and the rest).
+        for label, changed, error in mezmo_settings.remove_mcp_entries(host):
+            if error:
+                print(f"warn  the mezmo MCP server stays in {label}'s config: {error}", file=sys.stderr)
+            elif changed:
+                print(f"deleted the mezmo MCP server from {changed}, {label}'s config")
     path = mezmo_settings.config_path()
     if os.path.lexists(path):
         path.unlink()

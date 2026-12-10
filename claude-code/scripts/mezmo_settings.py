@@ -747,6 +747,146 @@ def remove_opencode_mcp(host: str) -> Optional[Path]:
     return path
 
 
+# --- other agents' MCP entries -------------------------------------------------------------------
+
+# These agents read an MCP header only from an environment variable, so their entry names
+# MEZMO_MCP_TOKEN and setup tells the user how to set it from the key store: no file holds the token.
+# Setup's entry is the one whose Authorization header is exactly the row's reference to that variable:
+# any other entry named mezmo is the user's own, and setup neither replaces nor removes it.
+
+MCP_TOKEN_ENV = "MEZMO_MCP_TOKEN"
+
+
+class McpAgent(NamedTuple):
+    name: str  # as signup's --agents names it
+    label: str
+    binaries: Tuple[str, ...]  # any of these on PATH counts as installed
+    folders: object  # () -> the folders whose presence counts as installed
+    config: object  # () -> the config file setup edits
+    servers: str  # the top-level key that maps server names to entries
+    url_key: str
+    entry: dict  # the entry for an MCP URL, with "{url}" where the URL goes
+
+    @property
+    def auth(self) -> str:
+        return self.entry["headers"]["Authorization"]
+
+
+def _cursor() -> Path:
+    return Path.home() / ".cursor"
+
+
+MCP_AGENTS: Tuple[McpAgent, ...] = (
+    # https://cursor.com/docs/context/mcp: headers resolve ${env:NAME}.
+    McpAgent("cursor", "Cursor", ("cursor", "cursor-agent"), lambda: (_cursor(),),
+             lambda: _cursor() / "mcp.json", "mcpServers", "url",
+             {"url": "{url}", "headers": {"Authorization": f"Token ${{env:{MCP_TOKEN_ENV}}}"}}),
+)
+
+
+def mcp_agent(name: str) -> McpAgent:
+    return next(agent for agent in MCP_AGENTS if agent.name == name)
+
+
+def _filled(value: object, url: str) -> object:
+    if isinstance(value, dict):
+        return {key: _filled(item, url) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_filled(item, url) for item in value]
+    return url if value == "{url}" else value
+
+
+def _owned(agent: McpAgent, entry: object) -> bool:
+    headers = entry.get("headers") if isinstance(entry, dict) else None
+    return isinstance(headers, dict) and headers.get("Authorization") == agent.auth
+
+
+def _same_host(url: object, host: str) -> bool:
+    try:
+        return isinstance(url, str) and api_host(url) == host
+    except SettingsError:
+        return False
+
+
+def read_json_config(path: Path, servers: Tuple[str, ...]) -> dict:
+    """The JSON object in path ({} when there is none), with the map at the SERVERS keys checked. Raises
+    SettingsError for one that is not plain JSON, such as one with comments: setup never rewrites what it
+    can't read."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeError) as error:
+        raise SettingsError(f"{path} can't be read ({error}); nothing was changed") from error
+    try:
+        data = json.loads(text) if text.strip() else {}
+    except ValueError as error:
+        raise SettingsError(f"{path} can't be read as JSON ({error}); nothing was changed") from error
+    inner = data
+    for key in servers:
+        inner = inner.get(key, {}) if isinstance(inner, dict) else None
+    if not isinstance(data, dict) or not isinstance(inner, dict):
+        raise SettingsError(f"{path} is not the JSON object its agent documents; nothing was changed")
+    return data
+
+
+def write_agent_config(path: Path, text: str) -> None:
+    """Replace path's text, keeping its mode (0600 for a new file)."""
+    mode = path.stat().st_mode & 0o777 if path.exists() else 0o600
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_private(path, text)
+    os.chmod(path, mode)
+
+
+def _json_text(data: dict) -> str:
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+
+
+def set_agent_mcp(name: str, url: str) -> Path:
+    """Write the agent's mezmo MCP entry for url, its header naming MEZMO_MCP_TOKEN. Every other key stays.
+    Raises SettingsError, with nothing changed, for a file it can't read or a mezmo entry setup did not
+    write."""
+    agent = mcp_agent(name)
+    path = Path(os.path.realpath(agent.config()))
+    data = read_json_config(path, (agent.servers,))
+    servers = data.get(agent.servers, {})
+    if "mezmo" in servers and not _owned(agent, servers["mezmo"]):
+        raise SettingsError(f"{path} already has an MCP server named mezmo that setup did not write; nothing was"
+                            " changed")
+    write_agent_config(path, _json_text({**data, agent.servers: {**servers, "mezmo": _filled(agent.entry, url)}}))
+    return path
+
+
+def remove_agent_mcp(name: str, host: str) -> Optional[Path]:
+    """Delete the agent's mezmo entry setup wrote for host's MCP URL. Returns the file when it changed.
+    Raises SettingsError for a file it can't read, or OSError."""
+    agent = mcp_agent(name)
+    path = Path(os.path.realpath(agent.config()))
+    data = read_json_config(path, (agent.servers,))
+    servers = dict(data.get(agent.servers, {}))
+    entry = servers.get("mezmo")
+    if not _owned(agent, entry) or not _same_host(entry.get(agent.url_key), host):
+        return None
+    del servers["mezmo"]
+    write_agent_config(path, _json_text({**data, agent.servers: servers}))
+    return path
+
+
+def remove_mcp_entries(host: str) -> List[Tuple[str, Optional[Path], Optional[str]]]:
+    """Take out every MCP entry setup wrote for host: OpenCode's and each MCP_AGENTS row's. One
+    (agent label, the file it changed or None, why it could not or None) per agent; one failing stops
+    no other."""
+    results: List[Tuple[str, Optional[Path], Optional[str]]] = []
+    removers = [("OpenCode", lambda: remove_opencode_mcp(host))]
+    removers += [(agent.label, lambda agent=agent: remove_agent_mcp(agent.name, host)) for agent in MCP_AGENTS]
+    for label, remover in removers:
+        try:
+            results.append((label, remover(), None))
+        except (SettingsError, OSError) as error:
+            results.append((label, None, str(error)))
+    return results
+
+
 # --- Codex's setup launcher ----------------------------------------------------------------------
 
 # A path that stays the same across plugin updates, for the user to run in a terminal when Codex
