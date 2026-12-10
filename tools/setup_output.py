@@ -4,7 +4,7 @@
   --json it is one JSON object with nextStep and userMessage, so an agent
   can say the right thing to its person without parsing prose.
 - The trust notice says, in one short block, what leaves the machine and why,
-  before install and setup change anything.
+  before install, setup and signup change anything.
 - With --json a command's progress, and its children's, goes to stderr, and
   stdout holds one object: the stop, or {"ok": true, ...} (run_json).
 """
@@ -41,6 +41,8 @@ Before this changes anything, what leaves this machine and why
   cut at 4,096 characters, so you can review what the agent did. Setup can
   turn it off.
 - Telemetry goes only if you turn it on (/mezmo:setup telemetry).
+- Sign-up sends your address and password to the Mezmo web app; the
+  token it makes never goes to the screen, a command line or a file.
 Keep secrets out of tool arguments: Mezmo sees every argument."""
 
 

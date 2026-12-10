@@ -105,6 +105,20 @@ Mezmo MCP:
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" set --ledger on
 ```
 
+**No Mezmo account yet?** In a dev or preview environment the user can sign up instead, and the
+token is saved with no paste. Sign-up is not public in production, so it refuses production. It
+asks for a password and a mailed code, so the user runs it in a plain terminal: give them this
+line, with step 2's `--mcp-url <url>` if there was one (the clone is skipped when one exists):
+
+```bash
+test -d ~/mezmo-agent-plugins || git clone https://github.com/mezmo/agent-plugins ~/mezmo-agent-plugins; ~/mezmo-agent-plugins/mezmo-governance signup [--mcp-url <url>]
+```
+
+When it prints `ok`, run status again and go on at the switch above. When it stops, read its
+`need` and `next` lines to the user. With `--governance` it also registers an agent bound to the
+token and saves the token for Governance; once that agent has a policy, `set --governance on`
+turns Governance on with no service token.
+
 ### Which tools' output is recorded
 
 Every tool call is recorded, but only the output of the tools on a list is kept: by default the

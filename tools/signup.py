@@ -1,0 +1,900 @@
+"""`mezmo-governance signup`: a Mezmo trial and a personal access token saved for the plugins, with no paste.
+
+A dev and preview path: sign-up is not public in production, so signup refuses the production API
+unless --allow-prod says Mezmo has opened it there.
+
+Steps, in the Mezmo web app's own routes: sign up, sign in, the mailed 6-digit code, org create and
+activate. The signed-in web session then mints a personal access token (POST /v3/auth/token, named
+mezmo-setup-<run>, TOKEN_DAYS days) and hands it straight to /mezmo:setup's save path
+(claude-code/scripts/mezmo_setup.py save_key) in this process: the token is never printed, logged,
+put in a command line or written to a file. An address that already has an account signs in instead
+and mints the token in the account it lands on, or the one --account names.
+
+A new token is refused (403) for its first seconds, so signup asks the ledger again with backoff,
+up to TOKEN_WAIT_S seconds, before it saves. If the save fails, signup deletes the token it minted.
+
+--governance also registers a Mezmo Governance agent bound to that token (POST
+/v3/governance/agent with the caller's user_id, sent with the token itself) and saves the token as
+the governance token too. The Governance switch stays off: the agent has no policy yet, and with
+none Mezmo refuses every call.
+
+The environment is /mezmo:setup's: --mcp-url, else MEZMO_MCP_URL from the settings files or the
+shell, else production. The API is its api. sibling and the web app its app. sibling, or
+MEZMO_APP_URL, which must be of the same environment. Every check runs before the password is
+sent anywhere.
+
+--test-run RUN tags the address (you+RUN@domain) and the token's name for test runs.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import getpass
+import html.parser
+import http.client
+import http.cookies
+import importlib.util
+import io
+import json
+import os
+import re
+import shlex
+import signal
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import setup_output as so  # noqa: E402
+
+REPO = Path(__file__).resolve().parent.parent
+CLAUDE_SCRIPTS = REPO / "claude-code" / "scripts"
+# The Claude Code plugin's own modules: appended, so a tools module of the same name still wins.
+if str(CLAUDE_SCRIPTS) not in sys.path:
+    sys.path.append(str(CLAUDE_SCRIPTS))
+import mezmo_common as mc  # noqa: E402
+import mezmo_settings as ms  # noqa: E402
+
+
+def load_setup() -> Any:
+    """claude-code/scripts/mezmo_setup.py by its path: codex/ holds another mezmo_setup.py."""
+    spec = importlib.util.spec_from_file_location("claude_code_mezmo_setup", CLAUDE_SCRIPTS / "mezmo_setup.py")
+    module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    spec.loader.exec_module(module)  # type: ignore[union-attr]
+    return module
+
+
+setup = load_setup()
+
+PROD_API = "https://api.mezmo.com"
+APP_ENV = "MEZMO_APP_URL"
+PASSWORD_ENV = "MEZMO_SIGNUP_PASSWORD"
+CODE_CMD_ENV = "MEZMO_SIGNUP_CODE_CMD"
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
+TIMEOUT_S = 30
+CODE_TRIES = 3
+CODE_CMD_S = 600  # the command waits for the mail itself
+MAX_REDIRECTS = 5
+# A new owner's rights lag org activate: a write answers 403 at once and passes minutes later. A
+# refused mint makes nothing, so a trial retries it. Count tries, not clock time.
+MINT_RETRY_WAIT_S = 5
+MINT_RETRY_S = 60
+# The token lives this long; Mezmo refuses an expiry under one day.
+TOKEN_DAYS = 90
+# A new token answers 403 for its first ~1-6 s: the pauses before each next ledger check.
+TOKEN_WAITS = (1, 2, 4, 8)
+TOKEN_WAIT_S = sum(TOKEN_WAITS)
+TAG_PREFIX = "mezmo-setup-"
+RUN_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
+EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+")
+ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+TOKEN_RE = re.compile(r"[\x21-\x7e]{1,512}")
+CSRF_META = ("csrf-token", "_csrf", "csrf")
+# Where a session that is not signed in ends up: the sign-in page holds a CSRF token too.
+NOT_SIGNED_IN = ("/account/signin", "/account/signup", "/auth/")
+# The web app serves an account's pages under /<account id>/ (10 hex digits).
+LANDED_ACCT_RE = re.compile(r"/([0-9a-f]{10})(?:/|$)")
+EXISTS = "already have an account"
+TOKENS_PAGE = "User Preferences > Access Tokens"
+# Every next step is a command a person can paste. It names the launcher by its absolute path: the
+# guided setup runs signup from the person's own folder.
+LAUNCHER = shlex.quote(str(REPO / "mezmo-governance"))
+AGAIN = f"{LAUNCHER} signup"
+RELOAD = "/reload-plugins in Claude Code, or a new session"
+
+
+def run_tag(run: str) -> str:
+    """The name of what a run makes in Mezmo: mezmo-setup-<run>."""
+    if not RUN_RE.fullmatch(run):
+        raise ValueError("a run is 1-32 of a-z, 0-9 and -, starting with a letter or digit")
+    return TAG_PREFIX + run
+
+
+def again_line(args: Optional[argparse.Namespace], account: Optional[str] = None, replace_key: bool = False) -> str:
+    """signup again with every option ARGS gave but --email, so a test run's retry stays a test run; --json
+    only shapes the output. The address is never printed, so the retry asks for it again. ACCOUNT names the
+    account to add to; REPLACE_KEY adds --replace-key."""
+    if args is None:
+        return AGAIN
+    words: List[str] = []
+    for flag, value in (("--account", account or args.account),
+                        ("--mcp-url", args.mcp_url), ("--test-run", args.test_run)):
+        if value is not None:
+            words += [flag, value]
+    words += [flag for flag, on in (("--governance", args.governance), ("--allow-prod", args.allow_prod),
+                                    ("--replace-key", replace_key or args.replace_key)) if on]
+    return " ".join([AGAIN, *(shlex.quote(word) for word in words)])
+
+
+class Stop(Exception):
+    """A step failed; STOP says what failed, what is needed and who can give it."""
+
+    def __init__(self, failed: str, need: str, who: str = so.WHO_YOU, next_step: Optional[str] = None) -> None:
+        super().__init__(failed)
+        self.stop = so.Stop(failed, need, who, next_step)
+
+
+class Output:
+    """Progress to stderr, with every secret once known masked: no echoed reply or URL prints one.
+    The secrets live in setup_output, so every cut line and every stop masks them first."""
+
+    args: Optional[argparse.Namespace] = None  # the options given, which every retry keeps
+
+    def keep(self, value: Optional[str]) -> Optional[str]:
+        return so.keep_secret(value)
+
+    def mask(self, text: str) -> str:
+        return so.mask(text)
+
+    def say(self, text: str) -> None:
+        print(self.mask(text), file=sys.stderr, flush=True)
+
+    def again(self, **change: Any) -> str:
+        return again_line(self.args, **change)
+
+
+def clean(value: object, limit: int = 200) -> str:
+    return so.one_line(value, limit)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):  # type: ignore[no-untyped-def]
+        return None
+
+
+class MetaParser(html.parser.HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.found: Optional[str] = None
+
+    def handle_starttag(self, tag: str, attrs: list) -> None:
+        a = dict(attrs)
+        if tag == "meta" and a.get("name") in CSRF_META and self.found is None:
+            self.found = a.get("content")
+
+    @classmethod
+    def token(cls, text: str) -> Optional[str]:
+        p = cls()
+        p.feed(text)
+        t = p.found
+        return t if isinstance(t, str) and TOKEN_RE.fullmatch(t) else None
+
+
+def answer(raw: object) -> dict:
+    """A JSON object reply, or {} when the body is not one."""
+    try:
+        d = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else str(raw))
+    except (UnicodeDecodeError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def why(raw: object, hide: Optional[str] = None) -> str:
+    """The reply's error or message, one line; HIDE, when given, becomes <code> before the cut."""
+    d = answer(raw)
+    for f in ("error", "message"):
+        if isinstance(d.get(f), str):
+            return ": " + clean(d[f].replace(hide, "<code>") if hide else d[f])
+    return ""
+
+
+def says_exists(raw: bytes) -> bool:
+    """Whether a sign-up refusal is Mezmo's "You already have an account": its message starts with those words.
+    A text that only holds them, such as "could not check if you already have an account", proves nothing."""
+    return why(raw).lower().startswith(": you " + EXISTS)
+
+
+def field(d: dict, path: str, label: str, pattern: "re.Pattern[str]" = ID_RE) -> str:
+    """d[a][b]..., a plain string matching PATTERN, or a stop naming LABEL."""
+    v: object = d
+    for k in path.split("."):
+        v = v.get(k) if isinstance(v, dict) else None
+    if not isinstance(v, str) or not pattern.fullmatch(v):
+        raise Stop(f"{label}: the answer lacks a usable {path}", "Mezmo to answer as it documents", so.WHO_MEZMO)
+    return v
+
+
+class Session:
+    """One origin, its cookies by name, and the latest CSRF token."""
+
+    def __init__(self, app: str) -> None:
+        self.app = app
+        self.cookies: Dict[str, str] = {}
+        self.csrf: Optional[str] = None
+        self.opener = urllib.request.build_opener(NoRedirect, urllib.request.ProxyHandler({}))
+
+    def call(self, method: str, path: str, body: object = None, form: Optional[dict] = None, xhr: bool = True,
+             shown: Optional[str] = None, account: Optional[str] = None) -> Tuple[int, Mapping, bytes]:
+        headers = {"Accept": "application/json, text/html"}
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+        elif form is not None:
+            data = urllib.parse.urlencode(form).encode()
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        if xhr:
+            headers["X-Requested-With"] = "XMLHttpRequest"
+            if account is not None:
+                # The web app picks and checks an XHR's account by this header.
+                headers["x-account-context"] = account
+        if self.csrf and method != "GET":
+            headers["x-csrf-token"] = self.csrf
+        if self.cookies:
+            headers["Cookie"] = "; ".join("%s=%s" % kv for kv in self.cookies.items())
+        req = urllib.request.Request(self.app + path, data=data, method=method, headers=headers)
+        try:
+            try:
+                resp = self.opener.open(req, timeout=TIMEOUT_S)
+                status, hdrs, raw = resp.status, resp.headers, resp.read()
+            except urllib.error.HTTPError as e:
+                # An error's body is read here too: a cut connection must stop like any other.
+                try:
+                    status, hdrs, raw = e.code, e.headers, e.read()
+                finally:
+                    e.close()
+        except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as e:
+            # A ValueError from building the request quotes the URL or a header, a cookie too, and an
+            # HTTPException can quote the server's bytes: name each by its type only.
+            cause = clean(e) if isinstance(e, OSError) else type(e).__name__
+            raise Stop(f"{method} {shown or path}: no answer from {self.app} ({cause})",
+                       "the Mezmo web app to answer: check the network, then run signup again",
+                       so.WHO_YOU, AGAIN) from None
+        for line in hdrs.get_all("Set-Cookie") or []:
+            jar: http.cookies.SimpleCookie = http.cookies.SimpleCookie()
+            try:
+                jar.load(line)
+            except http.cookies.CookieError:
+                continue
+            for name, morsel in jar.items():
+                # A session cookie signs every later call: masked now, as a reply may quote it.
+                self.cookies[name] = so.keep_secret(morsel.value) or ""
+        return status, hdrs, raw
+
+    def same_origin_path(self, location: str) -> Optional[str]:
+        """The path and query of a redirect inside the app, else None: a Location urlsplit cannot read too.
+        Python 3.9 and 3.10 urllib follows no 308, so its Location comes here unread."""
+        try:
+            loc = urllib.parse.urlsplit(location)
+        except ValueError:
+            return None
+        if loc.netloc and "%s://%s" % (loc.scheme, loc.netloc) != self.app:
+            return None
+        if not loc.path.startswith("/") or loc.path.startswith("//"):
+            return None
+        return urllib.parse.urlunsplit(("", "", loc.path, loc.query, ""))
+
+    def page_csrf(self, path: str, label: str) -> str:
+        """Follow redirects inside the app from PATH to a page that answers 200; its CSRF meta goes to
+        self.csrf. A redirect off the app, with no Location or no end, and any other status, stop."""
+        self.csrf = None
+        for _ in range(MAX_REDIRECTS + 1):
+            status, hdrs, raw = self.call("GET", path, xhr=False)
+            if status in (301, 302, 303, 307, 308):
+                target = self.same_origin_path(hdrs.get("Location") or "")
+                if target is None:
+                    raise Stop(f"{label}: a redirect off the app or with no Location", "the right web app origin",
+                               so.WHO_YOU, AGAIN)
+                path = target
+                continue
+            if status != 200:
+                raise Stop(f"{label} answered HTTP {status}", "the Mezmo web app to serve its sign-in page",
+                           so.WHO_MEZMO)
+            # The CSRF token goes into each write's header: masked now, as a reply may quote it.
+            self.csrf = so.keep_secret(MetaParser.token(raw.decode("utf-8", "replace")))
+            return urllib.parse.urlsplit(path).path
+        raise Stop(f"{label}: did not end in {MAX_REDIRECTS} redirects", "the right web app origin", so.WHO_YOU,
+                   AGAIN)
+
+
+# --- the environment ---------------------------------------------------------------------------
+
+
+def shown_url(url: str) -> str:
+    """Only the scheme and host of URL, for a message: its user, password, path and query may hold a secret."""
+    try:
+        u = urllib.parse.urlsplit(url.strip())
+        host = u.hostname or ""
+    except ValueError:
+        return "(a URL that cannot be read)"
+    return clean(f"{u.scheme}://{host}" if u.scheme and host else "(a URL with no scheme or host)", 80)
+
+
+def origin(url: str, label: str) -> Tuple[str, str]:
+    """(origin, host) of an https URL, or a loopback http one for tests; anything else stops."""
+    try:
+        u = urllib.parse.urlsplit(url.strip())
+        u.port  # noqa: B018 - raises ValueError on a bad port
+    except ValueError:
+        u = None
+    host = (u.hostname or "") if u else ""
+    loopback = host in LOOPBACK
+    if not u or not host or "@" in u.netloc or not (u.scheme == "https" or (u.scheme == "http" and loopback)):
+        credentials = " has a user or password in it, or" if u and "@" in u.netloc else ""
+        raise Stop(f"{label} {shown_url(url)}{credentials} is not an https URL", f"{label} set to an https URL "
+                   "with no user or password in it", so.WHO_YOU, AGAIN)
+    return f"{u.scheme}://{u.netloc}", host
+
+
+class Env(NamedTuple):
+    app: str
+    api: str
+    mcp: str  # the MCP URL the token is saved for, as /mezmo:setup saves it
+
+
+def sibling(url: str, have: str, want: str, label: str) -> str:
+    """The origin of the WANT host beside URL's HAVE host (app., api.) in one environment. A loopback
+    origin is its own sibling: a test serves every route from one place."""
+    u = urllib.parse.urlsplit(url)
+    host = u.hostname or ""
+    if host in LOOPBACK:
+        return f"{u.scheme}://{u.netloc}"
+    if not host.startswith(have + "."):
+        raise Stop(f"the {label} host {clean(host, 80)} does not start with {have}., so its environment's "
+                   f"{want}. host cannot be derived", f"{APP_ENV} set to this environment's web app origin",
+                   so.WHO_ADMIN, AGAIN)
+    return f"{u.scheme}://{want}.{u.netloc[len(have) + 1:]}"
+
+
+def resolve_env(mcp_url: str, environ: Mapping[str, str], serves_signin: Callable[[str], bool],
+                allow_prod: bool) -> Env:
+    """The one Mezmo environment of MCP_URL, the URL /mezmo:setup saves keys for; checked before any
+    password is sent. A token made in one environment must never be saved for another."""
+    try:
+        api = ms.api_base(mcp_url)
+    except ms.SettingsError as e:
+        raise Stop(f"the Mezmo MCP URL: {clean(e)}", "MEZMO_MCP_URL or --mcp-url set to the environment's MCP URL",
+                   so.WHO_YOU, AGAIN) from None
+    if api == PROD_API and not allow_prod:
+        raise Stop("signup is a dev and preview path, and Mezmo sign-up is not public in production; nothing "
+                   "was sent", "--mcp-url set to a dev or preview environment's MCP URL, or --allow-prod once "
+                   "Mezmo opens sign-up in production", so.WHO_YOU)
+    set_app = (environ.get(APP_ENV) or "").strip()
+    if set_app:
+        app, _ = origin(set_app, APP_ENV)
+        parts = urllib.parse.urlsplit(set_app)
+        if parts.path not in ("", "/") or parts.query or parts.fragment:
+            raise Stop(f"{APP_ENV} {shown_url(set_app)} has a path or query", f"{APP_ENV} set to the origin only",
+                       so.WHO_YOU, AGAIN)
+        if sibling(app, "app", "api", APP_ENV) != api:
+            raise Stop(f"{APP_ENV} {shown_url(app)} and the MCP URL {shown_url(mcp_url)} name two Mezmo "
+                       "environments", f"{APP_ENV} unset, or set to the MCP URL's environment", so.WHO_YOU, AGAIN)
+        return Env(app, api, mcp_url)
+    app = sibling(api, "api", "app", "API")
+    if not serves_signin(app):
+        raise Stop(f"{app}, guessed from the API host, does not serve the Mezmo sign-in page",
+                   f"{APP_ENV} set to this environment's web app origin", so.WHO_ADMIN, AGAIN)
+    return Env(app, api, mcp_url)
+
+
+def serves_signin(app: str) -> bool:
+    try:
+        s = Session(app)
+        s.page_csrf("/account/signin", "the sign-in page")
+        return bool(s.csrf)
+    except Stop:
+        return False
+
+
+def setup_url(override: Optional[str]) -> str:
+    """The MCP URL /mezmo:setup saves keys for: --mcp-url, the settings files, the shell, or production."""
+    return setup.current_url(override)[0]
+
+
+# --- talking to the person ---------------------------------------------------------------------
+
+
+class Prompt:
+    """Answers from the terminal. The password may come once from MEZMO_SIGNUP_PASSWORD, which leaves
+    the environment at once, so no child process inherits it."""
+
+    def __init__(self, environ: Dict[str, str]) -> None:
+        self.password = so.keep_secret(environ.pop(PASSWORD_ENV, "")) or None
+
+    def ask(self, text: str, secret: bool = False) -> str:
+        if secret and self.password is not None:
+            return self.password
+        if secret:
+            try:
+                return getpass.getpass(text)
+            except (EOFError, OSError):
+                raise Stop(f"no terminal to ask: {text.strip()}", "signup run in a plain terminal", so.WHO_YOU,
+                           AGAIN) from None
+        try:
+            with open("/dev/tty", encoding="utf-8") as tty:
+                sys.stderr.write(text)
+                sys.stderr.flush()
+                return tty.readline().rstrip("\r\n")
+        except OSError:
+            raise Stop(f"no terminal to ask: {text.strip()}", "signup run in a plain terminal", so.WHO_YOU,
+                       AGAIN) from None
+
+
+def mailed_code(email: str, environ: Mapping[str, str], out: Output) -> Optional[str]:
+    """The code MEZMO_SIGNUP_CODE_CMD prints for EMAIL, or None: any failure falls back to the prompt.
+    It runs in its own process group, so a timeout ends its children too."""
+    cmd = environ.get(CODE_CMD_ENV, "")
+    if not cmd:
+        return None
+    out.say(f"wait  code: {CODE_CMD_ENV} looks for the verification mail")
+    try:
+        # Bytes that are not UTF-8 read as replacement characters: no code, so the prompt takes over.
+        proc = subprocess.Popen(shlex.split(cmd) + [email], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                encoding="utf-8", errors="replace", start_new_session=True)
+    except (OSError, ValueError) as e:
+        out.say(f"code: {CODE_CMD_ENV} did not run ({type(e).__name__}); type the code")
+        return None
+    try:
+        stdout, _ = proc.communicate(timeout=CODE_CMD_S)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        proc.communicate()
+        out.say(f"code: {CODE_CMD_ENV} gave no code in {CODE_CMD_S} s; type the code")
+        return None
+    m = re.fullmatch(r"\s*([0-9]{6})\s*", stdout or "")
+    if proc.returncode != 0 or not m:
+        out.say(f"code: {CODE_CMD_ENV} gave no 6-digit code (exit {proc.returncode}); type the code")
+        return None
+    return m.group(1)
+
+
+# --- the web app steps -------------------------------------------------------------------------
+
+
+def sign_in(s: Session, email: str, password: str) -> str:
+    """Sign in, then prove it: the session must land on a page of the app's own that is not a sign-in
+    page and holds the token writes need. Returns the landed path."""
+    wrong = Stop("sign in: the web app refused it", "the right password, or two-factor and lockouts cleared",
+                 so.WHO_YOU, AGAIN)
+    s.page_csrf("/account/signin", "sign in: the sign-in page")
+    if not s.csrf:
+        raise Stop("sign in: the sign-in page holds no CSRF token", "the Mezmo web app origin", so.WHO_YOU,
+                   AGAIN)
+    form = {"email": email, "password": password, "_csrf": s.csrf}
+    status, hdrs, _ = s.call("POST", "/auth/localsignin/account", form=form, xhr=False)
+    s.csrf = None  # sign-in renews the session, so the old token is void
+    target = s.same_origin_path(hdrs.get("Location") or "")
+    loc = urllib.parse.urlsplit(target or "").path
+    if status != 302 or not loc or loc.startswith(NOT_SIGNED_IN) or not s.cookies:
+        raise wrong
+    landed = s.page_csrf("/", "sign in: the page after sign-in")
+    if landed.startswith(NOT_SIGNED_IN) or not s.csrf:
+        raise wrong
+    return landed
+
+
+def verify(s: Session, prompt: Prompt, email: str, environ: Mapping[str, str], out: Output,
+           resume: bool = False) -> None:
+    """Take the mailed code. On a resumed sign-up, an empty answer skips it: an earlier run may have verified."""
+    auto = mailed_code(email, environ, out)
+    ask = "6-digit code from the verification mail" + (" (Enter if already verified): " if resume else ": ")
+    for i in range(CODE_TRIES):
+        # The code is single-use and never printed; it is not masked, so an id that holds its digits stays whole.
+        code = auto if i == 0 and auto else prompt.ask(ask).strip()
+        if resume and not code:
+            out.say("info  verification skipped: an earlier run took the code")
+            return
+        if not re.fullmatch(r"[0-9]{6}", code):
+            out.say("not 6 digits; try again")
+            continue
+        status, _, raw = s.call("GET", "/account/verify-email/" + code, shown="/account/verify-email/<code>")
+        if status == 200 and answer(raw).get("verified") is True:
+            out.say("ok    email verified")
+            return
+        # A reply may echo the code: only this message hides it, so an id elsewhere keeps its digits.
+        said = why(raw, hide=code)
+        if status != 400:
+            raise Stop(f"verify: HTTP {status}{said}", "the Mezmo web app to take the code", so.WHO_MEZMO)
+        out.say(f"verify: the code was refused{said} (try {i + 1} of {CODE_TRIES})")
+    raise Stop(f"verify: no valid code in {CODE_TRIES} tries", "a new code: mail one from the web app",
+               so.WHO_YOU, AGAIN)
+
+
+class Made(NamedTuple):
+    account: str
+    trial: bool  # this run made the account
+
+
+def new_account(s: Session, email: str, password: str, run: str, prompt: Prompt, environ: Mapping[str, str],
+                out: Output) -> Optional[Made]:
+    """Sign up and make the trial; None when the address already has an account."""
+    status, _, raw = s.call("POST", "/ext/account-signup/log-analysis", body={"email": email, "password": password})
+    # Only a refusal says the address has an account: a 5xx is an outage, and a 408 or 429 a timeout or a
+    # rate limit, whatever its text says.
+    if 400 <= status < 500 and status not in (408, 429) and says_exists(raw):
+        return None
+    if status != 200:
+        raise Stop(f"sign up: HTTP {status}{why(raw)}", "the Mezmo web app to take the sign-up", so.WHO_MEZMO)
+    if answer(raw).get("user") != email.lower():
+        raise Stop("sign up: the answer names no such user; nothing more was sent",
+                   "Mezmo to answer as it documents", so.WHO_MEZMO)
+    out.say("ok    user signed up")
+    sign_in(s, email, password)
+    out.say("ok    signed in")
+    verify(s, prompt, email, environ, out)
+    return make_account(s, run, out)
+
+
+def make_account(s: Session, run: str, out: Output) -> Made:
+    """The signed-in, verified user's trial account, activated."""
+    status, _, raw = s.call("PUT", "/account/org/create", body={"company": f"Mezmo agent setup {run}"})
+    if status != 200:
+        raise Stop(f"org create: HTTP {status}{why(raw)}", "the Mezmo web app to make the account", so.WHO_MEZMO,
+                   AGAIN)
+    org = answer(raw)
+    if isinstance(org.get("key"), str):
+        out.keep(org["key"])  # the account's own key: read for the id only, masked if echoed
+    acct = field(org, "account", "org create")
+    out.say(f"ok    account {acct}")
+    status, _, raw = s.call("PUT", "/account/org/activate/" + acct)
+    if status != 200 or answer(raw).get("success") is not True:
+        raise Stop(f"org activate {acct}: HTTP {status}{why(raw)}", f"account {acct} activated in the web app; "
+                   "signup --account then adds the token in it", so.WHO_MEZMO, out.again(account=acct))
+    return Made(acct, True)
+
+
+def existing_account(s: Session, email: str, password: str, acct: Optional[str], run: str, prompt: Prompt,
+                     environ: Mapping[str, str], out: Output) -> Made:
+    """Sign in to an existing account. A user with no account is a sign-up an earlier run left unfinished:
+    with a yes, verify and make the trial now."""
+    landed = sign_in(s, email, password)
+    m = LANDED_ACCT_RE.match(landed)
+    if acct is None and not m:
+        ok = prompt.ask("Sign-in found no Mezmo account for this address. Finish the sign-up and make one now? "
+                        "[y/N] ")
+        if ok.strip().lower() not in ("y", "yes"):
+            raise Stop(f"sign-in landed on {clean(landed, 80)}, which names no account; nothing was made",
+                       "the account id to add the token in (signup --account ID), or a yes to finish the sign-up",
+                       so.WHO_YOU, AGAIN)
+        out.say("info  no account yet: finishing the sign-up an earlier run left")
+        verify(s, prompt, email, environ, out, resume=True)
+        return make_account(s, run, out)
+    acct = acct if acct is not None else m.group(1)  # type: ignore[union-attr]
+    out.say(f"ok    signed in to account {acct}")
+    return Made(acct, False)
+
+
+# --- the token ---------------------------------------------------------------------------------
+
+
+class Token(NamedTuple):
+    key: str
+    id: str
+    name: str
+    user: Optional[str]  # the user the token is for, as the answer names it
+
+
+def expiry(now: float, days: int = TOKEN_DAYS) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + days * 86400))
+
+
+def mint_token(s: Session, made: Made, run: str, out: Output) -> Token:
+    """A personal access token for the signed-in user in MADE's account, named with the run. In a trial the
+    run just activated, a 403 is retried: it makes nothing while the new owner's rights lag. No answer is
+    never retried: the token may exist, and a second POST would make another."""
+    name = run_tag(run)
+    body = {"name": name, "expire_at": expiry(time.time())}
+    tries = MINT_RETRY_S // MINT_RETRY_WAIT_S + 1 if made.trial else 1
+    maybe = f"; token {name} may exist all the same: delete it in the Mezmo web app under {TOKENS_PAGE}"
+    for i in range(tries):
+        try:
+            status, _, raw = s.call("POST", "/v3/auth/token", body=body, account=made.account)
+        except Stop as e:
+            raise Stop(e.stop.failed + maybe, e.stop.need, e.stop.who, out.again(account=made.account)) from None
+        if status != 403 or i == tries - 1:
+            break
+        out.say(f"wait  personal access token: HTTP 403{why(raw)}; the new owner's rights lag activate, "
+                f"retry {i + 1} of {tries - 1} in {MINT_RETRY_WAIT_S} s")
+        time.sleep(MINT_RETRY_WAIT_S)
+    if status != 201:
+        lost = status >= 500
+        raise Stop(f"personal access token: HTTP {status}{why(raw)}{maybe if lost else ''}", "a sign-in whose role "
+                   f"may create access tokens in account {made.account}", so.WHO_ADMIN,
+                   out.again(account=made.account))
+    d = answer(raw)
+    # Kept before any check, so no later line, stop or echo shows it.
+    key = out.keep(d.get("data", {}).get("access_key") if isinstance(d.get("data"), dict) else None)
+    tid = field(d, "data.token_id", "personal access token")
+    if not key or not TOKEN_RE.fullmatch(key):
+        gone = delete_token(s, made.account, tid)
+        raise Stop("personal access token: the answer lacks a usable data.access_key" + (
+            "; the token was deleted" if gone else f"; delete token {name} ({tid}) under {TOKENS_PAGE}"),
+            "Mezmo to answer as it documents", so.WHO_MEZMO)
+    user = d["data"].get("user_id")
+    out.say(f"ok    personal access token {name} ({tid}), {TOKEN_DAYS} days")
+    return Token(key, tid, name, user if isinstance(user, str) and ID_RE.fullmatch(user) else None)
+
+
+def delete_token(s: Session, acct: str, tid: str) -> bool:
+    """Whether the token is gone after a delete; a failed delete or an interrupt is not gone."""
+    try:
+        status, _, _ = s.call("DELETE", "/v3/auth/token/" + tid, account=acct)
+    except (Stop, KeyboardInterrupt):
+        return False
+    return status in (200, 204, 404)
+
+
+Check = Callable[[str, str], Any]  # (key, API base) -> mezmo_setup.CheckResult
+
+
+def wait_accepted(key: str, api: str, check: Check, out: Output) -> None:
+    """Ask the ledger until it takes the new token: an empty batch, so nothing is recorded. Only a 403 is
+    waited out, TOKEN_WAITS apart; any other refusal stops at once."""
+    for pause in (0,) + TOKEN_WAITS:
+        if pause:
+            out.say(f"wait  the new token is not accepted yet (HTTP 403); asking again in {pause} s")
+            time.sleep(pause)
+        result = check(key, api)
+        if result.ok:
+            out.say("ok    the ledger accepts the new token")
+            return
+        if result.status != 403:
+            raise Stop(f"the ledger refused the new token: {clean(result.detail)}", "the ledger to take it",
+                       so.WHO_MEZMO)
+    raise Stop(f"the ledger still refuses the new token after {TOKEN_WAIT_S} s (HTTP 403)",
+               "the ledger to take it", so.WHO_MEZMO)
+
+
+Save = Callable[[str, str, str], None]  # (kind, key, MCP URL)
+
+
+def save_key(kind: str, key: str, mcp_url: str) -> None:
+    """/mezmo:setup's save path, in this process: the key goes in no command line and no file. Its lines
+    go to stderr, masked, so --json output stays one object."""
+    lines = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(lines):
+            setup.save_key(kind, key, mcp_url)
+    finally:
+        for line in lines.getvalue().splitlines():
+            print(so.mask(line), file=sys.stderr, flush=True)
+
+
+SAVE_ERRORS = (setup.SetupError, ms.SettingsError, ValueError, OSError, subprocess.SubprocessError)
+
+
+def save_token(s: Session, made: Made, token: Token, env: Env, check: Check, save: Save, out: Output) -> None:
+    """Wait until the ledger takes the token, then save it. Any stop deletes the token, which nothing else
+    holds: the retry mints a new one."""
+    try:
+        wait_accepted(token.key, env.api, check, out)
+        save(ms.PAT, token.key, env.mcp)
+    except (Stop, KeyboardInterrupt, *SAVE_ERRORS) as e:
+        failed = e.stop.failed if isinstance(e, Stop) else (
+            "interrupted" if isinstance(e, KeyboardInterrupt) else f"saving the token failed: {clean(e)}")
+        need, who = (e.stop.need, e.stop.who) if isinstance(e, Stop) else ("the cause above fixed", so.WHO_YOU)
+        gone = delete_token(s, made.account, token.id)
+        left = ("; the token was deleted, so nothing is saved" if gone else
+                f"; token {token.name} ({token.id}) is unsaved and could not be deleted: delete it under {TOKENS_PAGE}")
+        raise Stop(failed + left, need + ", then signup run again: it signs in and mints a new token", who,
+                   out.again(account=made.account)) from None
+
+
+Send = Callable[..., Tuple[int, str]]  # mezmo_common.http_request
+
+
+def agent_note(run: str) -> str:
+    return f"Made by mezmo-governance signup, run {run}; the owner assigns its policy"
+
+
+def register_agent(token: Token, env: Env, run: str, send: Send) -> str:
+    """A Governance agent bound to TOKEN: sent with the token itself, for the user it belongs to."""
+    if token.user is None:
+        raise Stop("governance agent: the token answer names no user_id to bind the agent to",
+                   "Mezmo to answer as it documents", so.WHO_MEZMO)
+    name = run_tag(run)
+    body = {"name": name, "instance_id": name, "user_id": token.user, "description": agent_note(run)}
+    headers = {"Authorization": ms.authorization(token.key), "Content-Type": "application/json",
+               "Accept": "application/json"}
+    try:
+        status, raw = send("POST", env.api + "/v3/governance/agent", headers, json.dumps(body).encode(), TIMEOUT_S)
+    except OSError as e:
+        raise Stop(f"governance agent: no answer from {env.api} ({clean(e)}); agent {name} may exist all the same",
+                   "Mezmo Governance to answer", so.WHO_MEZMO) from None
+    if status != 201:
+        raise Stop(f"governance agent: HTTP {status}{why(raw)}", "Governance on for this account, with agents a "
+                   "personal access token can register (ai-governance-service 9.18 or later)", so.WHO_MEZMO)
+    return field(answer(raw), "data.agent_id", "governance agent")
+
+
+def governance(token: Token, env: Env, run: str, send: Send, save: Save, out: Output) -> str:
+    """The agent and the governance token, once the ledger token is saved. A stop says that part stays."""
+    kept = ("; the personal access token is saved, so the ledger and Mezmo MCP work, and Governance stays off. "
+            "To govern later, use /mezmo:setup governance with a service token")
+    agent = None
+    try:
+        agent = register_agent(token, env, run, send)
+        out.say(f"ok    governance agent {run_tag(run)} ({agent}), bound to the token, no policy")
+        save(ms.GOVERNANCE, token.key, env.mcp)
+    except Stop as e:
+        raise Stop(e.stop.failed + kept, e.stop.need, e.stop.who) from None
+    except SAVE_ERRORS as e:
+        raise Stop(f"saving the governance token failed: {clean(e)}; agent {run_tag(run)} ({agent}) has no policy"
+                   + kept, "the cause above fixed", so.WHO_YOU) from None
+    return agent
+
+
+# --- the command -------------------------------------------------------------------------------
+
+
+class Usage(Exception):
+    """A bad option: a usage stop, exit 2, and with --json still one object."""
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message: str):  # type: ignore[override]
+        raise Usage(message)
+
+
+def parser() -> argparse.ArgumentParser:
+    p = Parser(prog="mezmo-governance signup", description=__doc__.splitlines()[0], allow_abbrev=False)
+    p.add_argument("--email", help="your address (asked when left out)")
+    p.add_argument("--account", help="an existing account to add the token in, when you have several")
+    p.add_argument("--mcp-url", help="the Mezmo MCP URL of the environment, as /mezmo:setup takes it")
+    p.add_argument("--governance", action="store_true", help="also register a Governance agent bound to the "
+                   "token, and save the token for Governance; the switch stays off until the agent has a policy")
+    p.add_argument("--allow-prod", action="store_true", help="sign up in production, once Mezmo opens sign-up there")
+    p.add_argument("--test-run", metavar="RUN", help="test runs only: sign up as you+RUN@domain and tag with RUN")
+    p.add_argument("--replace-key", action="store_true", help="save the new token even when one is already "
+                   "saved for this environment")
+    p.add_argument("--json", action="store_true", help="print the result, or the stop, as one JSON object")
+    return p
+
+
+def utc_run() -> str:
+    return time.strftime("%Y%m%d%H%M%S", time.gmtime())
+
+
+def resolve_email(args: argparse.Namespace, prompt: Prompt) -> str:
+    email = args.email if args.email is not None else prompt.ask("Your email address for Mezmo: ").strip()
+    if not EMAIL_RE.fullmatch(email):
+        raise Stop("that is not a plain email address", "a plain email address", so.WHO_YOU, AGAIN)
+    if args.test_run:
+        local, domain = email.split("@")
+        email = f"{local}+{args.test_run}@{domain}"
+    # The address is never printed: masked now, as a reply may quote it.
+    so.keep_secret(args.email)
+    return so.keep_secret(email) or email
+
+
+def check_args(args: argparse.Namespace) -> None:
+    def usage(text: str) -> Stop:
+        return Stop(text, "the command corrected", so.WHO_YOU, f"{AGAIN} --help")
+
+    if args.test_run is not None and not RUN_RE.fullmatch(args.test_run):
+        raise usage("--test-run must be 1-32 of a-z, 0-9 and -")
+    if args.account is not None and not ID_RE.fullmatch(args.account):
+        raise usage("--account takes an account id")
+
+
+Held = Callable[[str, str], Optional[bool]]  # (kind, API host) -> a key is saved, or None: unknown
+
+
+def held_key(kind: str, host: str) -> Optional[bool]:
+    try:
+        return bool(ms.saved_key(kind, host).value)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def refuse_held_key(env: Env, governance_too: bool, held: Held, out: Output) -> None:
+    """Stop before anything is made while a key this run would save over is saved, or that cannot be told:
+    no script reads a saved key back. Only the person's --replace-key lets the run save over it."""
+    host = urllib.parse.urlsplit(env.api).netloc
+    kinds = (ms.PAT, ms.GOVERNANCE) if governance_too else (ms.PAT,)
+    states = [held(kind, host) for kind in kinds]
+    if all(state is False for state in states):
+        return
+    what = "already holds a Mezmo key" if any(states) else "may hold a Mezmo key (the key store could not tell)"
+    raise Stop(f"this machine {what} for {host}; this sign-up would save its new token over it, and the old key "
+               "cannot be shown again; nothing was made", "your yes to replace that key", so.WHO_YOU,
+               out.again(replace_key=True))
+
+
+def account_for(s: Session, args: argparse.Namespace, email: str, run: str, prompt: Prompt,
+                environ: Mapping[str, str], out: Output) -> Made:
+    """A new trial, or, for an address that has one, the existing account."""
+    if args.account is None:
+        password = out.keep(prompt.ask("Password (new, or your current one): ", secret=True)) or ""
+        if not password or password != prompt.ask("Again: ", secret=True):
+            raise Stop("the passwords are empty or differ; nothing was sent", "the same password twice", so.WHO_YOU,
+                       AGAIN)
+        made = new_account(s, email, password, run, prompt, environ, out)
+        if made is not None:
+            return made
+        out.say("info  this address already has an account: signing in")
+    else:
+        password = out.keep(prompt.ask("Password: ", secret=True)) or ""
+    return existing_account(s, email, password, args.account, run, prompt, environ, out)
+
+
+def main(argv: Optional[Sequence[str]] = None, environ: Optional[Dict[str, str]] = None,
+         prompt: Optional[Prompt] = None, app_probe: Callable[[str], bool] = serves_signin,
+         url_source: Callable[[Optional[str]], str] = setup_url, held: Held = held_key,
+         check: Optional[Check] = None, save: Save = save_key, send: Send = mc.http_request) -> int:
+    env: Dict[str, str] = os.environ if environ is None else environ  # type: ignore[assignment]
+    try:
+        args = parser().parse_args(argv)
+    except Usage as e:
+        stop = so.Stop(clean(e), "the command corrected", so.WHO_YOU, f"{AGAIN} --help")
+        as_json = "--json" in (sys.argv[1:] if argv is None else argv)
+        so.emit_stop(stop, "signup", as_json, None if as_json else sys.stderr)
+        return 2
+    out = Output()
+    out.args = args
+    check = check or (lambda key, base: setup.check_pat(key, base, send))
+    try:
+        check_args(args)
+        where = resolve_env(url_source(args.mcp_url), env, app_probe, args.allow_prod)
+        if not args.replace_key:
+            refuse_held_key(where, args.governance, held, out)
+        so.emit_notice()  # on stderr, so --json output stays one object and an agent still sees it
+        out.say(f"info  Mezmo web app {where.app}, API {where.api}")
+        prompt = prompt or Prompt(env)  # type: ignore[arg-type]
+        email = resolve_email(args, prompt)
+        s = Session(where.app)
+        run = args.test_run or utc_run()
+        made = account_for(s, args, email, run, prompt, env, out)
+        token = mint_token(s, made, run, out)
+        save_token(s, made, token, where, check, save, out)
+        agent = governance(token, where, run, send, save, out) if args.governance else None
+        result = report(made, token, agent, where)
+    except Stop as e:
+        retry = out.again() if e.stop.next_step == AGAIN else e.stop.next_step
+        so.emit_stop(e.stop._replace(failed=out.mask(e.stop.failed), next_step=retry), "signup", args.json)
+        return 1
+    except KeyboardInterrupt:
+        so.emit_stop(so.Stop("interrupted", "signup run again: it signs in and finishes what is left, so no "
+                             "second trial is made", so.WHO_YOU, out.again()), "signup", args.json)
+        return 130
+    if args.json:
+        print(json.dumps(result), flush=True)
+    else:
+        print(f"ok    {result['userMessage']}", flush=True)
+        print(f"next  {result['nextStep']}", flush=True)
+    return 0
+
+
+def report(made: Made, token: Token, agent: Optional[str], env: Env) -> dict:
+    host = urllib.parse.urlsplit(env.api).netloc
+    message = (f"Mezmo account {made.account} is ready, and personal access token {token.name} is saved for "
+               f"{host}: the ledger and Mezmo MCP use it. Run /reload-plugins.")
+    if agent is not None:
+        message += (f" Governance agent {token.name} is bound to the token with no policy, so Governance stays "
+                    "off: publish and assign a policy to it in Mezmo Governance, then turn Governance on with "
+                    "/mezmo:setup governance.")
+    return {"ok": True, "command": "signup", "account": made.account, "token": token.name, "tokenId": token.id,
+            "agent": agent, "api": env.api, "app": env.app, "nextStep": RELOAD, "userMessage": message}
+
+
+if __name__ == "__main__":
+    sys.exit(main())

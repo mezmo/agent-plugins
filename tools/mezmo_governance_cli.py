@@ -101,6 +101,9 @@ Commands:
                            access token and whether to turn governance on, check them, and save them
                            (keys in the OS key store); --status, --remove, --no-ledger, --mcp-url URL,
                            --governance on|off and the key-file options go to it as they are
+  signup [option...]       dev and preview only: make a Mezmo trial (or sign in to your account), mint a
+                           personal access token and save it for the Claude Code and Codex plugins;
+                           --governance also registers an agent bound to it; --help lists the options
   doctor [agent...]        check the settings, Mezmo and each agent; --probe sends Mezmo one test call;
                            --check GROUP|ID (repeatable) shows only those checks, --list-checks names
                            the groups, --json adds the lines shown as checks, --mws runs fabric doctor
@@ -138,6 +141,7 @@ Examples:
   ./mezmo-governance install claude-code codex
   ./mezmo-governance setup codex
   ./mezmo-governance doctor --probe
+  ./mezmo-governance signup --mcp-url https://mcp.<dev environment>/mcp
   ./mezmo-governance agents --json
   ./mezmo-governance smoke
   ./mezmo-governance smoke --live codex
@@ -2171,6 +2175,11 @@ def main(argv: Optional[list] = None) -> int:
             rest = [arg for arg in args if arg != "--json"]
             return run_json("mock", lambda: mock_main(rest), json_default("mock"), command_line("mock", *rest))
         return mock_governance.main(args)
+    if verb == "signup":
+        # Signup asks at the terminal and prints its own stop or JSON object.
+        import signup
+
+        return signup.main(args)
     # Every command takes --json: a stop is then one JSON object on stdout, with nextStep and userMessage.
     as_json = "--json" in args
     # The shell's keys: a stop that quotes a reply or a hook masks them.

@@ -25,6 +25,13 @@ class SetupSkillTests(unittest.TestCase):
         self.assertIn("save-key --kind governance --key-file", governance)
         self.assertIn("set --governance on", governance)
 
+    def test_a_user_with_no_account_can_sign_up_in_dev_without_pasting_a_token(self) -> None:
+        pat = self.text[self.text.index("## 4. "):self.text.index("## 5. ")]
+        self.assertIn("**No Mezmo account yet?**", pat)
+        self.assertIn("~/mezmo-agent-plugins/mezmo-governance signup [--mcp-url <url>]", pat)
+        self.assertIn("it refuses production", pat)
+        self.assertIn("plain terminal", pat)
+
     def test_no_token_goes_in_a_command_line(self) -> None:
         self.assertNotIn("--key ", self.text.replace("--key-file", ""))
         self.assertNotIn("--use-saved-key", self.text)

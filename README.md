@@ -344,7 +344,7 @@ copy it.
 ### The mezmo-governance command
 
 `./mezmo-governance help` lists the commands: `agents`, `install`,
-`uninstall`, `doctor`, `mock`, `smoke` and `policy`. It needs Python 3.9 or later, and
+`uninstall`, `signup`, `doctor`, `mock`, `smoke` and `policy`. It needs Python 3.9 or later, and
 Node 22.18+ for the OpenCode and Pi smoke tests.
 
 Every stop prints what failed, what is needed, who can give it and the
@@ -433,6 +433,27 @@ from this checkout, and Claude Code keeps it as the marketplace, so keep the
 checkout where it is. The
 libraries (LangChain, OpenAI Agents SDK, Claude Agent SDK and Mastra) are set
 up in app code; `install` points to their READMEs.
+
+#### signup
+
+`signup` takes a person with no Mezmo account to a saved personal access
+token, so the ledger and Mezmo MCP work with no token to paste. It is a
+dev and preview path: Mezmo sign-up is not public in production, so it
+refuses the production API unless `--allow-prod` is given. Run it in a
+plain terminal: it asks for your address, a password and the 6-digit
+code Mezmo mails you. It makes and activates the trial account, then the
+signed-in web session mints a personal access token named
+`mezmo-setup-<run>` that expires in 90 days, and saves it the way
+`/mezmo:setup` does, for the API of one MCP URL (`--mcp-url`, else
+`MEZMO_MCP_URL`). The token is never printed, put in a command line or
+written to a file. A new token is refused for its first seconds, so
+signup asks the ledger again for up to 15 seconds before it saves; if
+the save fails, it deletes the token. An address that already has an
+account signs in instead and mints the token there (`--account ID` picks
+one). `--governance` also registers a Governance agent bound to the
+token and saves the token for Governance; Governance stays off until the
+agent has a policy. `MEZMO_APP_URL` names the web app when it is not the
+API's `app.` sibling.
 
 #### doctor
 
