@@ -210,6 +210,16 @@ On Windows the command goes whole, as one item, because the agent runs it in
 PowerShell or cmd. A non-bash shell on macOS or Linux, such as fish, isn't
 detected.
 
+## Mezmo MCP
+
+`mezmo-governance signup` adds the Mezmo MCP to `~/.factory/mcp.json`
+as `mcpServers.mezmo` of type `http`, with an `Authorization` header of
+`Token ${MEZMO_MCP_TOKEN}`. Droid expands `${NAME}` in an http server's
+headers from the environment
+([docs](https://docs.factory.ai/cli/configuration/mcp)), so the file
+holds no token. Set `MEZMO_MCP_TOKEN` as signup's last message says and
+restart Droid. `/mezmo:remove` deletes the entry.
+
 ## What the hook sends
 
 `tool_name` `mcp__kubernetes__pods_delete` becomes namespace `kubernetes` and

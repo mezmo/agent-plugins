@@ -811,6 +811,11 @@ MCP_AGENTS: Tuple[McpAgent, ...] = (
              lambda: _copilot() / "mcp-config.json", "mcpServers", "url",
              {"type": "http", "url": "{url}", "headers": {"Authorization": f"Token ${{{MCP_TOKEN_ENV}}}"},
               "tools": ["*"]}),
+    # https://docs.factory.ai/cli/configuration/mcp: user scope ~/.factory/mcp.json; Droid expands ${NAME} in an
+    # http server's headers from the environment.
+    McpAgent("droid", "Droid", ("droid",), lambda: (Path.home() / ".factory",),
+             lambda: Path.home() / ".factory" / "mcp.json", "mcpServers", "url",
+             {"type": "http", "url": "{url}", "headers": {"Authorization": f"Token ${{{MCP_TOKEN_ENV}}}"}}),
     # https://goose-docs.ai/docs/guides/config-files: ~/.config/goose/config.yaml (Windows
     # %APPDATA%\Block\goose\config\config.yaml); https://goose-docs.ai/docs/getting-started/using-extensions:
     # extensions.<name> with type streamable_http and uri.

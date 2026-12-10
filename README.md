@@ -489,6 +489,8 @@ writes a `mezmo` entry whose `Authorization` header names
 - GitHub Copilot (CLI and VS Code): `~/.copilot/mcp-config.json`, or
   under `COPILOT_HOME`, `mcpServers.mezmo` of type `http` with
   `tools: ["*"]`, header `Token ${MEZMO_MCP_TOKEN}`.
+- Droid: `~/.factory/mcp.json`, `mcpServers.mezmo` of type `http`,
+  header `Token ${MEZMO_MCP_TOKEN}`.
 - Goose: `extensions.mezmo` in `~/.config/goose/config.yaml` (under
   `XDG_CONFIG_HOME` when set), type `streamable_http`, header
   `Token ${MEZMO_MCP_TOKEN}`, `env_keys: [MEZMO_MCP_TOKEN]`. Setup

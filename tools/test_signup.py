@@ -1381,6 +1381,8 @@ ENV_AGENTS = {
     "copilot": (".copilot/mcp-config.json", "mcpServers",
                 {"type": "http", "url": "{url}", "headers": {"Authorization": "Token ${MEZMO_MCP_TOKEN}"},
                  "tools": ["*"]}),
+    "droid": (".factory/mcp.json", "mcpServers",
+              {"type": "http", "url": "{url}", "headers": {"Authorization": "Token ${MEZMO_MCP_TOKEN}"}}),
 }
 
 
