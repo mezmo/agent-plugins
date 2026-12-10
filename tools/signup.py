@@ -836,10 +836,20 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Dict[str, str]]
     return 0
 
 
+# Signup sets up no Governance; this says what it takes today, in the words of the setup skill's section 5.
+GOVERNANCE_LATER = (
+    "Governance is optional and can come later. It needs a second key for now: Mezmo Governance can't register "
+    "an agent with a personal access token yet, and has no default policy that new agents get on their own. To "
+    "turn it on, create a service account and its token under Organization > API Keys, register an agent in "
+    "Governance bound to that service account, and assign it a policy in Mezmo, then run /mezmo:setup governance. "
+    "This step goes away once Governance takes the personal access token and gives each new agent the account's "
+    "default policy.")
+
+
 def report(made: Made, token: Token, env: Env) -> dict:
     host = urllib.parse.urlsplit(env.api).netloc
     message = (f"Mezmo account {made.account} is ready, and personal access token {token.name} is saved for "
-               f"{host}: the ledger and Mezmo MCP use it. Run /reload-plugins.")
+               f"{host}: the ledger and Mezmo MCP use it. Run /reload-plugins. {GOVERNANCE_LATER}")
     return {"ok": True, "command": "signup", "account": made.account, "token": token.name, "tokenId": token.id,
             "api": env.api, "app": env.app, "nextStep": RELOAD, "userMessage": message}
 

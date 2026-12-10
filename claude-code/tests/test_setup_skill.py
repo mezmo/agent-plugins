@@ -31,6 +31,7 @@ class SetupSkillTests(unittest.TestCase):
         self.assertIn("~/mezmo-agent-plugins/mezmo-governance signup [--mcp-url <url>]", pat)
         self.assertIn("it refuses production", pat)
         self.assertIn("plain terminal", pat)
+        self.assertIn("It sets up no Governance: offer section 5 as an optional", pat)
 
     def test_no_token_goes_in_a_command_line(self) -> None:
         self.assertNotIn("--key ", self.text.replace("--key-file", ""))

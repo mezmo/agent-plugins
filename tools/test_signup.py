@@ -481,6 +481,24 @@ class GovernanceTests(SignupCase):
         self.assertEqual(code, 2, err.getvalue())
         self.assertIn("--governance", json.loads(out.getvalue())["failed"])
 
+    def test_the_end_offers_governance_as_a_later_step_and_says_why_it_needs_a_service_key(self) -> None:
+        code, result, err = self.signup("--email", EMAIL)
+        self.assertEqual(code, 0, err)
+        message = result["userMessage"]
+        for words in ("Governance is optional", "can't register an agent with a personal access token yet",
+                      "no default policy", "create a service account and its token under Organization > API Keys",
+                      "register an agent in Governance bound to that service account, and assign it a policy",
+                      "then run /mezmo:setup governance",
+                      "This step goes away once Governance takes the personal access token"):
+            self.assertIn(words, message)
+        # Text mode shows it too.
+        out = io.StringIO()
+        self.app.users.clear()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            signup.main(["--email", EMAIL], environ=dict(self.env), prompt=self.prompt, app_probe=lambda _: False,
+                        url_source=lambda given: self.mcp, held=lambda kind, host: False, save=self.save)
+        self.assertIn("Governance is optional", out.getvalue())
+
 
 class HeldKeyTests(SignupCase):
     def test_a_saved_key_stops_before_anything_is_sent(self) -> None:

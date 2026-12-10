@@ -450,8 +450,9 @@ written to a file. A new token is refused for its first seconds, so
 signup asks the ledger again for up to 15 seconds before it saves; if
 the save fails, it deletes the token. An address that already has an
 account signs in instead and mints the token there (`--account ID` picks
-one). It makes no Governance agent, service key or policy: Governance
-stays a separate step (`/mezmo:setup governance`). `MEZMO_APP_URL` names
+one). It makes no Governance agent, service key or policy. Its last
+message says why Governance still needs a service key and how to turn
+it on later with `/mezmo:setup governance`. `MEZMO_APP_URL` names
 the web app when it is not the API's `app.` sibling.
 
 #### doctor
