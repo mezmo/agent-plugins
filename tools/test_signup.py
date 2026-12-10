@@ -1375,6 +1375,8 @@ class DetectTests(unittest.TestCase):
 ENV_AGENTS = {
     "cursor": (".cursor/mcp.json", "mcpServers",
                {"url": "{url}", "headers": {"Authorization": "Token ${env:MEZMO_MCP_TOKEN}"}}),
+    "windsurf": (".config/devin/mcp_config.json", "mcpServers",
+                 {"serverUrl": "{url}", "headers": {"Authorization": "Token ${env:MEZMO_MCP_TOKEN}"}}),
 }
 
 
@@ -1533,6 +1535,20 @@ class EnvAgentDetectTests(unittest.TestCase):
                     binary.write_text("#!/bin/sh\n")
                     binary.chmod(0o755)
                     self.assertTrue(signup.detected(agent))
+
+
+class WindsurfPathTests(unittest.TestCase):
+    def test_windsurf_reads_devins_folder_under_home_and_its_older_folder_counts_as_installed(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            home, empty = Path(root), Path(root) / "bin"
+            empty.mkdir()
+            env = {"HOME": str(home), "XDG_CONFIG_HOME": str(home / "elsewhere"), "PATH": str(empty)}
+            with mock.patch.dict(os.environ, env):
+                self.assertEqual(signup.ms.mcp_agent("windsurf").config(),
+                                 home / ".config" / "devin" / "mcp_config.json")
+                self.assertFalse(signup.detected("windsurf"))
+                (home / ".codeium" / "windsurf").mkdir(parents=True)
+                self.assertTrue(signup.detected("windsurf"))
 
 
 class OpenCodeDetectTests(unittest.TestCase):

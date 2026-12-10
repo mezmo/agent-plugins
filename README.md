@@ -483,6 +483,9 @@ writes a `mezmo` entry whose `Authorization` header names
 
 - Cursor: `~/.cursor/mcp.json`, `mcpServers.mezmo`, header
   `Token ${env:MEZMO_MCP_TOKEN}`.
+- Windsurf (Devin Local): `~/.config/devin/mcp_config.json`,
+  `mcpServers.mezmo` with `serverUrl`, header
+  `Token ${env:MEZMO_MCP_TOKEN}`.
 
 The last message then says, once for all of them, how to set
 `MEZMO_MCP_TOKEN` from the store that holds the token: an `export` line

@@ -231,6 +231,19 @@ and the language server logs
 `[HOOKS] Skipping all hook files: workspace is untrusted`. Whether Cascade can
 still run tools in such a workspace is not verified.
 
+## Mezmo MCP
+
+`mezmo-governance signup` adds the Mezmo MCP to
+`~/.config/devin/mcp_config.json`, the user file this Windsurf build
+(Devin Local) reads; it offers to copy an older
+`~/.codeium/windsurf/mcp_config.json` there. The entry is
+`mcpServers.mezmo` with `serverUrl` and an `Authorization` header of
+`Token ${env:MEZMO_MCP_TOKEN}`
+([docs](https://docs.devin.ai/desktop/devin-local/customizations)), so
+the file holds no token. Set `MEZMO_MCP_TOKEN` as signup's last message
+says, start Windsurf from a terminal (or use `launchctl setenv` on
+macOS), and restart it. `/mezmo:remove` deletes the entry.
+
 ## Windows
 
 Windows is not supported. On Windows, Windsurf runs `command` with

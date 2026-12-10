@@ -776,11 +776,22 @@ def _cursor() -> Path:
     return Path.home() / ".cursor"
 
 
+def _devin() -> Path:
+    # Windsurf (Devin Local) reads ~/.config/devin under the home folder, whatever XDG_CONFIG_HOME says; it
+    # offers to copy an older ~/.codeium/windsurf/mcp_config.json there.
+    return Path.home() / ".config" / "devin"
+
+
 MCP_AGENTS: Tuple[McpAgent, ...] = (
     # https://cursor.com/docs/context/mcp: headers resolve ${env:NAME}.
     McpAgent("cursor", "Cursor", ("cursor", "cursor-agent"), lambda: (_cursor(),),
              lambda: _cursor() / "mcp.json", "mcpServers", "url",
              {"url": "{url}", "headers": {"Authorization": f"Token ${{env:{MCP_TOKEN_ENV}}}"}}),
+    # https://docs.devin.ai/desktop/devin-local/customizations: user scope ~/.config/devin/mcp_config.json;
+    # https://docs.devin.ai/cli/extensibility/mcp/configuration: ${env:VAR}. serverUrl is the editor's key.
+    McpAgent("windsurf", "Windsurf", ("windsurf",), lambda: (Path.home() / ".codeium" / "windsurf", _devin()),
+             lambda: _devin() / "mcp_config.json", "mcpServers", "serverUrl",
+             {"serverUrl": "{url}", "headers": {"Authorization": f"Token ${{env:{MCP_TOKEN_ENV}}}"}}),
 )
 
 
