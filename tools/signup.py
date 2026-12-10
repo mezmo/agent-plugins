@@ -815,9 +815,23 @@ def held_key(kind: str, host: str) -> Union[bool, str]:
             return True
         if ms.KEY_PROBLEMS.get((kind, host, str(ms.settings_dir()))):
             return ms.missing_key_reason(kind, host)
+        if ms.key_store() == ms.SECRET_TOOL:
+            return secret_tool_error(kind, host) or False
     except (OSError, ValueError, ms.SettingsError, subprocess.SubprocessError) as e:
         return f"the key store couldn't be read ({type(e).__name__})"
     return False
+
+
+def secret_tool_error(kind: str, host: str) -> Optional[str]:
+    """Why secret-tool could not read the keyring, or None. mezmo_settings reads every failed lookup as no key,
+    as secret-tool exits 1 both when the item is missing and when the keyring is locked or unreachable; only
+    the second writes an error, so a lookup that fails with one is unknown. A locked keyring that fails
+    silently still reads as no key: nothing tells it apart."""
+    result = subprocess.run(["secret-tool", "lookup", *ms.secret_tool_attributes(kind, host)],
+                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=ms.STORE_SECONDS,
+                            check=False)
+    error = (result.stderr or "").strip()
+    return f"secret-tool could not read the keyring ({clean(error, 120)})" if result.returncode and error else None
 
 
 def refuse_held_key(env: Env, held: Held, out: Output) -> None:
