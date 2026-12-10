@@ -114,8 +114,10 @@ line, with step 2's `--mcp-url <url>` if there was one (the clone is skipped whe
 test -d ~/mezmo-agent-plugins || git clone https://github.com/mezmo/agent-plugins ~/mezmo-agent-plugins; ~/mezmo-agent-plugins/mezmo-governance signup [--mcp-url <url>]
 ```
 
-When it prints `ok`, run status again and go on at the switch above. When it stops, read its
-`need` and `next` lines to the user. It sets up no Governance: offer section 5 as an optional
+When it prints `ok`, run status again and go on at the switch above. It also sets up Codex when
+Codex is installed (`--agents claude-code` leaves Codex alone): a `FAIL  codex:` line says why
+Codex was not set up, and the `next` line under it finishes Codex alone; the token stays saved.
+When it stops, read its `need` and `next` lines to the user. It sets up no Governance: offer section 5 as an optional
 later step, which needs a service token for now.
 
 ### Which tools' output is recorded

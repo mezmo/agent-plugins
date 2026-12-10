@@ -226,6 +226,11 @@ class SignupCase(unittest.TestCase):
         sleep = mock.patch.object(signup.time, "sleep", side_effect=self.slept.append)
         sleep.start()
         self.addCleanup(sleep.stop)
+        # Only Claude Code is installed, unless a test says so: no test runs this machine's Codex setup.
+        self.installed = {"claude-code"}
+        detect = mock.patch.object(signup, "detected", side_effect=lambda agent: agent in self.installed)
+        detect.start()
+        self.addCleanup(detect.stop)
         # What this machine already holds: no key unless a test says so.
         self.held = {}
         # What the save path was handed, and what it does: None saves, an exception fails.
@@ -251,7 +256,10 @@ class SignupCase(unittest.TestCase):
         for secret in (KEY, ACCOUNT_KEY, PASSWORD, CODE, EMAIL, "operator+"):
             self.assertNotIn(secret, shown)
         result = json.loads(out.getvalue())
-        if result.get("nextStep") not in (None, signup.RELOAD):
+        for agent in result.get("agents", []):
+            if agent.get("nextStep") is not None:
+                self.assertIsNone(command_problem(agent["nextStep"], anywhere=True), agent["nextStep"])
+        if result.get("nextStep") not in (None, signup.RELOAD, signup.CODEX_RESTART):
             self.assertIsNone(command_problem(result["nextStep"], anywhere=True), result["nextStep"])
         return code, result, err.getvalue()
 
@@ -796,6 +804,251 @@ class RetryTests(SignupCase):
     def test_no_retry_is_composed_from_the_bare_command(self) -> None:
         source = Path(signup.__file__).read_text()
         self.assertEqual(re.findall(r"\{AGAIN\}(?! --help\b).{0,40}", source), [])
+
+
+class AgentTests(SignupCase):
+    """After the token is saved, signup sets up each agent the person has: one failing undoes no other."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.ran = []  # (agent, MCP URL, what was saved by then)
+
+    def setups(self, codex: "signup.AgentResult | None" = None) -> dict:
+        def claude_code(env, out):
+            self.ran.append(("claude-code", env.mcp, list(self.saved)))
+            return signup.set_up_claude_code(env, out)
+
+        def fake_codex(env, out):
+            self.ran.append(("codex", env.mcp, list(self.saved)))
+            return codex or signup.AgentResult("codex", signup.SET_UP, "set up")
+
+        return {"claude-code": claude_code, "codex": fake_codex}
+
+    def test_codex_is_set_up_after_the_token_is_saved_for_the_same_mcp_url(self) -> None:
+        self.installed = {"claude-code", "codex"}
+        code, result, err = self.signup("--email", EMAIL, setups=self.setups())
+        self.assertEqual(code, 0, err)
+        saved = [("pat", KEY, self.mcp)]
+        self.assertEqual(self.ran, [("claude-code", self.mcp, saved), ("codex", self.mcp, saved)])
+        self.assertEqual([(a["agent"], a["state"]) for a in result["agents"]],
+                         [("claude-code", signup.SET_UP), ("codex", signup.SET_UP)])
+        self.assertIn("Codex is set up", result["userMessage"])
+
+    def test_agents_picks_which_agents_are_set_up(self) -> None:
+        self.installed = {"claude-code", "codex"}
+        code, result, err = self.signup("--email", EMAIL, "--agents", "codex", setups=self.setups())
+        self.assertEqual(code, 0, err)
+        # The token is saved in the shared key store either way: Codex's setup keeps it.
+        self.assertEqual(self.saved, [("pat", KEY, self.mcp)])
+        self.assertEqual([agent for agent, _, _ in self.ran], ["codex"])
+        self.assertEqual([(a["agent"], a["state"], a["detail"]) for a in result["agents"]][0],
+                         ("claude-code", signup.SKIPPED, "not chosen with --agents"))
+        self.assertEqual(result["nextStep"], signup.CODEX_RESTART)
+
+    def test_an_agent_that_is_not_installed_is_skipped(self) -> None:
+        code, result, err = self.signup("--email", EMAIL, setups=self.setups())
+        self.assertEqual(code, 0, err)
+        self.assertEqual([agent for agent, _, _ in self.ran], ["claude-code"])
+        self.assertEqual(result["agents"][1], {"agent": "codex", "state": signup.SKIPPED, "detail": "not installed"})
+        # Named, it is still not run where it is not installed.
+        self.app.users.clear()
+        self.ran.clear()
+        code, result, err = self.signup("--email", EMAIL, "--agents", "claude-code,codex", setups=self.setups())
+        self.assertEqual((code, [agent for agent, _, _ in self.ran]), (0, ["claude-code"]), err)
+        self.assertEqual(result["agents"][1]["state"], signup.SKIPPED)
+
+    def test_a_failed_codex_setup_keeps_the_token_and_claude_code(self) -> None:
+        self.installed = {"claude-code", "codex"}
+        failed = signup.AgentResult("codex", signup.FAILED, "the Mezmo MCP was not set up",
+                                    signup.codex_again(self.mcp))
+        code, result, err = self.signup("--email", EMAIL, setups=self.setups(codex=failed))
+        self.assertEqual(code, 0, err)
+        # Nothing is undone: the token stays minted and saved, and Claude Code stays set up.
+        self.assertEqual((self.saved, len(self.app.live_tokens())), ([("pat", KEY, self.mcp)], 1))
+        self.assertEqual(self.calls("DELETE", "/v3/auth/token/" + self.app.tokens[NEW_ACCT][0]["token_id"]), [])
+        claude, codex = result["agents"]
+        self.assertEqual(claude["state"], signup.SET_UP)
+        self.assertEqual((codex["state"], codex["detail"]), (signup.FAILED, "the Mezmo MCP was not set up"))
+        self.assertEqual(codex["nextStep"],
+                         f"{signup.LAUNCHER} setup codex --mcp-url {shlex.quote(self.mcp)} --keep-key")
+        self.assertIn("Codex failed: the Mezmo MCP was not set up", result["userMessage"])
+        self.assertEqual(result["nextStep"], signup.RELOAD)
+
+    def test_text_mode_says_each_agents_outcome(self) -> None:
+        self.installed = {"claude-code", "codex"}
+        failed = signup.AgentResult("codex", signup.FAILED, "codex said no", signup.codex_again(self.mcp))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = signup.main(["--email", EMAIL], environ=dict(self.env), prompt=self.prompt,
+                               app_probe=lambda _: False, url_source=lambda given: self.mcp,
+                               held=lambda kind, host: False, save=self.save, setups=self.setups(codex=failed))
+        self.assertEqual(code, 0)
+        lines = out.getvalue().splitlines()
+        self.assertIn("ok    claude-code: set up: it reads the saved token after /reload-plugins", lines)
+        self.assertIn("FAIL  codex: codex said no", lines)
+        self.assertIn(f"next  {signup.codex_again(self.mcp)}", lines)
+
+    def test_an_unknown_agent_stops_before_anything_is_sent(self) -> None:
+        for given in ("claude-code,cursor", "", ","):
+            with self.subTest(given=given):
+                code, stop, _ = self.signup("--email", EMAIL, "--agents", given, setups=self.setups())
+                self.assertEqual(code, 1)
+                self.assertIn("--agents", stop["failed"])
+                self.assertEqual((self.app.calls, self.prompt.asked, self.ran), ([], [], []))
+
+    def test_a_retry_keeps_the_agents_given(self) -> None:
+        self.prompt.answers["6-digit"] = "000000"
+        code, stop, _ = self.signup("--email", EMAIL, "--agents", "codex")
+        self.assertEqual(code, 1)
+        self.assertEqual(stop["nextStep"], again("--agents", "codex"))
+
+
+class CodexSetupTests(SignupCase):
+    """Codex's own setup, run as a child for the saved key: no token in its argv, environment or output."""
+
+    def fake(self, body: str) -> Path:
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        script = folder / "mezmo_setup.py"
+        script.write_text("import json, os, sys, time\n" + body)
+        return script
+
+    def run_codex(self, script: Path, timeout: float = 30, environ: dict | None = None) -> tuple:
+        env = signup.Env(self.origin, self.origin, self.mcp)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                mock.patch.dict(os.environ, environ or {}):
+            result = signup.set_up_codex(env, signup.Output(), script=script, timeout=timeout)
+        self.assertEqual(out.getvalue(), "")  # stdout stays the --json object's
+        return result, err.getvalue()
+
+    def test_codex_setup_runs_for_the_mcp_url_with_the_saved_key_kept(self) -> None:
+        seen = Path(tempfile.mkdtemp()) / "seen.json"
+        self.addCleanup(shutil.rmtree, seen.parent)
+        script = self.fake(f"json.dump({{'argv': sys.argv[1:], 'env': dict(os.environ)}}, open({str(seen)!r}, 'w'))\n"
+                           f"print('ok    saved the keys {KEY}')\n")
+        signup.so.keep_secret(KEY)
+        result, err = self.run_codex(script, environ={signup.PASSWORD_ENV: PASSWORD})
+        self.assertEqual((result.agent, result.state, result.next_step), ("codex", signup.SET_UP, None), err)
+        child = json.loads(seen.read_text())
+        self.assertEqual(child["argv"], ["--mcp-url", self.mcp, "--keep-key"])
+        self.assertNotIn(signup.PASSWORD_ENV, child["env"])
+        self.assertNotIn(KEY, json.dumps(child))
+        self.assertIn("codex  ok    saved the keys ***", err)
+        self.assertNotIn(KEY, err)
+
+    def test_a_codex_setup_that_fails_names_its_fail_line_and_the_retry(self) -> None:
+        script = self.fake("print('FAIL  ~/.codex/config.toml already has an MCP server named mezmo that setup did "
+                           "not write. Nothing was saved.', file=sys.stderr)\nsys.exit(4)\n")
+        result, _ = self.run_codex(script)
+        self.assertEqual(result.state, signup.FAILED)
+        self.assertIn("already has an MCP server named mezmo that setup did not write", result.detail)
+        self.assertEqual(result.next_step, signup.codex_again(self.mcp))
+        script = self.fake("sys.exit(3)\n")
+        result, _ = self.run_codex(script)
+        self.assertEqual((result.state, result.detail), (signup.FAILED, "Codex setup exited 3"))
+
+    def test_a_codex_setup_that_hangs_is_stopped_with_its_children(self) -> None:
+        pid_file = Path(tempfile.mkdtemp()) / "pid"
+        self.addCleanup(shutil.rmtree, pid_file.parent)
+        script = self.fake("import subprocess\n"
+                           "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+                           f"open({str(pid_file)!r}, 'w').write(str(child.pid))\nsys.stdout.flush()\ntime.sleep(60)\n")
+        started = time.monotonic()
+        result, _ = self.run_codex(script, timeout=2)
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertEqual((result.state, result.detail), (signup.FAILED, "Codex setup gave no answer in 2 s"))
+        self.assertEqual(result.next_step, signup.codex_again(self.mcp))
+        pid = int(pid_file.read_text())
+        for _ in range(50):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            threading.Event().wait(0.1)  # time.sleep is the test's fake
+        else:
+            self.fail("the setup's child outlived the timeout")
+
+    def test_a_codex_setup_that_cannot_start_is_a_failure_not_a_crash(self) -> None:
+        result, _ = self.run_codex(Path("/nonexistent/mezmo_setup.py"))
+        self.assertEqual(result.state, signup.FAILED)
+        with mock.patch.object(signup.subprocess, "Popen", side_effect=OSError("no python")):
+            result, _ = self.run_codex(self.fake(""))
+        self.assertEqual((result.state, result.detail), (signup.FAILED, "Codex setup did not start (OSError)"))
+
+    def test_an_interrupt_during_codex_setup_stops_it_and_keeps_the_token(self) -> None:
+        real, calls = subprocess.Popen.communicate, []
+
+        def communicate(proc, *args, **kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:  # Ctrl-C while the setup runs; the second call reaps the killed child
+                raise KeyboardInterrupt
+            return real(proc, *args, **kwargs)
+
+        started = time.monotonic()
+        with mock.patch.object(signup.subprocess.Popen, "communicate", autospec=True, side_effect=communicate):
+            result, _ = self.run_codex(self.fake("time.sleep(60)\n"))
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertEqual((result.state, result.detail), (signup.FAILED, "interrupted"))
+        self.assertEqual(result.next_step, signup.codex_again(self.mcp))
+
+
+class DetectTests(unittest.TestCase):
+    def test_codex_counts_as_installed_by_its_binary_or_its_config_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            home, empty = Path(root) / "codex-home", Path(root) / "bin"
+            empty.mkdir()
+            with mock.patch.dict(os.environ, {"CODEX_HOME": str(home), "PATH": str(empty)}):
+                self.assertFalse(signup.detected("codex"))
+                home.mkdir()
+                self.assertTrue(signup.detected("codex"))
+                home.rmdir()
+                binary = empty / "codex"
+                binary.write_text("#!/bin/sh\n")
+                binary.chmod(0o755)
+                self.assertTrue(signup.detected("codex"))
+
+    def test_claude_code_counts_as_installed_by_its_binary_or_its_config_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            folder, empty = Path(root) / "claude", Path(root) / "bin"
+            empty.mkdir()
+            with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(folder), "PATH": str(empty)}):
+                self.assertFalse(signup.detected("claude-code"))
+                folder.mkdir()
+                self.assertTrue(signup.detected("claude-code"))
+
+
+class RealCodexSetupTests(SignupCase):
+    """The token reaches Codex's own setup, which writes its MCP entry with the key left in the store."""
+
+    def test_codex_setup_writes_its_mcp_entry_for_the_saved_token(self) -> None:
+        home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home)
+        (home / ".mezmo").mkdir(mode=0o700)
+        (home / ".mezmo" / "config.json").write_text(json.dumps({"key_store": "file"}))
+        codex_home, bin_dir = home / ".codex", home / "bin"
+        codex_home.mkdir()
+        bin_dir.mkdir()
+        fake_codex = bin_dir / "codex"
+        fake_codex.write_text("#!/bin/sh\necho 'codex-cli 0.200.0'\n")
+        fake_codex.chmod(0o755)
+        self.installed = {"claude-code", "codex"}
+        path = f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
+        with mock.patch.dict(os.environ, {"HOME": str(home), "CODEX_HOME": str(codex_home), "PATH": path}):
+            code, result, err = self.signup("--email", EMAIL, save=signup.save_key)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(result["agents"][1]["state"], signup.SET_UP, err)
+        toml = (codex_home / "config.toml").read_text()
+        self.assertIn(f'url = "{self.mcp}"', toml)
+        self.assertNotIn(KEY, toml)
+        self.assertNotIn(KEY, (codex_home / ".env").read_text())
+        host = urlsplit(self.origin).netloc
+        self.assertEqual((home / ".mezmo" / "keys" / f"{host.replace(':', '_')}.pat").read_text().strip(), KEY)
+        # Codex's setup turned no Governance on: it stays off for this environment.
+        config = json.loads((home / ".mezmo" / "config.json").read_text())
+        self.assertNotIn(True, config.get("governance", {}).values())
+        # Signup's wait, the save path's check, then Codex's own check of the kept token: three empty batches.
+        self.assertEqual(len(self.calls("POST", "/v1/audit/events")), 3)
 
 
 class SessionSecretTests(unittest.TestCase):

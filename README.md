@@ -455,6 +455,16 @@ message says why Governance still needs a service key and how to turn
 it on later with `/mezmo:setup governance`. `MEZMO_APP_URL` names
 the web app when it is not the API's `app.` sibling.
 
+Once the token is saved, signup sets up each agent it finds, or those
+`--agents claude-code,codex` names. Claude Code reads the saved token
+after `/reload-plugins`. For Codex, found by its `codex` binary or its
+`CODEX_HOME` (else `~/.codex`) folder, signup runs `setup codex
+--mcp-url <url> --keep-key`, which reads the token from the shared key
+store and writes Codex's MCP entry. The last message says, per agent,
+set up, skipped or failed with the reason and the command that finishes
+it. A failed agent undoes nothing: the token stays saved, and the other
+agents stay set up.
+
 #### doctor
 
 `doctor [agent...]` (`python3 tools/doctor.py` runs the same check for all agents) checks the settings, that Mezmo

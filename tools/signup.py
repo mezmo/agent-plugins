@@ -13,6 +13,12 @@ and mints the token in the account it lands on, or the one --account names.
 A new token is refused (403) for its first seconds, so signup asks the ledger again with backoff,
 up to TOKEN_WAIT_S seconds, before it saves. If the save fails, signup deletes the token it minted.
 
+Then signup sets up each agent this machine has (--agents picks them): Claude Code reads the saved
+token as it is; Codex runs its own setup (codex/mezmo_setup.py --keep-key) for the same MCP URL, which
+reads the token from the shared key store, so it is in no command line or environment either. The
+report says, per agent, set up, skipped or failed with the reason; one failing undoes no other, and
+the token stays saved.
+
 Signup makes no service key, Governance agent or policy: Governance stays its own optional step,
 /mezmo:setup governance.
 
@@ -38,6 +44,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -105,6 +112,14 @@ TOKENS_PAGE = "User Preferences > Access Tokens"
 LAUNCHER = shlex.quote(str(REPO / "mezmo-governance"))
 AGAIN = f"{LAUNCHER} signup"
 RELOAD = "/reload-plugins in Claude Code, or a new session"
+CODEX_RESTART = "quit Codex completely and start it again"
+# The agents signup sets up, in the order it sets them up.
+AGENTS = ("claude-code", "codex")
+AGENT_NAMES = {"claude-code": "Claude Code", "codex": "Codex"}
+CODEX_SETUP = REPO / "codex" / "mezmo_setup.py"
+# Codex's setup asks the ledger (15 s) and runs codex --version (20 s): room for both and its writes.
+CODEX_SETUP_S = 120
+SET_UP, SKIPPED, FAILED = "set up", "skipped", "failed"
 
 
 def run_tag(run: str) -> str:
@@ -121,8 +136,8 @@ def again_line(args: Optional[argparse.Namespace], account: Optional[str] = None
     if args is None:
         return AGAIN
     words: List[str] = []
-    for flag, value in (("--account", account or args.account),
-                        ("--mcp-url", args.mcp_url), ("--test-run", args.test_run)):
+    for flag, value in (("--account", account or args.account), ("--mcp-url", args.mcp_url),
+                        ("--test-run", args.test_run), ("--agents", args.agents)):
         if value is not None:
             words += [flag, value]
     words += [flag for flag, on in (("--allow-prod", args.allow_prod),
@@ -698,6 +713,86 @@ def save_token(s: Session, made: Made, token: Token, env: Env, check: Check, sav
 Send = Callable[..., Tuple[int, str]]  # mezmo_common.http_request
 
 
+# --- the agents --------------------------------------------------------------------------------
+
+
+class AgentResult(NamedTuple):
+    agent: str
+    state: str  # SET_UP, SKIPPED or FAILED
+    detail: str
+    next_step: Optional[str] = None  # a command that finishes a failed setup
+
+
+AgentSetup = Callable[[Env, Output], AgentResult]
+
+
+def detected(agent: str) -> bool:
+    """Whether AGENT is on this machine: its binary on PATH, or its config folder, each where its own
+    setup looks (CLAUDE_CONFIG_DIR, CODEX_HOME, else the home folder)."""
+    if agent == "codex":
+        return bool(shutil.which("codex")) or ms.codex_config_path().parent.is_dir()
+    return bool(shutil.which("claude")) or setup.user_settings_path().parent.is_dir()
+
+
+def codex_again(mcp_url: str) -> str:
+    """Codex's setup for MCP_URL with the saved token, as a person can paste it."""
+    return f"{LAUNCHER} setup codex --mcp-url {shlex.quote(mcp_url)} --keep-key"
+
+
+def set_up_claude_code(env: Env, out: Output) -> AgentResult:
+    """The saved token is all the Claude Code plugin needs: it reads the key store for the MCP URL's API."""
+    return AgentResult("claude-code", SET_UP, "it reads the saved token after /reload-plugins")
+
+
+def set_up_codex(env: Env, out: Output, script: Path = CODEX_SETUP, timeout: float = CODEX_SETUP_S) -> AgentResult:
+    """Codex's own setup for the MCP URL, with --keep-key: it reads the token from the shared key store, so
+    the token is in no argument or variable. Its lines go to stderr, masked. It runs in its own process
+    group, with no terminal to ask at, so a timeout or an interrupt ends its children too."""
+    again = codex_again(env.mcp)
+    # The password never reaches a child; nor does anything else that is not this process's own environment.
+    child_env = {name: value for name, value in os.environ.items() if name != PASSWORD_ENV}
+    out.say("wait  codex: setting up Mezmo for Codex")
+    try:
+        proc = subprocess.Popen([sys.executable, str(script), "--mcp-url", env.mcp, "--keep-key"],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                env=child_env, encoding="utf-8", errors="replace", start_new_session=True)
+    except (OSError, ValueError) as e:
+        return AgentResult("codex", FAILED, f"Codex setup did not start ({type(e).__name__})", again)
+    failed = None
+    try:
+        output, _ = proc.communicate(timeout=timeout)
+    except (subprocess.TimeoutExpired, KeyboardInterrupt) as e:
+        with contextlib.suppress(OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        output, _ = proc.communicate()
+        failed = "interrupted" if isinstance(e, KeyboardInterrupt) else f"Codex setup gave no answer in {timeout:g} s"
+    lines = [clean(line, 400) for line in (output or "").splitlines()]
+    for line in lines:
+        print(f"codex  {line}", file=sys.stderr, flush=True)
+    if failed is None and proc.returncode == 0:
+        return AgentResult("codex", SET_UP, "restart Codex to use the Mezmo MCP")
+    fails = [line[line.find("FAIL  ") + 6:].strip() for line in lines if "FAIL  " in line]
+    return AgentResult("codex", FAILED, failed or "; ".join(fails) or f"Codex setup exited {proc.returncode}", again)
+
+
+SETUPS: Mapping[str, AgentSetup] = {"claude-code": set_up_claude_code, "codex": set_up_codex}
+
+
+def set_up_agents(chosen: Optional[Sequence[str]], env: Env, setups: Mapping[str, AgentSetup],
+                  out: Output) -> List[AgentResult]:
+    """Each agent in turn, once the token is saved: the chosen ones (None: all) that this machine has."""
+    results = []
+    for agent in AGENTS:
+        if chosen is not None and agent not in chosen:
+            result = AgentResult(agent, SKIPPED, "not chosen with --agents")
+        elif not detected(agent):
+            result = AgentResult(agent, SKIPPED, "not installed")
+        else:
+            result = setups[agent](env, out)
+        results.append(result)
+    return results
+
+
 # --- the command -------------------------------------------------------------------------------
 
 
@@ -719,6 +814,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--test-run", metavar="RUN", help="test runs only: sign up as you+RUN@domain and tag with RUN")
     p.add_argument("--replace-key", action="store_true", help="save the new token even when one is already "
                    "saved for this environment")
+    p.add_argument("--agents", metavar="LIST", help=f"the agents to set up after the token is saved, comma-separated "
+                   f"from {', '.join(AGENTS)} (default: each one installed)")
     p.add_argument("--json", action="store_true", help="print the result, or the stop, as one JSON object")
     return p
 
@@ -747,6 +844,15 @@ def check_args(args: argparse.Namespace) -> None:
         raise usage("--test-run must be 1-32 of a-z, 0-9 and -")
     if args.account is not None and not ID_RE.fullmatch(args.account):
         raise usage("--account takes an account id")
+    if args.agents is not None:
+        names = [name.strip() for name in args.agents.split(",")]
+        if not any(names) or not set(names) <= set(AGENTS):
+            raise usage(f"--agents takes a comma-separated list of {', '.join(AGENTS)}")
+
+
+def chosen_agents(args: argparse.Namespace) -> Optional[Tuple[str, ...]]:
+    """The agents --agents names, or None: every one installed."""
+    return None if args.agents is None else tuple(name.strip() for name in args.agents.split(","))
 
 
 Held = Callable[[str, str], Optional[bool]]  # (kind, API host) -> a key is saved, or None: unknown
@@ -793,7 +899,8 @@ def account_for(s: Session, args: argparse.Namespace, email: str, run: str, prom
 def main(argv: Optional[Sequence[str]] = None, environ: Optional[Dict[str, str]] = None,
          prompt: Optional[Prompt] = None, app_probe: Callable[[str], bool] = serves_signin,
          url_source: Callable[[Optional[str]], str] = setup_url, held: Held = held_key,
-         check: Optional[Check] = None, save: Save = save_key, send: Send = mc.http_request) -> int:
+         check: Optional[Check] = None, save: Save = save_key, send: Send = mc.http_request,
+         setups: Mapping[str, AgentSetup] = SETUPS) -> int:
     env: Dict[str, str] = os.environ if environ is None else environ  # type: ignore[assignment]
     try:
         args = parser().parse_args(argv)
@@ -819,7 +926,9 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Dict[str, str]]
         made = account_for(s, args, email, run, prompt, env, out)
         token = mint_token(s, made, run, out)
         save_token(s, made, token, where, check, save, out)
-        result = report(made, token, where)
+        # The token is saved: from here on a failure is one agent's, and undoes nothing.
+        agents = set_up_agents(chosen_agents(args), where, setups, out)
+        result = report(made, token, where, agents)
     except Stop as e:
         retry = out.again() if e.stop.next_step == AGAIN else e.stop.next_step
         so.emit_stop(e.stop._replace(failed=out.mask(e.stop.failed), next_step=retry), "signup", args.json)
@@ -831,6 +940,13 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Dict[str, str]]
     if args.json:
         print(json.dumps(result), flush=True)
     else:
+        for agent in result["agents"]:
+            if agent["state"] == FAILED:
+                print(f"FAIL  {agent['agent']}: {agent['detail']}", flush=True)
+                print(f"next  {agent['nextStep']}", flush=True)
+            else:
+                label = "ok   " if agent["state"] == SET_UP else "skip "
+                print(f"{label} {agent['agent']}: {agent['state']}: {agent['detail']}", flush=True)
         print(f"ok    {result['userMessage']}", flush=True)
         print(f"next  {result['nextStep']}", flush=True)
     return 0
@@ -846,12 +962,32 @@ GOVERNANCE_LATER = (
     "default policy.")
 
 
-def report(made: Made, token: Token, env: Env) -> dict:
+def agents_message(agents: Sequence[AgentResult]) -> str:
+    """One sentence per agent: set up and what to do next, or why it failed and how to finish it."""
+    said = []
+    for a in agents:
+        name = AGENT_NAMES[a.agent]
+        if a.state == SET_UP:
+            said.append(f"{name} is set up: " + ("run /reload-plugins." if a.agent == "claude-code" else
+                                                   f"{CODEX_RESTART}."))
+        elif a.state == FAILED:
+            said.append(f"{name} failed: {clean(a.detail, 300)}; finish it with {a.next_step}")
+        elif a.detail == "not installed":
+            said.append(f"{name} is not installed, so it was skipped.")
+    return " ".join(said)
+
+
+def report(made: Made, token: Token, env: Env, agents: Sequence[AgentResult] = ()) -> dict:
     host = urllib.parse.urlsplit(env.api).netloc
     message = (f"Mezmo account {made.account} is ready, and personal access token {token.name} is saved for "
-               f"{host}: the ledger and Mezmo MCP use it. Run /reload-plugins. {GOVERNANCE_LATER}")
+               f"{host}: the ledger and Mezmo MCP use it. {agents_message(agents)} {GOVERNANCE_LATER}")
+    states = {a.agent: a.state for a in agents}
+    # What to do now: reload Claude Code where it was set up, else restart Codex where it was.
+    next_step = CODEX_RESTART if states.get("codex") == SET_UP and states.get("claude-code") != SET_UP else RELOAD
+    shown = [{"agent": a.agent, "state": a.state, "detail": clean(a.detail, 300),
+              **({"nextStep": a.next_step} if a.next_step else {})} for a in agents]
     return {"ok": True, "command": "signup", "account": made.account, "token": token.name, "tokenId": token.id,
-            "api": env.api, "app": env.app, "nextStep": RELOAD, "userMessage": message}
+            "api": env.api, "app": env.app, "agents": shown, "nextStep": next_step, "userMessage": message}
 
 
 if __name__ == "__main__":
