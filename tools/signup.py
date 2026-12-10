@@ -81,7 +81,6 @@ def load_setup() -> Any:
 
 setup = load_setup()
 
-PROD_API = "https://api.mezmo.com"
 APP_ENV = "MEZMO_APP_URL"
 PASSWORD_ENV = "MEZMO_SIGNUP_PASSWORD"
 CODE_CMD_ENV = "MEZMO_SIGNUP_CODE_CMD"
@@ -143,8 +142,9 @@ def again_line(args: Optional[argparse.Namespace], account: Optional[str] = None
     if args is None:
         return AGAIN
     words: List[str] = []
-    for flag, value in (("--account", account or args.account), ("--mcp-url", args.mcp_url),
-                        ("--test-run", args.test_run), ("--agents", args.agents)):
+    for flag, value in (("--account", account or args.account),
+                        ("--mcp-url", args.mcp_url and safe_url(args.mcp_url)), ("--test-run", args.test_run),
+                        ("--agents", args.agents)):
         if value is not None:
             words += [flag, value]
     words += [flag for flag, on in (("--allow-prod", args.allow_prod),
@@ -336,14 +336,32 @@ class Session:
 # --- the environment ---------------------------------------------------------------------------
 
 
-def shown_url(url: str) -> str:
-    """Only the scheme and host of URL, for a message: its user, password, path and query may hold a secret."""
+def safe_url(url: str) -> Optional[str]:
+    """URL as scheme://host[:port]/path, or None when it cannot be read: its user, password, query and
+    fragment may hold a secret, so no message, JSON field or next step carries them."""
     try:
         u = urllib.parse.urlsplit(url.strip())
-        host = u.hostname or ""
+        host, port = u.hostname or "", u.port
     except ValueError:
-        return "(a URL that cannot be read)"
-    return clean(f"{u.scheme}://{host}" if u.scheme and host else "(a URL with no scheme or host)", 80)
+        return None
+    if not u.scheme or not host:
+        return None
+    netloc = (f"[{host}]" if ":" in host else host) + (f":{port}" if port is not None else "")
+    return urllib.parse.urlunsplit((u.scheme, netloc, u.path, "", ""))
+
+
+def shown_url(url: str) -> str:
+    """URL for a message: its safe_url form, or fixed words when it cannot be read."""
+    return clean(safe_url(url) or "(a URL that cannot be read)", 120)
+
+
+def is_production(api: str) -> bool:
+    """Whether the API origin API is production's, however its host case or default port is written."""
+    try:
+        u = urllib.parse.urlsplit(api)
+        return u.scheme == "https" and (u.hostname or "").lower() == "api.mezmo.com" and u.port in (None, 443)
+    except ValueError:
+        return False
 
 
 def origin(url: str, label: str) -> Tuple[str, str]:
@@ -401,14 +419,17 @@ def resolve_env(mcp_url: str, environ: Mapping[str, str], serves_signin: Callabl
     password is sent. A token made in one environment must never be saved for another."""
     try:
         api = ms.api_base(mcp_url)
-    except ms.SettingsError as e:
-        raise Stop(f"the Mezmo MCP URL: {clean(e)}", "MEZMO_MCP_URL or --mcp-url set to the environment's MCP URL",
-                   so.WHO_YOU, AGAIN) from None
+    except ms.SettingsError:
+        # The parser's text quotes the whole URL, so a fixed message stands in for it.
+        raise Stop(f"the Mezmo MCP URL {shown_url(mcp_url)} is not one /mezmo:setup takes: an https URL whose "
+                   "host starts with mcp., with no user or password", "MEZMO_MCP_URL or --mcp-url set to the "
+                   "environment's MCP URL", so.WHO_YOU, AGAIN) from None
+    mcp_url = safe_url(mcp_url) or mcp_url  # api_base read it, so safe_url does too
     if not trusted(api):
         raise Stop(f"the Mezmo MCP URL {shown_url(mcp_url)} is not a Mezmo host (*.{', *.'.join(MEZMO_DOMAINS)}); "
                    "signup sends your password only to Mezmo, so nothing was sent", "--mcp-url set to a Mezmo "
                    "environment's MCP URL", so.WHO_YOU)
-    if api == PROD_API and not allow_prod:
+    if is_production(api) and not allow_prod:
         raise Stop("signup is a dev and preview path, and Mezmo sign-up is not public in production; nothing "
                    "was sent", "--mcp-url set to a dev or preview environment's MCP URL, or --allow-prod once "
                    "Mezmo opens sign-up in production", so.WHO_YOU)
@@ -670,7 +691,14 @@ def mint_token(s: Session, made: Made, run: str, out: Output) -> Token:
     # Kept before any check, so no later line, stop or echo shows it.
     given = d["data"].get("access_key") if isinstance(d.get("data"), dict) else None
     key = out.keep(given) if isinstance(given, str) else None
-    tid = field(d, "data.token_id", "personal access token")
+    try:
+        tid = field(d, "data.token_id", "personal access token")
+    except Stop as e:
+        if not key:
+            raise
+        # The token exists and works, but without its ID it cannot be deleted here.
+        raise Stop(f"{e.stop.failed}; token {name} exists and works but is unsaved: revoke it under {TOKENS_PAGE}",
+                   e.stop.need, e.stop.who) from None
     if not key or not TOKEN_RE.fullmatch(key):
         gone = delete_token(s, made.account, tid)
         raise Stop("personal access token: the answer lacks a usable data.access_key" + (
@@ -720,9 +748,19 @@ def save_key(kind: str, key: str, mcp_url: str) -> None:
     try:
         with contextlib.redirect_stdout(lines):
             setup.save_key(kind, key, mcp_url)
+    except setup.SetupError as e:
+        # setup prints FAIL and says only this when its own check refuses the key, before any write.
+        said = lines.getvalue().splitlines()
+        if str(e) == "Nothing was saved." and len(said) == 1 and said[0].startswith("FAIL  "):
+            raise CheckRefused(said[0][6:]) from None
+        raise
     finally:
         for line in lines.getvalue().splitlines():
             print(so.mask(line), file=sys.stderr, flush=True)
+
+
+class CheckRefused(Exception):
+    """The save path's own check refused the key, so it wrote nothing."""
 
 
 SAVE_ERRORS = (setup.SetupError, ms.SettingsError, ValueError, OSError, subprocess.SubprocessError)
@@ -744,21 +782,35 @@ def status_line(mcp_url: str) -> str:
     return " ".join(shlex.quote(word) for word in (sys.executable, str(script), "status", "--mcp-url", mcp_url))
 
 
-def save_token(s: Session, made: Made, token: Token, env: Env, check: Check, save: Save, out: Output) -> None:
+def save_token(s: Session, made: Made, token: Token, env: Env, check: Check, save: Save, out: Output,
+               held: Held) -> None:
     """Wait until the ledger takes the token, then save it. A stop or crash before the save deletes the token,
-    which nothing else holds, and the retry mints a new one. Once the save path runs, the key store may hold
-    the token, so a failure there never deletes it: deleting would leave a dead key saved."""
+    which nothing else holds, and the retry mints a new one; so does a refusal by the save path's own check,
+    which writes nothing. Once the save path writes, the key store may hold the token, so a failure there
+    never deletes it: deleting would leave a dead key saved."""
+
+    def unsaved(failed: str, need: str, who: str, retry: str) -> Stop:
+        gone = delete_token(s, made.account, token.id)
+        left = (f"; token {token.name} was deleted, so nothing is saved" if gone else
+                f"; token {token.name} ({token.id}) is unsaved and could not be deleted: delete it under {TOKENS_PAGE}")
+        return Stop(failed + left, need, who, retry)
+
     try:
         wait_accepted(token.key, env.api, check, out)
+        # A key saved while signup waited for the mailed code must not be lost to this save.
+        problem = None if getattr(out.args, "replace_key", False) else held_key_problem(env, held)
     except (KeyboardInterrupt, Exception) as e:
         need, who = (e.stop.need, e.stop.who) if isinstance(e, Stop) else ("the cause above fixed", so.WHO_YOU)
-        gone = delete_token(s, made.account, token.id)
-        left = ("; the token was deleted, so nothing is saved" if gone else
-                f"; token {token.name} ({token.id}) is unsaved and could not be deleted: delete it under {TOKENS_PAGE}")
-        raise Stop(failure(e, "checking the token") + left, need + ", then signup run again: it signs in and "
-                   "mints a new token", who, out.again(account=made.account)) from None
+        raise unsaved(failure(e, "checking the token"), need + ", then signup run again: it signs in and mints a "
+                      "new token", who, out.again(account=made.account)) from None
+    if problem:
+        raise unsaved(problem, HELD_NEED, so.WHO_YOU, out.again(account=made.account, replace_key=True))
     try:
         save(ms.PAT, token.key, env.mcp)
+    except CheckRefused as e:
+        raise unsaved(f"the save path's own check refused the token: {clean(e)}", "the cause above fixed, then "
+                      "signup run again: it signs in and mints a new token", so.WHO_YOU,
+                      out.again(account=made.account)) from None
     except (KeyboardInterrupt, Exception) as e:
         raise Stop(failure(e, "saving the token") + f"; token {token.name} ({token.id}) may be saved here, so it "
                    "was kept", "the status to show whether a personal access token is saved; if none is, delete "
@@ -880,6 +932,9 @@ def set_up_agents(chosen: Optional[Sequence[str]], env: Env, setups: Mapping[str
 # --- the command -------------------------------------------------------------------------------
 
 
+URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")  # a URL in argparse's text, shown without its secrets
+
+
 class Usage(Exception):
     """A bad option: a usage stop, exit 2, and with --json still one object."""
 
@@ -946,6 +1001,9 @@ def held_key(kind: str, host: str) -> Union[bool, str]:
     """Whether a key of KIND is saved for HOST, or why that cannot be told. mezmo_settings reads an unreadable
     config.json or key store as no key; here that is unknown, never no."""
     try:
+        # Read afresh: signup asks again before its save, and a key saved since its first ask must show.
+        ms._cached_key.cache_clear()
+        ms.KEY_PROBLEMS.clear()
         config = ms.read_config()
         if config is not None and config.get("unreadable"):
             return ms.missing_key_reason(kind, host)
@@ -972,20 +1030,28 @@ def secret_tool_error(kind: str, host: str) -> Optional[str]:
     return f"secret-tool could not read the keyring ({clean(error, 120)})" if result.returncode and error else None
 
 
-def refuse_held_key(env: Env, held: Held, out: Output) -> None:
-    """Stop before anything is made while a token this run would save over is saved, or that cannot be told:
-    no script reads a saved key back. Only the person's --replace-key lets the run save over it."""
+def held_key_problem(env: Env, held: Held) -> Optional[str]:
+    """Why a token this run would save could overwrite one already saved, or that cannot be told, or None:
+    no script reads a saved key back."""
     host = urllib.parse.urlsplit(env.api).netloc
     state = held(ms.PAT, host)
     if state is False:
-        return
+        return None
     if state is True:
-        failed = (f"this machine already holds a personal access token for {host}; this sign-up would save its new "
-                  "token over it, and the old key cannot be shown again; nothing was made")
-    else:
-        failed = f"this machine may hold a personal access token for {host}: {clean(str(state))}; nothing was made"
-    raise Stop(failed, "the store fixed, or your yes to replace any saved key", so.WHO_YOU,
-               out.again(replace_key=True))
+        return (f"this machine already holds a personal access token for {host}; this sign-up would save its new "
+                "token over it, and the old key cannot be shown again")
+    return f"this machine may hold a personal access token for {host}: {clean(str(state))}"
+
+
+HELD_NEED = "the store fixed, or your yes to replace any saved key"
+
+
+def refuse_held_key(env: Env, held: Held, out: Output) -> None:
+    """Stop before anything is made while held_key_problem names one. Only the person's --replace-key lets the
+    run save over a key."""
+    problem = held_key_problem(env, held)
+    if problem:
+        raise Stop(f"{problem}; nothing was made", HELD_NEED, so.WHO_YOU, out.again(replace_key=True))
 
 
 def account_for(s: Session, args: argparse.Namespace, email: str, run: str, prompt: Prompt,
@@ -1014,7 +1080,8 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Dict[str, str]]
     try:
         args = parser().parse_args(argv)
     except Usage as e:
-        stop = so.Stop(clean(e), "the command corrected", so.WHO_YOU, f"{AGAIN} --help")
+        stop = so.Stop(clean(URL_RE.sub(lambda m: shown_url(m.group()), str(e))), "the command corrected",
+                       so.WHO_YOU, f"{AGAIN} --help")
         as_json = "--json" in (sys.argv[1:] if argv is None else argv)
         so.emit_stop(stop, "signup", as_json, None if as_json else sys.stderr)
         return 2
@@ -1034,7 +1101,7 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Dict[str, str]]
         run = args.test_run or utc_run()
         made = account_for(s, args, email, run, prompt, env, out)
         token = mint_token(s, made, run, out)
-        save_token(s, made, token, where, check, save, out)
+        save_token(s, made, token, where, check, save, out, held)
         # The token is saved: from here on a failure is one agent's, and undoes nothing.
         agents = set_up_agents(chosen_agents(args), where, setups, out)
         result = report(made, token, where, agents)
