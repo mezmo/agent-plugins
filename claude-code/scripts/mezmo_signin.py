@@ -59,6 +59,9 @@ SIGN_IN_SECONDS = 300.0
 TIMEOUT = 20.0
 
 Transport = Callable[..., Tuple[int, str]]
+# Only some Mezmo environments offer OAuth sign-in yet: one that doesn't has no resource metadata.
+NOT_OFFERED = ("Sign-in isn't available for this Mezmo environment yet. Use the key file or paste a token from "
+               "User Preferences > Access Tokens instead.")
 
 
 class SignInError(Exception):
@@ -156,9 +159,19 @@ JSON = {"Accept": "application/json", "Content-Type": "application/json"}
 
 def discover(mcp_url: str, send: Transport) -> Endpoints:
     """The authorization server the MCP URL names, and its endpoints."""
-    resource = _get(_well_known(mcp_url, "oauth-protected-resource"), "Mezmo MCP's sign-in metadata", send)
-    servers = resource.get("authorization_servers")
-    issuer = _secure(servers[0] if isinstance(servers, list) and servers else None, "authorization server")
+    lookup = _well_known(mcp_url, "oauth-protected-resource")
+    try:
+        status, body = send("GET", lookup, {"Accept": "application/json"}, None, TIMEOUT)
+    except OSError as error:
+        raise SignInError(f"Couldn't reach Mezmo MCP's sign-in metadata: {error}") from error
+    if status == 404:
+        raise SignInError(NOT_OFFERED)
+    if status != 200:
+        raise SignInError(f"Mezmo MCP's sign-in metadata answered HTTP {status}: {_reason(body)}")
+    servers = _json(status, body, "Mezmo MCP's sign-in metadata").get("authorization_servers")
+    if not isinstance(servers, list) or not servers:
+        raise SignInError(NOT_OFFERED)
+    issuer = _secure(servers[0], "authorization server")
     issuer = issuer.rstrip("/")
     meta = _get(_well_known(issuer, "oauth-authorization-server"), "Mezmo's authorization server", send)
     if meta.get("issuer") != issuer:

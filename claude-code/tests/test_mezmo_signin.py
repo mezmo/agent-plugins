@@ -308,6 +308,23 @@ class SignInRefusalTests(SignInTestCase):
         self.assertIn("issuer", self.err)
         self.assertEqual(mezmo.called("POST", IDENTITY + "/register"), [])
 
+    def test_an_environment_that_does_not_offer_sign_in_says_so_in_one_line(self) -> None:
+        resource = ("GET", "https://mcp.example.test/.well-known/oauth-protected-resource/mcp")
+        ms.write_key(ms.KEY_FILE, ms.PAT, HOST, "sta_kept")
+        for name, answer in (("404", (404, '{"error": "Not Found"}')),
+                             ("no servers", (200, json.dumps({"resource": MCP_URL}))),
+                             ("empty servers", (200, json.dumps({"authorization_servers": []})))):
+            with self.subTest(name):
+                mezmo = FakeMezmo(answers={resource: answer})
+                self.assertEqual(self.sign_in(mezmo=mezmo), 1)
+                lines = self.err.strip().splitlines()
+                self.assertEqual(lines, [
+                    "Error: Sign-in isn't available for this Mezmo environment yet. Use the key file or paste a "
+                    "token from User Preferences > Access Tokens instead."])
+                self.assertEqual(len(mezmo.calls), 1, "no call after the lookup")
+                self.assertEqual(self.browser.opened, [])
+                self.assertEqual(self.saved(), "sta_kept")
+
     def test_a_plain_http_authorization_server_is_refused(self) -> None:
         mezmo = FakeMezmo(answers={("GET", "https://mcp.example.test/.well-known/oauth-protected-resource/mcp"): (
             200, json.dumps({"authorization_servers": ["http://identity.example.test"]}))})
