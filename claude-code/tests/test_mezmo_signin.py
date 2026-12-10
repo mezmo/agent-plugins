@@ -226,12 +226,23 @@ class SignInTests(SignInTestCase):
         self.assertIn("Nothing was saved", self.err)
         self.assert_no_secret_shown()
 
-    def test_a_store_that_fails_deletes_the_new_token(self) -> None:
-        with patch.object(ms, "write_key", side_effect=ms.SettingsError("the store is locked")):
-            self.assertEqual(self.sign_in(), 1)
-        self.assertEqual(len(self.mezmo.called("DELETE", API + "/v3/auth/token/token-1")), 1)
-        self.assertEqual(len(self.mezmo.called("POST", IDENTITY + "/revoke")), 2)
-        self.assert_no_secret_shown()
+    def test_a_token_the_store_write_was_called_for_is_never_deleted(self) -> None:
+        # Once the store write runs, the store may hold the new token over the old one, whatever it returned or
+        # what a read says later: secret-tool's lookup exits 1 for a locked keyring as for a missing key.
+        for name, patches in (
+                ("store took it, lookup says absent", (patch.object(ms, "write_config", side_effect=OSError("disk")),
+                                                       patch.object(ms, "read_key", return_value=None))),
+                ("store write refused", (patch.object(ms, "write_key", side_effect=ms.SettingsError("locked")),))):
+            with self.subTest(name):
+                ms.delete_key(ms.KEY_FILE, ms.PAT, HOST)
+                with contextlib.ExitStack() as stack:
+                    for each in patches:
+                        stack.enter_context(each)
+                    self.assertEqual(self.sign_in(), 1)
+                self.assertEqual(self.mezmo.called("DELETE", API + "/v3/auth/token/token-1"), [])
+                self.assertIn("may be saved here", self.out)
+                self.assertEqual(len(self.mezmo.called("POST", IDENTITY + "/revoke")), 2)
+                self.assert_no_secret_shown()
 
     def test_a_token_the_store_took_is_kept_when_a_later_step_fails(self) -> None:
         # The Keychain has it; deleting it in Mezmo would leave a dead token saved.
@@ -403,21 +414,25 @@ class SignInFailurePathTests(SignInTestCase):
     def test_a_key_store_that_cannot_be_read_back_keeps_the_token_and_says_it_may_be_saved(self) -> None:
         # Deleting a token the store may hold would leave a dead key saved over the old one: unknown deletes
         # nothing, and never claims the token is saved.
-        for name, mezmo, failing in (
-                ("store took it, config write failed", FakeMezmo(), "write_config"),
-                ("ledger refused, store locked", FakeMezmo(ledger=((403, '{"code": "EACCESS"}'),)), None)):
-            with self.subTest(name):
-                fails = patch.object(ms, failing, side_effect=OSError("disk full")) if failing else \
-                    contextlib.nullcontext()
-                with fails, patch.object(ms, "read_key", side_effect=OSError("security exited 51")):
-                    self.assertEqual(self.sign_in(mezmo=mezmo), 1)
-                self.assertEqual(mezmo.called("DELETE", API + "/v3/auth/token/token-1"), [])
-                self.assertNotIn("is saved here", self.out)
-                self.assertIn("may be saved here", self.out)
-                self.assertIn("status", self.out)
-                self.assertIn("User Preferences > Access Tokens", self.out)
-                self.assertEqual(len(mezmo.called("POST", IDENTITY + "/revoke")), 2)
-                self.assert_no_secret_shown()
+        mezmo = FakeMezmo()
+        with patch.object(ms, "write_config", side_effect=OSError("disk full")), \
+                patch.object(ms, "read_key", side_effect=OSError("security exited 51")):
+            self.assertEqual(self.sign_in(mezmo=mezmo), 1)
+        self.assertEqual(mezmo.called("DELETE", API + "/v3/auth/token/token-1"), [])
+        self.assertNotIn("is saved here", self.out)
+        self.assertIn("may be saved here", self.out)
+        self.assertIn("status", self.out)
+        self.assertIn("User Preferences > Access Tokens", self.out)
+        self.assertEqual(len(mezmo.called("POST", IDENTITY + "/revoke")), 2)
+        self.assert_no_secret_shown()
+
+    def test_a_locked_store_before_any_write_deletes_and_never_says_saved(self) -> None:
+        # The ledger refused the token, so no store write started: delete it, whatever a read says.
+        mezmo = FakeMezmo(ledger=((403, '{"code": "EACCESS"}'),))
+        with patch.object(ms, "read_key", side_effect=OSError("security exited 51")):
+            self.assertEqual(self.sign_in(mezmo=mezmo), 1)
+        self.assertEqual(len(mezmo.called("DELETE", API + "/v3/auth/token/token-1")), 1)
+        self.assertNotIn("saved here", self.out)
 
     def test_a_token_nested_in_an_error_answer_is_never_shown(self) -> None:
         # Mint's error comes before the new token is known, the exchange's before the sign-in's tokens are.
@@ -432,6 +447,15 @@ class SignInFailurePathTests(SignInTestCase):
                 self.assertEqual(self.sign_in(mezmo=mezmo), 1)
                 self.assertTrue(self.err.startswith("Error: "), self.err)
                 self.assert_no_secret_shown()
+
+    def test_a_gateway_failure_on_the_mint_names_the_token_it_may_have_made(self) -> None:
+        for status in (502, 503, 504):
+            with self.subTest(status=status):
+                mezmo = FakeMezmo(answers={("POST", API + "/v3/auth/token"): (status, "Bad Gateway")})
+                self.assertEqual(self.sign_in(mezmo=mezmo), 1)
+                self.assertIn("If one named 'Claude Code setup ", self.err)
+                self.assertIn("User Preferences > Access Tokens", self.err)
+                self.assertNotIn("Nothing was saved", self.err)
 
     def test_a_ledger_answer_cut_short_is_a_plain_failure(self) -> None:
         mezmo = FakeMezmo(ledger=(http.client.IncompleteRead(b""),))
@@ -471,6 +495,111 @@ class SignInFailurePathTests(SignInTestCase):
         self.assertEqual(self.sign_in(mezmo=mezmo), 0, self.err)
         self.assertEqual(self.saved(), MINTED)
 
+
+
+
+class SavedEventsFollowTheNewTokenTests(SignInTestCase):
+    """save-key that replaces a host's token moves the retry file's events for it to the new token."""
+
+    OLD = "sta_" + "d4" * 20
+    LEDGER = API + ms.LEDGER_PATH
+    EVENT = {"event_id": "e-1", "kind": "tool"}
+
+    def setUp(self) -> None:
+        super().setUp()
+        import ledger
+        self.ledger = ledger
+        self.spool = self.home / "spool.jsonl"
+        os.environ["MEZMO_LEDGER_SPOOL"] = str(self.spool)
+        ms.write_key(ms.KEY_FILE, ms.PAT, HOST, self.OLD)
+
+    def queue(self, key, url=None, event=None):  # type: ignore[no-untyped-def]
+        config = self.ledger.LedgerConfig(key, url or self.LEDGER)
+        self.ledger._spool_ledger_events(config=config, events=[event or self.EVENT])
+
+    def lines(self):  # type: ignore[no-untyped-def]
+        return [json.loads(line) for line in self.spool.read_text().splitlines()]
+
+    def paste(self, key):  # type: ignore[no-untyped-def]
+        folder = pathlib.Path(tempfile.mkdtemp(prefix="mezmo-key-"))
+        folder.chmod(0o700)
+        path = folder / "key"
+        path.write_text(key)
+        path.chmod(0o600)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = setup.main(["save-key", "--kind", "pat", "--key-file", str(path)], send=FakeMezmo(), cwd=self.cwd)
+        self.out = out.getvalue()
+        return code
+
+    def drained_with(self, key):  # type: ignore[no-untyped-def]
+        sent = []
+
+        def http(*, events, key, timeout, url):  # type: ignore[no-untyped-def]
+            sent.append((key, url, list(events)))
+            return 202, b'{"accepted": %d}' % len(events)
+
+        self.ledger.drain_ledger_spool(config=self.ledger.LedgerConfig(key, self.LEDGER), ledger_http=http)
+        return sent
+
+    def test_an_expired_token_s_events_are_sent_with_the_token_sign_in_saved(self) -> None:
+        self.queue(self.OLD)
+        self.queue(self.OLD, url="https://api.other.example.test" + ms.LEDGER_PATH, event={"event_id": "e-2"})
+        self.assertEqual(self.sign_in(), 0, self.err)
+        self.assertIn("1 saved ledger event", self.out)
+        self.assert_no_secret_shown()
+        self.assertEqual(self.drained_with(MINTED), [(MINTED, self.LEDGER, [self.EVENT])])
+        # The event for another ledger keeps the old token's id, byte for byte.
+        other = [line for line in self.lines() if line["url"] != self.LEDGER]
+        self.assertEqual([line["key_id"] for line in other], [self.ledger.key_fingerprint(self.OLD)])
+
+    def test_a_pasted_token_takes_over_the_old_one_s_events_too(self) -> None:
+        self.queue(self.OLD)
+        self.spool.write_text(self.spool.read_text() + "not json\n")
+        self.assertEqual(self.paste("sta_" + "e5" * 20), 0)
+        self.assertIn("1 saved ledger event", self.out)
+        self.assertEqual(self.spool.read_text().splitlines()[-1], "not json", "a bad line stays as it was")
+        self.assertEqual(len(self.drained_with("sta_" + "e5" * 20)), 1)
+
+    def test_nothing_moves_without_an_old_token_or_when_it_can_t_be_read(self) -> None:
+        self.queue(self.OLD)
+        before = self.spool.read_text()
+        ms.delete_key(ms.KEY_FILE, ms.PAT, HOST)
+        self.assertEqual(self.paste("sta_" + "e5" * 20), 0)
+        self.assertEqual(self.spool.read_text(), before)
+        ms.write_key(ms.KEY_FILE, ms.PAT, HOST, self.OLD)
+        with patch.object(ms, "read_key", side_effect=OSError("security exited 51")):
+            self.assertEqual(self.paste("sta_" + "f6" * 20), 0)
+        self.assertEqual(self.spool.read_text(), before)
+
+    def test_a_writer_holding_the_lock_is_waited_for(self) -> None:
+        self.queue(self.OLD)
+        held, release = threading.Event(), threading.Event()
+
+        def writer() -> None:
+            with self.ledger._spool_locked(self.spool):
+                held.set()
+                release.wait(10)
+                # Appended while save-key waits: it is moved too, so save-key read the file under the lock.
+                with open(self.spool, "a") as handle:
+                    handle.write(json.dumps({"event": {"event_id": "e-3"}, "key_id":
+                                             self.ledger.key_fingerprint(self.OLD), "url": self.LEDGER},
+                                            separators=(",", ":")) + "\n")
+
+        thread = threading.Thread(target=writer)
+        thread.start()
+        held.wait(10)
+        moved = []
+        mover = threading.Thread(target=lambda: moved.append(
+            setup.carry_saved_events(self.LEDGER, self.OLD, MINTED)))
+        mover.start()
+        mover.join(0.3)
+        self.assertTrue(mover.is_alive(), "save-key waits for the writer's lock")
+        release.set()
+        thread.join(10)
+        mover.join(10)
+        self.assertEqual(moved, [2])
+        self.assertEqual({line["key_id"] for line in self.lines()}, {self.ledger.key_fingerprint(MINTED)})
 
 
 if __name__ == "__main__":

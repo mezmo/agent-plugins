@@ -1661,6 +1661,65 @@ def _drain_lock(path: Path) -> Iterator[bool]:
         yield held
 
 
+DRAIN_WAIT_SECONDS = 30.0
+
+
+@contextmanager
+def _drain_waited(path: Path) -> Iterator[None]:
+    """Wait up to DRAIN_WAIT_SECONDS for `path`.drain.lock, then go on: a drain resends lines it read before,
+    and removes them by their text afterwards, so a line changed under it would be sent twice."""
+    with open(f"{path}.drain.lock", "a") as lock:
+        try:
+            import fcntl
+        except ImportError:
+            yield  # no fcntl on Windows
+            return
+        deadline = time.monotonic() + DRAIN_WAIT_SECONDS
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as error:
+                if error.errno not in (errno.EAGAIN, errno.EWOULDBLOCK) or time.monotonic() > deadline:
+                    break
+                time.sleep(0.1)
+        yield
+
+
+def rekey_ledger_spool(*, url: str, old_key: str, new_key: str) -> int:
+    """Move the retry file's events saved for `url` with `old_key` to `new_key`. Returns how many moved.
+
+    A drain sends a line only with the key it was saved with, so once a token expires and setup saves
+    another, its events would wait until the file's limit evicts them. Bad lines and lines for another URL
+    or key stay as they are. Raises OSError when the file can't be read or written.
+    """
+    path = ledger_spool_path()
+    if old_key == new_key or not path.exists():
+        return 0
+    old_id, new_id = key_fingerprint(old_key), key_fingerprint(new_key)
+    with _drain_waited(path), _spool_locked(path):
+        lines = _read_lines(path)
+        moved = 0
+        result = []
+        for line in lines:
+            try:
+                line.encode("utf-8")  # a line with a bad byte is bad: keep it as it is
+                entry = json.loads(line)
+            except ValueError:
+                entry = None
+            if isinstance(entry, dict) and entry.get("url") == url and entry.get("key_id") == old_id:
+                # The writer's encoding: json.dumps with these separators, keys in the order read.
+                line = json.dumps({**entry, "key_id": new_id}, separators=(",", ":"))
+                moved += 1
+            result.append(line)
+        if moved:
+            temporary = Path(f"{path}.tmp")
+            with _open_retry_file(mode="w", path=temporary) as handle:
+                handle.write("".join(line + "\n" for line in result))
+            os.replace(temporary, path)
+    return moved
+
+
 def drain_ledger_spool(*, config: LedgerConfig, ledger_http: LedgerHttp) -> None:
     """Resend up to LEDGER_DRAIN_BATCH saved events for this URL in one request. Never raises.
 

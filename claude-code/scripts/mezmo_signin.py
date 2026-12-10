@@ -425,6 +425,10 @@ def mint(base: str, grant: Grant, role_id: str, days: int, send: Transport,
         # The token may have been made anyway; it expires on its own.
         raise SignInError(f"Couldn't reach Mezmo to create the token: {error}. If one named '{name}' was made, "
                           f"delete it in Mezmo under User Preferences > Access Tokens.") from error
+    if status >= 500:
+        # A gateway can fail after the API made the token.
+        raise SignInError(f"Mezmo answered HTTP {status} to creating the token: {_reason(answer)}. If one named "
+                          f"'{name}' was made, delete it in Mezmo under User Preferences > Access Tokens.")
     if status != 201:
         raise SignInError(f"Mezmo didn't create the token (HTTP {status}): {_reason(answer)}. Nothing was saved.")
     try:
@@ -479,8 +483,8 @@ def sign_in(mcp_url: str, save: Callable[[str, str], Any], stored: Callable[[str
             wait_seconds: Optional[float] = None, hidden: Optional[Hidden] = None) -> None:
     """Sign in, mint a Readonly token and hand it to save(key, name), which checks and saves it or raises.
 
-    A token save raised on, Ctrl-C included, is deleted again only when stored(key) is False: no key store
-    holds it. stored(key) is None when a store couldn't be read.
+    A token save raised on, Ctrl-C included, is deleted again only when stored(key) is False: the store write
+    never started. stored(key) is True when a store reads it back, None when that is unknown.
     hidden gets each token as it comes in hand, for the caller's hidden_output.
     """
     hidden = hidden if hidden is not None else Hidden()
@@ -537,8 +541,7 @@ def _drop_unsaved(base: str, grant: Grant, minted: Minted, stored: Callable[[str
 
 
 def _stored(stored: Callable[[str], Optional[bool]], key: str) -> Optional[bool]:
-    """True when a key store read back key, False when every store was read and none holds it, None when
-    that is unknown."""
+    """True when a key store read back key, False when no store write started, None when that is unknown."""
     try:
         return stored(key)
     except Exception:  # noqa: BLE001 - an unknown answer

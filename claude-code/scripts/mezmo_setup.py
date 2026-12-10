@@ -252,12 +252,31 @@ def check_until_ready(kind: str, key: str, base: str, send: Transport, ready_sec
     return result
 
 
+def carry_saved_events(ledger_url: str, old_key: str, new_key: str) -> int:
+    """Move the ledger retry file's events for ledger_url from old_key to new_key. Returns how many."""
+    import ledger  # the hooks' module: only save-key needs it here
+
+    return ledger.rekey_ledger_spool(url=ledger_url, old_key=old_key, new_key=new_key)
+
+
+def _old_key(store: Optional[str], kind: str, host: str) -> Optional[str]:
+    """The key store already holds for host, or None when there is none or it can't be read."""
+    if store is None:
+        return None
+    try:
+        return ms.read_key(store, kind, host)
+    except (ms.SettingsError, OSError, subprocess.SubprocessError):
+        return None
+
+
 def save_key(kind: str, key: str, url: str, send: Transport = mc.http_request, platform: Optional[str] = None,
-             shown: Optional[str] = None, ready_seconds: float = 0.0) -> str:
+             shown: Optional[str] = None, ready_seconds: float = 0.0,
+             writing: Optional[Callable[[], None]] = None) -> str:
     """Check the key against the API for url, then save it for that host. Returns the host.
 
     shown names the key in the output in place of its first and last characters; ready_seconds is how long
-    a new key that is refused is checked again."""
+    a new key that is refused is checked again; writing is called just before the first store write.
+    A personal access token that replaces another takes over the ledger events saved for retry with it."""
     base = ms.api_base(url)
     host = ms.api_host(url)
     result = check_until_ready(kind, key, base, send, ready_seconds)
@@ -268,6 +287,10 @@ def save_key(kind: str, key: str, url: str, send: Transport = mc.http_request, p
     data = config()
     recorded = data.get("key_store") if data.get("key_store") in ms.KEY_STORES else None
     store = recorded or ms.best_store(platform)
+    # The hooks read the key from the store config.json names: the key events were queued with.
+    old = _old_key(recorded, kind, host) if kind == ms.PAT else None
+    if writing:
+        writing()
     try:
         ms.write_key(store, kind, host, key)
     except (ms.SettingsError, OSError, subprocess.SubprocessError) as error:
@@ -284,7 +307,22 @@ def save_key(kind: str, key: str, url: str, send: Transport = mc.http_request, p
     ms.write_config(data)
     print(f"ok    saved the {'personal access token' if kind == ms.PAT else 'governance service token'} "
           f"{shown or mc.mask(key)} for {host} ({store})")
+    if old and old != key:
+        _carry(base + ms.LEDGER_PATH, old, key)
     return host
+
+
+def _carry(ledger_url: str, old: str, key: str) -> None:
+    """Carry the old key's saved ledger events over, saying how many. The key is saved already: a failure
+    here only warns."""
+    try:
+        moved = carry_saved_events(ledger_url, old, key)
+    except Exception as error:  # noqa: BLE001 - never undo a saved key over its events
+        print(f"Warning: couldn't move the ledger events saved for retry to the new token "
+              f"({type(error).__name__}); they stay queued for the old one.")
+        return
+    if moved:
+        print(f"ok    {moved} saved ledger event(s) will be sent with the new token")
 
 
 # --- status --------------------------------------------------------------------------------------
@@ -540,20 +578,22 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
                 raise SetupError("--sign-in makes a personal access token: use it with --kind pat.")
             url = current_url(args.mcp_url, cwd)[0]
 
+            wrote = []
+
             def save(key: str, name: str) -> None:
-                save_key(ms.PAT, key, url, send, shown=f"'{name}'", ready_seconds=READY_SECONDS)
+                save_key(ms.PAT, key, url, send, shown=f"'{name}'", ready_seconds=READY_SECONDS,
+                         writing=lambda: wrote.append(True))
 
             def stored(key: str) -> Optional[bool]:
-                # Read the stores, not config.json, which a failed save may not have written. save_key falls back
-                # to the file store when another store refuses the key. None: a store couldn't be read.
-                unknown = False
+                # False only when no store write started: once one did, the store may hold the key over the old
+                # one, whatever it answered, and a read can't say otherwise (secret-tool's lookup exits 1 for a
+                # locked keyring as for a missing key). True when a store reads it back; None otherwise.
+                if not wrote:
+                    return False
                 for store in {ms.key_store() or ms.best_store(), ms.KEY_FILE}:
-                    try:
-                        if ms.read_key(store, ms.PAT, ms.api_host(url)) == key:
-                            return True
-                    except (ms.SettingsError, OSError, subprocess.SubprocessError):
-                        unknown = True
-                return None if unknown else False
+                    if _old_key(store, ms.PAT, ms.api_host(url)) == key:
+                        return True
+                return None
 
             hidden = mezmo_signin.Hidden()
             # The error line too goes through hidden: an error answer can echo a token.
