@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import datetime
+import http.client
 import json
 import os
 import pathlib
@@ -89,7 +90,8 @@ def check_pat(key: str, base: str, send: Transport = mc.http_request) -> CheckRe
     headers = {"Accept": "application/json", "Content-Type": "application/json", "Authorization": ms.authorization(key)}
     try:
         status, body = send("POST", url, headers, b"[]", 20.0)
-    except OSError as error:
+    except (OSError, http.client.HTTPException) as error:
+        # http.client.IncompleteRead, an answer cut short, is no OSError.
         return CheckResult(False, None, f"Couldn't reach Mezmo at {base}: {error}")
     try:
         accepted = json.loads(body).get("accepted")
@@ -541,16 +543,17 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
             def save(key: str, name: str) -> None:
                 save_key(ms.PAT, key, url, send, shown=f"'{name}'", ready_seconds=READY_SECONDS)
 
-            def stored(key: str) -> bool:
+            def stored(key: str) -> Optional[bool]:
                 # Read the stores, not config.json, which a failed save may not have written. save_key falls back
-                # to the file store when another store refuses the key. A store that can't be read holds nothing.
+                # to the file store when another store refuses the key. None: a store couldn't be read.
+                unknown = False
                 for store in {ms.key_store() or ms.best_store(), ms.KEY_FILE}:
                     try:
                         if ms.read_key(store, ms.PAT, ms.api_host(url)) == key:
                             return True
                     except (ms.SettingsError, OSError, subprocess.SubprocessError):
-                        continue
-                return False
+                        unknown = True
+                return None if unknown else False
 
             hidden = mezmo_signin.Hidden()
             # The error line too goes through hidden: an error answer can echo a token.

@@ -38,6 +38,7 @@ import hmac
 import http.client
 import http.server
 import json
+import re
 import secrets
 import sys
 import time
@@ -77,7 +78,11 @@ class SignInError(Exception):
 
 
 class Hidden:
-    """The tokens in hand. redact blanks each, and any start of one a cut-short text kept."""
+    """The tokens in hand. redact blanks each, and any start of one a cut-short text kept, and anything
+    shaped like a Mezmo token, known or not: st[asero]_ and 40 hex digits (auth-provider-service
+    lib/tokens/constants.js), or a start of one."""
+
+    SHAPE = re.compile(r"st[asero]_[0-9a-fA-F]+")
 
     SHORTEST = 8
     BLANK = "[hidden]"
@@ -95,7 +100,7 @@ class Hidden:
             # A reason cut at 200 characters can end inside a token: blank its start too.
             for size in range(len(value) - 1, self.SHORTEST - 1, -1):
                 text = text.replace(value[:size], self.BLANK)
-        return text
+        return self.SHAPE.sub(self.BLANK, text)
 
 
 class _Redacting:
@@ -148,14 +153,16 @@ class Minted:
 
 
 def _reason(body: str) -> str:
-    """The reason an error answer gives, short and printable. Never called with an answer that holds a token."""
+    """The reason an error answer gives, short and printable: only a reason field that is plain text, never
+    an object, which can hold a token Hidden doesn't know yet."""
     try:
         data = json.loads(body)
     except ValueError:
         data = None
     text = ""
     if isinstance(data, dict):
-        parts = [str(data.get(name) or "") for name in ("error", "error_description", "message")]
+        parts = [data.get(name) for name in ("error", "error_description", "message")]
+        parts = [part for part in parts if isinstance(part, str)]
         text = ": ".join(part for part in parts if part)
     elif not isinstance(data, (dict, list)):
         text = body
@@ -467,12 +474,13 @@ def revoke(endpoints: Endpoints, client_id: str, grant: Grant, send: Transport) 
 # --- the whole sign-in ---------------------------------------------------------------------------
 
 
-def sign_in(mcp_url: str, save: Callable[[str, str], Any], stored: Callable[[str], bool], days: int = DEFAULT_DAYS,
+def sign_in(mcp_url: str, save: Callable[[str, str], Any], stored: Callable[[str], Optional[bool]], days: int = DEFAULT_DAYS,
             send: Transport = mc.http_request, open_browser: Optional[Callable[[str], Any]] = None,
             wait_seconds: Optional[float] = None, hidden: Optional[Hidden] = None) -> None:
     """Sign in, mint a Readonly token and hand it to save(key, name), which checks and saves it or raises.
 
-    A token save raised on, Ctrl-C included, is deleted again unless stored(key) says the key store holds it.
+    A token save raised on, Ctrl-C included, is deleted again only when stored(key) is False: no key store
+    holds it. stored(key) is None when a store couldn't be read.
     hidden gets each token as it comes in hand, for the caller's hidden_output.
     """
     hidden = hidden if hidden is not None else Hidden()
@@ -511,10 +519,16 @@ def sign_in(mcp_url: str, save: Callable[[str, str], Any], stored: Callable[[str
             print("Note: the sign-in's own token wasn't revoked; it expires on its own.")
 
 
-def _drop_unsaved(base: str, grant: Grant, minted: Minted, stored: Callable[[str], bool], send: Transport) -> None:
-    """Keep the new token when the key store holds it, else delete it, or name it when that fails."""
-    if _stored(stored, minted.key):
+def _drop_unsaved(base: str, grant: Grant, minted: Minted, stored: Callable[[str], Optional[bool]],
+                  send: Transport) -> None:
+    """Delete the new token only when the key store surely doesn't hold it; otherwise keep and name it."""
+    held = _stored(stored, minted.key)
+    if held:
         print(f"Note: '{minted.name}' is saved here although setup didn't finish; it stays in Mezmo.")
+    elif held is None:
+        # Deleting a token the store holds would leave a dead key saved over the one before it.
+        print(f"Note: '{minted.name}' may be saved here: setup couldn't read the key store back. Run setup's "
+              "status to check, or delete it in Mezmo under User Preferences > Access Tokens.")
     elif delete_token(base, grant, minted, send):
         print(f"ok    deleted '{minted.name}' in Mezmo again, since it wasn't saved")
     else:
@@ -522,13 +536,13 @@ def _drop_unsaved(base: str, grant: Grant, minted: Minted, stored: Callable[[str
               "User Preferences > Access Tokens.")
 
 
-def _stored(stored: Callable[[str], bool], key: str) -> bool:
-    """Whether a key store read back key. A store that can't be read doesn't count: the token is deleted
-    rather than reported saved, since a locked store most likely refused it too."""
+def _stored(stored: Callable[[str], Optional[bool]], key: str) -> Optional[bool]:
+    """True when a key store read back key, False when every store was read and none holds it, None when
+    that is unknown."""
     try:
         return stored(key)
-    except Exception:  # noqa: BLE001 - unknown is not saved
-        return False
+    except Exception:  # noqa: BLE001 - an unknown answer
+        return None
 
 
 def parse_days(text: str) -> int:

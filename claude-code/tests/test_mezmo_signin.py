@@ -68,10 +68,11 @@ class FakeMezmo:
     def __call__(self, method, url, headers, body=None, timeout=None):  # type: ignore[no-untyped-def]
         self.calls.append((method, url, dict(headers), body))
         if (method, url) == ("POST", API + ms.LEDGER_PATH):
-            return self.ledger.pop(0) if len(self.ledger) > 1 else self.ledger[0]
-        if (method, url) not in self.answers:
+            answer = self.ledger.pop(0) if len(self.ledger) > 1 else self.ledger[0]
+        elif (method, url) not in self.answers:
             raise AssertionError(f"unexpected call {method} {url}")
-        answer = self.answers[(method, url)]
+        else:
+            answer = self.answers[(method, url)]
         if isinstance(answer, list):
             # One answer per call, the last one repeated.
             answer = answer.pop(0) if len(answer) > 1 else answer[0]
@@ -399,11 +400,44 @@ class SignInFailurePathTests(SignInTestCase):
                     self.assertIn("User Preferences > Access Tokens", self.out)
                 self.assert_no_secret_shown()
 
-    def test_a_key_store_that_cannot_be_read_does_not_keep_the_unsaved_token(self) -> None:
-        mezmo = FakeMezmo(ledger=((403, '{"code": "EACCESS"}'),))
-        with patch.object(ms, "read_key", side_effect=OSError("security exited 51")):
-            self.assertEqual(self.sign_in(mezmo=mezmo), 1)
-        self.assertNotIn("is saved here", self.out)
+    def test_a_key_store_that_cannot_be_read_back_keeps_the_token_and_says_it_may_be_saved(self) -> None:
+        # Deleting a token the store may hold would leave a dead key saved over the old one: unknown deletes
+        # nothing, and never claims the token is saved.
+        for name, mezmo, failing in (
+                ("store took it, config write failed", FakeMezmo(), "write_config"),
+                ("ledger refused, store locked", FakeMezmo(ledger=((403, '{"code": "EACCESS"}'),)), None)):
+            with self.subTest(name):
+                fails = patch.object(ms, failing, side_effect=OSError("disk full")) if failing else \
+                    contextlib.nullcontext()
+                with fails, patch.object(ms, "read_key", side_effect=OSError("security exited 51")):
+                    self.assertEqual(self.sign_in(mezmo=mezmo), 1)
+                self.assertEqual(mezmo.called("DELETE", API + "/v3/auth/token/token-1"), [])
+                self.assertNotIn("is saved here", self.out)
+                self.assertIn("may be saved here", self.out)
+                self.assertIn("status", self.out)
+                self.assertIn("User Preferences > Access Tokens", self.out)
+                self.assertEqual(len(mezmo.called("POST", IDENTITY + "/revoke")), 2)
+                self.assert_no_secret_shown()
+
+    def test_a_token_nested_in_an_error_answer_is_never_shown(self) -> None:
+        # Mint's error comes before the new token is known, the exchange's before the sign-in's tokens are.
+        mint, token = ("POST", API + "/v3/auth/token"), ("POST", IDENTITY + "/token")
+        for name, call, body in (
+                ("mint, under message", mint, {"message": {"access_key": MINTED}}),
+                ("mint, under error.reason", mint, {"error": {"reason": {"data": {"access_key": MINTED}}}}),
+                ("exchange, under message", token, {"message": {"access_token": OAUTH, "refresh_token": REFRESH}}),
+                ("exchange, under error.reason", token, {"error": {"reason": f"{OAUTH} {REFRESH}"}})):
+            with self.subTest(name):
+                mezmo = FakeMezmo(answers={call: (500 if call == mint else 400, json.dumps(body))})
+                self.assertEqual(self.sign_in(mezmo=mezmo), 1)
+                self.assertTrue(self.err.startswith("Error: "), self.err)
+                self.assert_no_secret_shown()
+
+    def test_a_ledger_answer_cut_short_is_a_plain_failure(self) -> None:
+        mezmo = FakeMezmo(ledger=(http.client.IncompleteRead(b""),))
+        self.assertEqual(self.sign_in(mezmo=mezmo), 1)
+        self.assertIn("Couldn't reach Mezmo", self.out)
+        self.assertTrue(self.err.startswith("Error: Nothing was saved."), self.err)
         self.assertEqual(len(mezmo.called("DELETE", API + "/v3/auth/token/token-1")), 1)
 
     def test_hidden_blanks_a_token_wherever_a_text_is_cut(self) -> None:
@@ -418,6 +452,13 @@ class SignInFailurePathTests(SignInTestCase):
                 self.assertNotIn(OAUTH[:8], text)
         self.assertEqual(hidden.redact(""), "")
         self.assertEqual(mezmo_signin.Hidden().redact("plain"), "plain")
+        # A Mezmo token none was told of, whole or cut short, of each kind.
+        for prefix in ("sta_", "sts_", "ste_", "str_", "sto_"):
+            for size in (1, 8, 40, 41):
+                with self.subTest(prefix=prefix, size=size):
+                    self.assertEqual(mezmo_signin.Hidden().redact(f"a {prefix}{'9f' * size} b"), "a [hidden] b")
+        self.assertEqual(mezmo_signin._reason(json.dumps({"message": {"access_key": MINTED}})), "no reason given")
+        self.assertEqual(mezmo_signin._reason(json.dumps({"error": "denied", "message": ["x"]})), "denied")
 
     def test_an_issuer_with_a_trailing_slash_is_taken(self) -> None:
         meta = json.loads(FakeMezmo().answers[("GET", IDENTITY + "/.well-known/oauth-authorization-server")][1])
