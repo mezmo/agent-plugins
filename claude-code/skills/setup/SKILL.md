@@ -119,10 +119,10 @@ Codex is installed (`--agents claude-code` leaves Codex alone): a `FAIL  codex:`
 Codex was not set up, and the `next` line under it finishes Codex alone; the token stays saved.
 It also gives OpenCode 2.x the Mezmo MCP, its token read from a 0600 file: a `FAIL  opencode:`
 line says why it did not (OpenCode 1.x, or a `mezmo` MCP entry the user wrote); tell the user.
-Agents that read the token only from `MEZMO_MCP_TOKEN` (Cursor, Windsurf, GitHub Copilot) get an
-entry naming it, and the `info` lines say how to set it from the key store: read those steps to
-the user as printed. They show commands, never the token; never run them yourself or echo the
-variable.
+Agents that read the token only from `MEZMO_MCP_TOKEN` (Cursor, Windsurf, GitHub Copilot, Goose)
+get an entry naming it, and the `info` lines say how to set it from the key store: read those
+steps to the user as printed. They show commands, never the token; never run them yourself or
+echo the variable.
 When it stops, read its `need` and `next` lines to the user. It sets up no Governance: offer section 5 as an optional
 later step, which needs a service token for now.
 

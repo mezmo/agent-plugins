@@ -228,6 +228,7 @@ class SignupCase(unittest.TestCase):
         self.addCleanup(sleep.stop)
         # Only Claude Code is installed, unless a test says so: no test runs this machine's Codex setup.
         self.installed = {"claude-code"}
+        self.real_detected = signup.detected
         detect = mock.patch.object(signup, "detected", side_effect=lambda agent: agent in self.installed)
         detect.start()
         self.addCleanup(detect.stop)
@@ -1387,10 +1388,7 @@ def filled(entry: dict, url: str) -> dict:
     return json.loads(json.dumps(entry).replace('"{url}"', json.dumps(url)))
 
 
-class EnvAgentTests(SignupCase):
-    """Agents that read an MCP header only from the environment get an entry naming MEZMO_MCP_TOKEN, and the
-    report says how to set it from the key store: no file and no output holds the token."""
-
+class EnvAgentCase(SignupCase):
     def setUp(self) -> None:
         super().setUp()
         self.home = Path(tempfile.mkdtemp())
@@ -1406,14 +1404,19 @@ class EnvAgentTests(SignupCase):
         self.host = urlsplit(self.origin).netloc
         self.key_file = self.home / ".mezmo" / "keys" / f"{self.host.replace(':', '_')}.pat"
 
-    def config(self, agent: str) -> Path:
-        return self.home / ENV_AGENTS[agent][0]
-
     def run_signup(self, *args: str) -> tuple:
         return self.signup("--email", EMAIL, *args, save=signup.save_key)
 
     def result_for(self, result: dict, agent: str) -> dict:
         return next(a for a in result["agents"] if a["agent"] == agent)
+
+
+class EnvAgentTests(EnvAgentCase):
+    """Agents that read an MCP header only from the environment get an entry naming MEZMO_MCP_TOKEN, and the
+    report says how to set it from the key store: no file and no output holds the token."""
+
+    def config(self, agent: str) -> Path:
+        return self.home / ENV_AGENTS[agent][0]
 
     def test_each_agent_gets_an_entry_that_names_the_variable_and_no_token(self) -> None:
         for agent, (_, servers, entry) in ENV_AGENTS.items():
@@ -1517,6 +1520,133 @@ class EnvAgentTests(SignupCase):
                 path.write_text(json.dumps(theirs))
                 self.assertIsNone(signup.ms.remove_agent_mcp(agent, "api.example.test"))
                 self.assertEqual(json.loads(path.read_text()), theirs)
+
+
+GOOSE_CONFIG = """\
+# my goose settings
+GOOSE_PROVIDER: anthropic   # keep this comment
+GOOSE_MODEL: "claude-x"
+extensions:
+  developer:
+    enabled: true   # mine
+    name: developer
+    type: builtin
+  # a note before the next one
+  memory:
+    enabled: false
+    type: builtin
+# trailing comment
+other_list:
+  - a
+  - b
+"""
+
+GOOSE_MEZMO = """\
+  mezmo:
+    name: "mezmo"
+    description: "Mezmo MCP"
+    type: "streamable_http"
+    uri: "{url}"
+    headers:
+      Authorization: "Token ${{MEZMO_MCP_TOKEN}}"
+    env_keys:
+      - "MEZMO_MCP_TOKEN"
+    enabled: true
+    timeout: 300
+"""
+
+
+class GooseTests(EnvAgentCase):
+    """Goose keeps its extensions in YAML: setup edits the text, so the user's comments, order and keys stay."""
+
+    def config(self, agent: str = "goose") -> Path:
+        return self.home / ".config" / "goose" / "config.yaml"
+
+    def write(self, text: str) -> Path:
+        path = self.config()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def with_mezmo(self, url: str) -> str:
+        cut = GOOSE_CONFIG.index("# trailing comment")
+        return GOOSE_CONFIG[:cut] + GOOSE_MEZMO.format(url=url) + GOOSE_CONFIG[cut:]
+
+    def test_goose_gets_an_entry_that_names_the_variable_and_no_token(self) -> None:
+        self.installed = {"claude-code", "goose"}
+        path = self.write(GOOSE_CONFIG)
+        code, result, err = self.run_signup("--replace-key")
+        self.assertEqual(code, 0, err)
+        mine = self.result_for(result, "goose")
+        self.assertEqual(mine["state"], signup.SET_UP, mine)
+        self.assertEqual(path.read_text(), self.with_mezmo(self.mcp))
+        self.assertNotIn(KEY, path.read_text())
+        self.assertNotIn(KEY, json.dumps(result) + err)
+        self.assertEqual(mine["tokenEnv"]["export"],
+                         f'export MEZMO_MCP_TOKEN="$(cat {shlex.quote(str(self.key_file))})"')
+        # A rerun replaces setup's own entry in place, and nothing else.
+        signup.ms.set_agent_mcp("goose", "https://mcp.example.test/mcp")
+        self.assertEqual(path.read_text(), self.with_mezmo("https://mcp.example.test/mcp"))
+
+    def test_a_missing_file_or_extensions_key_gets_one(self) -> None:
+        for before, after in (
+                (None, "extensions:\n" + GOOSE_MEZMO.format(url="https://mcp.example.test/mcp")),
+                ("GOOSE_MODEL: x", "GOOSE_MODEL: x\nextensions:\n" + GOOSE_MEZMO.format(url="https://mcp.example.test/mcp")),
+                ("extensions: {}  # none yet\nGOOSE_MODEL: x\n",
+                 "extensions:\n" + GOOSE_MEZMO.format(url="https://mcp.example.test/mcp") + "GOOSE_MODEL: x\n")):
+            with self.subTest(before=before):
+                path = self.config()
+                if before is None:
+                    shutil.rmtree(path.parent, ignore_errors=True)
+                else:
+                    self.write(before)
+                signup.ms.set_agent_mcp("goose", "https://mcp.example.test/mcp")
+                self.assertEqual(path.read_text(), after)
+
+    def test_a_mezmo_entry_setup_did_not_write_or_yaml_it_cannot_edit_safely_is_left_alone(self) -> None:
+        cases = {
+            "theirs": GOOSE_CONFIG.replace("  memory:", "  mezmo:\n    uri: https://mcp.example.test/mcp\n"
+                                           "    headers:\n      Authorization: Token my-own\n  memory:"),
+            "inline": GOOSE_CONFIG.replace("  memory:\n", "  mezmo: {type: sse}\n  memory:\n"),
+            "flow": "extensions: {developer: {enabled: true}}\n",
+            "tab": "extensions:\n\tdeveloper:\n",
+            "documents": "a: 1\n---\nextensions:\n",
+            "anchor": "extensions: &ext\n  developer: {}\n",
+            "twice": "extensions:\nextensions:\n",
+            "odd": "[a, b]\n",
+        }
+        for name, text in cases.items():
+            with self.subTest(case=name):
+                path = self.write(text)
+                with self.assertRaises(signup.ms.SettingsError):
+                    signup.ms.set_agent_mcp("goose", "https://mcp.example.test/mcp")
+                self.assertEqual(path.read_text(), text)
+                self.assertIsNone(signup.ms.remove_agent_mcp("goose", "api.example.test")
+                                  if name in ("theirs", "inline") else None)
+                self.assertEqual(path.read_text(), text)
+
+    def test_goose_counts_as_installed_by_its_binary_or_its_config_folder(self) -> None:
+        empty = self.home / "bin"
+        empty.mkdir()
+        detected = self.real_detected
+        with mock.patch.dict(os.environ, {"PATH": str(empty)}):
+            self.assertFalse(detected("goose"))
+            self.config().parent.mkdir(parents=True)
+            self.assertTrue(detected("goose"))
+
+    def test_remove_takes_out_only_setups_entry_for_that_environment(self) -> None:
+        path = self.write(GOOSE_CONFIG)
+        signup.ms.set_agent_mcp("goose", "https://mcp.example.test/mcp")
+        self.assertIsNone(signup.ms.remove_agent_mcp("goose", "api.other.example.test"))
+        self.assertEqual(path.read_text(), self.with_mezmo("https://mcp.example.test/mcp"))
+        removed = {label: changed for label, changed, _ in signup.ms.remove_mcp_entries("api.example.test")}
+        self.assertEqual(removed["Goose"], path.resolve())
+        self.assertEqual(path.read_text(), GOOSE_CONFIG)
+        # The last extension gone leaves an empty map, not a null.
+        self.write("extensions:\n")
+        signup.ms.set_agent_mcp("goose", "https://mcp.example.test/mcp")
+        signup.ms.remove_agent_mcp("goose", "api.example.test")
+        self.assertEqual(path.read_text(), "extensions: {}\n")
 
 
 class EnvAgentDetectTests(unittest.TestCase):

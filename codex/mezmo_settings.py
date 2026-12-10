@@ -766,6 +766,7 @@ class McpAgent(NamedTuple):
     servers: str  # the top-level key that maps server names to entries
     url_key: str
     entry: dict  # the entry for an MCP URL, with "{url}" where the URL goes
+    yaml: bool = False  # a YAML config: yaml_set and yaml_remove edit its text in place
 
     @property
     def auth(self) -> str:
@@ -779,6 +780,13 @@ def _cursor() -> Path:
 def _copilot() -> Path:
     home = os.environ.get("COPILOT_HOME", "").strip()
     return Path(home).expanduser() if home else Path.home() / ".copilot"
+
+
+def _goose() -> Path:
+    if os.name == "nt":
+        return Path(os.environ.get("APPDATA", str(Path.home()))) / "Block" / "goose" / "config"
+    home = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    return (Path(home).expanduser() if home else Path.home() / ".config") / "goose"
 
 
 def _devin() -> Path:
@@ -803,6 +811,13 @@ MCP_AGENTS: Tuple[McpAgent, ...] = (
              lambda: _copilot() / "mcp-config.json", "mcpServers", "url",
              {"type": "http", "url": "{url}", "headers": {"Authorization": f"Token ${{{MCP_TOKEN_ENV}}}"},
               "tools": ["*"]}),
+    # https://goose-docs.ai/docs/guides/config-files: ~/.config/goose/config.yaml (Windows
+    # %APPDATA%\Block\goose\config\config.yaml); https://goose-docs.ai/docs/getting-started/using-extensions:
+    # extensions.<name> with type streamable_http and uri.
+    McpAgent("goose", "Goose", ("goose",), lambda: (_goose(),), lambda: _goose() / "config.yaml", "extensions", "uri",
+             {"name": "mezmo", "description": "Mezmo MCP", "type": "streamable_http", "uri": "{url}",
+              "headers": {"Authorization": f"Token ${{{MCP_TOKEN_ENV}}}"}, "env_keys": [MCP_TOKEN_ENV],
+              "enabled": True, "timeout": 300}, yaml=True),
 )
 
 
@@ -870,6 +885,9 @@ def set_agent_mcp(name: str, url: str) -> Path:
     write."""
     agent = mcp_agent(name)
     path = Path(os.path.realpath(agent.config()))
+    if agent.yaml:
+        write_agent_config(path, yaml_set(path, agent, _filled(agent.entry, url)))
+        return path
     data = read_json_config(path, (agent.servers,))
     servers = data.get(agent.servers, {})
     if "mezmo" in servers and not _owned(agent, servers["mezmo"]):
@@ -884,6 +902,11 @@ def remove_agent_mcp(name: str, host: str) -> Optional[Path]:
     Raises SettingsError for a file it can't read, or OSError."""
     agent = mcp_agent(name)
     path = Path(os.path.realpath(agent.config()))
+    if agent.yaml:
+        text = yaml_remove(path, agent, host)
+        if text is not None:
+            write_agent_config(path, text)
+        return path if text is not None else None
     data = read_json_config(path, (agent.servers,))
     servers = dict(data.get(agent.servers, {}))
     entry = servers.get("mezmo")
@@ -907,6 +930,188 @@ def remove_mcp_entries(host: str) -> List[Tuple[str, Optional[Path], Optional[st
         except (SettingsError, OSError) as error:
             results.append((label, None, str(error)))
     return results
+
+
+# A YAML config is edited as text, so the user's comments, order and keys stay. Only a plain block
+# mapping is edited: top-level keys, the servers key holding a block mapping of names, each name's
+# entry a block below it. Anything else (tabs, flow style at those levels, several documents) is refused.
+
+YAML_KEY = re.compile(r"""^( *)([^\s#'"\[\]{},&*!|>%@`?:-][^:#]*?|"[^"\\]*"|'[^']*')\s*:(?:\s+(.*?))?\s*$""")
+
+
+def _yaml_content(line: str) -> bool:
+    stripped = line.strip()
+    return bool(stripped) and not stripped.startswith("#")
+
+
+def _yaml_indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def _yaml_item(line: str) -> bool:
+    """A sequence item: it never starts a key, so it belongs to the key above it."""
+    return line.lstrip(" ").startswith(("- ", "-\n")) or line.strip() == "-"
+
+
+def _yaml_scalar(value: str) -> str:
+    value = value.strip()
+    if value.startswith('"'):
+        try:
+            return str(json.loads(value))
+        except ValueError:
+            return value
+    if value.startswith("'") and value.endswith("'") and len(value) > 1:
+        return value[1:-1].replace("''", "'")
+    return re.sub(r"\s+#.*$", "", value)
+
+
+def _yaml_lines(value: object, indent: int) -> List[str]:
+    pad = " " * indent
+    lines: List[str] = []
+    for key, item in value.items():  # type: ignore[attr-defined]
+        if isinstance(item, dict):
+            lines += [f"{pad}{key}:\n", *_yaml_lines(item, indent + 2)]
+        elif isinstance(item, list):
+            lines += [f"{pad}{key}:\n", *(f"{pad}  - {json.dumps(part)}\n" for part in item)]
+        else:
+            lines.append(f"{pad}{key}: {json.dumps(item)}\n")
+    return lines
+
+
+class _YamlServers(NamedTuple):
+    lines: List[str]
+    header: Optional[int]  # the servers key's line, or None
+    flow_empty: bool  # written as `key: {}`
+    end: int  # one past the block's last content line
+    child: Optional[int]  # the children's indent
+    mezmo: Optional[Tuple[int, int]]  # [start, end) of the mezmo child, or None
+    mezmo_block: bool  # the mezmo child holds a block below its key
+
+
+def _yaml_servers(path: Path, text: str, key: str) -> _YamlServers:
+    """Find the servers key and its mezmo child. Raises SettingsError for YAML this cannot edit safely."""
+    refuse = SettingsError(f"{path} is not YAML setup can edit safely (it edits only plain block mappings);"
+                           " nothing was changed")
+    lines = text.splitlines(keepends=True)
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+    header, flow_empty = None, False
+    for i, line in enumerate(lines):
+        if not _yaml_content(line):
+            continue
+        if "\t" in line[:len(line) - len(line.lstrip(" \t"))] or line.startswith(("%", "...")) or \
+                (line.startswith("---") and any(_yaml_content(earlier) for earlier in lines[:i])):
+            raise refuse
+        if _yaml_indent(line) or line.startswith("---"):
+            continue
+        match = YAML_KEY.match(line.rstrip("\n"))
+        if match is None:
+            if _yaml_item(line):
+                continue
+            raise refuse
+        if _yaml_scalar(match.group(2)) != key:
+            continue
+        value = (match.group(3) or "").split(" #")[0].strip()
+        if header is not None or value not in ("", "{}") and not value.startswith("#"):
+            raise refuse
+        header, flow_empty = i, value == "{}"
+    if header is None or flow_empty:
+        return _YamlServers(lines, header, flow_empty, len(lines), None, None, False)
+    end, child, mezmo = header + 1, None, None
+    for i in range(header + 1, len(lines)):
+        line = lines[i]
+        if not _yaml_content(line):
+            continue
+        indent = _yaml_indent(line)
+        if indent == 0 and not _yaml_item(line):
+            break
+        end = i + 1
+        if child is None:
+            child = indent
+        if indent < child:
+            raise refuse
+        if indent == child and not _yaml_item(line):
+            match = YAML_KEY.match(line.rstrip("\n"))
+            if match is None:
+                raise refuse
+            if mezmo is not None and mezmo[1] == -1:
+                mezmo = (mezmo[0], i)
+            if _yaml_scalar(match.group(2)) == "mezmo":
+                mezmo = (i, -1)
+    if mezmo is not None and mezmo[1] == -1:
+        mezmo = (mezmo[0], end)
+    block = False
+    if mezmo is not None:
+        # The child's own lines end at its last content line: comments after it stay with what follows.
+        start, stop = mezmo
+        while stop > start + 1 and not _yaml_content(lines[stop - 1]):
+            stop -= 1
+        mezmo = (start, stop)
+        value = (YAML_KEY.match(lines[start].rstrip("\n")).group(3) or "").strip()  # type: ignore[union-attr]
+        block = value == "" or value.startswith("#")
+    return _YamlServers(lines, header, False, end, child, mezmo, block)
+
+
+def _yaml_field(lines: List[str], name: str) -> Optional[str]:
+    """The last `name: value` among lines, unquoted."""
+    found = None
+    for line in lines:
+        match = YAML_KEY.match(line.rstrip("\n"))
+        if match and _yaml_scalar(match.group(2)) == name and match.group(3):
+            found = _yaml_scalar(match.group(3))
+    return found
+
+
+def _yaml_owned(agent: McpAgent, found: _YamlServers) -> bool:
+    if found.mezmo is None or not found.mezmo_block:
+        return False
+    return _yaml_field(found.lines[found.mezmo[0] + 1:found.mezmo[1]], "Authorization") == agent.auth
+
+
+def _read_yaml(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
+    except (OSError, UnicodeError) as error:
+        raise SettingsError(f"{path} can't be read ({error}); nothing was changed") from error
+
+
+def yaml_set(path: Path, agent: McpAgent, entry: dict) -> str:
+    """path's text with the agent's servers key holding setup's mezmo entry. Raises SettingsError."""
+    found = _yaml_servers(path, _read_yaml(path), agent.servers)
+    lines = list(found.lines)
+    if found.mezmo is not None and not _yaml_owned(agent, found):
+        raise SettingsError(f"{path} already has an MCP server named mezmo that setup did not write; nothing was"
+                            " changed")
+    if found.header is None:
+        lines += [f"{agent.servers}:\n", *_yaml_lines({"mezmo": entry}, 2)]
+    elif found.flow_empty:
+        lines[found.header:found.header + 1] = [f"{agent.servers}:\n", *_yaml_lines({"mezmo": entry}, 2)]
+    elif found.mezmo is not None:
+        lines[found.mezmo[0]:found.mezmo[1]] = _yaml_lines({"mezmo": entry}, found.child or 2)
+    else:
+        lines[found.end:found.end] = _yaml_lines({"mezmo": entry}, found.child or 2)
+    text = "".join(lines)
+    check = _yaml_servers(path, text, agent.servers)
+    if not _yaml_owned(agent, check) or _yaml_field(check.lines[check.mezmo[0]:check.mezmo[1]],  # type: ignore[index]
+                                                   agent.url_key) != entry[agent.url_key]:
+        raise SettingsError(f"{path} could not be edited safely; nothing was changed")
+    return text
+
+
+def yaml_remove(path: Path, agent: McpAgent, host: str) -> Optional[str]:
+    """path's text without setup's mezmo entry for host, or None when it has none."""
+    found = _yaml_servers(path, _read_yaml(path), agent.servers)
+    if not _yaml_owned(agent, found):
+        return None
+    start, stop = found.mezmo  # type: ignore[misc]
+    if not _same_host(_yaml_field(found.lines[start:stop], agent.url_key), host):
+        return None
+    lines = found.lines[:start] + found.lines[stop:]
+    if not any(_yaml_content(line) for line in lines[found.header + 1:found.end - (stop - start)]):  # type: ignore[operator]
+        lines[found.header] = f"{agent.servers}: {{}}\n"  # type: ignore[index]
+    return "".join(lines)
 
 
 # --- Codex's setup launcher ----------------------------------------------------------------------

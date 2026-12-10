@@ -182,6 +182,20 @@ detected.
 
 Code Mode's `execute_bash` is still denied outright.
 
+## Mezmo MCP
+
+`mezmo-governance signup` adds the Mezmo MCP as `extensions.mezmo` in
+`~/.config/goose/config.yaml` (under `XDG_CONFIG_HOME` when it is set):
+type `streamable_http`, `uri`, an `Authorization` header of
+`Token ${MEZMO_MCP_TOKEN}` and `env_keys: [MEZMO_MCP_TOKEN]`
+([docs](https://goose-docs.ai/docs/getting-started/using-extensions)),
+so the file holds no token. It edits the file as text, so your comments
+and other keys stay; YAML it can't edit safely (flow style, tabs,
+anchors, several documents) is left alone with a reason. Set
+`MEZMO_MCP_TOKEN` as signup's last message says and restart Goose.
+`/mezmo:remove` deletes the entry. On Windows, Goose reads
+`%APPDATA%\Block\goose\config\config.yaml`.
+
 ## What the hook sends
 
 Allow prints nothing. Deny:

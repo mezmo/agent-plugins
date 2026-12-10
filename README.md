@@ -489,6 +489,11 @@ writes a `mezmo` entry whose `Authorization` header names
 - GitHub Copilot (CLI and VS Code): `~/.copilot/mcp-config.json`, or
   under `COPILOT_HOME`, `mcpServers.mezmo` of type `http` with
   `tools: ["*"]`, header `Token ${MEZMO_MCP_TOKEN}`.
+- Goose: `extensions.mezmo` in `~/.config/goose/config.yaml` (under
+  `XDG_CONFIG_HOME` when set), type `streamable_http`, header
+  `Token ${MEZMO_MCP_TOKEN}`, `env_keys: [MEZMO_MCP_TOKEN]`. Setup
+  edits the YAML as text and keeps your comments and keys; it refuses
+  YAML other than plain block mappings, and changes nothing then.
 
 The last message then says, once for all of them, how to set
 `MEZMO_MCP_TOKEN` from the store that holds the token: an `export` line
