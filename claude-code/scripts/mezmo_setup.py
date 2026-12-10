@@ -102,7 +102,9 @@ def check_pat(key: str, base: str, send: Transport = mc.http_request) -> CheckRe
             f"Mezmo ({base}) rejected the personal access token (HTTP {status}). Use a current token for this "
             f"environment: {ms.PAT_WHERE}."
         ))
-    return CheckResult(False, status, f"Unexpected answer from the Mezmo ledger at {base} (HTTP {status}): {body.strip()[:200]}")
+    # An answer can echo the request's Authorization header: blank the key before cutting the text short.
+    reason = body.replace(key, "[the token]").strip()[:200]
+    return CheckResult(False, status, f"Unexpected answer from the Mezmo ledger at {base} (HTTP {status}): {reason}")
 
 
 def check_governance(key: str, base: str, send: Transport = mc.http_request) -> CheckResult:
@@ -510,6 +512,9 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+ERRORS = (SetupError, mezmo_signin.SignInError, ms.SettingsError, ValueError, OSError, subprocess.SubprocessError)
+
+
 def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request,
          claude: ClaudeRunner = mc.run_claude, cwd: Optional[pathlib.Path] = None) -> int:
     args = _parser().parse_args(argv)
@@ -538,11 +543,24 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
 
             def stored(key: str) -> bool:
                 # Read the stores, not config.json, which a failed save may not have written. save_key falls back
-                # to the file store when another store refuses the key.
-                stores = {ms.key_store() or ms.best_store(), ms.KEY_FILE}
-                return any(ms.read_key(store, ms.PAT, ms.api_host(url)) == key for store in stores)
+                # to the file store when another store refuses the key. A store that can't be read holds nothing.
+                for store in {ms.key_store() or ms.best_store(), ms.KEY_FILE}:
+                    try:
+                        if ms.read_key(store, ms.PAT, ms.api_host(url)) == key:
+                            return True
+                    except (ms.SettingsError, OSError, subprocess.SubprocessError):
+                        continue
+                return False
 
-            mezmo_signin.sign_in(url, save, stored, days=args.expire_days or mezmo_signin.DEFAULT_DAYS, send=send)
+            hidden = mezmo_signin.Hidden()
+            # The error line too goes through hidden: an error answer can echo a token.
+            with mezmo_signin.hidden_output(hidden):
+                try:
+                    mezmo_signin.sign_in(url, save, stored, days=args.expire_days or mezmo_signin.DEFAULT_DAYS,
+                                         send=send, hidden=hidden)
+                except ERRORS as error:
+                    print(f"Error: {error}", file=sys.stderr)
+                    return 1
             return 0
         if args.command == "save-key":
             try:
@@ -608,8 +626,7 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
             return check(send, cwd, args.mcp_url)
         if args.command == "remove":
             return remove(args.here, cwd)
-    except (SetupError, mezmo_signin.SignInError, ms.SettingsError, ValueError, OSError,
-            subprocess.SubprocessError) as error:
+    except ERRORS as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
     return 2

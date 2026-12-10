@@ -5,6 +5,7 @@ Mezmo and the browser are fakes. The browser fake calls the loopback callback fo
 
 import contextlib
 import datetime
+import http.client
 import io
 import json
 import os
@@ -71,6 +72,9 @@ class FakeMezmo:
         if (method, url) not in self.answers:
             raise AssertionError(f"unexpected call {method} {url}")
         answer = self.answers[(method, url)]
+        if isinstance(answer, list):
+            # One answer per call, the last one repeated.
+            answer = answer.pop(0) if len(answer) > 1 else answer[0]
         if isinstance(answer, Exception):
             raise answer
         return answer
@@ -346,6 +350,75 @@ class SignInRefusalTests(SignInTestCase):
         self.assertEqual(len(mezmo.called("POST", IDENTITY + "/revoke")), 2)
         self.assertIsNone(self.saved())
         self.assert_no_secret_shown()
+
+class SignInFailurePathTests(SignInTestCase):
+    """The minted token on failure paths: never shown, always cleaned up, the original error kept."""
+
+    def test_a_ledger_answer_that_echoes_the_token_is_shown_redacted(self) -> None:
+        for name, body in (("whole", f'{{"error": "bad header", "authorization": "Token {MINTED}"}}'),
+                           ("cut at 200", "x" * 190 + MINTED)):
+            with self.subTest(name):
+                mezmo = FakeMezmo(ledger=((500, body),))
+                self.assertEqual(self.sign_in(mezmo=mezmo), 1)
+                self.assert_no_secret_shown()
+                self.assertNotIn(MINTED[:8], self.out + self.err)
+                self.assertEqual(len(mezmo.called("DELETE", API + "/v3/auth/token/token-1")), 1)
+
+    def test_oauth_error_answers_that_echo_a_token_are_shown_redacted(self) -> None:
+        echo = json.dumps({"error": "bad request", "message": f"Bearer {OAUTH} refresh {REFRESH}"})
+        for name, call, answer in (
+                ("role list", ("GET", API + "/v3/auth/role"), (500, echo)),
+                ("mint", ("POST", API + "/v3/auth/token"), (500, echo)),
+                ("mint, token in a refusal", ("POST", API + "/v3/auth/token"),
+                 (400, json.dumps({"data": {"token_id": "token-1", "access_key": MINTED}})))):
+            with self.subTest(name):
+                mezmo = FakeMezmo(answers={call: answer})
+                self.assertEqual(self.sign_in(mezmo=mezmo), 1)
+                self.assertTrue(self.err.startswith("Error: "), self.err)
+                self.assert_no_secret_shown()
+                self.assertEqual(len(mezmo.called("POST", IDENTITY + "/revoke")), 2)
+
+    def test_a_cleanup_error_keeps_the_original_error_and_still_revokes(self) -> None:
+        refused = (403, '{"code": "EACCESS"}')
+        delete = ("DELETE", API + "/v3/auth/token/token-1")
+        token = ("POST", API + "/v3/auth/token")
+        revoke = ("POST", IDENTITY + "/revoke")
+        for name, answers in (
+                ("delete cut short", {delete: http.client.IncompleteRead(b"")}),
+                ("token id that can't go in a URL", {token: (201, json.dumps(
+                    {"data": {"token_id": "\ud800", "access_key": MINTED}}))}),
+                ("first revocation cut short", {revoke: [http.client.IncompleteRead(b""), (200, "")]})):
+            with self.subTest(name):
+                mezmo = FakeMezmo(ledger=(refused,), answers=answers)
+                self.assertEqual(self.sign_in(mezmo=mezmo), 1)
+                self.assertIn("rejected the personal access token", self.out)
+                self.assertTrue(self.err.startswith("Error: Nothing was saved."), self.err)
+                self.assertEqual(len(mezmo.called(*revoke)), 2)
+                if name != "first revocation cut short":
+                    self.assertIn("Claude Code setup", self.out)
+                    self.assertIn("User Preferences > Access Tokens", self.out)
+                self.assert_no_secret_shown()
+
+    def test_a_key_store_that_cannot_be_read_does_not_keep_the_unsaved_token(self) -> None:
+        mezmo = FakeMezmo(ledger=((403, '{"code": "EACCESS"}'),))
+        with patch.object(ms, "read_key", side_effect=OSError("security exited 51")):
+            self.assertEqual(self.sign_in(mezmo=mezmo), 1)
+        self.assertNotIn("is saved here", self.out)
+        self.assertEqual(len(mezmo.called("DELETE", API + "/v3/auth/token/token-1")), 1)
+
+    def test_hidden_blanks_a_token_wherever_a_text_is_cut(self) -> None:
+        import mezmo_signin
+        hidden = mezmo_signin.Hidden()
+        hidden.add(MINTED, OAUTH, None, "", "short")
+        self.assertEqual(hidden.values, [MINTED, OAUTH], "nothing empty or under 8 characters")
+        for cut in range(len(MINTED) + 1):
+            with self.subTest(cut=cut):
+                text = hidden.redact("x" * 3 + MINTED[:cut] + " then " + OAUTH + OAUTH)
+                self.assertNotIn(MINTED[:max(cut, 8)], text)
+                self.assertNotIn(OAUTH[:8], text)
+        self.assertEqual(hidden.redact(""), "")
+        self.assertEqual(mezmo_signin.Hidden().redact("plain"), "plain")
+
 
 
 if __name__ == "__main__":

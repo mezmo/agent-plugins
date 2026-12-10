@@ -21,23 +21,29 @@ A token created with no roles inherits all of its user's rights, an admin's poli
 access_token:manage included, so the new token names the Readonly role.
 
 No token is printed, logged, written to a file other than the key store, or put in a command line.
+Every line the sign-in prints goes through Hidden, which blanks each token in hand, so an error
+answer that echoes one shows only the blank. Cleanup steps never raise: each runs on its own, and
+the error that stopped the sign-in is the one reported.
 """
 
 from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import dataclasses
 import datetime
 import hashlib
 import hmac
+import http.client
 import http.server
 import json
 import secrets
+import sys
 import time
 import urllib.parse
 import webbrowser
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import mezmo_common as mc
 import mezmo_settings as ms
@@ -60,12 +66,60 @@ TIMEOUT = 20.0
 
 Transport = Callable[..., Tuple[int, str]]
 # Only some Mezmo environments offer OAuth sign-in yet: one that doesn't has no resource metadata.
+# A cut-short read raises http.client.IncompleteRead, which is no OSError.
+NETWORK = (OSError, http.client.HTTPException)
 NOT_OFFERED = ("Sign-in isn't available for this Mezmo environment yet. Use the key file or paste a token from "
                "User Preferences > Access Tokens instead.")
 
 
 class SignInError(Exception):
     pass
+
+
+class Hidden:
+    """The tokens in hand. redact blanks each, and any start of one a cut-short text kept."""
+
+    SHORTEST = 8
+    BLANK = "[hidden]"
+
+    def __init__(self) -> None:
+        self.values: List[str] = []
+
+    def add(self, *values: Optional[str]) -> None:
+        self.values.extend(v for v in values if v and len(v) >= self.SHORTEST and v not in self.values)
+
+    def redact(self, text: str) -> str:
+        for value in sorted(self.values, key=len, reverse=True):
+            text = text.replace(value, self.BLANK)
+        for value in self.values:
+            # A reason cut at 200 characters can end inside a token: blank its start too.
+            for size in range(len(value) - 1, self.SHORTEST - 1, -1):
+                text = text.replace(value[:size], self.BLANK)
+        return text
+
+
+class _Redacting:
+    """A text stream that writes through Hidden."""
+
+    def __init__(self, stream: Any, hidden: Hidden) -> None:
+        self._stream, self._hidden = stream, hidden
+
+    def write(self, text: str) -> int:
+        return self._stream.write(self._hidden.redact(text))
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._stream, name)
+
+
+@contextlib.contextmanager
+def hidden_output(hidden: Hidden) -> Iterator[Hidden]:
+    """Send stdout and stderr through hidden for the whole sign-in, its error line included."""
+    out, err = sys.stdout, sys.stderr
+    sys.stdout, sys.stderr = _Redacting(out, hidden), _Redacting(err, hidden)
+    try:
+        yield hidden
+    finally:
+        sys.stdout, sys.stderr = out, err
 
 
 @dataclasses.dataclass
@@ -103,8 +157,11 @@ def _reason(body: str) -> str:
     if isinstance(data, dict):
         parts = [str(data.get(name) or "") for name in ("error", "error_description", "message")]
         text = ": ".join(part for part in parts if part)
-    text = "".join(c for c in (text or body) if c.isprintable()).strip()
-    return text[:200]
+    elif not isinstance(data, (dict, list)):
+        text = body
+    # A JSON answer with no reason may hold anything, a new token included: say nothing of it.
+    text = "".join(c for c in text if c.isprintable()).strip()
+    return text[:200] or "no reason given"
 
 
 def _json(status: int, body: str, what: str) -> Dict[str, Any]:
@@ -139,7 +196,7 @@ def _well_known(url: str, name: str) -> str:
 def _get(url: str, what: str, send: Transport, headers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     try:
         status, body = send("GET", url, {"Accept": "application/json", **(headers or {})}, None, TIMEOUT)
-    except OSError as error:
+    except NETWORK as error:
         raise SignInError(f"Couldn't reach {what}: {error}") from error
     if status != 200:
         raise SignInError(f"{what} answered HTTP {status}: {_reason(body)}")
@@ -162,7 +219,7 @@ def discover(mcp_url: str, send: Transport) -> Endpoints:
     lookup = _well_known(mcp_url, "oauth-protected-resource")
     try:
         status, body = send("GET", lookup, {"Accept": "application/json"}, None, TIMEOUT)
-    except OSError as error:
+    except NETWORK as error:
         raise SignInError(f"Couldn't reach Mezmo MCP's sign-in metadata: {error}") from error
     if status == 404:
         raise SignInError(NOT_OFFERED)
@@ -205,7 +262,7 @@ def register(endpoints: Endpoints, redirect_uri: str, send: Transport) -> str:
     }
     try:
         status, answer = send("POST", endpoints.registration, JSON, json.dumps(body).encode(), TIMEOUT)
-    except OSError as error:
+    except NETWORK as error:
         raise SignInError(f"Couldn't reach Mezmo's authorization server: {error}") from error
     if status == 404:
         raise SignInError(no_registration())
@@ -312,7 +369,7 @@ def exchange(endpoints: Endpoints, client_id: str, code: str, redirect_uri: str,
             "redirect_uri": redirect_uri, "code_verifier": verifier}
     try:
         status, body = send("POST", endpoints.token, FORM, _form(form), TIMEOUT)
-    except OSError as error:
+    except NETWORK as error:
         raise SignInError(f"Couldn't reach Mezmo's authorization server: {error}") from error
     if status != 200:
         # An error answer holds no token.
@@ -357,7 +414,7 @@ def mint(base: str, grant: Grant, role_id: str, days: int, send: Transport,
     body = json.dumps({"name": name, "expire_at": expire_at, "roles": [role_id]}).encode()
     try:
         status, answer = send("POST", base + TOKEN_PATH, {**JSON, **_bearer(grant)}, body, TIMEOUT)
-    except OSError as error:
+    except NETWORK as error:
         # The token may have been made anyway; it expires on its own.
         raise SignInError(f"Couldn't reach Mezmo to create the token: {error}. If one named '{name}' was made, "
                           f"delete it in Mezmo under User Preferences > Access Tokens.") from error
@@ -371,23 +428,27 @@ def mint(base: str, grant: Grant, role_id: str, days: int, send: Transport,
     if not isinstance(key, str) or not key or not key.isascii() or not key.isprintable() or " " in key:
         raise SignInError(f"Mezmo's answer held no usable token. Delete '{name}' in Mezmo under User "
                           "Preferences > Access Tokens.")
-    return Minted(key, str(token_id or ""), name)
+    if not isinstance(token_id, str) or not token_id.isascii() or not token_id.isprintable():
+        token_id = ""  # Not one a URL can carry: the token can't be deleted, only named.
+    return Minted(key, token_id, name)
 
 
 def delete_token(base: str, grant: Grant, minted: Minted, send: Transport) -> bool:
-    """Delete the new token. No Content-Type: the API refuses a bodiless JSON DELETE."""
+    """Delete the new token. False when it may still work. No Content-Type: the API refuses a bodiless
+    JSON DELETE. Never raises: it runs while another error is on its way out."""
     if not minted.token_id:
         return False
-    url = f"{base}{TOKEN_PATH}/{urllib.parse.quote(minted.token_id, safe='')}"
     try:
+        url = f"{base}{TOKEN_PATH}/{urllib.parse.quote(minted.token_id, safe='')}"
         status, _ = send("DELETE", url, {"Accept": "application/json", **_bearer(grant)}, None, TIMEOUT)
-    except OSError:
+    except Exception:  # noqa: BLE001 - an unknown answer: the token may still work, and is named
         return False
     return status in (200, 204, 404)
 
 
 def revoke(endpoints: Endpoints, client_id: str, grant: Grant, send: Transport) -> bool:
-    """Revoke the sign-in's refresh and access tokens (RFC 7009). True when both went."""
+    """Revoke the sign-in's refresh and access tokens (RFC 7009), each on its own. True when both went.
+    Never raises."""
     if not endpoints.revocation:
         return False
     done = True
@@ -397,7 +458,7 @@ def revoke(endpoints: Endpoints, client_id: str, grant: Grant, send: Transport) 
         form = {"token": token, "token_type_hint": hint, "client_id": client_id}
         try:
             status, _ = send("POST", endpoints.revocation, FORM, _form(form), TIMEOUT)
-        except OSError:
+        except Exception:  # noqa: BLE001 - one failed revocation doesn't stop the other
             status = 0
         done = done and status == 200
     return done
@@ -408,11 +469,13 @@ def revoke(endpoints: Endpoints, client_id: str, grant: Grant, send: Transport) 
 
 def sign_in(mcp_url: str, save: Callable[[str, str], Any], stored: Callable[[str], bool], days: int = DEFAULT_DAYS,
             send: Transport = mc.http_request, open_browser: Optional[Callable[[str], Any]] = None,
-            wait_seconds: Optional[float] = None) -> None:
+            wait_seconds: Optional[float] = None, hidden: Optional[Hidden] = None) -> None:
     """Sign in, mint a Readonly token and hand it to save(key, name), which checks and saves it or raises.
 
     A token save raised on, Ctrl-C included, is deleted again unless stored(key) says the key store holds it.
+    hidden gets each token as it comes in hand, for the caller's hidden_output.
     """
+    hidden = hidden if hidden is not None else Hidden()
     base = ms.api_base(mcp_url)
     endpoints = discover(mcp_url, send)
     with Callback() as callback:
@@ -431,33 +494,41 @@ def sign_in(mcp_url: str, save: Callable[[str, str], Any], stored: Callable[[str
             pass
         code = callback.wait(state, SIGN_IN_SECONDS if wait_seconds is None else wait_seconds)
     grant = exchange(endpoints, client_id, code, callback.redirect_uri, verifier, send)
+    hidden.add(grant.access, grant.refresh)
     minted: Optional[Minted] = None
     try:
         require_scope(grant)
         minted = mint(base, grant, readonly_role(base, grant, send), days, send)
+        hidden.add(minted.key)
         print(f"ok    created the personal access token '{minted.name}' (Readonly, {days} days)")
         save(minted.key, minted.name)
         minted = None
     finally:
-        if minted is not None and _stored(stored, minted.key):
-            print(f"Note: '{minted.name}' is saved here although setup didn't finish; it stays in Mezmo.")
-        elif minted is not None:
-            if delete_token(base, grant, minted, send):
-                print(f"ok    deleted '{minted.name}' in Mezmo again, since it wasn't saved")
-            else:
-                print(f"Warning: couldn't delete '{minted.name}' in Mezmo; delete it under User Preferences > "
-                      "Access Tokens.")
+        # Neither step raises, so the error that stopped the sign-in is the one reported.
+        if minted is not None:
+            _drop_unsaved(base, grant, minted, stored, send)
         if not revoke(endpoints, client_id, grant, send):
             print("Note: the sign-in's own token wasn't revoked; it expires on its own.")
 
 
+def _drop_unsaved(base: str, grant: Grant, minted: Minted, stored: Callable[[str], bool], send: Transport) -> None:
+    """Keep the new token when the key store holds it, else delete it, or name it when that fails."""
+    if _stored(stored, minted.key):
+        print(f"Note: '{minted.name}' is saved here although setup didn't finish; it stays in Mezmo.")
+    elif delete_token(base, grant, minted, send):
+        print(f"ok    deleted '{minted.name}' in Mezmo again, since it wasn't saved")
+    else:
+        print(f"Warning: '{minted.name}' may still work in Mezmo; setup couldn't delete it. Delete it under "
+              "User Preferences > Access Tokens.")
+
+
 def _stored(stored: Callable[[str], bool], key: str) -> bool:
-    """Whether the key store holds key. A store that can't be read counts as holding it: a token deleted in
-    Mezmo but kept in the store would fail every ledger send."""
+    """Whether a key store read back key. A store that can't be read doesn't count: the token is deleted
+    rather than reported saved, since a locked store most likely refused it too."""
     try:
         return stored(key)
-    except Exception:  # noqa: BLE001 - an unknown answer keeps the token
-        return True
+    except Exception:  # noqa: BLE001 - unknown is not saved
+        return False
 
 
 def parse_days(text: str) -> int:
