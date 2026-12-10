@@ -162,7 +162,9 @@ with OAuth and PKCE on a loopback port, and makes the personal access token itse
 token holds only the Readonly role: the ledger works, and Mezmo MCP can read logs and settings but
 not change pipelines or alerts; for that, use a token made by hand. It expires in 30 days
 (`--expire-days`, 1 to 365). Setup checks it with the ledger, saves it as above, and never shows
-it. A token it can't save is deleted again. It needs a browser on the same machine.
+it. A token it can't save is deleted again. It needs a browser on the same machine. The sign-in
+leaves one connected-app entry under the account's service accounts; the next sign-in
+replaces it.
 
 Setup saves each token for its Mezmo environment's API host: in the macOS Keychain (service
 `mezmo`, account `<api host> pat` or `<api host> governance`), the Linux keyring through

@@ -117,7 +117,8 @@ it, tell the user that a browser tab opens, to choose the account there and chec
 holds only the Readonly role: Mezmo MCP can read logs and settings with it but not change pipelines
 or alerts, which needs a token made by hand. It expires in 30 days; `--expire-days <1-365>` changes
 that. The script checks the token with the ledger, saves it and never shows it. On `FAIL` or
-`Error`, show the message and offer the token made by hand.
+`Error`, show the message and offer the token made by hand. The sign-in leaves
+one connected-app entry under the account's service accounts; the next sign-in replaces it.
 
 Then turn the ledger on, or off if the user only wants Mezmo MCP:
 

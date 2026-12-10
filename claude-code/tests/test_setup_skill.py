@@ -38,6 +38,9 @@ class SetupSkillTests(unittest.TestCase):
         # It waits for the browser longer than Bash's default two minutes.
         self.assertIn("Bash timeout of 600000 ms", pat)
         self.assertEqual(self.text.count("--sign-in"), 1)
+        self.assertIn("one connected-app entry under the account's service accounts", pat)
+        readme = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
+        self.assertIn("one connected-app entry under the account's service accounts", readme)
 
 
 class TestSkillTests(unittest.TestCase):
