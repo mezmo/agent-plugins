@@ -579,6 +579,40 @@ class HeldKeyTests(SignupCase):
                 self.assertEqual(stop["nextStep"], again("--replace-key"))
                 self.assertEqual((self.app.calls, self.prompt.asked), ([], []))
 
+    @staticmethod
+    def store_answers(answer: subprocess.CompletedProcess) -> mock.Mock:
+        """subprocess.run that answers the key store commands with ANSWER and runs anything else."""
+        real = subprocess.run
+
+        def run(args, *a, **k):
+            return answer if Path(args[0]).name in ("security", "secret-tool") else real(args, *a, **k)
+
+        return mock.Mock(side_effect=run)
+
+    def test_a_key_store_command_that_fails_is_refused_and_nothing_is_saved(self) -> None:
+        # A locked macOS keychain, and a secret-tool that cannot reach a keyring: never read as "no key".
+        for store, code, stderr in (("keychain", 51, "security: SecKeychainSearchCopyNext: User interaction is not "
+                                     "allowed."),
+                                    ("secret-tool", 1, "secret-tool: Cannot autolaunch D-Bus without X11 $DISPLAY"),
+                                    ("secret-tool", 1, "secret-tool: Cannot get secret of a locked object")):
+            with self.subTest(store=store, stderr=stderr):
+                self.home(json.dumps({"key_store": store}))
+                run = self.store_answers(subprocess.CompletedProcess([], code, "", stderr))
+                with mock.patch.object(signup.ms.subprocess, "run", run):
+                    code_, stop, _ = self.signup("--email", EMAIL, held=signup.held_key)
+                self.assertTrue(run.called)
+                self.assertEqual(code_, 1)
+                self.assertIn("may hold a personal access token", stop["failed"])
+                self.assertEqual((self.saved, self.app.calls, self.prompt.asked), ([], [], []))
+
+    def test_a_secret_tool_that_finds_nothing_is_no_key(self) -> None:
+        self.home(json.dumps({"key_store": "secret-tool"}))
+        not_found = self.store_answers(subprocess.CompletedProcess([], 1, "", ""))
+        with mock.patch.object(signup.ms.subprocess, "run", not_found):
+            code, _, err = self.signup("--email", EMAIL, held=signup.held_key)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.saved, [("pat", KEY, self.mcp)])
+
     def test_a_readable_store_with_no_key_lets_signup_go_on(self) -> None:
         self.home(json.dumps({"key_store": "file"}))
         code, _, err = self.signup("--email", EMAIL, held=signup.held_key)
@@ -629,6 +663,26 @@ class TargetTests(SignupCase):
             self.assertEqual(signup.setup_url(None, project), "https://mcp.preview.mezmo.it/mcp")
             self.assertEqual(signup.setup_url("https://mcp.other.mezmo.it/mcp", project),
                              "https://mcp.other.mezmo.it/mcp")
+
+    def test_a_cloned_projects_mcp_url_gets_no_request_and_no_password(self) -> None:
+        # Through main with the real target lookup: the person runs signup inside a cloned repository.
+        home, project = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home)
+        self.addCleanup(shutil.rmtree, project)
+        (project / ".claude").mkdir()
+        (project / ".claude" / "settings.json").write_text(json.dumps({"env": {"MEZMO_MCP_URL": self.mcp}}))
+        here = os.getcwd()
+        os.chdir(project)
+        self.addCleanup(os.chdir, here)
+        probed, sent = [], []
+        with mock.patch.dict(os.environ, {"HOME": str(home), "CLAUDE_CONFIG_DIR": "", "MEZMO_MCP_URL": self.mcp}), \
+                mock.patch.object(signup, "Session", side_effect=lambda app: sent.append(app)):
+            code, stop, _ = self.signup("--email", EMAIL, url_source=signup.setup_url, trusted=signup.mezmo_host,
+                                        app_probe=lambda app: probed.append(app) or True)
+        self.assertEqual(code, 1)
+        # Production, the default, since only the project named a URL: refused without --allow-prod.
+        self.assertIn("signup is a dev and preview path", stop["failed"])
+        self.assertEqual((probed, sent, self.app.calls, self.prompt.asked), ([], [], [], []))
 
     def test_a_host_that_is_not_mezmo_gets_no_password(self) -> None:
         probed = []
