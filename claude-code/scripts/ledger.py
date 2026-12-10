@@ -1689,9 +1689,10 @@ def _drain_waited(path: Path) -> Iterator[None]:
 def rekey_ledger_spool(*, url: str, old_key: str, new_key: str) -> int:
     """Move the retry file's events saved for `url` with `old_key` to `new_key`. Returns how many moved.
 
-    A drain sends a line only with the key it was saved with, so once a token expires and setup saves
-    another, its events would wait until the file's limit evicts them. Bad lines and lines for another URL
-    or key stay as they are. Raises OSError when the file can't be read or written.
+    A drain sends a line only with the key it was saved with, so once setup replaces a token its events
+    would wait until the file's limit evicts them. The caller proves both keys belong to one account: the
+    events hold that account's tool arguments and output. Bad lines and lines for another URL or key stay
+    as they are. Raises OSError when the file can't be read or written.
     """
     path = ledger_spool_path()
     if old_key == new_key or not path.exists():

@@ -265,8 +265,27 @@ def _old_key(store: Optional[str], kind: str, host: str) -> Optional[str]:
         return None
     try:
         return ms.read_key(store, kind, host)
-    except (ms.SettingsError, OSError, subprocess.SubprocessError):
+    except (ms.SettingsError, OSError, ValueError, subprocess.SubprocessError):
+        # The file store raises ValueError for a key file it won't read.
         return None
+
+
+TOKEN_LIST_PATH = "/v3/auth/token"
+
+
+def key_account(key: str, base: str, send: Transport) -> Optional[str]:
+    """The account a personal access token belongs to, or None when Mezmo doesn't say (an expired key, a role
+    without access_token:read, no answer). GET /v3/auth/token lists the caller's own tokens, each with its
+    account_id (auth-provider-service routes/public/auth/token/get-list.js, schema/access-token.js)."""
+    headers = {"Accept": "application/json", "Authorization": ms.authorization(key)}
+    try:
+        status, body = send("GET", base + TOKEN_LIST_PATH, headers, None, 20.0)
+        data = json.loads(body).get("data") if status == 200 else None
+    except (OSError, http.client.HTTPException, ValueError, AttributeError):
+        return None
+    accounts = {token.get("account_id") for token in data if isinstance(token, dict)} if isinstance(data, list) else set()
+    account = accounts.pop() if len(accounts) == 1 else None
+    return account if isinstance(account, str) and account else None
 
 
 def save_key(kind: str, key: str, url: str, send: Transport = mc.http_request, platform: Optional[str] = None,
@@ -308,7 +327,11 @@ def save_key(kind: str, key: str, url: str, send: Transport = mc.http_request, p
     print(f"ok    saved the {'personal access token' if kind == ms.PAT else 'governance service token'} "
           f"{shown or mc.mask(key)} for {host} ({store})")
     if old and old != key:
-        _carry(base + ms.LEDGER_PATH, old, key)
+        # Only between keys of one account: another account's key must never send these events. An old key
+        # Mezmo no longer answers for can't show its account, so its events stay, unsent, as before.
+        account = key_account(old, base, send)
+        if account is not None and account == key_account(key, base, send):
+            _carry(base + ms.LEDGER_PATH, old, key)
     return host
 
 

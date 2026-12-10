@@ -39,8 +39,11 @@ SECRETS = (MINTED, OAUTH, REFRESH)
 class FakeMezmo:
     """Mezmo's discovery, OAuth, role, token and ledger answers, by method and URL; records every call."""
 
-    def __init__(self, ledger=((202, '{"accepted": 0}'),), scope="access_token:write role:read", answers=None):
+    def __init__(self, ledger=((202, '{"accepted": 0}'),), scope="access_token:write role:read", answers=None,
+                 accounts=None):
         self.calls = []
+        # The account each key belongs to, for GET /v3/auth/token with that key; any other key gets 401.
+        self.accounts = dict(accounts or {})
         self.ledger = list(ledger)
         self.answers = {
             ("GET", "https://mcp.example.test/.well-known/oauth-protected-resource/mcp"):
@@ -69,6 +72,10 @@ class FakeMezmo:
         self.calls.append((method, url, dict(headers), body))
         if (method, url) == ("POST", API + ms.LEDGER_PATH):
             answer = self.ledger.pop(0) if len(self.ledger) > 1 else self.ledger[0]
+        elif (method, url) == ("GET", API + "/v3/auth/token"):
+            account = self.accounts.get(dict(headers).get("Authorization", "").partition(" ")[2])
+            answer = (200, json.dumps({"data": [{"token_id": "t", "account_id": account}]})) if account else \
+                (401, '{"error": "Unauthorized"}')
         elif (method, url) not in self.answers:
             raise AssertionError(f"unexpected call {method} {url}")
         else:
@@ -520,7 +527,10 @@ class SavedEventsFollowTheNewTokenTests(SignInTestCase):
     def lines(self):  # type: ignore[no-untyped-def]
         return [json.loads(line) for line in self.spool.read_text().splitlines()]
 
-    def paste(self, key):  # type: ignore[no-untyped-def]
+    def same_account(self, *keys):  # type: ignore[no-untyped-def]
+        return FakeMezmo(accounts={key: "account-a" for key in (self.OLD, *keys)})
+
+    def paste(self, key, mezmo=None):  # type: ignore[no-untyped-def]
         folder = pathlib.Path(tempfile.mkdtemp(prefix="mezmo-key-"))
         folder.chmod(0o700)
         path = folder / "key"
@@ -528,7 +538,8 @@ class SavedEventsFollowTheNewTokenTests(SignInTestCase):
         path.chmod(0o600)
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            code = setup.main(["save-key", "--kind", "pat", "--key-file", str(path)], send=FakeMezmo(), cwd=self.cwd)
+            code = setup.main(["save-key", "--kind", "pat", "--key-file", str(path)],
+                              send=mezmo or self.same_account(key), cwd=self.cwd)
         self.out = out.getvalue()
         return code
 
@@ -545,7 +556,7 @@ class SavedEventsFollowTheNewTokenTests(SignInTestCase):
     def test_an_expired_token_s_events_are_sent_with_the_token_sign_in_saved(self) -> None:
         self.queue(self.OLD)
         self.queue(self.OLD, url="https://api.other.example.test" + ms.LEDGER_PATH, event={"event_id": "e-2"})
-        self.assertEqual(self.sign_in(), 0, self.err)
+        self.assertEqual(self.sign_in(mezmo=self.same_account(MINTED)), 0, self.err)
         self.assertIn("1 saved ledger event", self.out)
         self.assert_no_secret_shown()
         self.assertEqual(self.drained_with(MINTED), [(MINTED, self.LEDGER, [self.EVENT])])
@@ -560,6 +571,27 @@ class SavedEventsFollowTheNewTokenTests(SignInTestCase):
         self.assertIn("1 saved ledger event", self.out)
         self.assertEqual(self.spool.read_text().splitlines()[-1], "not json", "a bad line stays as it was")
         self.assertEqual(len(self.drained_with("sta_" + "e5" * 20)), 1)
+
+    def test_events_never_move_to_another_account_s_token(self) -> None:
+        # Account A's tool arguments and output must never go out under account B's key. An old key Mezmo no
+        # longer answers for (expired) can't show its account either: its events stay, as before.
+        for name, accounts in (("another account", {self.OLD: "account-a", MINTED: "account-b"}),
+                               ("old key expired", {MINTED: "account-a"}),
+                               ("new key unknown", {self.OLD: "account-a"})):
+            with self.subTest(name):
+                self.spool.unlink(missing_ok=True)
+                ms.write_key(ms.KEY_FILE, ms.PAT, HOST, self.OLD)
+                self.queue(self.OLD)
+                self.assertEqual(self.sign_in(mezmo=FakeMezmo(accounts=accounts)), 0, self.err)
+                self.assertEqual([line["key_id"] for line in self.lines()], [self.ledger.key_fingerprint(self.OLD)])
+                self.assertEqual(self.drained_with(MINTED), [])
+                self.assertNotIn("saved ledger event", self.out)
+
+    def test_an_old_key_file_that_can_t_be_read_is_no_old_key(self) -> None:
+        ms.key_path(ms.PAT, HOST).chmod(0o644)
+        self.assertEqual(self.paste("sta_" + "e5" * 20), 0)
+        ms._cached_key.cache_clear()
+        self.assertEqual(ms.read_key(ms.KEY_FILE, ms.PAT, HOST), "sta_" + "e5" * 20)
 
     def test_nothing_moves_without_an_old_token_or_when_it_can_t_be_read(self) -> None:
         self.queue(self.OLD)
