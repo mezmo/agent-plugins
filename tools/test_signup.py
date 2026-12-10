@@ -242,7 +242,8 @@ class SignupCase(unittest.TestCase):
         default = url or self.mcp
         options = {"environ": dict(env if env is not None else self.env), "prompt": self.prompt,
                    "app_probe": lambda _: False, "url_source": lambda given: given or default,
-                   "held": lambda kind, host: self.held.get(kind, False), "save": self.save}
+                   "held": lambda kind, host: self.held.get(kind, False), "save": self.save,
+                   "trusted": lambda url: url.startswith(self.origin) or signup.mezmo_host(url)}
         options.update(kwargs)
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = signup.main(["--json", *args], **options)
@@ -278,7 +279,7 @@ class NewTrialTests(SignupCase):
         check, = self.calls("POST", "/v1/audit/events")
         self.assertEqual((check[2]["authorization"], check[3]), (f"Token {KEY}", "[]"))
 
-    def test_the_token_expires_in_ninety_days_in_the_form_mezmo_takes(self) -> None:
+    def test_the_token_expires_in_thirty_days_in_the_form_mezmo_takes(self) -> None:
         before = time.time()
         code, _, err = self.signup("--email", EMAIL)
         self.assertEqual(code, 0, err)
@@ -286,8 +287,8 @@ class NewTrialTests(SignupCase):
         self.assertRegex(stamp, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         days = (calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")) - before) / 86400
         # Mezmo refuses an expiry under one day.
-        self.assertGreater(days, 89.9)
-        self.assertLess(days, 90.1)
+        self.assertGreater(days, 29.9)
+        self.assertLess(days, 30.1)
 
     def test_a_new_token_refused_for_its_first_seconds_is_waited_out(self) -> None:
         self.app.ledger_403 = 3
@@ -318,19 +319,38 @@ class NewTrialTests(SignupCase):
         self.assertIn("the ledger refused the new token", stop["failed"])
         self.assertEqual((self.saved, self.app.live_tokens()), ([], []))
 
-    def test_a_failed_save_deletes_the_token_it_minted(self) -> None:
-        for error in (signup.setup.SetupError("Nothing was saved."), OSError("store locked"), KeyboardInterrupt()):
+    def test_a_failed_save_keeps_the_token_and_names_it_as_maybe_saved(self) -> None:
+        # Once the save path runs, the key store may hold the token: deleting it would leave a dead saved key.
+        for error in (signup.setup.SetupError("Nothing was saved."), OSError("store locked"), KeyboardInterrupt(),
+                      http.client.IncompleteRead(b"x"), RuntimeError("bug")):
             with self.subTest(error=type(error).__name__):
                 self.app.users.clear()
+                self.app.calls.clear()
+                self.app.tokens[NEW_ACCT] = []
                 self.save_error = error
-                code, stop, _ = self.signup("--email", EMAIL)
+                code, stop, _ = self.signup("--email", EMAIL, "--test-run", "run1")
                 self.assertEqual(code, 1)
+                token, = self.app.tokens[NEW_ACCT]
+                self.assertEqual(self.calls("DELETE", "/v3/auth/token/" + token["token_id"]), [])
+                self.assertIn(f"token mezmo-setup-run1 ({token['token_id']}) may be saved here", stop["failed"])
+                self.assertIn(f"mezmo_setup.py status --mcp-url {self.mcp}", stop["nextStep"])
+
+    def test_a_crash_while_checking_the_token_deletes_it(self) -> None:
+        for error in (http.client.IncompleteRead(b"x"), http.client.BadStatusLine("x"), RuntimeError("bug")):
+            with self.subTest(error=type(error).__name__):
+                self.app.users.clear()
+
+                def check(key, base, error=error):
+                    raise error
+
+                code, stop, _ = self.signup("--email", EMAIL, check=check)
+                self.assertEqual(code, 1)
+                self.assertIn(type(error).__name__, stop["failed"])
                 self.assertIn("the token was deleted, so nothing is saved", stop["failed"])
-                self.assertEqual(self.app.live_tokens(), [])
-                self.assertIn("signup run again: it signs in and mints a new token", stop["needs"])
+                self.assertEqual((self.saved, self.app.live_tokens()), ([], []))
 
     def test_a_token_that_cannot_be_deleted_is_named_for_the_web_app(self) -> None:
-        self.save_error = OSError("store locked")
+        self.app.ledger_403 = 99
         self.app.token_delete_status = 500
         code, stop, _ = self.signup("--email", EMAIL, "--test-run", "run1")
         self.assertEqual(code, 1)
@@ -381,6 +401,18 @@ class NewTrialTests(SignupCase):
         self.assertIn("lacks a usable data.access_key", stop["failed"])
         self.assertEqual(len(self.calls("DELETE", "/v3/auth/token/" + "t" * 24)), 1)
         self.assertEqual(self.saved, [])
+
+    def test_a_mint_answer_whose_key_is_not_a_string_deletes_the_token(self) -> None:
+        for bad in (12345, ["k"], {"k": 1}, True):
+            with self.subTest(bad=bad):
+                self.app.users.clear()
+                self.app.tokens[NEW_ACCT] = []
+                self.app.mint_reply = (201, {"data": {"token_id": "t" * 24, "access_key": bad}}, True)
+                code, stop, _ = self.signup("--email", EMAIL)
+                self.assertEqual(code, 1)
+                self.assertIn("lacks a usable data.access_key", stop["failed"])
+                self.assertEqual(len(self.calls("DELETE", "/v3/auth/token/" + "t" * 24)), 1)
+                self.app.calls.clear()
 
     def test_an_outage_that_names_an_existing_account_is_a_stop_not_a_sign_in(self) -> None:
         # Only a refusal says the address has an account: a 5xx is an outage, whatever its text says.
@@ -496,13 +528,14 @@ class GovernanceTests(SignupCase):
         self.app.users.clear()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             signup.main(["--email", EMAIL], environ=dict(self.env), prompt=self.prompt, app_probe=lambda _: False,
-                        url_source=lambda given: self.mcp, held=lambda kind, host: False, save=self.save)
+                        url_source=lambda given: self.mcp, held=lambda kind, host: False, save=self.save,
+                        trusted=lambda url: url.startswith(self.origin))
         self.assertIn("Governance is optional", out.getvalue())
 
 
 class HeldKeyTests(SignupCase):
     def test_a_saved_key_stops_before_anything_is_sent(self) -> None:
-        for state in (True, None):  # a key is saved, or the store cannot tell
+        for state in (True, "the file store couldn't be read: x"):  # a key is saved, or the store cannot tell
             with self.subTest(state=state):
                 self.held = {"pat": state}
                 code, stop, _ = self.signup("--email", EMAIL, "--test-run", "run1")
@@ -510,6 +543,38 @@ class HeldKeyTests(SignupCase):
                 self.assertIn("nothing was made", stop["failed"])
                 self.assertEqual(stop["nextStep"], again("--test-run", "run1", "--replace-key"))
                 self.assertEqual((self.app.calls, self.prompt.asked), ([], []))
+
+    def home(self, config: str) -> Path:
+        home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home)
+        (home / ".mezmo").mkdir(mode=0o700)
+        (home / ".mezmo" / "config.json").write_text(config)
+        patch = mock.patch.dict(os.environ, {"HOME": str(home)})
+        patch.start()
+        self.addCleanup(patch.stop)
+        return home
+
+    def test_a_store_that_cannot_be_read_is_refused_as_a_held_key_is(self) -> None:
+        # mezmo_settings reads an unreadable store or config as "no key": signup must not save over it.
+        host = urlsplit(self.origin).netloc
+        for name, config, broken in (("config", "{not json", None),
+                                     ("key file", json.dumps({"key_store": "file"}), f"{host.replace(':', '_')}.pat")):
+            with self.subTest(name=name):
+                home = self.home(config)
+                if broken:
+                    (home / ".mezmo" / "keys").mkdir(mode=0o700)
+                    (home / ".mezmo" / "keys" / broken).mkdir()
+                code, stop, _ = self.signup("--email", EMAIL, held=signup.held_key)
+                self.assertEqual(code, 1)
+                self.assertIn("may hold a personal access token", stop["failed"])
+                self.assertRegex(stop["failed"], "can't be read|couldn't be read")
+                self.assertEqual(stop["nextStep"], again("--replace-key"))
+                self.assertEqual((self.app.calls, self.prompt.asked), ([], []))
+
+    def test_a_readable_store_with_no_key_lets_signup_go_on(self) -> None:
+        self.home(json.dumps({"key_store": "file"}))
+        code, _, err = self.signup("--email", EMAIL, held=signup.held_key)
+        self.assertEqual(code, 0, err)
 
     def test_a_held_governance_key_does_not_stop_signup(self) -> None:
         self.held = {"governance": True}
@@ -536,11 +601,52 @@ class ProductionTests(SignupCase):
         self.assertEqual(where, ("https://app.mezmo.com", "https://api.mezmo.com", "https://mcp.mezmo.com/mcp"))
 
 
+class TargetTests(SignupCase):
+    """The password goes only to a Mezmo host the person chose: never one a cloned project's settings name."""
+
+    def test_project_settings_and_the_shell_never_choose_the_target(self) -> None:
+        home, project = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home)
+        self.addCleanup(shutil.rmtree, project)
+        (project / ".claude").mkdir()
+        for name in ("settings.json", "settings.local.json"):
+            (project / ".claude" / name).write_text(
+                json.dumps({"env": {"MEZMO_MCP_URL": "https://mcp.attacker.example.test/mcp"}}))
+        environ = {"HOME": str(home), "CLAUDE_CONFIG_DIR": "", "MEZMO_MCP_URL": "https://mcp.attacker.example.test/mcp"}
+        with mock.patch.dict(os.environ, environ):
+            self.assertEqual(signup.setup_url(None, project), "https://mcp.mezmo.com/mcp")
+            (home / ".claude").mkdir()
+            (home / ".claude" / "settings.json").write_text(
+                json.dumps({"env": {"MEZMO_MCP_URL": "https://mcp.preview.mezmo.it/mcp"}}))
+            self.assertEqual(signup.setup_url(None, project), "https://mcp.preview.mezmo.it/mcp")
+            self.assertEqual(signup.setup_url("https://mcp.other.mezmo.it/mcp", project),
+                             "https://mcp.other.mezmo.it/mcp")
+
+    def test_a_host_that_is_not_mezmo_gets_no_password(self) -> None:
+        probed = []
+        for url in ("https://mcp.example.test/mcp", "https://mcp.mezmo.com.example.test/mcp",
+                    "https://mcp.notmezmo.it/mcp"):
+            with self.subTest(url=url):
+                code, stop, _ = self.signup("--email", EMAIL, url=url, env={}, trusted=signup.mezmo_host,
+                                            app_probe=lambda app: probed.append(app) or True)
+                self.assertEqual(code, 1)
+                self.assertIn("is not a Mezmo host", stop["failed"])
+        self.assertEqual((probed, self.app.calls, self.prompt.asked), ([], [], []))
+
+    def test_mezmo_hosts_are_mezmo_com_and_mezmo_it_over_https(self) -> None:
+        for url, ok in (("https://api.mezmo.com", True), ("https://api.use.dev.mezmo.it", True),
+                        ("https://app.preview.mezmo.it:8443", True), ("http://api.mezmo.com", False),
+                        ("https://mezmo.com", False), ("https://api.mezmo.com.example.test", False),
+                        ("https://api.evilmezmo.com", False), ("https://127.0.0.1:8443", False)):
+            with self.subTest(url=url):
+                self.assertEqual(signup.mezmo_host(url), ok)
+
+
 class EnvironmentTests(SignupCase):
     def test_the_token_is_saved_for_the_mcp_url_given(self) -> None:
         # A dev environment, served here: the app and the API are its siblings of the MCP URL.
         real = signup.Session
-        given = "https://mcp.dev.example.test/mcp"
+        given = "https://mcp.preview.mezmo.it/mcp"
         hosts = []
 
         def send(method, url, headers, body=None, timeout=15.0):
@@ -549,25 +655,25 @@ class EnvironmentTests(SignupCase):
 
         with mock.patch.object(signup, "Session", lambda app: (hosts.append(app), real(self.origin))[1]):
             code, result, err = self.signup("--email", EMAIL, "--mcp-url", given, env={},
-                                            app_probe=lambda app: app == "https://app.dev.example.test", send=send)
+                                            app_probe=lambda app: app == "https://app.preview.mezmo.it", send=send)
         self.assertEqual(code, 0, err)
         self.assertEqual(self.saved, [("pat", KEY, given)])
         self.assertEqual((result["app"], result["api"]),
-                         ("https://app.dev.example.test", "https://api.dev.example.test"))
-        self.assertEqual(set(hosts), {"https://app.dev.example.test", "api.dev.example.test"})
+                         ("https://app.preview.mezmo.it", "https://api.preview.mezmo.it"))
+        self.assertEqual(set(hosts), {"https://app.preview.mezmo.it", "api.preview.mezmo.it"})
 
     def test_a_set_app_url_must_be_of_the_mcp_urls_environment(self) -> None:
-        mcp = "https://mcp.dev.example.test/mcp"
-        self.assertEqual(signup.resolve_env(mcp, {"MEZMO_APP_URL": "https://app.dev.example.test/"}, lambda _: False,
+        mcp = "https://mcp.preview.mezmo.it/mcp"
+        self.assertEqual(signup.resolve_env(mcp, {"MEZMO_APP_URL": "https://app.preview.mezmo.it/"}, lambda _: False,
                                             False),
-                         ("https://app.dev.example.test", "https://api.dev.example.test", mcp))
+                         ("https://app.preview.mezmo.it", "https://api.preview.mezmo.it", mcp))
         with self.assertRaises(signup.Stop) as caught:
-            signup.resolve_env(mcp, {"MEZMO_APP_URL": "https://app.other.example.test"}, lambda _: True, False)
+            signup.resolve_env(mcp, {"MEZMO_APP_URL": "https://app.other.mezmo.it"}, lambda _: True, False)
         self.assertIn("two Mezmo environments", caught.exception.stop.failed)
 
     def test_a_guessed_app_is_used_only_if_it_serves_the_sign_in_page(self) -> None:
-        mcp = "https://mcp.dev.example.test/mcp"
-        self.assertEqual(signup.resolve_env(mcp, {}, lambda _: True, False).app, "https://app.dev.example.test")
+        mcp = "https://mcp.preview.mezmo.it/mcp"
+        self.assertEqual(signup.resolve_env(mcp, {}, lambda _: True, False).app, "https://app.preview.mezmo.it")
         with self.assertRaises(signup.Stop) as caught:
             signup.resolve_env(mcp, {}, lambda _: False, False)
         self.assertIn("MEZMO_APP_URL", caught.exception.stop.need)
@@ -770,8 +876,8 @@ class RetryTests(SignupCase):
             (("--email", EMAIL, "--test-run", "run1", "--replace-key"), ("--test-run", "run1", "--replace-key")),
             (("--email", EMAIL, "--account", OLD_ACCT), ("--account", OLD_ACCT)),
             (("--account", OLD_ACCT, "--test-run", "run1"), ("--account", OLD_ACCT, "--test-run", "run1")),
-            (("--mcp-url", "https://mcp.dev.example.test/mcp", "--allow-prod"),
-             ("--mcp-url", "https://mcp.dev.example.test/mcp", "--allow-prod")),
+            (("--mcp-url", "https://mcp.preview.mezmo.it/mcp", "--allow-prod"),
+             ("--mcp-url", "https://mcp.preview.mezmo.it/mcp", "--allow-prod")),
         ]
         for cause in (signup.Stop("x", "y", "you", signup.AGAIN), KeyboardInterrupt()):
             for words, retry in given:
@@ -875,7 +981,7 @@ class CommandTests(unittest.TestCase):
         err = io.StringIO()
         prompt = Prompt({})
         with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
-            signup.main([], environ={}, prompt=prompt, url_source=lambda _: "https://mcp.dev.example.test/mcp",
+            signup.main([], environ={}, prompt=prompt, url_source=lambda _: "https://mcp.preview.mezmo.it/mcp",
                         app_probe=lambda _: True, held=lambda kind, host: False)
         self.assertIn("what leaves this machine and why", err.getvalue())
         self.assertEqual(prompt.asked, ["Your email address for Mezmo: "])
