@@ -510,6 +510,9 @@ class RealSaveTests(SignupCase):
         config = json.loads((home / ".mezmo" / "config.json").read_text())
         self.assertEqual(config["key_store"], "file")
         self.assertIn("accepted the personal access token", err)
+        # Not even setup's first-and-last-four form of the key.
+        self.assertNotIn(signup.mc.mask(KEY), err)
+        self.assertNotIn(KEY[-4:], err)
         # The token goes to the store in this process: signup makes no file for it.
         self.assertFalse(hasattr(signup, "tempfile"))
 
@@ -517,19 +520,20 @@ class RealSaveTests(SignupCase):
 class SaveCheckTests(SignupCase):
     """/mezmo:setup's save path checks the token again before it writes: a refusal there is that stage."""
 
-    def test_a_refusal_by_the_save_paths_own_check_is_named_and_the_token_deleted(self) -> None:
+    def real_save(self, second: tuple) -> tuple:
+        """signup with the real save path, whose own ledger check gets SECOND after signup's check passes."""
         home = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, home)
         (home / ".mezmo").mkdir(mode=0o700)
         (home / ".mezmo" / "config.json").write_text(json.dumps({"key_store": "file"}))
-        answers = iter([(202, {"accepted": 0}), (401, {"error": "unauthorized"})])
+        answers = iter([(202, {"accepted": 0}), second])
         real = self.app.handle
 
         def handle(h, method):
             if h.path == "/v1/audit/events":
                 h.rfile.read(int(h.headers.get("Content-Length") or 0))
                 status, body = next(answers)
-                data = json.dumps(body).encode()
+                data = (body if isinstance(body, str) else json.dumps(body)).encode()
                 h.send_response(status)
                 h.send_header("Content-Length", str(len(data)))
                 h.end_headers()
@@ -539,12 +543,30 @@ class SaveCheckTests(SignupCase):
 
         self.app.handle = handle
         with mock.patch.dict(os.environ, {"HOME": str(home)}):
-            code, stop, _ = self.signup("--email", EMAIL, save=signup.save_key)
+            code, stop, err = self.signup("--email", EMAIL, save=signup.save_key)
+        return code, stop, err, home
+
+    def assert_refused_and_deleted(self, code: int, stop: dict, home: Path) -> None:
         self.assertEqual(code, 1)
         self.assertIn("the save path's own check refused the token", stop["failed"])
         self.assertIn("was deleted, so nothing is saved", stop["failed"])
         self.assertEqual(self.app.live_tokens(), [])
         self.assertFalse((home / ".mezmo" / "keys").exists())
+
+    def test_a_refusal_by_the_save_paths_own_check_is_named_and_the_token_deleted(self) -> None:
+        code, stop, _err, home = self.real_save((401, {"error": "unauthorized"}))
+        self.assert_refused_and_deleted(code, stop, home)
+
+    def test_a_refusal_of_several_lines_is_still_the_check_stage(self) -> None:
+        code, stop, _err, home = self.real_save((500, "upstream failed\nretry later\n\ntrace id 7"))
+        self.assert_refused_and_deleted(code, stop, home)
+
+    def test_a_save_check_reply_that_echoes_the_token_at_the_cut_shows_none_of_it(self) -> None:
+        for pad in (160, 167, 175, 185):
+            with self.subTest(pad=pad):
+                code, stop, err, home = self.real_save((500, {"error": "x" * pad + KEY}))
+                self.assertNotIn(KEY[:6], json.dumps(stop) + err)
+                self.assert_refused_and_deleted(code, stop, home)
 
 
 class GovernanceTests(SignupCase):
@@ -975,6 +997,25 @@ class SecretTests(SignupCase):
         self.assertEqual(code, 1)
         self.assertIn("bad token ***", stop["failed"])
 
+    def test_hide_blanks_any_token_shaped_text_and_its_start(self) -> None:
+        for prefix in ("sta_", "sts_", "ste_", "str_", "sto_"):
+            for size in (1, 5, 40, 400):
+                with self.subTest(prefix=prefix, size=size):
+                    self.assertEqual(signup.hide(f"a {prefix}{'9f' * size} b"), "a *** b")
+        self.assertEqual(signup.hide("plain status_ok stx_9f"), "plain status_ok stx_9f")
+
+    def test_a_ledger_reply_that_echoes_the_token_at_the_cut_shows_none_of_it(self) -> None:
+        # setup's check cuts a reply at 200 characters: a token there, known or only token-shaped, must be
+        # blanked before that cut, or its start gets through.
+        shaped = "sta_" + "9f" * 20
+        for canary in (KEY, shaped):
+            for pad in (160, 167, 175, 185):
+                with self.subTest(canary=canary[:4], pad=pad):
+                    self.app.ledger_reply = (500, {"error": "x" * pad + canary})
+                    code, stop, err = self.signup("--email", EMAIL)
+                    self.assertEqual(code, 1)
+                    self.assertNotIn(canary[:6], json.dumps(stop) + err)
+
     def test_a_reply_that_quotes_the_request_body_shows_no_encoded_password(self) -> None:
         password = 'pw"c\\an ary-\u00e9 7f'
         self.prompt.answers.update({"Password": password, "Again": password})
@@ -998,7 +1039,7 @@ class SecretTests(SignupCase):
         signup.so.keep_secret(KEY)
         err = io.StringIO()
 
-        def save_key(kind, key, url):
+        def save_key(kind, key, url, **_options):
             print(f"store said Token {key}")
 
         with mock.patch.object(signup.setup, "save_key", save_key), contextlib.redirect_stderr(err), \

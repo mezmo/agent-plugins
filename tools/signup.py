@@ -170,7 +170,7 @@ class Output:
         return so.keep_secret(value)
 
     def mask(self, text: str) -> str:
-        return so.mask(text)
+        return hide(text)
 
     def say(self, text: str) -> None:
         print(self.mask(text), file=sys.stderr, flush=True)
@@ -179,8 +179,28 @@ class Output:
         return again_line(self.args, **change)
 
 
+# A Mezmo token, known to this run or not, or the start of one: st[asero]_ and hex digits
+# (auth-provider-service lib/tokens/constants.js), as /mezmo:setup's sign-in blanks it.
+TOKEN_SHAPE = re.compile(r"st[asero]_[0-9a-fA-F]+")
+
+
+def hide(text: str) -> str:
+    """TEXT with every kept secret masked and anything shaped like a Mezmo token blanked: done before any
+    cut, so no cut can leave the start of one."""
+    return TOKEN_SHAPE.sub("***", so.mask(text))
+
+
+def hiding(send: "Send") -> "Send":
+    """SEND, with each reply body hidden before its caller reads it: /mezmo:setup's checks cut a reply at
+    200 characters, which could end inside a token the reply echoes."""
+    def hidden(*args: Any, **kwargs: Any) -> Tuple[int, str]:
+        status, body = send(*args, **kwargs)
+        return status, hide(body) if isinstance(body, str) else body
+    return hidden
+
+
 def clean(value: object, limit: int = 200) -> str:
-    return so.one_line(value, limit)
+    return so.one_line(hide(str(value)), limit)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -744,19 +764,21 @@ Save = Callable[[str, str, str], None]  # (kind, key, MCP URL)
 def save_key(kind: str, key: str, mcp_url: str) -> None:
     """/mezmo:setup's save path, in this process: the key goes in no command line and no file. Its lines
     go to stderr, masked, so --json output stays one object."""
+    so.keep_secret(mc.mask(key))  # setup prints the key's first and last four characters: not here
     lines = io.StringIO()
     try:
         with contextlib.redirect_stdout(lines):
-            setup.save_key(kind, key, mcp_url)
+            setup.save_key(kind, key, mcp_url, send=hiding(mc.http_request))
     except setup.SetupError as e:
-        # setup prints FAIL and says only this when its own check refuses the key, before any write.
-        said = lines.getvalue().splitlines()
-        if str(e) == "Nothing was saved." and len(said) == 1 and said[0].startswith("FAIL  "):
-            raise CheckRefused(said[0][6:]) from None
+        # setup raises exactly this only when its own check refuses the key, before any write; it printed
+        # FAIL and the check's reason first, which can run over several lines.
+        said = lines.getvalue()
+        if str(e) == "Nothing was saved." and said.startswith("FAIL  "):
+            raise CheckRefused(" ".join(said[6:].split())) from None
         raise
     finally:
         for line in lines.getvalue().splitlines():
-            print(so.mask(line), file=sys.stderr, flush=True)
+            print(hide(line), file=sys.stderr, flush=True)
 
 
 class CheckRefused(Exception):
@@ -808,7 +830,7 @@ def save_token(s: Session, made: Made, token: Token, env: Env, check: Check, sav
     try:
         save(ms.PAT, token.key, env.mcp)
     except CheckRefused as e:
-        raise unsaved(f"the save path's own check refused the token: {clean(e)}", "the cause above fixed, then "
+        raise unsaved(f"the save path's own check refused the token: {clean(e, 120)}", "the cause above fixed, then "
                       "signup run again: it signs in and mints a new token", so.WHO_YOU,
                       out.again(account=made.account)) from None
     except (KeyboardInterrupt, Exception) as e:
@@ -1087,7 +1109,7 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Dict[str, str]]
         return 2
     out = Output()
     out.args = args
-    check = check or (lambda key, base: setup.check_pat(key, base, send))
+    check = check or (lambda key, base: setup.check_pat(key, base, hiding(send)))
     try:
         check_args(args)
         where = resolve_env(url_source(args.mcp_url), env, app_probe, args.allow_prod, trusted)
