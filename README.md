@@ -486,6 +486,9 @@ writes a `mezmo` entry whose `Authorization` header names
 - Windsurf (Devin Local): `~/.config/devin/mcp_config.json`,
   `mcpServers.mezmo` with `serverUrl`, header
   `Token ${env:MEZMO_MCP_TOKEN}`.
+- GitHub Copilot (CLI and VS Code): `~/.copilot/mcp-config.json`, or
+  under `COPILOT_HOME`, `mcpServers.mezmo` of type `http` with
+  `tools: ["*"]`, header `Token ${MEZMO_MCP_TOKEN}`.
 
 The last message then says, once for all of them, how to set
 `MEZMO_MCP_TOKEN` from the store that holds the token: an `export` line

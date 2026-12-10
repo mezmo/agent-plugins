@@ -1377,6 +1377,9 @@ ENV_AGENTS = {
                {"url": "{url}", "headers": {"Authorization": "Token ${env:MEZMO_MCP_TOKEN}"}}),
     "windsurf": (".config/devin/mcp_config.json", "mcpServers",
                  {"serverUrl": "{url}", "headers": {"Authorization": "Token ${env:MEZMO_MCP_TOKEN}"}}),
+    "copilot": (".copilot/mcp-config.json", "mcpServers",
+                {"type": "http", "url": "{url}", "headers": {"Authorization": "Token ${MEZMO_MCP_TOKEN}"},
+                 "tools": ["*"]}),
 }
 
 
@@ -1549,6 +1552,20 @@ class WindsurfPathTests(unittest.TestCase):
                 self.assertFalse(signup.detected("windsurf"))
                 (home / ".codeium" / "windsurf").mkdir(parents=True)
                 self.assertTrue(signup.detected("windsurf"))
+
+
+class CopilotHomeTests(unittest.TestCase):
+    def test_copilot_home_moves_its_config(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            home, empty = Path(root), Path(root) / "bin"
+            empty.mkdir()
+            env = {"HOME": str(home), "COPILOT_HOME": str(home / "copilot-home"), "PATH": str(empty)}
+            with mock.patch.dict(os.environ, env):
+                self.assertEqual(signup.ms.mcp_agent("copilot").config(), home / "copilot-home" / "mcp-config.json")
+                (home / ".copilot").mkdir()
+                self.assertFalse(signup.detected("copilot"))
+                (home / "copilot-home").mkdir()
+                self.assertTrue(signup.detected("copilot"))
 
 
 class OpenCodeDetectTests(unittest.TestCase):

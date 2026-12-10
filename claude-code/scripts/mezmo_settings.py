@@ -776,6 +776,11 @@ def _cursor() -> Path:
     return Path.home() / ".cursor"
 
 
+def _copilot() -> Path:
+    home = os.environ.get("COPILOT_HOME", "").strip()
+    return Path(home).expanduser() if home else Path.home() / ".copilot"
+
+
 def _devin() -> Path:
     # Windsurf (Devin Local) reads ~/.config/devin under the home folder, whatever XDG_CONFIG_HOME says; it
     # offers to copy an older ~/.codeium/windsurf/mcp_config.json there.
@@ -792,6 +797,12 @@ MCP_AGENTS: Tuple[McpAgent, ...] = (
     McpAgent("windsurf", "Windsurf", ("windsurf",), lambda: (Path.home() / ".codeium" / "windsurf", _devin()),
              lambda: _devin() / "mcp_config.json", "mcpServers", "serverUrl",
              {"serverUrl": "{url}", "headers": {"Authorization": f"Token ${{env:{MCP_TOKEN_ENV}}}"}}),
+    # https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/overview: ~/.copilot/mcp-config.json,
+    # or under COPILOT_HOME; the CLI and VS Code read it, and expand ${NAME} from the environment.
+    McpAgent("copilot", "GitHub Copilot", ("copilot",), lambda: (_copilot(),),
+             lambda: _copilot() / "mcp-config.json", "mcpServers", "url",
+             {"type": "http", "url": "{url}", "headers": {"Authorization": f"Token ${{{MCP_TOKEN_ENV}}}"},
+              "tools": ["*"]}),
 )
 
 

@@ -242,6 +242,18 @@ The Copilot docs do not give the tool name format for MCP tools. The hook
 sends every tool with namespace `copilot` and the name Copilot gives it, so a
 policy keyed on the MCP server name does not match. This is not verified.
 
+## Mezmo MCP
+
+`mezmo-governance signup` adds the Mezmo MCP to
+`~/.copilot/mcp-config.json` (under `COPILOT_HOME` when it is set),
+which the Copilot CLI reads
+([docs](https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/overview)).
+The entry is `mcpServers.mezmo` of type `http` with `tools: ["*"]` and
+an `Authorization` header of `Token ${MEZMO_MCP_TOKEN}`, so the file
+holds no token. Set `MEZMO_MCP_TOKEN` as signup's last message says,
+start VS Code from a terminal (or use `launchctl setenv` on macOS), and
+restart Copilot. `/mezmo:remove` deletes the entry.
+
 ## Windows
 
 The example has a `powershell` command that uses `py -3` and `$HOME`. It was
