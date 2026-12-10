@@ -602,5 +602,22 @@ class SavedEventsFollowTheNewTokenTests(SignInTestCase):
         self.assertEqual({line["key_id"] for line in self.lines()}, {self.ledger.key_fingerprint(MINTED)})
 
 
+    def test_a_running_drain_is_waited_for(self) -> None:
+        # A drain removes the lines it resent by their text: one moved under it would be sent twice.
+        import fcntl
+        self.queue(self.OLD)
+        with open(f"{self.spool}.drain.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            moved = []
+            mover = threading.Thread(target=lambda: moved.append(
+                setup.carry_saved_events(self.LEDGER, self.OLD, MINTED)))
+            mover.start()
+            mover.join(0.5)
+            self.assertTrue(mover.is_alive(), "save-key waits while a drain runs")
+            fcntl.flock(lock, fcntl.LOCK_UN)
+        mover.join(10)
+        self.assertEqual(moved, [1])
+
+
 if __name__ == "__main__":
     unittest.main()
