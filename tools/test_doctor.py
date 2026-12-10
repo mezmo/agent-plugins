@@ -36,7 +36,7 @@ ENOAGENT = {
 }
 Answer = Union[tuple, Callable[[dict], tuple]]
 # The shell settings a run never inherits: each one the doctor reads or redacts.
-SHELL_SETTINGS = ("MEZMO_GOVERNANCE_", "MEZMO_LEDGER_", "MEZMO_MCP_", "MEZMO_CODEX_", "MEZMO_SERVICE_KEY")
+SHELL_SETTINGS = ("MEZMO_GOVERNANCE_", "MEZMO_LEDGER_", "MEZMO_MCP_", "MEZMO_CODEX_", "MEZMO_SERVICE_KEY", "MEZMO_ACCOUNT")
 CONFIG_OVERRIDES = {
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
@@ -1003,6 +1003,44 @@ class ClaudeCodeTests(DoctorTestCase):
                     self.assertEqual(ledger[0]["auth"], f"Token {PAT}")
                 else:
                     self.assertEqual(ledger, [])
+
+    def test_the_account_in_claude_settings_picks_its_own_token(self) -> None:
+        # MEZMO_ACCOUNT from the settings, as Claude Code hands it to the plugin: never the host's own token.
+        self.fake_claude()
+        self.install_plugin()
+        self.set_up_mezmo()
+        support_settings.save_key(self.home / ".mezmo", "pat", "sta_int_account", f"{self.stub.api_host}#int")
+        self.write(".claude/settings.json", {"enabledPlugins": {"mezmo@mezmo": True}, "env": {"MEZMO_ACCOUNT": "int"}})
+
+        result = self.doctor()
+
+        self.assertIn("account int", self.line(result, "Claude Code Mezmo"))
+        ledger = [request for request in self.stub.requests if request["path"] == "/v1/audit/events"]
+        self.assertEqual([request["auth"] for request in ledger], ["Token sta_int_account"])
+
+    def test_a_bad_account_name_is_reported_as_the_accounts(self) -> None:
+        self.fake_claude()
+        self.install_plugin()
+        self.set_up_mezmo()
+        self.write(".claude/settings.json", {"enabledPlugins": {"mezmo@mezmo": True}, "env": {"MEZMO_ACCOUNT": "Stage Logs"}})
+
+        line = self.line(self.doctor(), "Claude Code Mezmo")
+
+        self.assertIn("MEZMO_ACCOUNT: 'Stage Logs' isn't a Mezmo account name", line)
+        self.assertNotIn("MCP URL", line)
+
+    def test_a_subfolder_reads_the_projects_settings_at_the_git_top_level(self) -> None:
+        self.fake_claude()
+        self.install_plugin()
+        self.set_up_mezmo()
+        support_settings.save_key(self.home / ".mezmo", "pat", "sta_int_account", f"{self.stub.api_host}#int")
+        subprocess.run(["git", "init", "-q", str(self.project)], check=True)
+        (self.project / ".claude").mkdir(exist_ok=True)
+        (self.project / ".claude" / "settings.local.json").write_text(json.dumps({"env": {"MEZMO_ACCOUNT": "int"}}))
+        self.project = self.project / "sub"
+        self.project.mkdir()
+
+        self.assertIn("account int", self.line(self.doctor(), "Claude Code Mezmo"))
 
     def test_the_mcp_url_in_claude_settings_beats_the_shell(self) -> None:
         self.fake_claude()

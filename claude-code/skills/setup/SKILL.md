@@ -49,9 +49,17 @@ directory (`.claude/settings.local.json`); without, to every directory:
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" url --mcp-url <url> [--here]
 ```
 
-`--here` without a URL means "this directory uses another environment": ask for its MCP URL once,
-with no default. Pass the same `--mcp-url <url>` to every `save-key` below, so the keys are saved
+`--here` without a URL means "this directory uses its own environment or account": if status (step
+3) shows the MCP URL already comes from this project's settings file, keep it; otherwise ask for its
+MCP URL once, with no default. Pass the same `--mcp-url <url>` to every `save-key` below, so the keys are saved
 for that environment.
+
+One Mezmo environment can hold several accounts, such as the dev, stage, int and prod cluster logs
+on the same Mezmo. A personal access token belongs to one account. With `--here`, also pass `--here`
+to `save-key --kind pat` below: setup asks Mezmo which account the token belongs to, saves it for
+that account, and writes the account's id as `MEZMO_ACCOUNT` into this project's settings. The
+governance `save-key` and `set` then follow that account. Each account has its own tokens and its
+own governance switch; a directory naming one never uses another's.
 
 ## 3. See what is already set up
 
@@ -90,15 +98,20 @@ Bash arguments. For each command that needs a new token:
 ## 4. The ledger and Mezmo MCP: personal access token
 
 Skip this section unless the user chose Ledger and Mezmo MCP. If status shows a personal access token for this environment, offer to keep it and skip to the
-switch. Otherwise tell the user to create one in Mezmo under **User Preferences > Access Tokens**,
+switch, except with `--here` when status shows no `Account:` line: then this project has no account
+of its own yet, so ask for its token and save it with `--here`. Otherwise tell the user to create one in Mezmo under **User Preferences > Access Tokens**,
 then pass it through a private file:
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" save-key --kind pat --key-file "<KEY_FILE>" --delete-key-file [--mcp-url <url>]
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" save-key --kind pat --key-file "<KEY_FILE>" --delete-key-file [--mcp-url <url>] [--here]
 ```
 
-It checks the token with the ledger (an empty batch, so nothing is recorded) before saving it. On
-`FAIL`, show the message: it says what to fix. Then turn the ledger on, or off if the user only wants
+With `--here`, setup also asks Mezmo which account the token belongs to, so a token created with only
+some permissions needs **Personal Access Tokens** read and **Account** read as well. It checks the token
+with the ledger (an empty batch, so nothing is recorded) before saving it. On
+`FAIL`, show the message: it says what to fix. If it says the token is for another account than the
+one this directory uses, ask the user whether they pasted the wrong token or want to move this
+directory to that account; only for a move, run it again with the `--account <id>` it names. Then turn the ledger on, or off if the user only wants
 Mezmo MCP:
 
 ```bash
@@ -141,12 +154,14 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" set --governance on [--mc
 ```
 
 Give `set` the same `--mcp-url` as `save-key` when there is one, so governance goes on for the
-environment the token was saved for. `set --governance on` refuses an environment with no governance
-token.
+environment the token was saved for. With `--here`, always give `save-key` and `set` this project's
+MCP URL (the one status shows) as `--mcp-url`, even when you kept it: they then follow this project's
+settings, including the account the personal access token step just wrote, not this session's.
+`set --governance on` refuses an environment with no governance token.
 
 `save-key` checks that Mezmo Governance accepts the token, and records nothing. To turn governance
-off again: `set --governance off`. Governance is on or off per Mezmo environment, like its token:
-`set` changes only one environment: `--mcp-url`'s, else this session's (it refuses `on` when the
+off again: `set --governance off`. Governance is on or off per Mezmo environment and account, like
+its token: `set` changes only one: `--mcp-url`'s, else this session's (it refuses `on` when the
 settings files name another), so tell the user that
 other environments keep their own setting, and that turning it on in another one needs that
 environment's token too. The switches are in `~/.mezmo/config.json`, which the Codex plugin shares,

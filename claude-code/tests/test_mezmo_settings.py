@@ -115,7 +115,7 @@ class McpUrlTests(unittest.TestCase):
 class ConfigAndKeyTests(unittest.TestCase):
     def setUp(self) -> None:
         self.home = tempfile.mkdtemp()
-        env = patch.dict(os.environ, {"HOME": self.home})
+        env = patch.dict(os.environ, {"HOME": self.home, "MEZMO_ACCOUNT": ""})
         env.start()
         self.addCleanup(env.stop)
         ms._cached_key.cache_clear()
@@ -313,6 +313,88 @@ class EveryRequestFollowsTheMcpUrlTests(unittest.TestCase):
             mezmo_setup.check()
         self.assertTrue(hosts)
         self.assertEqual(set(hosts), {"api.use.dev.mezmo.it"})
+
+
+class AccountTests(unittest.TestCase):
+    """One Mezmo environment, several accounts: each directory names its account and gets only its own token."""
+
+    HOST = "api.use.int.logdna.net"
+    URL = "https://mcp.use.int.logdna.net/mcp"
+
+    def setUp(self) -> None:
+        self.home = mezmo_env.make_home(governance=False, ledger=True, pat=None, governance_key=None, host=self.HOST)
+        env = patch.dict(os.environ, mezmo_env.clean_environment(self.home, mcp_url=self.URL), clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+        ms._cached_key.cache_clear()
+        for account in ("dev", "stage", "int", "prod"):
+            mezmo_env.save_key(self.home, ms.PAT, f"sta_{account}", ms.key_scope(self.HOST, account))
+
+    def run_helper(self, **env: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, str(SCRIPTS / "mezmo_mcp_headers.py"), "claude-code"], capture_output=True, text=True,
+            timeout=30, env=mezmo_env.clean_environment(self.home, mcp_url=self.URL, **env),
+        )
+
+    def test_four_directories_on_one_url_each_get_their_own_accounts_token(self) -> None:
+        for account in ("dev", "stage", "int", "prod"):
+            with self.subTest(account=account):
+                with patch.dict(os.environ, {"MEZMO_ACCOUNT": account}):
+                    self.assertEqual(ms.key_for(ms.PAT, ms.CLAUDE_CODE).value, f"sta_{account}")
+                result = self.run_helper(MEZMO_ACCOUNT=account)
+                self.assertEqual(json.loads(result.stdout), {"Authorization": f"Token sta_{account}"})
+
+    def test_an_account_never_falls_back_to_the_hosts_token_or_another_accounts(self) -> None:
+        mezmo_env.save_key(self.home, ms.PAT, "sta_host", self.HOST)
+        with patch.dict(os.environ, {"MEZMO_ACCOUNT": "qa"}):
+            self.assertIsNone(ms.key_for(ms.PAT, ms.CLAUDE_CODE).value)
+        result = self.run_helper(MEZMO_ACCOUNT="qa")
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertIn(f"{self.HOST}, account qa", result.stderr)
+        # No account named: the host's own token, as before accounts.
+        self.assertEqual(json.loads(self.run_helper().stdout), {"Authorization": "Token sta_host"})
+
+    def test_a_bad_account_name_sends_nothing(self) -> None:
+        for name in ("has space", "a/b", "../x", "-dash", "x" * 65):
+            with self.subTest(name=name):
+                result = self.run_helper(MEZMO_ACCOUNT=name)
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                self.assertIn("isn't a Mezmo account name", result.stderr)
+
+    def test_the_ledger_and_governance_hooks_use_the_accounts_own_tokens(self) -> None:
+        import governance_hook
+        import ledger
+
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE, "governance": {f"{self.HOST}#prod": True}})
+        mezmo_env.save_key(self.home, ms.GOVERNANCE, "sts_prod", ms.key_scope(self.HOST, "prod"))
+        with patch.dict(os.environ, {"MEZMO_ACCOUNT": "prod"}):
+            ms._cached_key.cache_clear()
+            self.assertEqual(ledger.load_ledger_config().key, "sta_prod")
+            self.assertEqual(governance_hook.load_config().access_key, "sts_prod")
+        with patch.dict(os.environ, {"MEZMO_ACCOUNT": "dev"}):
+            self.assertEqual(ledger.load_ledger_config().key, "sta_dev")
+            self.assertIsNone(governance_hook.load_config())
+
+    def test_names_and_scopes(self) -> None:
+        self.assertEqual(ms.key_scope(self.HOST), self.HOST)
+        self.assertEqual(ms.key_scope(self.HOST, "int"), f"{self.HOST}#int")
+        self.assertEqual(ms.check_account(" INT "), "int")
+        self.assertIsNone(ms.check_account(""))
+        self.assertEqual(ms.scope_label(f"{self.HOST}#int"), f"{self.HOST}, account int")
+        self.assertEqual(ms.governance_host("API.mezmo.com:443#Int"), "api.mezmo.com#int")
+        self.assertEqual(ms.keychain_account(ms.PAT, f"{self.HOST}#int"), f"{self.HOST}#int pat")
+        # Codex names no account: its directories have no settings of their own.
+        with patch.dict(os.environ, {"MEZMO_ACCOUNT": "int"}):
+            self.assertIsNone(ms.account_name(ms.CODEX))
+
+    def test_governance_is_per_account(self) -> None:
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE, "governance": {f"{self.HOST}#prod": True}})
+        for account, on in (("prod", True), ("dev", False), (None, False)):
+            with self.subTest(account=account), patch.dict(os.environ, {"MEZMO_ACCOUNT": account or ""}):
+                self.assertIs(ms.governance_enabled(ms.CLAUDE_CODE), on)
+        with patch.dict(os.environ, {"MEZMO_ACCOUNT": "bad name"}):
+            # A name that can't be one can't say which account: fail closed while governance is on anywhere.
+            self.assertTrue(ms.governance_enabled(ms.CLAUDE_CODE))
 
 
 class SharedCopyTests(unittest.TestCase):

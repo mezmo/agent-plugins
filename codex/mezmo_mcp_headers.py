@@ -46,7 +46,8 @@ def main(argv: list) -> int:
         return 1
     try:
         url = os.environ.get(SERVER_URL_ENV, "").strip() or mezmo_settings.mcp_url(client).value or ""
-        host = mezmo_settings.api_host(url)
+        # The account the directory names, if any: its own token, never the host's or another account's.
+        host = mezmo_settings.key_scope(mezmo_settings.api_host(url), mezmo_settings.account_name(client))
     except mezmo_settings.SettingsError as error:
         print(f"Mezmo: {error}", file=sys.stderr)
         return 1

@@ -49,7 +49,7 @@ class MockGovernanceTests(unittest.TestCase):
         # server on this machine is its own Mezmo API for, and the ledger off.
         self.mcp_url = f"http://127.0.0.1:{self.server.server_port}/mcp"
         self.env = {
-            **{key: value for key, value in os.environ.items() if not key.startswith(("MEZMO_LEDGER_", "MEZMO_GOVERNANCE_", "MEZMO_CODEX_"))},
+            **{key: value for key, value in os.environ.items() if not key.startswith(("MEZMO_LEDGER_", "MEZMO_GOVERNANCE_", "MEZMO_CODEX_", "MEZMO_ACCOUNT"))},
             **support_settings.set_up_home(self.home, mcp_url=self.mcp_url, pat=None, governance_key="local-test"),
             "MEZMO_MCP_URL": self.mcp_url,
             "MEZMO_GOVERNANCE_TIMEOUT_SECONDS": "2",

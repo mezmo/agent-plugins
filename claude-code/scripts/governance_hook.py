@@ -156,8 +156,16 @@ def load_config() -> Optional[Config]:
     if not enabled():
         return None
     try:
+        mezmo_settings.account_name(mezmo_settings.CLAUDE_CODE)
+    except mezmo_settings.SettingsError as error:
+        # /mezmo:governance-off refuses it too, so turning off every account's checks is never the way out.
+        raise HookContractError(
+            f"Mezmo Governance is on, but MEZMO_ACCOUNT {error}. Every Bash and MCP call is blocked: fix it in the "
+            "Claude Code settings file or shell that sets it (editing files isn't blocked), then start a new session"
+        ) from error
+    try:
         url = mezmo_settings.governance_url(mezmo_settings.CLAUDE_CODE)
-        host = urlparse(url).netloc
+        host = mezmo_settings.key_scope(urlparse(url).netloc, mezmo_settings.account_name(mezmo_settings.CLAUDE_CODE))
         key = mezmo_settings.saved_key(mezmo_settings.GOVERNANCE, host).value
     except mezmo_settings.SettingsError as error:
         raise HookContractError(f"Mezmo Governance is on, but {error}") from error

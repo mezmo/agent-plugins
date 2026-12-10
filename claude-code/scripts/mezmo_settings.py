@@ -49,6 +49,10 @@ except ImportError:  # pragma: no cover
 # The one place production is named.
 PRODUCTION_MCP_URL = "https://mcp.mezmo.com/mcp"
 MCP_URL_ENV = "MEZMO_MCP_URL"
+# Claude Code only: the Mezmo account a directory works in, when one environment holds several. Its tokens are
+# saved under "<host>#<account>", so a directory naming one never gets another account's, or the host's own.
+ACCOUNT_ENV = "MEZMO_ACCOUNT"
+ACCOUNT_NAME = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
 GOVERNANCE_PATH = "/governance/workflow/authorize"
 LEDGER_PATH = "/v1/audit/events"
 
@@ -190,9 +194,11 @@ def ledger_enabled() -> bool:
 
 
 def governance_host(host: str) -> str:
-    """The key a host's governance switch is saved under: lowercase, without https's default port."""
-    host = host.strip().lower()
-    return host[:-len(":443")] if host.endswith(":443") else host
+    """The key a host's governance switch is saved under: lowercase, without https's default port. A key scope
+    keeps its account ("<host>#<account>")."""
+    host, mark, account = host.strip().lower().partition("#")
+    host = host[:-len(":443")] if host.endswith(":443") else host
+    return host + mark + account
 
 
 def governance_hosts(config: Optional[dict]) -> Dict[str, bool]:
@@ -207,15 +213,17 @@ def governance_hosts(config: Optional[dict]) -> Dict[str, bool]:
 
 
 def governance_decided(config: Optional[dict], host: str) -> Optional[bool]:
-    """This host's own switch, else "*", else None: not decided."""
+    """This host's own switch, else "*", else None: not decided. An account has its own switch, like its tokens: its
+    governance token belongs to its service account, so turning governance on for one never blocks another."""
     hosts = governance_hosts(config)
     return hosts.get(governance_host(host), hosts.get("*"))
 
 
 def governance_on_for(host: Optional[str]) -> bool:
     """Whether governance is on for this API host: its own switch, else "*", else off, so turning it on for one
-    environment changes no other. Fails closed: an unreadable config.json is on, and so is an MCP URL with no
-    Mezmo API (host None) while governance is on for any host, since it can't name its environment."""
+    environment or account changes no other. Fails closed: an unreadable config.json is
+    on, and so is an MCP URL with no Mezmo API (host None) while governance is on for any host, since it can't
+    name its environment."""
     config = read_config()
     if config is None:
         return False
@@ -226,10 +234,42 @@ def governance_on_for(host: Optional[str]) -> bool:
     return governance_decided(config, host) is True
 
 
+def check_account(name: Optional[str]) -> Optional[str]:
+    """NAME as an account name (lowercase), or None for none. Raises SettingsError for one that can't be one."""
+    given = (name or "").strip()
+    name = given.lower()
+    if not name:
+        return None
+    if not ACCOUNT_NAME.match(name):
+        raise SettingsError(f"{given!r} isn't a Mezmo account name: use letters, digits, '.', '_' or '-', at most 64")
+    return name
+
+
+def account_name(client: str) -> Optional[str]:
+    """The account this client's directory names (MEZMO_ACCOUNT, Claude Code only), or None."""
+    return check_account(os.environ.get(ACCOUNT_ENV)) if client == CLAUDE_CODE else None
+
+
+def key_scope(host: str, account: Optional[str] = None) -> str:
+    """What keys and governance switches are saved under: the API host, and the account when one is named."""
+    return f"{host}#{account}" if account else host
+
+
+def scope_label(scope: str) -> str:
+    """A key scope for people: "api.mezmo.com, account int"."""
+    host, _, account = scope.partition("#")
+    return f"{host}, account {account}" if account else host
+
+
+def client_scope(client: str) -> str:
+    """The key scope this client's calls use. Raises SettingsError for a bad MCP URL or account name."""
+    return key_scope(api_host(mcp_url(client).value or ""), account_name(client))
+
+
 def client_api_host(client: str) -> Optional[str]:
-    """The API host this client's MCP URL leads to, or None when it can't be read or has no API."""
+    """The key scope (API host, and account) this client's MCP URL leads to, or None when it can't be read."""
     try:
-        return api_host(mcp_url(client).value or "")
+        return client_scope(client)
     except SettingsError:
         return None
 
@@ -252,8 +292,25 @@ def with_governance(config: dict, host: Optional[str], on: bool) -> dict:
 def governance_elsewhere(config: Optional[dict], host: str) -> List[str]:
     """The other hosts governance is on for, for status."""
     hosts = governance_hosts(config)
-    names = sorted(name for name, on in hosts.items() if on and name not in (governance_host(host), "*"))
+    own = (governance_host(host), "*")
+    names = sorted(scope_label(name) for name, on in hosts.items() if on and name not in own)
     return (["every environment not named (an older setup's switch)"] if hosts.get("*") else []) + names
+
+
+def token_account(config: Optional[dict], scope: str) -> Optional[Tuple[str, str]]:
+    """(account id, company) of the personal access token saved for this scope, as setup recorded it, else None."""
+    accounts = (config or {}).get("accounts")
+    found = accounts.get(governance_host(scope)) if isinstance(accounts, dict) else None
+    if not isinstance(found, dict) or not isinstance(found.get("account"), str):
+        return None
+    return found["account"], str(found.get("company") or "")
+
+
+def has_accounts(config: Optional[dict], host: str) -> bool:
+    """Whether a token is saved for a named account on this API host."""
+    accounts = (config or {}).get("accounts")
+    prefix = governance_host(host) + "#"
+    return isinstance(accounts, dict) and any(str(scope).startswith(prefix) for scope in accounts)
 
 
 def with_governance_decided(config: dict, host: str) -> dict:
@@ -535,12 +592,14 @@ def missing_key_reason(kind: str, host: str) -> str:
     if problem:
         return problem
     where = PAT_WHERE if kind == PAT else GOVERNANCE_WHERE
-    return f"no {'personal access token' if kind == PAT else 'governance service token'} is saved for {host} ({where})"
+    return (f"no {'personal access token' if kind == PAT else 'governance service token'} is saved for"
+            f" {scope_label(host)} ({where})")
 
 
 def key_for(kind: str, client: str) -> Setting:
-    """The key of this kind for the host this plugin's calls go to. Raises SettingsError for a bad MCP URL."""
-    return saved_key(kind, api_host(mcp_url(client).value or ""))
+    """The key of this kind for the host (and account) this plugin's calls go to. Raises SettingsError for a bad
+    MCP URL or account name."""
+    return saved_key(kind, client_scope(client))
 
 
 def authorization(key: str) -> str:

@@ -247,10 +247,12 @@ def load_ledger_config() -> Optional[LedgerConfig]:
         return None
     try:
         url = mezmo_settings.ledger_url(mezmo_settings.CLAUDE_CODE)
+        # The account the directory names, if any: the ledger takes the account from the token.
+        scope = mezmo_settings.key_scope(urlparse(url).netloc, mezmo_settings.account_name(mezmo_settings.CLAUDE_CODE))
     except mezmo_settings.SettingsError as error:
         print(f"Mezmo ledger sending is off: {error}", file=sys.stderr)
         return None
-    key = mezmo_settings.saved_key(mezmo_settings.PAT, urlparse(url).netloc).value
+    key = mezmo_settings.saved_key(mezmo_settings.PAT, scope).value
     if key is None:
         return None
     # The messages name the setting, never its value.
