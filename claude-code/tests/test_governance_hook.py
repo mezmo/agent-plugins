@@ -459,6 +459,14 @@ class ConfigurationTests(unittest.TestCase):
             config = hook.load_config()
         self.assertEqual((config.url, config.access_key), (AUTHORIZE_URL, "sts_test"))
 
+    def test_a_bad_account_name_says_where_the_way_out_is(self) -> None:
+        # /mezmo:governance-off refuses it, so the block has to say what to fix, as typed.
+        with patch.dict(os.environ, environment(HOME, MEZMO_ACCOUNT="Stage Logs"), clear=True):
+            with self.assertRaises(hook.HookContractError) as raised:
+                hook.load_config()
+        self.assertIn("MEZMO_ACCOUNT 'Stage Logs' isn't a Mezmo account name", str(raised.exception))
+        self.assertIn("then start a new session", str(raised.exception))
+
 
 class SessionStateTests(unittest.TestCase):
     """The per-session status file the status mod reads: counts, pending decisions, the last result."""

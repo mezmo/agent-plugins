@@ -80,6 +80,32 @@ class SetupNoticeTests(unittest.TestCase):
         self.assert_says(self.run_hook(event="SessionStart"), NOT_SET_UP, event="SessionStart")
         self.assert_says(self.run_hook(), NOT_SET_UP)
 
+    def test_a_bad_account_name_says_which_file_sets_it(self) -> None:
+        self.set_up(governance=True)
+        local = self.project / ".claude" / "settings.local.json"
+        local.parent.mkdir(parents=True)
+        local.write_text(json.dumps({"env": {"MEZMO_ACCOUNT": "Stage Logs"}}))
+        output = self.run_hook({"MEZMO_ACCOUNT": "Stage Logs"})
+        self.assertIn("'Stage Logs' isn't a Mezmo account name", output["systemMessage"])
+        self.assertIn(f"Fix it in {local}, then start a new session.", output["systemMessage"])
+        local.unlink()
+        output = self.run_hook({"MEZMO_ACCOUNT": "Stage Logs"})
+        self.assertIn("Fix it in your shell environment, then start a new session.", output["systemMessage"])
+
+    def test_a_directory_naming_no_account_where_accounts_are_used_is_told_so(self) -> None:
+        self.set_up()
+        config = self.home / ".mezmo" / "config.json"
+        data = json.loads(config.read_text())
+        config.write_text(json.dumps({**data, "accounts": {"api.mezmo.com#int": {"account": "int", "company": ""},
+                                                            "api.mezmo.com": {"account": "prod", "company": "Acme"}}}))
+        output = self.run_hook()
+        self.assertIn("This directory names no Mezmo account, so it uses the token saved for api.mezmo.com, account "
+                      "prod (Acme). /mezmo:setup --here gives it its own.", output["systemMessage"])
+        # With no record of the environment token's account (saved by Codex, or before), it still says so.
+        config.write_text(json.dumps({**data, "accounts": {"api.mezmo.com#int": {"account": "int", "company": ""}}}))
+        self.assertIn("This directory names no Mezmo account, so it uses the token saved for api.mezmo.com. "
+                      "/mezmo:setup --here gives it its own.", self.run_hook()["systemMessage"])
+
     def test_the_old_settings_do_not_count_as_set_up(self) -> None:
         old = {"CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY": "sts_old", "MEZMO_GOVERNANCE_ACCESS_KEY": "sts_old",
                "MEZMO_LEDGER_KEY": "sts_old", "MEZMO_MCP_KEY": "sts_old"}

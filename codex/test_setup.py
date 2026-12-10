@@ -104,6 +104,7 @@ class SettingsCase(unittest.TestCase):
         os.environ.pop("MEZMO_MCP_URL", None)
         # Set in every process a set-up Codex starts, these tests included when run from one.
         os.environ.pop("MEZMO_CODEX_HELPER", None)
+        os.environ.pop("MEZMO_ACCOUNT", None)
         mezmo_settings._cached_key.cache_clear()
         self.addCleanup(mezmo_settings._cached_key.cache_clear)
         self.stderr = StringIO()
@@ -207,6 +208,14 @@ class SetupTests(SettingsCase):
         self.assertTrue(any("User Preferences > Access Tokens" in prompt for prompt in self.prompts))
         # The token is checked with the ledger beside the MCP URL, and nothing is recorded.
         self.assertEqual(self.sent, [("POST", f"https://{PRODUCTION_HOST}/v1/audit/events", KEY, b"[]")])
+
+    def test_a_new_token_drops_the_claude_code_plugins_record_of_its_account(self) -> None:
+        # Codex doesn't look a token's account up, so the record of the one it replaces would be stale.
+        mezmo_settings.write_config({"ledger": True, "key_store": "keychain", "accounts": {
+            PRODUCTION_HOST: {"account": "old", "company": ""}, f"{PRODUCTION_HOST}#int": {"account": "int"}}})
+        code, text = self.run_setup("darwin", lambda name: f"/usr/bin/{name}", FakeStore())
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.config()["accounts"], {f"{PRODUCTION_HOST}#int": {"account": "int"}})
 
     def test_governance_on_asks_for_its_service_token_and_checks_it(self) -> None:
         fake = FakeStore()

@@ -549,11 +549,45 @@ one environment is never sent to another. Each session that uses a non-productio
 says so when it starts, with the settings file that set it, so a directory pointed at the wrong one
 shows at once. `/mezmo:remove here` clears a directory's setting.
 
-`MEZMO_MCP_URL` is the plugin's only environment variable. Everything else is in
+### Several accounts in one environment
+
+One Mezmo environment can hold several accounts, such as separate accounts for the logs of dev,
+stage, int and prod clusters, all on the same Mezmo. A personal access token belongs to one
+account, so each project that works in one of them saves that account's token for itself:
+
+```bash
+/mezmo:setup --mcp-url https://mcp.mezmo.com/mcp --here
+```
+
+Setup asks Mezmo which account the token belongs to, saves the token for that account, and writes
+the account's id as `MEZMO_ACCOUNT` beside `MEZMO_MCP_URL` in the project's
+`.claude/settings.local.json`. That file is at the git top level, where Claude Code reads it, so
+there is one account per repository:
+
+| Setting | Chooses |
+| --- | --- |
+| `MEZMO_MCP_URL` | the Mezmo environment (API host) |
+| `MEZMO_ACCOUNT` | the account in it, by id, and so which saved token is used |
+
+Tokens are saved per environment and account (`api.mezmo.com#<id>` in the key store). A directory
+naming an account only ever uses that account's token, never the environment's own or another
+account's; with none saved it sends nothing and says so. `/mezmo:test` shows the account and company
+of the token the directory uses.
+
+- **Governance is per account.** Each account has its own switch and governance token, as its
+  service account belongs to that account. Turning governance on for the environment, or for one
+  account, changes no other.
+- **Directories naming no account** use the token saved for the environment itself. Once an
+  environment has account tokens, the session notice says which account that is.
+- **Telemetry isn't per account.** It goes to the one ingestion key set by `/mezmo:setup telemetry`.
+- **Codex** has no per-directory settings, so it uses one account per environment.
+
+`MEZMO_MCP_URL` (with `MEZMO_ACCOUNT` when you need it) is all the plugin reads from the environment.
+Everything else is in
 `~/.mezmo/config.json`, which `/mezmo:setup` writes. The Codex plugin shares that file and the saved
 tokens, so turning the ledger on or off, or `/mezmo:remove`, applies to Codex on the same machine
-too. Governance is on or off per Mezmo environment, like its token: turning it on in a dev
-directory changes nothing for prod, and it applies to Codex only when Codex uses the same
+too. Governance is on or off per Mezmo environment and account, like its token: turning it on in a
+dev directory changes nothing for prod, and it applies to Codex only when Codex uses the same
 environment. An older setup's single switch keeps covering every environment that has no setting of its own;
 otherwise an environment is off until governance is turned on for it. An MCP URL that leads to no
 Mezmo environment is governed while governance is on anywhere, so a mistyped one fails closed.

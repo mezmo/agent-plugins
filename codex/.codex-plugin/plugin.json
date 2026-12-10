@@ -1,7 +1,7 @@
 {
   "name": "mezmo-governance",
   "description": "Record Codex tool calls in the Mezmo ledger and connect the Mezmo MCP, and optionally check them with Mezmo Governance",
-  "version": "0.12.3",
+  "version": "0.12.4",
   "author": {
     "name": "Mezmo"
   },

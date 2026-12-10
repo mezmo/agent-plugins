@@ -188,6 +188,10 @@ default_tools_approval_mode = "auto"
   Code on the same machine too. Governance is on or off per Mezmo environment,
   like its token, so it applies to Claude Code only where it uses the same
   environment.
+- Codex uses one personal access token per Mezmo environment, so one account
+  per environment on a machine. The Claude Code plugin can name an account
+  per directory (`MEZMO_ACCOUNT`); Codex has no per-directory settings to
+  name one.
 
 Tested version: Codex CLI 0.162.1, run live against `tools/mock_governance.py`:
 `Bash` was denied, and with the guard a hook crash blocked the call. The

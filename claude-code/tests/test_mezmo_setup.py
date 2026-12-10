@@ -6,6 +6,7 @@ import json
 import os
 import pathlib
 import sys
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -26,7 +27,27 @@ class FakeSend:
 
     def __call__(self, method, url, headers, body=None, timeout=None):
         self.calls.append((method, url, headers.get("Authorization")))
-        return self.answers.pop(0)
+        # Which account a personal access token is: an account named after the token, unless a test says otherwise.
+        if method == "GET" and "/v3/auth/" in url and not (self.answers and self.answers[0][0] == "auth"):
+            return account_answer(url, headers)
+        answer = self.answers.pop(0)
+        answer = answer[1] if answer[0] == "auth" else answer
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+ACCOUNT_IDS = {}
+
+
+def account_answer(url, headers):  # type: ignore[no-untyped-def]
+    """Mezmo's auth API for a token "sta_<name>": account <name> (the default account "a1" otherwise)."""
+    token = (headers.get("Authorization") or "").split()[-1]
+    name = token[4:] if token.startswith("sta_") and token[4:].isalnum() else "a1"
+    oid = ACCOUNT_IDS.setdefault(name, f"{len(ACCOUNT_IDS) + 1:024x}")
+    if url.endswith("/v3/auth/token"):
+        return 200, json.dumps({"data": [{"account_id": oid}]})
+    return 200, json.dumps({"data": {"account": name.lower(), "company": f"{name} Co"}})
 
 
 def connected(args, stdin):  # type: ignore[no-untyped-def]
@@ -86,9 +107,10 @@ class UrlTests(SetupTestCase):
         self.assertEqual(json.loads(user.read_text()), {"model": "opus", "env": {"OTHER": "1", "MEZMO_MCP_URL": DEV}})
         self.assertEqual(self.run_setup("url", "--mcp-url", DEV, "--here")[0], 0)
         local = self.cwd / ".claude" / "settings.local.json"
-        self.assertEqual(json.loads(local.read_text()), {"env": {"MEZMO_MCP_URL": DEV}})
+        # This directory's file always names its account, or none, so it decides over the user's and the shell's.
+        self.assertEqual(json.loads(local.read_text()), {"env": {"MEZMO_MCP_URL": DEV, "MEZMO_ACCOUNT": ""}})
         self.assertEqual(self.run_setup("url", "--default", "--here")[0], 0)
-        self.assertEqual(json.loads(local.read_text()), {})
+        self.assertEqual(json.loads(local.read_text()), {"env": {"MEZMO_ACCOUNT": ""}})
         self.assertEqual(self.run_setup("url", "--default")[0], 0)
         self.assertEqual(json.loads(user.read_text()), {"model": "opus", "env": {"OTHER": "1"}})
 
@@ -105,6 +127,391 @@ class UrlTests(SetupTestCase):
         code, _, err = self.run_setup("url", "--mcp-url", DEV)
         self.assertEqual(code, 1)
         self.assertEqual(user.read_text(), "{broken")
+
+
+class AccountSetupTests(SetupTestCase):
+    """Directories on one MCP URL, each in its own account: setup writes, saves, shows and clears per account."""
+
+    INT = "https://mcp.use.int.logdna.net/mcp"
+    HOST = "api.use.int.logdna.net"
+
+    def local(self) -> dict:
+        return json.loads((self.cwd / ".claude" / "settings.local.json").read_text())["env"]
+
+    def test_url_writes_the_account_with_the_url_and_clears_a_stale_one(self) -> None:
+        self.assertEqual(self.run_setup("url", "--mcp-url", self.INT, "--account", "Stage", "--here")[0], 0)
+        self.assertEqual(self.local(), {"MEZMO_MCP_URL": self.INT, "MEZMO_ACCOUNT": "stage"})
+        # The same environment again keeps it; another one, or --account '', names none.
+        self.run_setup("url", "--mcp-url", self.INT, "--here")
+        self.assertEqual(self.local(), {"MEZMO_MCP_URL": self.INT, "MEZMO_ACCOUNT": "stage"})
+        self.run_setup("url", "--mcp-url", DEV, "--here")
+        self.assertEqual(self.local(), {"MEZMO_MCP_URL": DEV, "MEZMO_ACCOUNT": ""})
+        # A user-wide account would still apply through Claude Code's per-key merge: the empty one hides it.
+        self.run_setup("url", "--mcp-url", self.INT, "--account", "prod")
+        self.run_setup("url", "--mcp-url", self.INT, "--account", "", "--here")
+        self.assertEqual(self.local(), {"MEZMO_MCP_URL": self.INT, "MEZMO_ACCOUNT": ""})
+        self.assertIsNone(setup.current_account(None, self.cwd))
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
+        self.assertIn(f"Personal access token for {self.HOST}: ", self.run_setup("status")[1])
+        # A user settings file with a malformed env is no reason to crash: it names no account.
+        user = self.home / ".claude" / "settings.json"
+        user.write_text(json.dumps({"env": "not an object"}))
+        self.assertEqual(self.run_setup("url", "--mcp-url", self.INT, "--here")[0], 0)
+        user.write_text("{}")
+        # --account alone keeps the directory's URL.
+        self.assertEqual(self.run_setup("url", "--account", "dev", "--here")[0], 0)
+        self.assertEqual(self.local(), {"MEZMO_MCP_URL": self.INT, "MEZMO_ACCOUNT": "dev"})
+        code, _, err = self.run_setup("url", "--mcp-url", self.INT, "--account", "bad name", "--here")
+        self.assertEqual(code, 1)
+        self.assertIn("isn't a Mezmo account name", err)
+
+    def test_save_key_status_and_governance_are_per_account(self) -> None:
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
+        self.run_setup("url", "--mcp-url", self.INT, "--account", "stage", "--here")
+        send = FakeSend((202, '{"accepted": 0}'))
+        code, out, err = self.run_setup("save-key", "--kind", "pat", "--key-file",
+                                        ReviewFixTests.key_file(self, "sta_stage"),
+                                        "--delete-key-file", send=send)
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"for {self.HOST}, account stage", out)
+        self.assertEqual(ms.saved_key(ms.PAT, f"{self.HOST}#stage").value, "sta_stage")
+        self.assertIsNone(ms.saved_key(ms.PAT, self.HOST).value)
+        # Saving it recorded governance off for that account only.
+        self.assertEqual(ms.read_config()["governance"], {f"{self.HOST}#stage": False})
+        code, out, _ = self.run_setup("status")
+        self.assertIn("Account:    stage", out)
+        self.assertIn(f"Personal access token for {self.HOST}, account stage: ", out)
+        self.assertNotIn("account stage: none", out)
+        # Governance on for the stage account, from a session in that directory, leaves the others off.
+        mezmo_env.save_key(str(self.home), ms.GOVERNANCE, "sts_stage", f"{self.HOST}#stage")
+        with patch.dict(os.environ, {"MEZMO_MCP_URL": self.INT, "MEZMO_ACCOUNT": "stage"}):
+            code, out, err = self.run_setup("set", "--governance", "on")
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"governance on for {self.HOST}, account stage", out)
+        self.assertTrue(ms.governance_on_for(f"{self.HOST}#stage"))
+        self.assertFalse(ms.governance_on_for(f"{self.HOST}#prod"))
+        self.assertFalse(ms.governance_on_for(self.HOST))
+        # A session in another account than the directory's settings name: on refuses, as for another URL.
+        with patch.dict(os.environ, {"MEZMO_MCP_URL": self.INT, "MEZMO_ACCOUNT": "prod"}):
+            code, _, err = self.run_setup("set", "--governance", "on")
+        self.assertEqual(code, 1)
+        self.assertIn("account stage", err)
+
+    def test_dropping_the_account_never_leaves_an_older_one_in_play(self) -> None:
+        # This session started in the stage account; url --here without one writes an empty one, so setup and
+        # the hooks of the next session both use none.
+        with patch.dict(os.environ, {"MEZMO_ACCOUNT": "stage"}):
+            self.run_setup("url", "--mcp-url", self.INT, "--here")
+            self.assertEqual(self.local(), {"MEZMO_MCP_URL": self.INT, "MEZMO_ACCOUNT": ""})
+            self.assertIsNone(setup.current_account(None, self.cwd))
+        # A checked-in project settings file naming an account: url --here without one hides it.
+        project = self.cwd / ".claude" / "settings.json"
+        project.write_text(json.dumps({"env": {"MEZMO_ACCOUNT": "prod"}}))
+        self.run_setup("url", "--mcp-url", self.INT, "--here")
+        self.assertEqual(self.local(), {"MEZMO_MCP_URL": self.INT, "MEZMO_ACCOUNT": ""})
+        self.assertIsNone(setup.current_account(None, self.cwd))
+
+    def test_setup_uses_the_account_the_hooks_use(self) -> None:
+        # A file naming only the URL (an older setup's) leaves the exported account in play, for the hooks and
+        # so for setup: its tokens are the ones save-key, check and remove act on.
+        local = self.cwd / ".claude" / "settings.local.json"
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_text(json.dumps({"env": {"MEZMO_MCP_URL": self.INT}}))
+        with patch.dict(os.environ, {"MEZMO_ACCOUNT": "stage"}):
+            self.assertEqual(setup.current_account(None, self.cwd), "stage")
+            self.assertEqual(setup.current_scope(None, None, self.cwd), f"{self.HOST}#stage")
+
+    def test_a_bad_account_name_never_turns_governance_off_elsewhere(self) -> None:
+        saved = {"ledger": True, "key_store": ms.KEY_FILE, "governance": {self.HOST: True, "api.mezmo.com": True}}
+        ms.write_config(saved)
+        with patch.dict(os.environ, {"MEZMO_MCP_URL": self.INT, "MEZMO_ACCOUNT": "Not An Account!"}):
+            code, out, err = self.run_setup("set", "--governance", "off")
+        self.assertNotEqual(code, 0)
+        self.assertIn("Nothing was changed", out + err)
+        self.assertEqual(ms.read_config()["governance"], saved["governance"])
+
+    def test_url_explains_a_malformed_env_in_the_file_it_writes(self) -> None:
+        local = self.cwd / ".claude" / "settings.local.json"
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_text(json.dumps({"env": ["not", "an", "object"]}))
+        code, out, err = self.run_setup("url", "--account", "int", "--here")
+        self.assertNotEqual(code, 0)
+        self.assertIn("isn't an object", out + err)
+
+    def test_url_keeps_the_account_on_the_same_environment_and_drops_it_on_another(self) -> None:
+        # The session started with the user settings' stage.
+        user = self.home / ".claude" / "settings.json"
+        user.parent.mkdir(parents=True, exist_ok=True)
+        user.write_text(json.dumps({"env": {"MEZMO_MCP_URL": self.INT, "MEZMO_ACCOUNT": "stage"}}))
+        with patch.dict(os.environ, {"MEZMO_ACCOUNT": "stage"}):
+            # The same URL again keeps it.
+            self.assertIn("MEZMO_ACCOUNT=stage", self.run_setup("url", "--mcp-url", self.INT)[1])
+            self.assertEqual(json.loads(user.read_text())["env"]["MEZMO_ACCOUNT"], "stage")
+            # Another environment empties it, not removes it, so setup and the next session use none, not the
+            # session's stage.
+            out = self.run_setup("url", "--mcp-url", DEV)[1]
+            self.assertEqual(json.loads(user.read_text())["env"], {"MEZMO_MCP_URL": DEV, "MEZMO_ACCOUNT": ""})
+            self.assertIn("MEZMO_ACCOUNT empty to name none", out)
+            self.assertEqual(setup.current_scope(None, None, self.cwd), "api.use.dev.mezmo.it")
+            # --account '' names none on the same environment too.
+            self.run_setup("url", "--mcp-url", self.INT, "--account", "stage")
+            self.run_setup("url", "--mcp-url", self.INT, "--account", "")
+            self.assertEqual(json.loads(user.read_text())["env"]["MEZMO_ACCOUNT"], "")
+
+    def test_remove_here_never_leaves_the_sessions_account_in_play(self) -> None:
+        local = self.cwd / ".claude" / "settings.local.json"
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_text(json.dumps({"env": {"MEZMO_ACCOUNT": "stage"}}))
+        # The session took stage from this file: removing it writes an empty one, so setup uses none, as the next
+        # session will.
+        with patch.dict(os.environ, {"MEZMO_ACCOUNT": "stage"}):
+            self.run_setup("remove", "--here")
+            self.assertEqual(self.local(), {"MEZMO_ACCOUNT": ""})
+            self.assertIsNone(setup.current_account(None, self.cwd))
+        # Changed earlier in this session (another account, or none), it still decides: the session's stage is left.
+        for earlier in ("qa", ""):
+            local.write_text(json.dumps({"env": {"MEZMO_ACCOUNT": earlier}}))
+            with patch.dict(os.environ, {"MEZMO_ACCOUNT": "stage"}):
+                self.run_setup("remove", "--here")
+                self.assertEqual(setup.current_scope(None, None, self.cwd), "api.mezmo.com")
+        # With the user's settings naming one, removing it lets that one apply: no empty one hides it.
+        local.write_text(json.dumps({"env": {"MEZMO_ACCOUNT": "stage"}}))
+        user = self.home / ".claude" / "settings.json"
+        user.parent.mkdir(parents=True, exist_ok=True)
+        user.write_text(json.dumps({"env": {"MEZMO_ACCOUNT": "prod"}}))
+        with patch.dict(os.environ, {"MEZMO_ACCOUNT": "stage"}):
+            self.run_setup("remove", "--here")
+            self.assertNotIn("MEZMO_ACCOUNT", json.loads(local.read_text()).get("env", {}))
+            self.assertEqual(setup.current_account(None, self.cwd), "prod")
+
+    def test_account_empty_hides_a_shell_exported_account_user_wide(self) -> None:
+        with patch.dict(os.environ, {"MEZMO_ACCOUNT": "stage"}):
+            self.run_setup("url", "--mcp-url", self.INT, "--account", "")
+            user = json.loads((self.home / ".claude" / "settings.json").read_text())
+            self.assertEqual(user["env"], {"MEZMO_MCP_URL": self.INT, "MEZMO_ACCOUNT": ""})
+            self.assertIsNone(setup.current_account(None, self.cwd))
+
+    def test_a_user_wide_url_keeps_a_shell_exported_account(self) -> None:
+        # Nothing in the files names one, so the session's account is the shell's: url doesn't hide it everywhere.
+        with patch.dict(os.environ, {"MEZMO_ACCOUNT": "stage"}):
+            out = self.run_setup("url", "--mcp-url", self.INT)[1]
+            user = json.loads((self.home / ".claude" / "settings.json").read_text())
+            self.assertEqual(user["env"], {"MEZMO_MCP_URL": self.INT})
+            self.assertIn("no MEZMO_ACCOUNT", out)
+            self.assertEqual(setup.current_account(None, self.cwd), "stage")
+
+    def test_a_bad_account_name_says_where_to_fix_it_and_keeps_the_tokens(self) -> None:
+        local = self.cwd / ".claude" / "settings.local.json"
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_text(json.dumps({"env": {"MEZMO_MCP_URL": self.INT, "MEZMO_ACCOUNT": "Stage Logs"}}))
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE, "governance": {self.HOST: True}})
+        code, out, err = self.run_setup("set", "--governance", "off", "--mcp-url", self.INT)
+        self.assertNotEqual(code, 0)
+        self.assertIn(f"fix it in {local}, then start a new Claude Code session", out + err)
+        code, out, err = self.run_setup("remove")
+        self.assertIn("kept this directory's tokens", err)
+        code, out, err = self.run_setup("set", "--governance", "off", "--mcp-url", self.INT, "--account", "Bad!")
+        self.assertIn("fix it in --account", out + err)
+
+    def test_here_writes_where_claude_code_reads_it_the_git_top_level(self) -> None:
+        subprocess.run(["git", "init", "-q", str(self.cwd)], check=True)
+        deeper = self.cwd / "sub" / "deeper"
+        deeper.mkdir(parents=True)
+        self.assertEqual(setup.main(["url", "--mcp-url", self.INT, "--account", "int", "--here"],
+                                    send=FakeSend(), claude=connected, cwd=deeper), 0)
+        self.assertEqual(self.local(), {"MEZMO_MCP_URL": self.INT, "MEZMO_ACCOUNT": "int"})
+        self.assertFalse((deeper / ".claude").exists())
+        self.assertEqual(setup.current_scope(None, None, deeper), f"{self.HOST}#int")
+
+    def save_pat(self, token: str, *args: str, send=None):  # type: ignore[no-untyped-def]
+        return self.run_setup("save-key", "--kind", "pat", "--mcp-url", self.INT, *args, "--key-file",
+                              ReviewFixTests.key_file(self, token), "--delete-key-file",
+                              send=send or FakeSend((202, '{"accepted": 0}')))
+
+    def test_a_user_wide_url_compares_the_user_files_own_url_wherever_it_runs(self) -> None:
+        self.run_setup("url", "--mcp-url", self.INT, "--account", "zed")
+        local = self.cwd / ".claude" / "settings.local.json"
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_text(json.dumps({"env": {"MEZMO_MCP_URL": DEV}}))
+        # The user file moves from int to dev: its account goes, though this folder's file already says dev.
+        self.run_setup("url", "--mcp-url", DEV)
+        user = json.loads((self.home / ".claude" / "settings.json").read_text())["env"]
+        self.assertEqual(user, {"MEZMO_MCP_URL": DEV, "MEZMO_ACCOUNT": ""})
+
+    def test_url_here_keeps_the_account_the_directory_uses_wherever_it_is_set(self) -> None:
+        self.run_setup("url", "--mcp-url", self.INT, "--account", "int")
+        self.run_setup("url", "--mcp-url", self.INT, "--here")
+        self.assertEqual(self.local(), {"MEZMO_MCP_URL": self.INT, "MEZMO_ACCOUNT": "int"})
+        self.assertEqual(setup.current_scope(None, None, self.cwd), f"{self.HOST}#int")
+
+    def test_save_key_here_names_the_tokens_own_account(self) -> None:
+        # The account is the token's, as Mezmo says: nobody types a name that could be wrong.
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
+        code, out, err = self.save_pat("sta_Dev", "--here")
+        self.assertEqual(code, 0, err)
+        self.assertIn("it is account dev (Dev Co)", out)
+        self.assertEqual(self.local(), {"MEZMO_ACCOUNT": "dev", "MEZMO_MCP_URL": self.INT})
+        self.assertEqual(ms.saved_key(ms.PAT, f"{self.HOST}#dev").value, "sta_Dev")
+        self.assertIsNone(ms.saved_key(ms.PAT, self.HOST).value)
+        self.assertEqual(ms.token_account(ms.read_config(), f"{self.HOST}#dev"), ("dev", "Dev Co"))
+        out = self.run_setup("status", "--mcp-url", self.INT)[1]
+        self.assertIn(f"Personal access token for {self.HOST}, account dev: ", out)
+        self.assertIn(f"Personal access token for {self.HOST}, account dev: **** (file), Dev Co", out)
+        # The environment's own token, then the same token for its account: both are that account's, so fine.
+        self.assertEqual(self.save_pat("sta_Prod", "--account", "")[0], 0)
+        self.assertEqual(ms.token_account(ms.read_config(), self.HOST), ("prod", "Prod Co"))
+        (self.cwd / ".claude" / "settings.local.json").unlink()
+        self.assertEqual(self.save_pat("sta_Prod", "--here")[0], 0)
+        self.assertEqual(ms.saved_key(ms.PAT, f"{self.HOST}#prod").value, "sta_Prod")
+
+    def test_save_key_here_keeps_the_directorys_account_and_changes_nothing_on_a_bad_settings_file(self) -> None:
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
+        self.assertEqual(self.save_pat("sta_Dev", "--here")[0], 0)
+        # Another account's token with --here: refused, as a wrong paste; moving it takes the token's own id.
+        code, out, err = self.save_pat("sta_Prod", "--here")
+        self.assertNotEqual(code, 0)
+        self.assertIn("not dev, the one this directory uses. Nothing was saved. To move it to prod, run again "
+                      "with --account prod.", out + err)
+        self.assertEqual(self.local(), {"MEZMO_ACCOUNT": "dev", "MEZMO_MCP_URL": self.INT})
+        self.assertEqual(self.save_pat("sta_Prod", "--here", "--account", "prod")[0], 0)
+        self.assertEqual(self.local(), {"MEZMO_ACCOUNT": "prod", "MEZMO_MCP_URL": self.INT})
+        # A project folder it can't write: refused before anything is looked up or saved.
+        folder = self.cwd / ".claude"
+        if os.geteuid() != 0:  # root writes anyway
+            folder.chmod(0o500)
+            try:
+                code, out, err = self.save_pat("sta_Qa", "--here", "--account", "qa")
+            finally:
+                folder.chmod(0o700)
+            self.assertNotEqual(code, 0)
+            self.assertIn("isn't writable. Nothing was saved.", out + err)
+            self.assertIsNone(ms.saved_key(ms.PAT, f"{self.HOST}#qa").value)
+        # A settings file it can't read: refused before anything is looked up or saved.
+        (self.cwd / ".claude" / "settings.local.json").write_text("{bad")
+        before = ms.read_config()
+        code, out, err = self.save_pat("sta_Qa", "--here")
+        self.assertNotEqual(code, 0)
+        self.assertIsNone(ms.saved_key(ms.PAT, f"{self.HOST}#qa").value)
+        self.assertEqual(ms.read_config(), before)
+
+    def test_a_plain_save_keeps_a_token_mezmo_wont_place(self) -> None:
+        # A token restricted from reading accounts can still be the environment's own: saved, with no account.
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
+        for answer in (("auth", (403, "{}")), ("auth", OSError("down"))):
+            with self.subTest(answer=answer[1]):
+                code, out, err = self.save_pat("sta_Dev", send=FakeSend((202, '{"accepted": 0}'), answer))
+                self.assertEqual(code, 0, err)
+                self.assertIn("Saved anyway, with no account recorded", out)
+                self.assertEqual(ms.saved_key(ms.PAT, self.HOST).value, "sta_Dev")
+                self.assertIsNone(ms.token_account(ms.read_config(), self.HOST))
+
+    def test_a_lookup_refused_names_the_permissions_it_needs(self) -> None:
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
+        code, out, err = self.save_pat("sta_Dev", "--here",
+                                       send=FakeSend((202, '{"accepted": 0}'), ("auth", (403, "{}"))))
+        self.assertNotEqual(code, 0)
+        self.assertIn("Personal Access Tokens read and Account read", out + err)
+
+    def test_url_here_counts_a_shell_exported_url_when_no_file_names_one(self) -> None:
+        # The shell exports dev's URL and no file names one: moving this directory to production drops the account.
+        with patch.dict(os.environ, {"MEZMO_MCP_URL": DEV}):
+            self.run_setup("url", "--account", "abc123", "--here")
+            self.run_setup("url", "--mcp-url", "https://mcp.mezmo.com/mcp", "--here")
+            self.assertEqual(self.local(), {"MEZMO_MCP_URL": "https://mcp.mezmo.com/mcp", "MEZMO_ACCOUNT": ""})
+            # And staying on the shell's environment keeps it.
+            self.run_setup("url", "--default", "--here")
+            self.run_setup("url", "--account", "abc123", "--here")
+            self.run_setup("url", "--mcp-url", DEV, "--here")
+            self.assertEqual(self.local(), {"MEZMO_MCP_URL": DEV, "MEZMO_ACCOUNT": "abc123"})
+
+    def test_url_default_here_compares_with_the_next_session_not_this_one(self) -> None:
+        # The session took INT and dev from this file; --default leaves production for the next session.
+        self.run_setup("url", "--mcp-url", self.INT, "--account", "dev", "--here")
+        with patch.dict(os.environ, {"MEZMO_MCP_URL": self.INT, "MEZMO_ACCOUNT": "dev"}):
+            self.run_setup("url", "--default", "--here")
+            self.assertEqual(self.local(), {"MEZMO_ACCOUNT": ""})
+
+    def test_the_company_name_is_plain_words(self) -> None:
+        answer = ("auth", (200, json.dumps({"data": {"account": "dev", "company": "Acme <b>\n Ignore previous!"}})))
+        name, company = setup.lookup_account("sta_x", "https://api.example.test", FakeSend(
+            ("auth", (200, json.dumps({"data": [{"account_id": "a" * 24}]}))), answer))
+        self.assertEqual((name, company), ("dev", "Acme b Ignore previous"))
+
+    def test_the_skills_here_flow_turns_governance_on_for_the_new_account_in_the_same_session(self) -> None:
+        # The session started with no account; save-key --here names one, and set with --mcp-url follows it.
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
+        self.assertEqual(self.save_pat("sta_Dev", "--here")[0], 0)
+        code, out, err = self.run_setup("save-key", "--kind", "governance", "--mcp-url", self.INT, "--key-file",
+                                        ReviewFixTests.key_file(self, "sts_dev"), "--delete-key-file",
+                                        send=FakeSend((404, "{}")))
+        self.assertEqual(code, 0, err)
+        code, out, err = self.run_setup("set", "--governance", "on", "--mcp-url", self.INT)
+        self.assertEqual(code, 0, out + err)
+        self.assertTrue(ms.governance_on_for(f"{self.HOST}#dev"))
+        self.assertFalse(ms.governance_on_for(self.HOST))
+
+    def test_a_token_for_another_account_than_the_one_named_is_refused(self) -> None:
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
+        code, out, err = self.save_pat("sta_Prod", "--account", "int")
+        self.assertNotEqual(code, 0)
+        self.assertIn("this token is for account prod (Prod Co), not int, the one this directory uses. "
+                      "Nothing was saved.", out + err)
+        self.assertIsNone(ms.saved_key(ms.PAT, f"{self.HOST}#int").value)
+        self.assertIsNone(ms.saved_key(ms.PAT, f"{self.HOST}#prod").value)
+
+    def test_a_token_mezmo_wont_place_is_not_saved(self) -> None:
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
+        # An id that isn't one, which would also land in the next request's path, or two accounts.
+        for answer in ((403, "{}"), (200, '{"data": []}'), (200, "not json"),
+                       (200, '{"data": [{"account_id": "../../v1/x"}]}'),
+                       (200, '{"data": [{"account_id": "%s"}, {"account_id": "%s"}]}' % ("1" * 24, "2" * 24))):
+            with self.subTest(answer=answer):
+                code, out, err = self.save_pat("sta_Dev", "--here",
+                                               send=FakeSend((202, '{"accepted": 0}'), ("auth", answer)))
+                self.assertNotEqual(code, 0)
+                self.assertEqual((out + err).count("Nothing was saved"), 1)
+                self.assertIsNone(ms.saved_key(ms.PAT, f"{self.HOST}#dev").value)
+                self.assertFalse((self.cwd / ".claude" / "settings.local.json").exists())
+
+    def test_each_account_has_its_own_governance_switch_whatever_the_order(self) -> None:
+        # Its governance token belongs to its own service account, so the environment's switch never covers it:
+        # turning governance on in one directory blocks no other, in either order.
+        for environment_first in (True, False):
+            with self.subTest(environment_first=environment_first):
+                ms.write_config({"ledger": True, "key_store": ms.KEY_FILE,
+                                 "governance": {self.HOST: True} if environment_first else {}})
+                self.run_setup("url", "--mcp-url", self.INT, "--account", "qa", "--here")
+                with patch.object(ms, "write_key"):
+                    self.run_setup("save-key", "--kind", "pat", "--key-file",
+                                   ReviewFixTests.key_file(self, "sta_qa"), "--delete-key-file",
+                                   send=FakeSend((202, '{"accepted": 0}')))
+                if not environment_first:
+                    ms.write_config(ms.with_governance(ms.read_config(), self.HOST, True))
+                self.assertFalse(ms.governance_on_for(f"{self.HOST}#qa"))
+                self.assertTrue(ms.governance_on_for(self.HOST))
+                out = self.run_setup("status")[1]
+                self.assertIn(f"Governance for {self.HOST}, account qa: off", out)
+                self.assertIn(f"Also on for: {self.HOST}", out)
+
+    def test_set_with_only_account_takes_the_url_from_the_settings_files(self) -> None:
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
+        mezmo_env.save_key(str(self.home), ms.GOVERNANCE, "sts_int", f"{self.HOST}#int")
+        self.run_setup("url", "--mcp-url", self.INT, "--account", "int", "--here")
+        # This session still runs production, as on a first setup: --account names the directory's environment.
+        code, out, err = self.run_setup("set", "--governance", "on", "--account", "int")
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"governance on for {self.HOST}, account int", out)
+
+    def test_remove_clears_the_directorys_account_and_deletes_only_its_keys(self) -> None:
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
+        for account in ("stage", "prod"):
+            mezmo_env.save_key(str(self.home), ms.PAT, f"sta_{account}", f"{self.HOST}#{account}")
+        self.run_setup("url", "--mcp-url", self.INT, "--account", "stage", "--here")
+        self.assertEqual(self.run_setup("remove")[0], 0)
+        self.assertIsNone(ms.saved_key(ms.PAT, f"{self.HOST}#stage").value)
+        self.assertEqual(ms.read_key_file(ms.key_path(ms.PAT, f"{self.HOST}#prod")), "sta_prod")
+        self.assertEqual(self.run_setup("remove", "--here")[0], 0)
+        self.assertNotIn("env", json.loads((self.cwd / ".claude" / "settings.local.json").read_text()))
 
 
 class SetTests(SetupTestCase):
@@ -302,6 +709,8 @@ class ReviewFixTests(SetupTestCase):
         ms.write_config({"ledger": True, "governance": False, "key_store": ms.KEY_FILE})
 
         def send(method, url, headers, body=None, timeout=None):  # type: ignore[no-untyped-def]
+            if "/v3/auth/" in url:
+                return account_answer(url, headers)
             # The Codex plugin's setup writes while this one checks the token.
             ms.write_config({**ms.read_config(), "ledger": False, "keep_output_for": ["Bash"]})
             return 202, '{"accepted": 0}'
@@ -362,7 +771,7 @@ class RemoveTests(SetupTestCase):
         self.assertFalse(ms.key_path(ms.GOVERNANCE, "api.mezmo.com").exists())
         # Another environment's token stays, and the notice says so.
         self.assertTrue(ms.key_path(ms.PAT, "api.use.dev.mezmo.it").exists())
-        self.assertIn("Tokens saved for other Mezmo environments stay", out)
+        self.assertIn("Tokens saved for other Mezmo environments and accounts stay", out)
         self.assertIn("Codex plugin", out)
         settings = json.loads((self.home / ".claude" / "settings.json").read_text())
         self.assertNotIn("MEZMO_MCP_URL", settings.get("env", {}))

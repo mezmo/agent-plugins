@@ -176,7 +176,7 @@ class CliTestCase(unittest.TestCase):
         self.env = {
             key: value
             for key, value in os.environ.items()
-            if not key.startswith(("MEZMO_GOVERNANCE_", "MEZMO_LEDGER_", "MEZMO_MCP_", "MEZMO_CODEX_"))
+            if not key.startswith(("MEZMO_GOVERNANCE_", "MEZMO_LEDGER_", "MEZMO_MCP_", "MEZMO_CODEX_", "MEZMO_ACCOUNT"))
             and key.lower() not in {"http_proxy", "https_proxy", "all_proxy"}
             # The harness running the tests sets its own signal; each test sets the one it checks.
             and key not in ("CLAUDECODE", "GEMINI_CLI", "CURSOR_AGENT", "AGENT", "GOOSE_TERMINAL", "COPILOT_AGENT_PROMPT")

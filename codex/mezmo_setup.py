@@ -676,6 +676,10 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
     if choices.governance is not None or ask or mezmo_settings.governance_decided(config, host) is None:
         # This environment's switch only: every other keeps its own.
         config = mezmo_settings.with_governance(config, host, governance)
+    if not pat_kept and isinstance(config.get("accounts"), dict):
+        # Codex doesn't look the token's account up: the Claude Code plugin's record of it would be stale.
+        config["accounts"] = {scope: found for scope, found in config["accounts"].items()
+                              if mezmo_settings.governance_host(str(scope)) != mezmo_settings.governance_host(host)}
     if choices.keep_output_for is not None:
         listed = mezmo_settings.parse_keep_output_for(choices.keep_output_for)
         if listed is None:

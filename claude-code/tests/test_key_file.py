@@ -30,6 +30,11 @@ class FakeSend:
         self.calls.append({"method": method, "url": url, "headers": dict(headers)})
         if self.error:
             raise self.error
+        # Mezmo's auth API, asked which account a personal access token is.
+        if method == "GET" and url.endswith("/v3/auth/token"):
+            return 200, '{"data": [{"account_id": "0123456789abcdef01234567"}]}'
+        if method == "GET" and "/v3/auth/account/" in url:
+            return 200, '{"data": {"account": "a1", "company": "A1 Co"}}'
         return self.status, self.body
 
 KEY = "synthetic-only-token-0123456789"
@@ -137,8 +142,10 @@ class KeyFileTests(unittest.TestCase):
     def save(self, kind, send, mcp_url="https://mcp.example.test/mcp"):
         home = self.root / "home"
         home.mkdir(exist_ok=True)
-        with patch.dict(os.environ, {"HOME": str(home)}), patch.object(ms, "best_store", return_value=ms.KEY_FILE):
-            result = self.capture(lambda: setup.main(["save-key", "--kind", kind, *self.args(), "--mcp-url", mcp_url], send=send))
+        with patch.dict(os.environ, {"HOME": str(home), "CLAUDE_CONFIG_DIR": str(home / ".claude"), "MEZMO_ACCOUNT": ""}), \
+                patch.object(ms, "best_store", return_value=ms.KEY_FILE):
+            result = self.capture(lambda: setup.main(["save-key", "--kind", kind, *self.args(), "--mcp-url", mcp_url],
+                                                     send=send, cwd=home))
             saved = ms.saved_key(kind, ms.api_host(mcp_url)).value
         return result, saved
 
