@@ -97,7 +97,8 @@ def check_pat(key: str, base: str, send: Transport = mc.http_request) -> CheckRe
         accepted = json.loads(body).get("accepted")
     except (ValueError, AttributeError):
         accepted = None
-    if status == 202 and accepted == 0:
+    # Only the number 0: False and 0.0 equal 0 in Python too.
+    if status == 202 and type(accepted) is int and accepted == 0:
         return CheckResult(True, status, f"Mezmo ({base}) accepted the personal access token. Nothing was recorded.")
     if status in (401, 403):
         return CheckResult(False, status, (
@@ -283,9 +284,13 @@ def key_account(key: str, base: str, send: Transport) -> Optional[str]:
         data = json.loads(body).get("data") if status == 200 else None
     except (OSError, http.client.HTTPException, ValueError, AttributeError):
         return None
-    accounts = {token.get("account_id") for token in data if isinstance(token, dict)} if isinstance(data, list) else set()
-    account = accounts.pop() if len(accounts) == 1 else None
-    return account if isinstance(account, str) and account else None
+    if not isinstance(data, list) or not data:
+        return None
+    # Every token listed names one account as text; any other shape is no answer.
+    accounts = [token.get("account_id") if isinstance(token, dict) else None for token in data]
+    if not all(isinstance(account, str) and account for account in accounts) or len(set(accounts)) != 1:
+        return None
+    return accounts[0]
 
 
 def save_key(kind: str, key: str, url: str, send: Transport = mc.http_request, platform: Optional[str] = None,

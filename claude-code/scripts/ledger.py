@@ -1665,25 +1665,31 @@ DRAIN_WAIT_SECONDS = 30.0
 
 
 @contextmanager
-def _drain_waited(path: Path) -> Iterator[None]:
-    """Wait up to DRAIN_WAIT_SECONDS for `path`.drain.lock, then go on: a drain resends lines it read before,
-    and removes them by their text afterwards, so a line changed under it would be sent twice."""
+def _drain_waited(path: Path) -> Iterator[bool]:
+    """Wait up to DRAIN_WAIT_SECONDS for `path`.drain.lock. Yields whether it is held: a drain resends lines
+    it read before and removes them by their text afterwards, so a line changed under it would be sent twice.
+    Like _drain_lock, a lock that fails for another reason, or no fcntl (Windows), counts as held."""
     with open(f"{path}.drain.lock", "a") as lock:
         try:
             import fcntl
         except ImportError:
-            yield  # no fcntl on Windows
+            yield True
             return
         deadline = time.monotonic() + DRAIN_WAIT_SECONDS
         while True:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held = True
                 break
             except OSError as error:
-                if error.errno not in (errno.EAGAIN, errno.EWOULDBLOCK) or time.monotonic() > deadline:
+                if error.errno not in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    held = True
+                    break
+                if time.monotonic() > deadline:
+                    held = False
                     break
                 time.sleep(0.1)
-        yield
+        yield held
 
 
 def rekey_ledger_spool(*, url: str, old_key: str, new_key: str) -> int:
@@ -1698,26 +1704,34 @@ def rekey_ledger_spool(*, url: str, old_key: str, new_key: str) -> int:
     if old_key == new_key or not path.exists():
         return 0
     old_id, new_id = key_fingerprint(old_key), key_fingerprint(new_key)
-    with _drain_waited(path), _spool_locked(path):
-        lines = _read_lines(path)
-        moved = 0
-        result = []
-        for line in lines:
-            try:
-                line.encode("utf-8")  # a line with a bad byte is bad: keep it as it is
-                entry = json.loads(line)
-            except ValueError:
-                entry = None
-            if isinstance(entry, dict) and entry.get("url") == url and entry.get("key_id") == old_id:
-                # The writer's encoding: json.dumps with these separators, keys in the order read.
-                line = json.dumps({**entry, "key_id": new_id}, separators=(",", ":"))
-                moved += 1
-            result.append(line)
-        if moved:
-            temporary = Path(f"{path}.tmp")
-            with _open_retry_file(mode="w", path=temporary) as handle:
-                handle.write("".join(line + "\n" for line in result))
-            os.replace(temporary, path)
+    with _drain_waited(path) as held:
+        if not held:
+            return 0  # a drain still running: its lines stay with the old key
+        with _spool_locked(path):
+            return _rekey_lines(path, url, old_id, new_id)
+
+
+def _rekey_lines(path: Path, url: str, old_id: str, new_id: str) -> int:
+    """rekey_ledger_spool's rewrite, run under both locks."""
+    lines = _read_lines(path)
+    moved = 0
+    result = []
+    for line in lines:
+        try:
+            line.encode("utf-8")  # a line with a bad byte is bad: keep it as it is
+            entry = json.loads(line)
+        except ValueError:
+            entry = None
+        if isinstance(entry, dict) and entry.get("url") == url and entry.get("key_id") == old_id:
+            # The writer's encoding: json.dumps with these separators, keys in the order read.
+            line = json.dumps({**entry, "key_id": new_id}, separators=(",", ":"))
+            moved += 1
+        result.append(line)
+    if moved:
+        temporary = Path(f"{path}.tmp")
+        with _open_retry_file(mode="w", path=temporary) as handle:
+            handle.write("".join(line + "\n" for line in result))
+        os.replace(temporary, path)
     return moved
 
 

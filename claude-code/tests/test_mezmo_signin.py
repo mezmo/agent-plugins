@@ -72,7 +72,7 @@ class FakeMezmo:
         self.calls.append((method, url, dict(headers), body))
         if (method, url) == ("POST", API + ms.LEDGER_PATH):
             answer = self.ledger.pop(0) if len(self.ledger) > 1 else self.ledger[0]
-        elif (method, url) == ("GET", API + "/v3/auth/token"):
+        elif (method, url) == ("GET", API + "/v3/auth/token") and (method, url) not in self.answers:
             account = self.accounts.get(dict(headers).get("Authorization", "").partition(" ")[2])
             answer = (200, json.dumps({"data": [{"token_id": "t", "account_id": account}]})) if account else \
                 (401, '{"error": "Unauthorized"}')
@@ -312,6 +312,14 @@ class SignInRefusalTests(SignInTestCase):
         browser = FakeBrowser(answer={"error": "access_denied"})
         self.assertEqual(self.sign_in(browser=browser), 1)
         self.assertIn("access_denied", self.err)
+        self.assertEqual(self.mezmo.called("POST", IDENTITY + "/token"), [])
+
+    def test_a_callback_with_a_non_ascii_state_is_refused_cleanly(self) -> None:
+        browser = FakeBrowser(state="\u00e9tat")
+        with patch("mezmo_signin.SIGN_IN_SECONDS", 1.0):
+            self.assertEqual(self.sign_in(browser=browser), 1)
+        self.assertEqual(browser.replies[0][0], 400)
+        self.assertNotIn("Traceback", self.err)
         self.assertEqual(self.mezmo.called("POST", IDENTITY + "/token"), [])
 
     def test_a_callback_with_another_state_is_refused(self) -> None:
@@ -649,6 +657,130 @@ class SavedEventsFollowTheNewTokenTests(SignInTestCase):
             fcntl.flock(lock, fcntl.LOCK_UN)
         mover.join(10)
         self.assertEqual(moved, [1])
+
+    def test_a_drain_that_outlasts_the_wait_leaves_the_lines_alone(self) -> None:
+        # Moving a line under a drain that is still resending could send a delivered event twice.
+        import fcntl
+        self.queue(self.OLD)
+        before = self.spool.read_text()
+        with open(f"{self.spool}.drain.lock", "a") as lock, patch.object(self.ledger, "DRAIN_WAIT_SECONDS", 0.2):
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(setup.carry_saved_events(self.LEDGER, self.OLD, MINTED), 0)
+            fcntl.flock(lock, fcntl.LOCK_UN)
+        self.assertEqual(self.spool.read_text(), before)
+
+
+
+MISSING = object()
+SHAPES = ([], {}, 7, None, MISSING)
+
+
+def reshaped(body, path, value):  # type: ignore[no-untyped-def]
+    """body with the value at path (keys and list indexes) set to value, or removed for MISSING."""
+    body = json.loads(json.dumps(body))
+    if not path:
+        return value
+    node = body
+    for step in path[:-1]:
+        node = node[step]
+    if value is MISSING:
+        del node[path[-1]]
+    else:
+        node[path[-1]] = value
+    return body
+
+
+class MezmoReplyShapeTests(SignInTestCase):
+    """Every value the sign-in and save-key read from a Mezmo reply, in every wrong shape: each reads as
+    unknown or stops with one plain line, never a traceback, and never shows a token."""
+
+    OLD = "sta_" + "d4" * 20
+    RESOURCE = ("GET", "https://mcp.example.test/.well-known/oauth-protected-resource/mcp")
+    METADATA = ("GET", IDENTITY + "/.well-known/oauth-authorization-server")
+    REGISTER = ("POST", IDENTITY + "/register")
+    EXCHANGE = ("POST", IDENTITY + "/token")
+    ROLES = ("GET", API + "/v3/auth/role")
+    MINT = ("POST", API + "/v3/auth/token")
+    ACCOUNT = ("GET", API + "/v3/auth/token")
+
+    def body(self, call):  # type: ignore[no-untyped-def]
+        if call == self.ACCOUNT:
+            return {"data": [{"token_id": "t", "account_id": "account-a"}]}
+        if call == "ledger":
+            return {"accepted": 0}
+        return json.loads(FakeMezmo().answers[call][1])
+
+    def run_shape(self, call, path, value, status=None):  # type: ignore[no-untyped-def]
+        answer = json.dumps(reshaped(self.body(call), path, value)) if value is not MISSING or path else ""
+        if call == "ledger":
+            mezmo = FakeMezmo(ledger=((202, answer),))
+        else:
+            mezmo = FakeMezmo(answers={call: (status or {self.REGISTER: 201, self.MINT: 201}.get(call, 200), answer)})
+        code = self.sign_in(mezmo=mezmo)
+        self.assertIn(code, (0, 1), self.err)
+        self.assertNotIn("Traceback", self.err)
+        if code:
+            self.assertTrue(self.err.startswith("Error: "), self.err)
+            self.assertEqual(len(self.err.strip().splitlines()), 1, self.err)
+        self.assert_no_secret_shown()
+        return code, mezmo
+
+    def test_each_value_read_from_a_reply_is_narrowed(self) -> None:
+        cases = [
+            (self.RESOURCE, ("authorization_servers",)), (self.RESOURCE, ("authorization_servers", 0)),
+            (self.METADATA, ("issuer",)), (self.METADATA, ("code_challenge_methods_supported",)),
+            (self.METADATA, ("authorization_endpoint",)), (self.METADATA, ("token_endpoint",)),
+            (self.METADATA, ("registration_endpoint",)), (self.METADATA, ("revocation_endpoint",)),
+            (self.REGISTER, ("client_id",)),
+            (self.EXCHANGE, ("access_token",)), (self.EXCHANGE, ("refresh_token",)), (self.EXCHANGE, ("scope",)),
+            (self.ROLES, ("data",)), (self.ROLES, ("data", 2)), (self.ROLES, ("data", 2, "role_id")),
+            (self.ROLES, ("data", 2, "system")), (self.ROLES, ("data", 2, "slug")),
+            (self.MINT, ("data",)), (self.MINT, ("data", "access_key")), (self.MINT, ("data", "token_id")),
+            ("ledger", ("accepted",)),
+        ]
+        for call, path in cases:
+            for value in SHAPES:
+                with self.subTest(call=call, path=path, value=value):
+                    ms.delete_key(ms.KEY_FILE, ms.PAT, HOST)
+                    self.run_shape(call, path, value)
+        for call in (self.RESOURCE, self.METADATA, self.REGISTER, self.EXCHANGE, self.ROLES, self.MINT):
+            for value in ([], 7, None, "text"):
+                with self.subTest(call=call, whole_body=value):
+                    ms.delete_key(ms.KEY_FILE, ms.PAT, HOST)
+                    self.assertEqual(self.run_shape(call, (), value)[0], 1)
+
+    def test_a_ledger_check_takes_only_the_number_zero(self) -> None:
+        for value in (False, 0.0, "0", [0]):
+            with self.subTest(value=value):
+                ms.delete_key(ms.KEY_FILE, ms.PAT, HOST)
+                code, mezmo = self.run_shape("ledger", ("accepted",), value)
+                self.assertEqual(code, 1)
+                self.assertIsNone(self.saved())
+
+    def test_an_access_token_no_header_can_carry_stops_cleanly(self) -> None:
+        for value in ("sto_with space", "sto_\u00e9", "sto_line\nbreak", ""):
+            with self.subTest(value=value):
+                code, mezmo = self.run_shape(self.EXCHANGE, ("access_token",), value)
+                self.assertEqual(code, 1)
+                self.assertEqual(mezmo.called(*self.MINT), [])
+
+    def test_an_account_reply_of_any_shape_is_unknown_and_moves_nothing(self) -> None:
+        import ledger
+        spool = self.home / "spool.jsonl"
+        os.environ["MEZMO_LEDGER_SPOOL"] = str(spool)
+        ledger_url = API + ms.LEDGER_PATH
+        for path in (("data",), ("data", 0), ("data", 0, "account_id")):
+            for value in SHAPES:
+                with self.subTest(path=path, value=value):
+                    spool.unlink(missing_ok=True)
+                    ms.write_key(ms.KEY_FILE, ms.PAT, HOST, self.OLD)
+                    ledger._spool_ledger_events(config=ledger.LedgerConfig(self.OLD, ledger_url), events=[{"e": 1}])
+                    code, _ = self.run_shape(self.ACCOUNT, path, value)
+                    self.assertEqual(code, 0, self.err)
+                    self.assertEqual(self.saved(), MINTED)
+                    keys = [json.loads(line)["key_id"] for line in spool.read_text().splitlines()]
+                    self.assertEqual(keys, [ledger.key_fingerprint(self.OLD)])
+                    self.assertNotIn("saved ledger event", self.out)
 
 
 if __name__ == "__main__":

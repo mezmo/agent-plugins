@@ -171,6 +171,11 @@ def _reason(body: str) -> str:
     return text[:200] or "no reason given"
 
 
+def _header_safe(value: Any) -> bool:
+    """Whether value is a token an HTTP header can carry: printable ASCII text with no space."""
+    return isinstance(value, str) and bool(value) and value.isascii() and value.isprintable() and " " not in value
+
+
 def _json(status: int, body: str, what: str) -> Dict[str, Any]:
     try:
         data = json.loads(body)
@@ -238,7 +243,8 @@ def discover(mcp_url: str, send: Transport) -> Endpoints:
     issuer = _secure(servers[0], "authorization server")
     issuer = issuer.rstrip("/")
     meta = _get(_well_known(issuer, "oauth-authorization-server"), "Mezmo's authorization server", send)
-    if str(meta.get("issuer") or "").rstrip("/") != issuer:
+    named = meta.get("issuer")
+    if not isinstance(named, str) or named.rstrip("/") != issuer:
         raise SignInError("Mezmo's authorization server names another issuer than the one asked; not signing in.")
     methods = meta.get("code_challenge_methods_supported")
     if isinstance(methods, list) and "S256" not in methods:
@@ -340,7 +346,8 @@ class Callback:
             self._reply(request, 404, "Not found", "This is the Mezmo setup's sign-in callback.")
             return
         query = dict(urllib.parse.parse_qsl(parts.query))
-        if not hmac.compare_digest(query.get("state", ""), self.state):
+        # As bytes: compare_digest refuses a str that isn't ASCII, and a browser can send any state.
+        if not hmac.compare_digest(query.get("state", "").encode("utf-8"), self.state.encode("utf-8")):
             # Not this sign-in's answer: keep waiting for the one that is.
             self._reply(request, 400, "Not this sign-in", "Start the sign-in again from Claude Code.")
             return
@@ -383,8 +390,8 @@ def exchange(endpoints: Endpoints, client_id: str, code: str, redirect_uri: str,
         raise SignInError(f"Mezmo refused the sign-in's code (HTTP {status}): {_reason(body)}")
     data = _json(status, body, "Mezmo's token endpoint")
     access = data.get("access_token")
-    if not isinstance(access, str) or not access:
-        raise SignInError("Mezmo's token endpoint gave no access token.")
+    if not _header_safe(access):
+        raise SignInError("Mezmo's token endpoint gave no usable access token. Nothing was saved.")
     refresh = data.get("refresh_token") if isinstance(data.get("refresh_token"), str) else None
     scope = data.get("scope") if isinstance(data.get("scope"), str) else None
     return Grant(access, refresh, scope)
@@ -436,7 +443,7 @@ def mint(base: str, grant: Grant, role_id: str, days: int, send: Transport,
         key, token_id = data.get("access_key"), data.get("token_id")
     except (ValueError, AttributeError):
         key = token_id = None
-    if not isinstance(key, str) or not key or not key.isascii() or not key.isprintable() or " " in key:
+    if not _header_safe(key):
         raise SignInError(f"Mezmo's answer held no usable token. Delete '{name}' in Mezmo under User "
                           "Preferences > Access Tokens.")
     if not isinstance(token_id, str) or not token_id.isascii() or not token_id.isprintable():
