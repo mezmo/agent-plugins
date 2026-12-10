@@ -1651,6 +1651,27 @@ class GooseTests(EnvAgentCase):
         self.assertEqual(path.read_text(), "extensions: {}\n")
 
 
+class EnvAgentRemoveFailureTests(EnvAgentCase):
+    def test_a_failed_remove_is_reported_and_the_other_agents_are_still_cleaned(self) -> None:
+        cursor, droid = self.home / ".cursor" / "mcp.json", self.home / ".factory" / "mcp.json"
+        for agent in ("cursor", "droid"):
+            signup.ms.set_agent_mcp(agent, "https://mcp.example.test/mcp")
+        write = signup.ms.write_agent_config
+
+        def read_only(path: Path, text: str) -> None:
+            if path == cursor.resolve():
+                raise OSError("read-only file system")
+            write(path, text)
+
+        with mock.patch.object(signup.ms, "write_agent_config", side_effect=read_only):
+            results = {label: (changed, why) for label, changed, why in
+                       signup.ms.remove_mcp_entries("api.example.test")}
+        self.assertEqual(results["Cursor"], (None, "read-only file system"))
+        self.assertEqual(results["Droid"], (droid.resolve(), None))
+        self.assertIn("mezmo", json.loads(cursor.read_text())["mcpServers"])
+        self.assertNotIn("mezmo", json.loads(droid.read_text())["mcpServers"])
+
+
 class EnvAgentDetectTests(unittest.TestCase):
     def test_each_agent_counts_as_installed_by_a_binary_or_its_config_folder(self) -> None:
         for agent, (relative, _, _) in ENV_AGENTS.items():
