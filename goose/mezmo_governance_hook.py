@@ -19,6 +19,7 @@ from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
+from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse, urlunparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -762,6 +763,8 @@ def http_json(
             parsed = parse_object(error.read())
         except HookContractError:
             parsed = {}
+        except HTTPException as cut:
+            raise HookContractError(unreadable_reply(cut)) from cut
         return error.code, without_key(parsed, authorization)
     except TimeoutError:
         raise
@@ -774,6 +777,14 @@ def http_json(
         raise HookContractError(f"Mezmo Governance is unavailable: {error}") from error
     except socket.timeout as error:
         raise TimeoutError(str(error)) from error
+    except HTTPException as error:
+        raise HookContractError(unreadable_reply(error)) from error
+
+
+def unreadable_reply(error: HTTPException) -> str:
+    """A reply cut short or not HTTP. Its text can quote what the server sent, such as an echoed token, so
+    only its type is named."""
+    return f"Mezmo Governance is unavailable: the reply was cut short or malformed ({type(error).__name__})"
 
 
 MAX_ERROR_DETAIL_CHARACTERS = 200
