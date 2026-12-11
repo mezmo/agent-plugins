@@ -190,19 +190,22 @@ def connect_agent(api_url: str, key: str, send: Http = http) -> None:
     Raises SetupError, saying what failed and who can fix it, unless Mezmo Governance answered the test call."""
     import mezmo_governance_hook
 
-    def call(method: str, url: str, payload: Optional[dict]) -> Tuple[int, dict]:
-        try:
-            status, body = send(method, url, key, None if payload is None else json.dumps(payload).encode())
-        except SetupError as error:
-            raise OSError(str(error)) from error
-        return status, body if isinstance(body, dict) else {}
+    def sender(token: str) -> mezmo_settings.JsonSend:
+        def call(method: str, url: str, payload: Optional[dict]) -> Tuple[int, dict]:
+            try:
+                status, body = send(method, url, token, None if payload is None else json.dumps(payload).encode())
+            except SetupError as error:
+                raise OSError(str(error)) from error
+            return status, body if isinstance(body, dict) else {}
+        return call
 
     run = uuid.uuid4()
     probe = mezmo_governance_hook.approval_payload({
         "hook_event_name": "PreToolUse", "session_id": f"mezmo-setup-{run}", "tool_use_id": f"test-{run}",
         "tool_name": "mcp__mezmo_setup__test_call", "tool_input": {},
     })
-    result = mezmo_settings.connect_agent(call, api_url, probe)
+    # sender(admin) only runs for MEZMO_EXPERIMENTAL=admin-default-policy (mezmo_settings.default_policy_bridge).
+    result = mezmo_settings.connect_agent(sender(key), api_url, probe, sender)
     if not result.ok:
         raise SetupError(result.detail)
     print(f"ok    {result.detail}")

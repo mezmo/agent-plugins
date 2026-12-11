@@ -86,6 +86,11 @@ another agent with your instance id; or you create a new token for a
 deactivated agent. While governance runs on the token, a new token must pass
 that test call before setup saves anything.
 
+For a demo before LOG-25677 gives every account a default policy,
+`MEZMO_EXPERIMENTAL=admin-default-policy` lets setup put the agent on an
+allow-all policy with an admin key, as the
+[root README](../README.md#experimental-demo-flags) says. Off by default.
+
 An older setup's governance service token keeps working, with its agent's
 policy, through any rerun that doesn't give `--governance on`. With that flag,
 or once Mezmo refuses the saved service token, setup registers the personal
