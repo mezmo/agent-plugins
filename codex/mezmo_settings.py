@@ -786,17 +786,17 @@ EXPERIMENTAL_FLAGS = {
     # policy apply creates, publishes and assigns a policy; without it apply stops at the draft (LOG-25744).
     "admin-policy-apply": "MEZMOPM-24",
 }
-_WARNED_FLAGS: set = set()
 
 
 def experimental(flag: str) -> bool:
-    """Whether MEZMO_EXPERIMENTAL names flag. Any other name, "1" too, is warned of once and ignored."""
+    """Whether MEZMO_EXPERIMENTAL names flag. Raises SettingsError when it names anything else, "1" too: a
+    misspelt flag would run the default path unseen. Only the paths a flag changes call this; the hooks never do."""
     names = {name.strip() for name in os.environ.get(EXPERIMENTAL_ENV, "").split(",") if name.strip()}
-    for name in sorted(names - set(EXPERIMENTAL_FLAGS) - _WARNED_FLAGS):
-        _WARNED_FLAGS.add(name)
-        warn(f"{EXPERIMENTAL_ENV} names {name[:64]!r}, which is no experimental flag, so it is ignored; the flags"
-             f" are {', '.join(EXPERIMENTAL_FLAGS)}")
-    return flag in EXPERIMENTAL_FLAGS and flag in names
+    unknown = sorted(names - set(EXPERIMENTAL_FLAGS))
+    if unknown:
+        raise SettingsError(f"{EXPERIMENTAL_ENV} names {', '.join(repr(name[:64]) for name in unknown)}, which is no"
+                            f" experimental flag; name only {' or '.join(EXPERIMENTAL_FLAGS)}, comma-separated, or unset it")
+    return flag in names
 
 
 def experimental_key_file() -> Optional[str]:
@@ -896,9 +896,13 @@ def connect_agent(send: JsonSend, base: str, probe: dict, admin: Optional[Callab
         result = AgentCheck(False, NO_DEFAULT_POLICY)
     else:
         result = probe_agent(send, base, probe, registered, instance_id)
-    if not result.ok and result.detail in (NO_DEFAULT_POLICY, UNASSIGNED_POLICY) and admin is not None \
-            and experimental("admin-default-policy"):
-        return default_policy_bridge(send, base, probe, request, admin)
+    if not result.ok and result.detail in (NO_DEFAULT_POLICY, UNASSIGNED_POLICY) and admin is not None:
+        try:
+            bridge = experimental("admin-default-policy")
+        except SettingsError as error:
+            return AgentCheck(False, f"{error}; nothing was changed")
+        if bridge:
+            return default_policy_bridge(send, base, probe, request, admin)
     if not result.ok:
         return result
     how = "registered the agent" if registered else "found the agent already registered"
