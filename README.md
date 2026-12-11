@@ -392,8 +392,8 @@ copy it.
 
 `MEZMO_EXPERIMENTAL` turns on bridges for a demo of features the Mezmo
 backend does not have yet. It takes flag names, comma-separated; unset, no
-flag is on and nothing above changes. A name it does not know, `1` too, gets
-a warning and is ignored. Each step a flag unlocks prints
+flag is on and nothing above changes. A name it does not know, `1` too, is
+refused before any request. Each step a flag unlocks prints
 `[experimental: <flag>]`.
 
 | Flag | What it does | Retires on |

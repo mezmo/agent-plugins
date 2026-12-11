@@ -200,13 +200,15 @@ class ExperimentalApplyTests(RulesCase):
         self.assertIn("the plan differs from the one reviewed", result.stdout)
         self.assertEqual(self.writes(), [])
 
-    def test_an_unknown_name_is_warned_of_and_ignored(self) -> None:
-        self.env["MEZMO_EXPERIMENTAL"] = "1,admin-policy-apply-typo"
-        result = self.apply_yes(self.file(self.with_probe(rule("deny"))))
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn("PATCH", [method for method, _ in self.writes()])
-        self.assertIn("'1', which is no experimental flag", result.stderr)
-        self.assertIn("'admin-policy-apply-typo', which is no experimental flag", result.stderr)
+    def test_an_unknown_name_or_1_is_refused_before_any_call(self) -> None:
+        for value in ("1", "admin-policy-apply,admin-policy-aply"):
+            with self.subTest(value=value):
+                self.env["MEZMO_EXPERIMENTAL"] = value
+                self.governance["calls"].clear()
+                result = self.apply("--rules", self.file(self.with_probe(rule("deny"))))
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("which is no experimental flag", result.stdout)
+                self.assertEqual(self.governance["calls"], [])
 
     def test_the_key_comes_from_a_private_file_and_is_never_shown(self) -> None:
         del self.env["MEZMO_GOVERNANCE_ADMIN_KEY"]

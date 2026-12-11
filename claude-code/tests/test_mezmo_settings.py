@@ -403,11 +403,15 @@ class DefaultPolicyBridgeTests(unittest.TestCase):
     def test_without_the_flag_the_admin_key_is_never_read(self) -> None:
         admin = FakeAdmin()
         for env in ({"MEZMO_EXPERIMENTAL": "", "MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE": str(self.key_file)},
-                    {"MEZMO_EXPERIMENTAL": "1", "MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE": str(self.key_file)},
                     {"MEZMO_EXPERIMENTAL": "admin-policy-apply"}):
             with self.subTest(env=env["MEZMO_EXPERIMENTAL"]):
                 result, _ = self.connect(admin, env)
                 self.assertEqual(result.detail, ms.NO_DEFAULT_POLICY)
+        for value in ("1", "admin-default-polcy"):
+            with self.subTest(value=value):
+                result, _ = self.connect(admin, {**self.env, "MEZMO_EXPERIMENTAL": value})
+                self.assertFalse(result.ok)
+                self.assertIn("which is no experimental flag", result.detail)
         self.assertEqual(admin.keys, [])
 
     def test_the_flag_creates_the_allow_all_policy_and_assigns_it(self) -> None:
@@ -490,14 +494,14 @@ class DefaultPolicyBridgeTests(unittest.TestCase):
 
 
 class ExperimentalFlagTests(unittest.TestCase):
-    def test_flags_are_off_unless_named_and_unknown_names_warn_once(self) -> None:
-        ms._WARNED_FLAGS.clear()
-        with patch.dict(os.environ, {"MEZMO_EXPERIMENTAL": " admin-default-policy , 1,bogus"}), \
-                patch.object(sys, "stderr", io.StringIO()) as err:
+    def test_flags_are_off_unless_named_and_unknown_names_are_refused(self) -> None:
+        with patch.dict(os.environ, {"MEZMO_EXPERIMENTAL": " admin-default-policy , "}):
             self.assertTrue(ms.experimental("admin-default-policy"))
             self.assertFalse(ms.experimental("admin-policy-apply"))
-            self.assertFalse(ms.experimental("bogus"))
-        self.assertEqual(err.getvalue().count("which is no experimental flag"), 2)
+        for value in ("1", "admin-default-policy,bogus"):
+            with self.subTest(value=value), patch.dict(os.environ, {"MEZMO_EXPERIMENTAL": value}):
+                with self.assertRaisesRegex(ms.SettingsError, "which is no experimental flag"):
+                    ms.experimental("admin-default-policy")
         with patch.dict(os.environ, {}, clear=True):
             self.assertFalse(any(ms.experimental(flag) for flag in ms.EXPERIMENTAL_FLAGS))
 

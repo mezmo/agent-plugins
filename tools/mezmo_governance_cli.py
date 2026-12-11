@@ -1997,7 +1997,11 @@ def policy(action: str, names: list, yes: bool, url: Optional[str], chosen_agent
         pinned = url or base
         show = policy_show_line(pinned, chosen_agent)
         # MEZMO_EXPERIMENTAL=admin-policy-apply lets apply publish, create and assign, for a demo (MEZMOPM-24).
-        publish = action == "apply" and doctor.codex_settings.experimental("admin-policy-apply")
+        try:
+            publish = action == "apply" and doctor.codex_settings.experimental("admin-policy-apply")
+        except ValueError as error:
+            raise Failure(f"{error}; nothing was sent", need=f"{doctor.codex_settings.EXPERIMENTAL_ENV} unset, or set to"
+                          " known flags only", who=setup_output.WHO_YOU, next_step=show) from None
         key = admin_key(show, publish)
         if rules and rules["path"]:
             return apply_rules(base, key, yes, rules, show, publish)
