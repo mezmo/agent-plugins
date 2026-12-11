@@ -1163,5 +1163,81 @@ class RemoveTests(SetupTestCase):
         self.assertTrue(ms.config_path().exists())
 
 
+class Stdin(io.StringIO):
+    """A stdin that is, or isn't, a terminal."""
+
+    def __init__(self, tty: bool) -> None:
+        super().__init__("")
+        self.tty = tty
+
+    def isatty(self) -> bool:
+        return self.tty
+
+
+class HiddenPromptTests(SetupTestCase):
+    """The personal access token is typed at a hidden prompt in the user's own terminal, never in the chat."""
+
+    TOKEN = "sta_hidden"
+
+    def setUp(self) -> None:
+        super().setUp()
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
+        self.host = ms.api_host(DEV)
+
+    def test_at_a_terminal_it_reads_the_token_with_getpass_and_never_prints_it(self) -> None:
+        asked = []
+
+        def hidden(prompt: str = "") -> str:
+            asked.append(prompt)
+            return f" {self.TOKEN} \n"
+
+        with patch("getpass.getpass", hidden), patch.object(sys, "stdin", Stdin(True)):
+            code, out, err = self.run_setup("save-key", "--kind", "pat", "--mcp-url", DEV,
+                                            send=FakeSend((202, '{"accepted": 0}')))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(asked), 1)
+        self.assertIn("User Preferences > Access Tokens", asked[0])
+        self.assertIn("not shown", asked[0])
+        self.assertEqual(ms.saved_key(ms.PAT, self.host).value, self.TOKEN)
+        self.assertNotIn(self.TOKEN, out + err)
+
+    def test_without_a_terminal_it_prints_the_command_to_run_and_reads_nothing(self) -> None:
+        def never(prompt: str = "") -> str:
+            raise AssertionError("getpass called without a terminal")
+
+        send = FakeSend()
+        with patch("getpass.getpass", never), patch.object(sys, "stdin", Stdin(False)):
+            code, out, err = self.run_setup("save-key", "--kind", "pat", "--mcp-url", DEV, "--here", send=send)
+        self.assertEqual(code, 3, err)
+        self.assertEqual(send.calls, [])
+        self.assertIsNone(ms.saved_key(ms.PAT, self.host).value)
+        script = pathlib.Path(setup.__file__).resolve()
+        self.assertIn(f"cd {self.cwd} && {sys.executable} {script} save-key --kind pat --mcp-url {DEV} --here",
+                      out)
+
+    def test_a_prompt_that_would_show_the_token_is_refused(self) -> None:
+        import getpass
+        import warnings
+
+        def echoing(prompt: str = "") -> str:
+            # getpass's fallback when it can't turn echo off: it warns, then reads with echo on.
+            warnings.warn("Can not control echo on the terminal.", getpass.GetPassWarning)
+            return self.TOKEN
+
+        send = FakeSend()
+        with patch("getpass.getpass", echoing), patch.object(sys, "stdin", Stdin(True)):
+            code, out, err = self.run_setup("save-key", "--kind", "pat", "--mcp-url", DEV, send=send)
+        self.assertEqual(code, 1)
+        self.assertIn("Nothing was saved", err)
+        self.assertEqual(send.calls, [])
+        self.assertIsNone(ms.saved_key(ms.PAT, self.host).value)
+
+    def test_delete_key_file_needs_a_key_file(self) -> None:
+        with patch.object(sys, "stdin", Stdin(True)):
+            code, _, err = self.run_setup("save-key", "--kind", "pat", "--delete-key-file")
+        self.assertEqual(code, 1)
+        self.assertIn("--delete-key-file needs --key-file", err)
+
+
 if __name__ == "__main__":
     unittest.main()

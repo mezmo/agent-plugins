@@ -74,46 +74,55 @@ Unless the arguments already say, ask in one AskUserQuestion call what to set up
 Ledger and Mezmo MCP (default), Governance, Telemetry. Never repeat a full key back to the user;
 refer to keys by their first and last four characters, as the scripts do.
 
-### Pass new tokens through a private file
+### Hand over new tokens without the chat
 
-Never put token text in a Bash command, including `--key`, `echo`, `printf`, a heredoc,
-inline environment assignment, or an expanded command substitution. Governance records
-Bash arguments. For each command that needs a new token:
+Never ask for a token in the chat, and never offer that: a token in the chat goes to the model
+provider and stays in the transcript and the local session log. Never put token text in a Bash
+command either, including `--key`, `echo`, `printf`, a heredoc, inline environment assignment, or
+an expanded command substitution: governance and the ledger record Bash arguments.
 
-1. Finish prerequisite checks before requesting the token. Run
-   `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_common.py" create-key-file`.
-   It prints only a path to an empty 0600 file inside a private 0700 directory.
-2. Ask the user how they want to hand over the token, and offer both ways:
-   - **Recommended: fill the file yourself.** Copy the token in Mezmo, then type
-     `! pbpaste > "<KEY_FILE>"` here (macOS), or open the file in an editor, paste the
-     token and save. The token never enters the chat. Wait until they say it is done.
-   - **Or paste it in the chat.** Warn first: "A token pasted here stays in this
-     conversation's transcript: it goes to the model provider and stays in the local
-     session log. Filling the file yourself avoids that." If they still paste it, use
-     Claude's Write file tool under its normal permissions to write only the token to that
-     exact existing file. Write refuses a file it has not read, so first read the empty
-     file with the Read tool, then write the token.
+**The personal access token: a hidden prompt in the user's own terminal.**
 
-   If the user pastes a token without being asked, give the same warning once, then use it.
-   Do not use Bash to write the contents. Do not display or read the file back once it
-   holds the token.
+1. Run the `save-key --kind pat` command from section 4 as written, with no `--key-file`. Claude
+   Code gives its commands no terminal, so it reads no token: it prints a command and exits 3.
+2. Show that command to the user in a code block. Ask them to run it in a terminal window of their
+   own, outside Claude Code, then come back. It asks for the token at a hidden prompt, checks it
+   with Mezmo and saves it, as `save-key` does here. They copy the token in Mezmo when it asks.
+3. Run status (step 3) again with the same `--mcp-url` once they say it is done. Go on once it
+   shows the personal access token for this environment (with `--here`, under this project's
+   `Account:` line). If it shows none, ask what the command printed: a `FAIL` line says what to fix.
+
+**The ingestion key, or a person who can't run that command: a private file.**
+
+1. Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_common.py" create-key-file`. It prints only a
+   path to an empty 0600 file inside a private 0700 directory.
+2. Ask the user to fill it themselves: copy the token in Mezmo, then type
+   `! pbpaste > "<KEY_FILE>"` here (macOS), or open the file in an editor, paste the token and
+   save. Wait until they say it is done. Never read the file or show it.
 3. Pass the quoted path as `--key-file "<KEY_FILE>" --delete-key-file`. The script checks
-   ownership and permissions, rejects links, and removes the file after the action,
-   including an action failure. Use a fresh file for each command; the previous one is gone.
+   ownership and permissions, rejects links, and removes the file after the action, including an
+   action failure. Use a fresh file for each command; the previous one is gone.
 4. If the command is interrupted, fails to parse, or reports cleanup failure, run
    `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_common.py" delete-key-file "<KEY_FILE>"`.
    If that refuses, ask the user to remove it locally; never print its contents.
+
+If the user pastes a token in the chat anyway, don't use it. Tell them once that it is now in this
+conversation's transcript, sent to the model provider and kept in the local session log, so they
+should delete that token in Mezmo, create a new one and hand it over as above.
 
 ## 4. The ledger and Mezmo MCP: personal access token
 
 Skip this section unless the user chose Ledger and Mezmo MCP. If status shows a personal access token for this environment, offer to keep it and skip to the
 switch, except with `--here` when status shows no `Account:` line: then this project has no account
 of its own yet, so ask for its token and save it with `--here`. Otherwise tell the user to create one in Mezmo under **User Preferences > Access Tokens**,
-then pass it through a private file:
+then have them type it at the hidden prompt (step 3):
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" save-key --kind pat --key-file "<KEY_FILE>" --delete-key-file [--mcp-url <url>] [--here]
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" save-key --kind pat [--mcp-url <url>] [--here]
 ```
+
+Only if they can't run the command it prints, add `--key-file "<KEY_FILE>" --delete-key-file`
+with a private file instead.
 
 With `--here`, setup also asks Mezmo which account the token belongs to, so a token created with only
 some permissions needs **Personal Access Tokens** read and **Account** read as well. It checks the token
@@ -155,7 +164,7 @@ MCP tool call waits for Mezmo Governance, and is blocked if it can't get an answ
 Governance uses the personal access token from section 4; ask for no other token. If status shows
 none saved for this environment, save one first, as in section 4, even when the user chose only
 Governance: tell them to create it under **User Preferences > Access Tokens**, then run the
-`save-key --kind pat` command there with a fresh private file. Do the same when governance said
+`save-key --kind pat` command there, which they finish at the hidden prompt. Do the same when governance said
 Mezmo rejected its token. `set` registers the agent on the saved personal access token and, once
 its test call passes, moves governance to it. An older setup's governance service token stays
 saved for a plugin not yet updated; `set` prints how to remove it by hand once the Claude Code and
@@ -201,7 +210,8 @@ administrator to deploy).
 ### Ingestion key
 
 - If the telemetry status shows Mezmo is already configured, offer to keep the current key. To keep it, leave `--key` out of the `configure` command.
-- Otherwise, ask the user for their Mezmo ingestion key. It's under **Settings > API Keys** in Mezmo.
+- Otherwise, the user needs their Mezmo ingestion key, under **Settings > API Keys** in Mezmo. Take it
+  through a private file (step 3), never the chat.
 
 ### What to send
 
