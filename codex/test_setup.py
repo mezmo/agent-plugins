@@ -510,7 +510,8 @@ class NonInteractiveTests(NonInteractiveCase):
             '[mcp_servers.mezmo]\nurl = "https://mcp.mezmo.com/mcp"\n'
             f'http_headers_helper = "{self.dir}/codex-mcp/mezmo_mcp_headers.py"\n'
             'http_headers_helper_env_vars = ["MEZMO_CODEX_HELPER", "CODEX_HOME", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"]\n'
-            'enabled_tools = ["get_ledger_investigation", "list_ledger_entries"]\ndefault_tools_approval_mode = "auto"\n',
+            'enabled_tools = ["get_ledger_investigation", "list_ledger_entries", "list_governance_decision", '
+            '"get_governance_decision"]\ndefault_tools_approval_mode = "auto"\n',
             config,
         )
 

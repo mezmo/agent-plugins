@@ -56,8 +56,9 @@ try:
 except ImportError:  # pragma: no cover
     tomllib = None  # type: ignore[assignment]
 
-# The investigate flow's reads. The server also has pipeline tools that make changes, so only these are on.
-MCP_TOOLS = ("get_ledger_investigation", "list_ledger_entries")
+# The investigate flow's reads and the governance decision reads that confirm a governed call. The server also has
+# pipeline tools that make changes, so only these are on.
+MCP_TOOLS = ("get_ledger_investigation", "list_ledger_entries", "list_governance_decision", "get_governance_decision")
 MCP_MARKER = "# Written by Mezmo setup: run it again to change this table, or with --remove to delete it."
 MCP_HEADER = re.compile(r"""^\s*\[\s*mcp_servers\s*\.\s*(?:mezmo|"mezmo"|'mezmo')\s*(\.[^\]]*)?\]\s*(?:#.*)?$""")
 TABLE_HEADER = re.compile(r"^\s*\[")
