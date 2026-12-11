@@ -528,8 +528,8 @@ harmless command such as `printf 'mezmo-onboarding-test\n'`.
 
 ### Retries
 
-The ledger never blocks a tool call or changes a governance decision, because its hook always
-exits successfully. If the ledger is slow or unreachable, the ledger hook stops waiting after 3
+The ledger never changes a governance decision, and blocks a call only for a cited number it
+doesn't know ([Numbered calls](#numbered-calls)): its hook always exits successfully. If the ledger is slow or unreachable, the ledger hook stops waiting after 3
 seconds and the call goes ahead. Records that can't be sent go to the retry file,
 `~/.mezmo/ledger-spool.jsonl` (`MEZMO_LEDGER_SPOOL` moves it), and are resent on later tool calls.
 So do records the ledger rejects one by one, and records it refuses with a 401, 408, 429 or 5xx. A
@@ -586,6 +586,36 @@ one, so a session that ends with more unsent than that loses the remainder. A st
 twice, with the same `step_id`, and readers keep one. Nothing Claude writes while the ledger is off
 is sent, even after it's turned back on. Claude's thinking isn't recorded: the transcript keeps it
 without its text. Nor is a subagent's side of the conversation.
+
+### Numbered calls
+
+While the session holds an investigation, the hook numbers each Bash and MCP call that ends, ran
+or failed, from 1, and tells Claude `Ledger call <n>.` with the call's result. A subagent's calls
+share the session's numbers. The investigation tools get none, nor do the other built-in tools,
+which the ledger records without what they read or ran. Each number keeps a copy of the call,
+what the ledger got for it, in `<session>.calls.jsonl` beside the session's state in
+`~/.mezmo/governance/sessions`, readable only by you:
+
+| Field | Value |
+| --- | --- |
+| `n` | the number |
+| `call_id` | the call's `call_id` in the ledger |
+| `tool` | `<namespace>.<name>`, such as `claude_code.Bash` |
+| `title` | the call's intent, at most 200 characters; left out when it is only the tool's name |
+| `arguments` | the call's arguments as the ledger records them, at most 4,096 characters |
+| `output` | its output as the ledger records it, or `null` for a tool whose output isn't recorded |
+| `time` | when the call ended |
+
+Before an `open_investigation`, `add_investigation_finding`, `close_investigation` or
+`reopen_investigation` call goes to the Mezmo server, the hook adds `session` (the agent and
+session id), and on a finding turns the numbers Claude cites in `cites` into those copies, as
+`calls`, and adds `via_call_id`, the finding call's own `call_id`. The tools hide these fields from
+Claude, and the hook replaces any Claude sends. A number the session didn't give, or one cited
+twice, denies the call with a reason. If the hook fails, the call goes out as Claude wrote it, and
+the tool refuses `cites` with its own message. The hook allows the four calls it rewrites: without
+an allow, auto mode refuses a call whose input a hook changed. Your deny and ask rules still apply
+to them, and Mezmo Governance still decides. After `/compact`, the hook lists the last 40 numbered
+calls for Claude again, so Claude can cite an earlier call without running it again.
 
 ### References
 

@@ -544,7 +544,7 @@ exits 1.
 
 The Gemini CLI install runs with `GEMINI_CLI_TRUST_WORKSPACE=true` for that
 one command, so Gemini asks nothing and adds no folder to `trustedFolders.json`.
-Codex skips its five hook entries until you trust them in `/hooks`. Pi loads the extension
+Codex skips its six hook entries until you trust them in `/hooks`. Pi loads the extension
 from this checkout, and Claude Code keeps it as the marketplace, so keep the
 checkout where it is. The
 libraries (LangChain, OpenAI Agents SDK, Claude Agent SDK, Strands and Mastra) are set
@@ -654,7 +654,7 @@ The same repository is a marketplace for each, and each reads its own manifest
 and gets its own adapter. Use this or `./mezmo-governance install`, not both:
 both run the hook twice. `smoke` checks only the file install; `doctor` also checks the native Codex plugin.
 
-- Codex CLI: `codex plugin marketplace add mezmo/agent-plugins`, then `codex plugin add mezmo@mezmo`, then trust all five hooks in `/hooks` (governance and ledger, for `PreToolUse` and `PostToolUse`, and the ledger for `Stop`).
+- Codex CLI: `codex plugin marketplace add mezmo/agent-plugins`, then `codex plugin add mezmo@mezmo`, then trust all six hooks in `/hooks` (governance and ledger, for `PreToolUse` and `PostToolUse`, and the ledger for `Stop` and for `SessionStart` after a compaction).
   **Until you trust them, Codex skips the hooks without a warning and every tool runs ungoverned** (seen live on 0.163.0).
   `doctor` asks `codex app-server` for the trust state and fails when the PreToolUse hook is not trusted or changed since you trusted it.
   For a headless setup, `codex app-server` method `hooks/list` gives each hook's key and current hash; add a
@@ -673,7 +673,7 @@ does not fit your setup.
 | Agent | Hook | Fails closed? | Install |
 | --- | --- | --- | --- |
 | [Claude Code](claude-code/) | `PreToolUse` command hook (plugin), Bash and MCP calls only: Read, Edit, Write and other built-in tools run ungoverned | on a crash or timeout yes, with `onFailure: "block"`, on Claude Code 2.1.295 and later, once governance is on; until `/mezmo:setup governance` turns it on, it lets every call run (see [Fail behavior](claude-code/README.md#fail-behavior)) | `/plugin marketplace add mezmo/agent-plugins`, then `/plugin install mezmo@mezmo` and `/mezmo:setup` |
-| [Codex CLI](codex/) | `PreToolUse` command hook | on a crash yes (with the `\|\| exit 2` guard); on a timeout no; an untrusted hook is skipped, also in headless `codex exec`; until setup turns governance on, it lets every call run (see [Fail behavior](codex/README.md#fail-behavior)) | copy the seven scripts, merge `hooks.example.json`, trust the five entries in `/hooks` |
+| [Codex CLI](codex/) | `PreToolUse` command hook | on a crash yes (with the `\|\| exit 2` guard); on a timeout no; an untrusted hook is skipped, also in headless `codex exec`; until setup turns governance on, it lets every call run (see [Fail behavior](codex/README.md#fail-behavior)) | copy the seven scripts, merge `hooks.example.json`, trust the six entries in `/hooks` |
 | [Cursor](cursor/) | `preToolUse` hook | yes, with `failClosed: true`; cloud agents do not load `~/.cursor/hooks.json` and run ungoverned (see [Fail behavior](cursor/README.md#fail-behavior)) | copy the script, merge `hooks.example.json` |
 | [Gemini CLI](gemini-cli/) | `BeforeTool` command hook | on a crash yes (with the `\|\| exit 2` guard); on a timeout no | `gemini extensions install ./gemini-cli`, or copy the script and merge `settings.example.json` |
 | [GitHub Copilot](copilot/) | `preToolUse` hook (CLI, cloud agent, VS Code on the Copilot and Local harnesses) | on a crash yes (VS Code Local needs the `\|\| exit 2` guard); on a timeout no | copy the script, add `hooks.example.json` to `~/.copilot/hooks/` |

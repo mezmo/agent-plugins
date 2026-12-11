@@ -44,7 +44,9 @@ Mezmo needs Codex 0.174.0 or later (`brew upgrade --cask codex` or
 5. Setup ends with "Quit Codex completely and start it again to use the Mezmo MCP":
    the app, the IDE extension and every `codex`, since Codex reads the variable setup
    puts in its `.env` only when it starts. Then run `/hooks`, and trust all
-   five Mezmo hooks.
+   six Mezmo hooks. After each plugin update, run `/hooks` again and trust the
+   Mezmo hooks: Codex skips a plugin hook whose plugin files changed since you
+   approved it.
 6. Ask Codex to investigate an incident, such as "investigate PagerDuty
    incident Q34FCCWSTU9OI2". Its `mezmo-investigate` skill joins the
    incident's investigation and reads the Mezmo ledger before it changes
@@ -388,9 +390,10 @@ cp codex/mezmo_governance_hook.py codex/mezmo_ledger_hook.py codex/ledger_invest
 
 3. Run `python3 ~/.codex/hooks/mezmo_setup.py` ([Setup](#setup)).
 
-4. Start Codex, run `/hooks`, and trust all five Mezmo hook entries: the
+4. Start Codex, run `/hooks`, and trust all six Mezmo hook entries: the
    governance hook and the ledger hook, each for `PreToolUse` and for
-   `PostToolUse`, and the ledger hook for `Stop`. Until you trust them, Codex skips them and every tool runs
+   `PostToolUse`, and the ledger hook for `Stop` and for `SessionStart` after
+   a compaction. Until you trust them, Codex skips them and every tool runs
    ungoverned. Do not wait for a warning: Codex 0.163.0 gave none for the
    native plugin. Trust them again after each edit to the entries. Then run
    `./mezmo-governance doctor codex`: it fails while the governance
@@ -421,8 +424,10 @@ codex plugin add mezmo@mezmo
 
 Then start Codex and ask it to "set up Mezmo", or run
 `./mezmo-governance setup codex` from a clone; both save the same settings.
-Then trust all five hooks in `/hooks`. Until you do, Codex skips them without
-a warning and every tool runs ungoverned (0.163.0). Use the plugin or the file
+Then trust all six hooks in `/hooks`. Until you do, Codex skips them without
+a warning and every tool runs ungoverned (0.163.0). After each plugin update,
+run `/hooks` again and trust the Mezmo hooks: Codex skips a plugin hook whose
+plugin files changed since you approved it. Use the plugin or the file
 install, not both: both run the hook twice. `doctor` checks the plugin's
 trust; `smoke` checks only the file install. For a headless setup, see
 [Codex CLI, Copilot CLI and Droid](../README.md#codex-cli-copilot-cli-and-droid).
@@ -446,11 +451,11 @@ governance hook runs the whole time:
 `./mezmo-governance doctor codex` warns while the old plugin is installed.
 
 A version without the ledger hook registered two hook entries; this one
-registers four. What follows about trust was read from the Codex 0.167.0
+registers six. What follows about trust was read from the Codex 0.167.0
 source.
 
 - File install: run `./mezmo-governance install codex` again, then trust the
-  two new ledger entries in `/hooks`. The two governance entries stay trusted,
+  new ledger entries in `/hooks`. The two governance entries stay trusted,
   so governance is not interrupted. If you installed by hand, copy both
   scripts again and add the ledger handler as the last handler of each Mezmo
   group, as in [hooks.example.json](hooks.example.json): Codex keys trust by
@@ -460,7 +465,7 @@ source.
 - Native plugin: after any plugin update, Codex treats every hook of the
   plugin as changed, the governance hooks included. Each hook then fails with
   `plugin contents changed; hook approval required` and Codex runs the tool
-  ungoverned, until you approve all four again in `/hooks`. Approve them
+  ungoverned, until you approve all six again in `/hooks`. Approve them
   right after each update, then run `./mezmo-governance doctor codex`.
 - Changing a hook entry also makes Codex ask to trust it again. This version
   names the two ledger entries, "Recording the call in the Mezmo Ledger" and
@@ -662,8 +667,9 @@ with `Token ` or `Bearer `.
 A record the service refuses with a 401 is kept for retry, and waits for its
 own token to work again: a new token never resends it.
 
-The ledger hook never blocks a tool call or changes a governance decision: it
-prints no hook output and always exits 0. If the ledger is slow or
+The ledger hook never changes a governance decision, and blocks a call only for
+a cited number it doesn't know ([Numbered calls](#numbered-calls)): it always
+exits 0. If the ledger is slow or
 unreachable, it stops waiting after 3 seconds and the call goes ahead.
 Whatever it waits on, even a retry file another process holds locked, the
 hook ends within about 4 seconds; a record still unsaved then is lost. Records
@@ -796,6 +802,38 @@ the path of `ledger_investigation.py`.
    out. The status is `resolved`, `mitigated`, `ongoing` or `no_action`, and the
    summary says what happened, what you changed and what's left.
 ```
+
+### Numbered calls
+
+While the session holds an investigation, the hook numbers each call it gets a
+`PostToolUse` for, from 1, and tells Codex `Ledger call <n>.` with the call's
+result. The investigation tools get none. Codex sends no `PostToolUse` for a
+failed MCP call, so that call gets none either. Each number keeps a copy of the
+call, what the ledger got for it, in `<session>.calls.jsonl` beside the
+session's state in `~/.mezmo/governance/codex-sessions`, readable only by you:
+
+| Field | Value |
+| --- | --- |
+| `n` | the number |
+| `call_id` | the call's `call_id` in the ledger |
+| `tool` | `<namespace>.<name>`, such as `codex.Bash` |
+| `title` | the call's intent, at most 200 characters; left out when it is only the tool's name |
+| `arguments` | the call's arguments as the ledger records them, at most 4,096 characters |
+| `output` | its output as the ledger records it, or `null` for a tool whose output isn't recorded |
+| `time` | when the call ended |
+
+Before an `open_investigation`, `add_investigation_finding`,
+`close_investigation` or `reopen_investigation` call goes to the Mezmo server,
+the hook adds `session` (the agent and session id), and on a finding turns the
+numbers Codex cites in `cites` into those copies, as `calls`, and adds
+`via_call_id`, the finding call's own `call_id`. The tools hide these fields
+from Codex, and the hook replaces any Codex sends. Codex takes a hook's new
+input only beside `permissionDecision: allow`, which the hook sets; it skips
+none of the tool's own approval. A number the session didn't give, or one cited
+twice, denies the call with a reason. If the hook fails, the call goes out as
+Codex wrote it, and the tool refuses `cites` with its own message. After a
+compaction, the `SessionStart` hook lists the last 40 numbered calls for Codex
+again, so Codex can cite an earlier call without running it again.
 
 ### References
 

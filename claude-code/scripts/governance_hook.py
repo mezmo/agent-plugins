@@ -1107,7 +1107,7 @@ def _prune_old_state(directory: Path) -> None:
     cutoff = time.time() - STATE_RETENTION_SECONDS
     for entry in directory.iterdir():
         try:
-            if entry.suffix in (".json", ".lock") and entry.stat().st_mtime < cutoff:
+            if entry.suffix in (".json", ".jsonl", ".lock") and entry.stat().st_mtime < cutoff:
                 entry.unlink()
         except OSError:
             pass
@@ -1126,7 +1126,8 @@ def update_session_state(
         return
     try:
         path = session_state_path(session_id.strip())
-        path.parent.mkdir(parents=True, exist_ok=True)
+        # Owner-only: the numbered calls' copies beside the state hold tool output.
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with _locked(path, lock_timeout):
             is_new = not path.exists()
             try:
