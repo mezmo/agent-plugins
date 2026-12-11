@@ -50,19 +50,28 @@ call before you connect it to anything. You need Python 3.9+ and Claude Code
    ./mezmo-governance mock --deny Bash
    ```
 
-2. In a second terminal, start Claude Code with the plugin loaded:
+2. In a second terminal, start Claude Code with the plugin loaded and
+   pointed at the mock. The Claude Code plugin reads no
+   `MEZMO_GOVERNANCE_*` variable; its setup takes the mock's address from
+   `MEZMO_MCP_URL`:
 
    ```bash
    cd agent-plugins
-   export MEZMO_GOVERNANCE_URL=http://127.0.0.1:8787/governance/workflow/authorize
-   export MEZMO_GOVERNANCE_TOKEN=local-test
+   export MEZMO_MCP_URL=http://127.0.0.1:8787/mcp
    claude --plugin-dir ./claude-code
    ```
 
-3. Ask Claude to run `ls`. The mock prints a `denied` line for `claude_code:Bash`, and
+3. In Claude Code, run `/mezmo:setup governance`. Give `local-test` as the
+   personal access token: the mock accepts any token. Setup registers an
+   agent with the mock, and the mock prints an `approved` line for setup's
+   test call. Governance is now on for the mock's address only.
+4. Ask Claude to run `ls`. The mock prints a `denied` line for `claude_code:Bash`, and
    Claude reports `Mezmo Governance denied this exact tool call: mock policy:
    claude_code:Bash is denied`. Ask it to read a file: it runs without reaching the mock,
    because the Claude Code plugin only sends Bash and MCP tool calls.
+5. To stop, run `/mezmo:governance-off` in that session: it turns off only
+   the mock's environment. Do not run `/mezmo:remove`, which deletes
+   `~/.mezmo/config.json`, your real setup included.
 
 `--deny PATTERN` and `--hold PATTERN` repeat. A pattern matches the tool name
 (`Bash`) or `<namespace>:<tool>` (`claude_code:Bash`), with shell wildcards,
@@ -235,12 +244,11 @@ A policy has its own dialog in Mezmo Governance, in five pages:
 
 ### A policy for an end-to-end check
 
-This policy tests all three outcomes with Claude Code:
+This policy tests a denied call and a call held for approval with Claude Code:
 
 | Rule | Tool space | Tool name | Effect |
 | --- | --- | --- | --- |
-| 1 | `doctor` | `probe` | allow, so `doctor --probe` passes |
-| 2 | `claude_code` | `Bash` | deny, with a message such as `Bash is blocked by policy` |
+| 1 | `claude_code` | `Bash` | deny, with a message such as `Bash is blocked by policy` |
 | Fallthrough | | | **Send for Approval**, with yourself as approver |
 
 Run the check in one Claude Code session that loads the plugin, not with a
@@ -249,15 +257,21 @@ the machine: under this policy each one loses `Bash`, and every MCP tool call
 waits for your approval. Install at user level once the policy fits your
 daily work.
 
-1. `./mezmo-governance doctor --probe`: every Mezmo line is `ok`.
-2. Start `claude --plugin-dir ./claude-code` from this repository, with
-   `MEZMO_GOVERNANCE_URL` and `MEZMO_GOVERNANCE_TOKEN` exported. Ask it to
-   read a file: it runs, and nothing reaches Mezmo Governance, which only
-   checks Bash and MCP tool calls. (With the ledger on, the read is still
-   recorded there, with only its file path.)
+1. Start `claude --plugin-dir ./claude-code` from this repository and run
+   `/mezmo:setup governance` with a personal access token for the Mezmo
+   environment that holds the policy. The plugin reads neither
+   `MEZMO_GOVERNANCE_URL` nor `MEZMO_GOVERNANCE_TOKEN`. Setup registers an
+   agent for your token with no policy, so Mezmo applies the account's
+   default policy: assign the policy above to that agent in Mezmo
+   Governance, then run `/mezmo:test`. Setup saves its governance switch in
+   `~/.mezmo/config.json`, so run `/mezmo:governance-off` when the check is
+   done.
+2. Ask it to read a file: it runs, and nothing reaches Mezmo Governance,
+   which only checks Bash and MCP tool calls. (With the ledger on, the read
+   is still recorded there, with only its file path.)
 3. Ask it to run `ls`: Claude Code shows your deny message.
 4. Ask it to call an MCP tool, such as listing your Mezmo pipelines once
-   `/mezmo:setup mcp` has connected Mezmo's MCP server: Claude Code waits;
+   `/mezmo:setup ledger` has connected Mezmo's MCP server: Claude Code waits;
    approve the call in Mezmo and it runs. Try once more and reject it: the
    call is blocked.
 
@@ -393,7 +407,7 @@ copy it.
 ### The mezmo-governance command
 
 `./mezmo-governance help` lists the commands: `agents`, `install`,
-`uninstall`, `doctor`, `mock`, `smoke` and `policy`. It needs Python 3.9 or later, and
+`uninstall`, `setup`, `doctor`, `mock`, `smoke` and `policy`. It needs Python 3.9 or later, and
 Node 22.18+ for the OpenCode and Pi smoke tests.
 
 Every stop prints what failed, what is needed, who can give it and the
@@ -599,7 +613,7 @@ does not fit your setup.
 | Agent | Hook | Fails closed? | Install |
 | --- | --- | --- | --- |
 | [Claude Code](claude-code/) | `PreToolUse` command hook (plugin), Bash and MCP calls only: Read, Edit, Write and other built-in tools run ungoverned | on a crash or timeout yes, with `onFailure: "block"`, on Claude Code 2.1.295 and later, once governance is on; until `/mezmo:setup governance` turns it on, it lets every call run (see [Fail behavior](claude-code/README.md#fail-behavior)) | `/plugin marketplace add mezmo/agent-plugins`, then `/plugin install mezmo@mezmo` and `/mezmo:setup` |
-| [Codex CLI](codex/) | `PreToolUse` command hook | on a crash yes (with the `\|\| exit 2` guard); on a timeout no; an untrusted hook is skipped, also in headless `codex exec`; until setup turns governance on, it lets every call run (see [Fail behavior](codex/README.md#fail-behavior)) | copy the two scripts, merge `hooks.example.json`, trust the five entries in `/hooks` |
+| [Codex CLI](codex/) | `PreToolUse` command hook | on a crash yes (with the `\|\| exit 2` guard); on a timeout no; an untrusted hook is skipped, also in headless `codex exec`; until setup turns governance on, it lets every call run (see [Fail behavior](codex/README.md#fail-behavior)) | copy the seven scripts, merge `hooks.example.json`, trust the five entries in `/hooks` |
 | [Cursor](cursor/) | `preToolUse` hook | yes, with `failClosed: true`; cloud agents do not load `~/.cursor/hooks.json` and run ungoverned (see [Fail behavior](cursor/README.md#fail-behavior)) | copy the script, merge `hooks.example.json` |
 | [Gemini CLI](gemini-cli/) | `BeforeTool` command hook | on a crash yes (with the `\|\| exit 2` guard); on a timeout no | `gemini extensions install ./gemini-cli`, or copy the script and merge `settings.example.json` |
 | [GitHub Copilot](copilot/) | `preToolUse` hook (CLI, cloud agent, VS Code on the Copilot and Local harnesses) | on a crash yes (VS Code Local needs the `\|\| exit 2` guard); on a timeout no | copy the script, add `hooks.example.json` to `~/.copilot/hooks/` |
