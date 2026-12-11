@@ -47,9 +47,9 @@ Mezmo needs Codex 0.174.0 or later (`brew upgrade --cask codex` or
    Mezmo hooks: Codex skips a plugin hook whose plugin files changed since you
    approved it.
 6. Ask Codex to investigate an incident, such as "investigate PagerDuty
-   incident Q34FCCWSTU9OI2". Its `mezmo-investigate` skill joins the
-   incident's investigation and reads the Mezmo ledger before it changes
-   anything. See [Incident investigations](#incident-investigations).
+   incident Q34FCCWSTU9OI2". Its `mezmo-investigate` skill opens or joins the
+   incident's Mezmo investigation, reads it before it changes anything, and
+   records findings on it. See [Incident investigations](#incident-investigations).
 
 Codex picks a plugin's skill when your request matches it. To name one
 yourself, type `$` and pick it, or run `/skills`: Codex lists them as
@@ -159,9 +159,9 @@ again still knows where the tokens are.
 
 ### The Mezmo MCP
 
-[Investigations](#investigations) read the ledger through the Mezmo MCP
-server's `get_ledger_investigation` tool, so setup also adds the server to
-Codex's `config.toml` (`$CODEX_HOME`, default `~/.codex`) as `mezmo`:
+[Investigations](#investigations) work through the Mezmo MCP
+server's investigation tools, so setup also adds the server to Codex's
+`config.toml` (`$CODEX_HOME`, default `~/.codex`) as `mezmo`:
 
 ```toml
 # Written by Mezmo setup: run it again to change this table, or with --remove to delete it.
@@ -169,12 +169,19 @@ Codex's `config.toml` (`$CODEX_HOME`, default `~/.codex`) as `mezmo`:
 url = "https://mcp.mezmo.com/mcp"
 http_headers_helper = "/Users/you/.mezmo/codex-mcp/mezmo_mcp_headers.py"
 http_headers_helper_env_vars = ["MEZMO_CODEX_HELPER", "CODEX_HOME", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"]
-enabled_tools = ["get_ledger_investigation", "list_ledger_entries"]
+enabled_tools = ["list_ledger_entries", "open_investigation", "get_investigation", "list_investigations", "add_investigation_finding", "close_investigation", "reopen_investigation", "get_current_time", "relative_time_to_time_range", "list_log_fields", "get_log_histogram", "group_logs_by_field", "deduplicate_logs_relative_time", "deduplicate_logs_time_range", "get_correlated_timeline_relative_time", "get_correlated_timeline_time_range", "analyze_logs_for_root_cause_relative_time", "analyze_logs_for_root_cause_time_range"]
 default_tools_approval_mode = "auto"
 ```
 
-- Only the two ledger reads are on, and they run without asking. The
-  server's other tools, including the ones that change pipelines, stay off.
+- Only the ledger read, the six investigation tools and the read-only log
+  tools an investigation runs are on. The server's other tools, including
+  the ones that change pipelines or write to memory, stay off.
+- With `auto`, Codex runs an MCP tool without asking when the server marks it
+  read-only, or neither destructive nor open-world. The Mezmo server marks
+  every tool on this list that way, so none asks. It also marks the tools
+  that create pipelines that way, which is why setup lists tools rather than
+  turning the server's tools on. With Codex's own stricter approval
+  settings, Codex may still ask.
 - `http_headers_helper` is a program Codex runs when it connects, and reads a
   JSON object of headers from its output. This one prints `{"Authorization": "Token <token>"}` with the personal access token
   saved for the entry's environment, so neither `config.toml` nor Codex's
@@ -284,12 +291,12 @@ Run them from the repository root. With `CODEX_HOME` set, use `$CODEX_HOME`
 for `~/.codex`.
 
 1. Copy both hook scripts, the governance hook and the ledger hook, the
-   [investigation](#investigations) CLI, the settings loader both hooks
-   import, and the setup command with its key-file and MCP helpers:
+   settings loader both hooks import, and the setup command with its key-file
+   and MCP helpers:
 
 ```bash
 mkdir -p ~/.codex/hooks
-cp codex/mezmo_governance_hook.py codex/mezmo_ledger_hook.py codex/ledger_investigation.py \
+cp codex/mezmo_governance_hook.py codex/mezmo_ledger_hook.py \
   codex/mezmo_settings.py codex/mezmo_setup.py codex/mezmo_key_file.py codex/mezmo_mcp_headers.py ~/.codex/hooks/
 ```
 
@@ -369,6 +376,10 @@ source.
   `plugin contents changed; hook approval required` and Codex runs the tool
   ungoverned, until you approve all six again in `/hooks`. Approve them
   right after each update, then run `./mezmo-governance doctor codex`.
+- Setup from an earlier version turned on only the ledger reads on the
+  `mezmo` MCP server. Run setup again, with `--keep-key` to keep the saved
+  token, to turn on the investigation tools; `./mezmo-governance doctor codex`
+  warns until you do.
 - Changing a hook entry also makes Codex ask to trust it again. This version
   names the two ledger entries, "Recording the call in the Mezmo Ledger" and
   "Recording the result in the Mezmo Ledger", which `/hooks` showed as
@@ -622,8 +633,7 @@ text block isn't a JSON object, changes nothing; so does a tool of the same name
 on another server. A call that ends from the rollout, because Codex sent no
 `PostToolUse` for it, ends under the investigation it started under.
 `get_investigation` and `list_investigations` aren't recorded, as
-`get_ledger_investigation` and `list_ledger_entries` aren't: reading the
-investigation is no work on it. The hook still reads `get_investigation`'s
+`list_ledger_entries` isn't: reading the investigation is no work on it. The hook still reads `get_investigation`'s
 reply. The other investigation tools are recorded as
 ordinary calls.
 
@@ -641,55 +651,39 @@ while the session holds an investigation:
 The hook reads the rollout before an investigation tool's reply changes the
 session, so a message is filed as the session stood when the hook read it.
 
-The CLI, `ledger_investigation.py`, still prints a `join` or `close` line, but
-the ledger hook no longer reads it:
-
-| Command | What it does |
-| --- | --- |
-| `close --incident-key <key> --status <status> --summary <text>` | Prints one line, `{"action": "closed", "incident_key": ..., "status": ..., "summary": ...}`. Status is `resolved`, `mitigated`, `ongoing` or `no_action`; the summary says what happened, what was changed and what's left, in 2,000 characters or fewer. Refused without both |
-| `join --incident-key <key> [--service <name>]` | Prints one line, `{"action": "joined", "incident_key": ..., "service": ...}`, `service` only when given |
-
 With the plugin, ask Codex to investigate: the `mezmo-investigate` skill
-follows the steps below, and runs the CLI from the plugin's own folder.
+follows the steps below.
 
-The file install has no skills, so its instructions go in `AGENTS.md`. The CLI
-is at `~/.codex/hooks/ledger_investigation.py`, where
-`./mezmo-governance install codex` copies it. Paste this block into
-`AGENTS.md` and put the CLI's path in place of `<cli>`:
+The file install has no skills, so its instructions go in `AGENTS.md`. Paste
+this block into `AGENTS.md`:
 
 ```markdown
 ## Incident investigations
 
-Record your work on an incident in its Mezmo investigation. Below, `<cli>` is
-the path of `ledger_investigation.py`.
+Record your work on an incident in its Mezmo investigation, with the `mezmo`
+MCP server's investigation tools.
 
-1. Work out the incident's key: `pagerduty:<incident id>`, else
-   `jira:<issue key>`, else `slack:<channel id>`. One incident can have all
-   three, so when you start from a Slack channel or a Jira issue, use your
-   PagerDuty, Slack and Jira tools to find its PagerDuty incident, and use that
-   when there is one. Two agents that pick different keys get different
-   investigations and never see each other's work.
-2. Run `python3 <cli> join --incident-key <key> --service <name>` on its own,
-   as the whole shell call, with the key written out in the command: no `cd` or
-   other command before it, and no shell variable for the key. `--service` is
-   the service the incident is about, from the incident itself, such as the
-   PagerDuty incident's service or its alert's source. Give the deployment or
-   app name, not a display name: `checkout`, not `Checkout Production`. If you
-   aren't sure which service it is, leave `--service` out rather than guess.
-3. Before you change anything, call the `get_ledger_investigation` MCP tool
-   with `incident_key` set to the key, and read what was already done.
-4. Run one command per shell call while you work on the incident: no `;`,
-   `&&` or `||` chains. The ledger records one entry per tool call, so
-   separate calls give each action its own entry, outcome and approval.
-5. Stay on the incident's service and namespace: act only on the service and
-   environment the incident names. If a command fails because a target isn't
-   found, report it and stop. Don't search the cluster for another deployment
-   with the same name and act on that.
-6. When you are done, run
-   `python3 <cli> close --incident-key <key> --status <status> --summary "<text>"`
-   with the same key, on its own as the whole shell call, with the key written
-   out. The status is `resolved`, `mitigated`, `ongoing` or `no_action`, and the
-   summary says what happened, what you changed and what's left.
+1. Call `open_investigation` with the link or id the user gave as `reference`:
+   `{"source": "pagerduty" | "jira" | "slack" | "url", "id": "<id or link>"}`.
+   Leave `title` out. If the tool answers that a title is required, no open
+   investigation is about it: ask the user before creating one, then call
+   again with a `title`. With nothing to go on, call it with neither; on
+   `result` `choose`, show the list and ask which one. Give the user the `url`
+   when the reply has one. On `result` `closed`, ask the user before calling
+   `reopen_investigation`.
+2. Before you change anything, read the open reply's findings, and
+   `get_investigation` for the rest and the calls every agent made.
+3. Run one command per shell call: no `;`, `&&` or `||` chains. Stay on the
+   incident's service and namespace: if a command fails because a target
+   isn't found, report it and stop.
+4. After each call, the ledger tells you `Ledger call <n>.` When something is
+   established, call `add_investigation_finding` with the numbers of the calls
+   that show it in `cites`, web pages in `links`, and `headline`, one line on
+   where things stand, when it changes. Cite only those calls, and don't run a
+   call again to cite it.
+5. When the user says it is done, call `close_investigation` with `result`
+   (`resolved` or `no_action`), `summary`, `cause` and `fix` where known, and
+   `rests_on`, the ids of the findings they rest on.
 ```
 
 ### Numbered calls
@@ -831,9 +825,9 @@ and an MCP `initialize` call with the key.
 ## Tests
 
 ```bash
-python3 -m unittest test_hook.py test_ledger.py test_ledger_investigation.py test_setup.py -v
+python3 -m unittest test_hook.py test_ledger.py test_setup.py -v
 ```
 
-`test_hook.py` covers the governance hook, `test_ledger.py` the ledger hook,
-`test_ledger_investigation.py` the investigation CLI and `test_setup.py` setup,
-the settings loader, the MCP entry and the two skills. From the repo root, `make test-codex` runs all four.
+`test_hook.py` covers the governance hook, `test_ledger.py` the ledger hook and
+`test_setup.py` setup, the settings loader, the MCP entry and the two skills.
+From the repo root, `make test-codex` runs all three.

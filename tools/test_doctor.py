@@ -938,33 +938,29 @@ class ClaudeCodeTests(DoctorTestCase):
         self.set_up_mezmo(ledger=False)
         self.assertEqual(self.lines(self.doctor(), "Claude Code ledger last send"), [])
 
-    def test_a_stray_incident_key_and_account_warn_for_claude_code(self) -> None:
+    def test_a_stray_ledger_account_warns_for_claude_code(self) -> None:
         self.fake_claude()
         self.install_plugin()
-        result = self.doctor()
-        self.assertEqual(self.lines(result, "Claude Code incident key") + self.lines(result, "Claude Code ledger account"), [])
+        self.assertEqual(self.lines(self.doctor(), "Claude Code ledger account"), [])
 
-        result = self.doctor(MEZMO_LEDGER_INCIDENT_KEY="pagerduty:TEST-1", MEZMO_LEDGER_ACCOUNT="leftover")
+        result = self.doctor(MEZMO_LEDGER_ACCOUNT="leftover")
 
-        line = self.assertStatus(result, "Claude Code incident key", "warn")
-        self.assertIn("MEZMO_LEDGER_INCIDENT_KEY=pagerduty:TEST-1 is set in this shell", line)
-        self.assertIn("but no longer read", line)
-        self.assertIn("Fix: unset it", self.line(result, "Claude Code incident key"))
-        self.assertIn("unused since 0.6.0", self.assertStatus(result, "Claude Code ledger account", "warn"))
+        line = self.assertStatus(result, "Claude Code ledger account", "warn")
+        self.assertIn("MEZMO_LEDGER_ACCOUNT is set in this shell, but unused since 0.6.0", line)
         self.assertIn("Fix: remove it", self.line(result, "Claude Code ledger account"))
         # From settings.json too.
         settings = json.loads((self.home / ".claude/settings.json").read_text())
-        settings["env"] = {"MEZMO_LEDGER_INCIDENT_KEY": "jira:LOG-1"}
+        settings["env"] = {"MEZMO_LEDGER_ACCOUNT": "leftover"}
         self.write(".claude/settings.json", settings)
-        result = self.doctor()
-        self.assertIn("jira:LOG-1 is set under env in ~/.claude/settings.json", self.assertStatus(result, "Claude Code incident key", "warn"))
+        line = self.assertStatus(self.doctor(), "Claude Code ledger account", "warn")
+        self.assertIn("is set under env in ~/.claude/settings.json", line)
 
         # A project's settings outrank the user's, and are checked too.
         project = self.project / ".claude"
         project.mkdir(parents=True, exist_ok=True)
-        (project / "settings.json").write_text(json.dumps({"env": {"MEZMO_LEDGER_INCIDENT_KEY": "jira:LOG-2"}}))
-        line = self.assertStatus(self.doctor(), "Claude Code incident key", "warn")
-        self.assertIn("jira:LOG-2 is set under env in", line)
+        (project / "settings.json").write_text(json.dumps({"env": {"MEZMO_LEDGER_ACCOUNT": "leftover"}}))
+        line = self.assertStatus(self.doctor(), "Claude Code ledger account", "warn")
+        self.assertIn(f"{self.project.name}/.claude/settings.json", line)
         (project / "settings.json").unlink()
 
     def test_a_malformed_ledger_key_never_appears_in_the_output(self) -> None:
@@ -1331,17 +1327,13 @@ class CodexTests(DoctorTestCase):
         self.assertStatus(result, "Codex trust", "ok")
         self.assertStatus(result, "Codex smoke", "ok")
 
-    def test_a_stray_incident_key_and_account_warn_for_codex(self) -> None:
+    def test_a_stray_ledger_account_warns_for_codex(self) -> None:
         self.install()
-        result = self.doctor()
-        self.assertEqual(self.lines(result, "Codex incident key") + self.lines(result, "Codex ledger account"), [])
+        self.assertEqual(self.lines(self.doctor(), "Codex ledger account"), [])
 
-        result = self.doctor(MEZMO_LEDGER_INCIDENT_KEY="pagerduty:TEST-1", MEZMO_LEDGER_ACCOUNT="leftover")
+        result = self.doctor(MEZMO_LEDGER_ACCOUNT="leftover")
 
         self.assertEqual(result.returncode, 0, result.stdout)
-        line = self.assertStatus(result, "Codex incident key", "warn")
-        self.assertIn("but no longer read", line)
-        self.assertIn('pkill -f "codex app-server"', line)
         line = self.assertStatus(result, "Codex ledger account", "warn")
         self.assertIn("unused since 0.6.0", line)
         self.assertIn('pkill -f "codex app-server"', line)
@@ -1606,7 +1598,8 @@ class CodexTests(DoctorTestCase):
             '[mcp_servers.mezmo]\nurl = "MCP_URL"\n'
             f'http_headers_helper = "{helper}/mezmo_mcp_headers.py"\n'
             'http_headers_helper_env_vars = ["MEZMO_CODEX_HELPER", "CODEX_HOME"]\n'
-            'enabled_tools = ["get_ledger_investigation", "list_ledger_entries"]\ndefault_tools_approval_mode = "auto"\n'
+            'enabled_tools = ["list_ledger_entries", "open_investigation", "get_investigation", "list_investigations",'
+            ' "add_investigation_finding", "close_investigation", "reopen_investigation"]\ndefault_tools_approval_mode = "auto"\n'
         )
         (helper / "mezmo_mcp_headers.py").chmod(0o700)
         # Setup sets the granted variable in Codex's own .env.
@@ -1617,6 +1610,7 @@ class CodexTests(DoctorTestCase):
         result = self.doctor()
 
         self.assertIn("(written by setup)", self.assertStatus(result, "Codex MCP", "info"))
+        self.assertEqual(self.lines(result, "Codex MCP tools"), [])
         self.assertIn("with its grant", self.assertStatus(result, "Codex MCP auth", "info"))
         self.assertNotIn("Codex MCP grant", result.stdout)
         self.assertIn("answered initialize", self.assertStatus(result, "Codex MCP connect", "ok"))
@@ -1644,6 +1638,9 @@ class CodexTests(DoctorTestCase):
             ('[mcp_servers.mezmo]\nurl = "MCP_URL"\nhttp_headers_helper = "exit 3"\n', "Codex MCP auth", "exited 3"),
             ('[mcp_servers.mezmo]\nurl = "MCP_URL"\nhttp_headers_helper = "exit 3"\n', "Codex MCP grant", "grants its header helper nothing"),
             ('[mcp_servers.mezmo]\nurl = "MCP_URL"\nhttp_headers = { Authorization = "Token wrong" }\n', "Codex MCP connect", "refused the key (HTTP 401)"),
+            # The older setup's table.
+            ('[mcp_servers.mezmo]\nurl = "MCP_URL"\nenabled_tools = ["list_ledger_entries"]\n', "Codex MCP tools",
+             "enabled_tools leaves out open_investigation"),
         ]
         for table, subject, words in cases:
             with self.subTest(subject=subject, words=words):

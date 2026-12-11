@@ -4,6 +4,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SKILL = ROOT / "skills" / "setup" / "SKILL.md"
 INVESTIGATE = ROOT / "skills" / "investigate" / "SKILL.md"
+CODEX_INVESTIGATE = ROOT.parent / "codex" / "skills" / "mezmo-investigate" / "SKILL.md"
 
 
 class SetupSkillTests(unittest.TestCase):
@@ -128,6 +129,12 @@ class SetupSkillTests(unittest.TestCase):
             numbered[number] = parts[start:end]
         return numbered
 
+    def test_no_setup_skill_offers_the_removed_ledger_investigation_read(self) -> None:
+        # mcp-service removes get_ledger_investigation; investigations are read with get_investigation.
+        for path in (SKILL, ROOT.parent / "codex" / "skills" / "mezmo-setup" / "SKILL.md"):
+            with self.subTest(path=path.parent.name):
+                self.assertNotIn("get_ledger_investigation", path.read_text(encoding="utf-8"))
+
     def test_the_closing_offers_first_tries_that_name_the_tool_each_calls(self) -> None:
         step = self.text[self.text.index("### Offer a first try"):]
         self.assertIn("the person picks one or none", step)
@@ -136,7 +143,7 @@ class SetupSkillTests(unittest.TestCase):
             1: ("Ledger on", ("list_ledger_entries", "`target`")),
             2: ("Governance on", ("list_governance_decision", "get_governance_decision", "approver_role_id")),
             3: ("Ledger on", ("list_ledger_entries", "/mezmo:test")),
-            4: ("Ledger on", ("get_ledger_investigation",)),
+            4: ("Ledger on", ("list_investigations", "get_investigation")),
             5: ("Governance on", ("list_governance_decision", "`pending`")),
         }
         for number, (switch, tools) in expected.items():
@@ -179,33 +186,59 @@ class TestSkillTests(unittest.TestCase):
     def test_it_finds_the_plugins_tools_and_says_to_reload_not_restart(self) -> None:
         text = " ".join((ROOT / "skills" / "test" / "SKILL.md").read_text(encoding="utf-8").split())
         step = text[text.index("4. Check whether this session has the MCP tools"):text.index("## Telemetry")]
-        self.assertIn("`mcp__plugin_mezmo_mezmo__get_ledger_investigation`", step)
+        # The Ledger read is on the server in every region; the investigation tools are not yet.
+        self.assertIn("`mcp__plugin_mezmo_mezmo__list_ledger_entries`", step)
         self.assertIn("Run /reload-plugins", step)
         self.assertNotIn("Restart Claude Code", step)
 
 
 class InvestigateSkillTests(unittest.TestCase):
-    def test_the_plugins_ledger_tool_is_pre_approved_and_its_absence_explained(self) -> None:
-        text = INVESTIGATE.read_text(encoding="utf-8")
-        self.assertIn("  - mcp__plugin_mezmo_mezmo__get_ledger_investigation\n", text)
-        self.assertIn("If no `get_ledger_investigation` tool is available", text)
+    def test_the_investigation_tools_are_pre_approved_under_both_server_names(self) -> None:
+        front = INVESTIGATE.read_text(encoding="utf-8").split("---\n", 2)[1]
+        allowed = front.split("allowed-tools:\n", 1)[1].splitlines()
+        tools = ("open_investigation", "get_investigation", "list_investigations", "add_investigation_finding",
+                 "close_investigation", "reopen_investigation")
+        self.assertEqual(
+            [line.strip()[2:] for line in allowed],
+            [f"mcp__{server}__{tool}" for server in ("plugin_mezmo_mezmo", "mezmo") for tool in tools],
+        )
+        self.assertNotIn("Bash(", front)
+
+    def test_both_investigate_skills_follow_the_tools(self) -> None:
+        for path in (INVESTIGATE, CODEX_INVESTIGATE):
+            with self.subTest(path=path.parent.name):
+                body = " ".join(path.read_text(encoding="utf-8").split("---\n", 2)[2].split())
+                order = [body.index(heading) for heading in (
+                    "## 1. Open", "## 2. Read before changing anything", "## 3. Work the incident", "## 4. Record",
+                    "## 5. Close", "## 6. No investigation tools",
+                )]
+                self.assertEqual(order, sorted(order))
+                for words in (
+                    "`open_investigation`", "as `reference`", "`choose`", "ask the user whether to create it", "`url`",
+                    "Before any other work, ask the user whether to reopen it", "`get_investigation`", "`Ledger call 14.`",
+                    "`add_investigation_finding`", "`cites`", "Cite only those", "Don't run a call again to cite it",
+                    "`links`", "`headline`", "`close_investigation`", "`resolved`", "`no_action`", "`summary`",
+                    "`cause` and `fix`", "`rests_on`", "not enabled for this account's region yet",
+                    "User Preferences > Access Tokens",
+                ):
+                    self.assertIn(words, body)
 
     def test_both_investigate_skills_take_closing_times_from_the_record(self) -> None:
         # A closing once said its checks ran at 19:45 when the entries said 19:42.
-        for path in (INVESTIGATE, ROOT.parent / "codex" / "skills" / "mezmo-investigate" / "SKILL.md"):
+        for path in (INVESTIGATE, CODEX_INVESTIGATE):
             with self.subTest(path=path.parent.name):
                 text = " ".join(path.read_text(encoding="utf-8").split())
-                self.assertIn("Take any time you write from the investigation's entries", text)
+                self.assertIn("Take any time you write from the investigation's activity", text)
                 self.assertIn("never from memory, or leave times out", text)
 
     def test_both_investigate_skills_hand_cause_finding_to_the_mcp_skill(self) -> None:
         # The MCP serves investigate-error-spike; both names say "investigate".
-        for path in (INVESTIGATE, ROOT.parent / "codex" / "skills" / "mezmo-investigate" / "SKILL.md"):
+        for path in (INVESTIGATE, CODEX_INVESTIGATE):
             with self.subTest(path=path.parent.name):
                 raw = path.read_text(encoding="utf-8")
                 description = raw.split("\ndescription: ", 1)[1].split("\n", 1)[0]
-                # Join first: an error-spike incident must still route here.
-                self.assertIn("join here first, then find the cause", description)
+                # Open first: an error-spike incident must still route here.
+                self.assertIn("open it here first, then find the cause", description)
                 # An unquoted ": " makes the YAML frontmatter invalid.
                 self.assertNotIn(": ", description)
                 self.assertIn("`investigate-error-spike`", " ".join(raw.split()))

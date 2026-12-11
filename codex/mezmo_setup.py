@@ -55,8 +55,18 @@ try:
 except ImportError:  # pragma: no cover
     tomllib = None  # type: ignore[assignment]
 
-# The investigate flow's reads. The server also has pipeline tools that make changes, so only these are on.
-MCP_TOOLS = ("get_ledger_investigation", "list_ledger_entries")
+# The investigate flow's tools: the ledger read, the investigation tools and the read-only log tools
+# an investigation runs. With "auto" Codex runs without asking any tool the server marks neither
+# destructive nor open-world, which includes some that create pipelines, so only these are on.
+MCP_TOOLS = (
+    "list_ledger_entries",
+    "open_investigation", "get_investigation", "list_investigations",
+    "add_investigation_finding", "close_investigation", "reopen_investigation",
+    "get_current_time", "relative_time_to_time_range", "list_log_fields", "get_log_histogram",
+    "group_logs_by_field", "deduplicate_logs_relative_time", "deduplicate_logs_time_range",
+    "get_correlated_timeline_relative_time", "get_correlated_timeline_time_range",
+    "analyze_logs_for_root_cause_relative_time", "analyze_logs_for_root_cause_time_range",
+)
 MCP_MARKER = "# Written by Mezmo setup: run it again to change this table, or with --remove to delete it."
 MCP_HEADER = re.compile(r"""^\s*\[\s*mcp_servers\s*\.\s*(?:mezmo|"mezmo"|'mezmo')\s*(\.[^\]]*)?\]\s*(?:#.*)?$""")
 TABLE_HEADER = re.compile(r"^\s*\[")
@@ -821,7 +831,7 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
     if agent_failure:
         print(f"FAIL  {agent_failure}.", file=sys.stderr)
         code = 1
-    print("next: quit Codex completely and start it again, run /hooks, and trust the five Mezmo hooks")
+    print("next: quit Codex completely and start it again, run /hooks, and trust the six Mezmo hooks")
     if mcp_changed:
         # Codex reads .env only when its process starts, and an app or IDE extension keeps running across sessions.
         print(f"{NEW_SESSION}: the app, the IDE extension and every codex, since it reads .env only when it starts")

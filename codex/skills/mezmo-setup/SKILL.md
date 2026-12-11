@@ -10,8 +10,8 @@ One **personal access token** turns on the ledger, the Mezmo MCP and, if asked, 
 - **The ledger**: a hook records each tool call, with its arguments, in the Mezmo ledger, as the
   person the token belongs to. Only the Mezmo MCP server's tools keep their output unless setup
   adds more.
-- **The Mezmo MCP**: Codex connects to Mezmo's MCP server as `mezmo`, so an investigation can read
-  the ledger (`get_ledger_investigation`, `list_ledger_entries`).
+- **The Mezmo MCP**: Codex connects to Mezmo's MCP server as `mezmo`, so Codex can open, read,
+  record findings on and close a Mezmo investigation, and read the ledger (`list_ledger_entries`).
 - **Governance**, off unless turned on: before each tool call, a hook asks Mezmo Governance whether
   this exact call may run, and blocks it when the answer is no.
 
@@ -59,8 +59,8 @@ Tell the user, briefly:
   pattern such as `mcp__github__*`). If they do, tell them that whatever those tools print is then
   stored in the ledger on their responsibility, and get a yes first. `--keep-output-for default`
   goes back.
-- The Mezmo MCP server is added as `mezmo` with only its two ledger read tools turned on, and
-  those run without asking. Codex reads the token from where setup saved it each time it connects;
+- The Mezmo MCP server is added as `mezmo` with only its ledger read, its six investigation
+  tools and its read-only log tools turned on, and those run without asking. Codex reads the token from where setup saved it each time it connects;
   `config.toml` never holds it.
 - Governance, only if they want it: every tool call waits for Mezmo Governance before it runs. A
   call the policy denies is blocked with the policy's reason. A call the policy sends to a person
@@ -142,11 +142,11 @@ app, the IDE extension and every `codex` must be quit, not just a new session st
 reads the variable setup put in its `.env` only when it starts. Until then the Mezmo MCP gets no
 token.
 
-Tell the user to start a new Codex session, run `/hooks`, and trust the five Mezmo hooks:
+Tell the user to start a new Codex session, run `/hooks`, and trust the six Mezmo hooks:
 
 - "Checking Mezmo Governance" and "Recording the governed result"
-- "Recording the call in the Mezmo Ledger", "Recording the result in the Mezmo Ledger" and
-  "Recording the turn's end in the Mezmo Ledger"
+- "Recording the call in the Mezmo Ledger", "Recording the result in the Mezmo Ledger",
+  "Recording the turn's end in the Mezmo Ledger" and "Listing the Mezmo Ledger's numbered calls"
 
 Until they are trusted, Codex skips them and every tool call runs ungoverned and unrecorded. After
 each plugin update, Codex asks to trust them again.
@@ -157,7 +157,8 @@ If the workspace is a clone of the plugin's repository (it has a `mezmo-governan
 root), run `./mezmo-governance doctor codex` there: it checks the hooks' trust, the tokens, the
 ledger and the MCP connection.
 
-Then the user can ask Codex to investigate an incident: it reads the Mezmo ledger first.
+Then the user can ask Codex to investigate an incident: it opens the incident's Mezmo investigation
+and reads it first.
 
 To undo all of it, the user runs `~/.mezmo/bin/mezmo-setup --remove` in their own terminal, as in step
 4: it deletes this environment's saved tokens, the settings and the MCP entry setup wrote, and turns
@@ -165,13 +166,14 @@ Mezmo off for the Claude Code plugin too.
 
 ## 8. Offer a first try
 
-Codex has only the two ledger tools turned on (`get_ledger_investigation`, `list_ledger_entries`),
-so offer a try only when `--status` shows the ledger on and the Codex MCP line shows setup's own
+Codex has only the tools setup listed turned on (`list_ledger_entries`, the investigation tools and
+the read-only log tools), none of them governance tools, so offer a try only when `--status` shows the ledger on and the Codex MCP line shows setup's own
 entry (not `not set up` or `(not written by setup)`), and never a governance one. End with up to
 two numbered one-line offers; the person picks one or none:
 
 1. "What did my team's agents do on `<service/env>` in the last 24 hours?" (`list_ledger_entries`
    with `target`; each entry names the person.) Ask for the service.
-2. "Catch up on an incident." (`get_ledger_investigation` with its PagerDuty, Jira or Slack key.)
+2. "Catch up on an incident." (`list_investigations` for its Mezmo investigation, then
+   `get_investigation`: its findings and the calls agents made in it.)
 
 With the ledger off or no MCP entry of setup's, offer none.

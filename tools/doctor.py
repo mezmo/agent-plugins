@@ -1074,7 +1074,6 @@ def ledger_last_send(report: Report, subject: str, folder: Path, agent: str, fix
 
 
 LEDGER_ACCOUNT_ENV = "MEZMO_LEDGER_ACCOUNT"
-LEDGER_INCIDENT_KEY_ENV = "MEZMO_LEDGER_INCIDENT_KEY"
 CODEX_DAEMON = (
     "; Codex's app-server daemon keeps the environment it started with, even for a new terminal,"
     ' so also run pkill -f "codex app-server" to reset it'
@@ -1082,27 +1081,10 @@ CODEX_DAEMON = (
 
 
 def ledger_leftovers(report: Report, agent: str, sources: list, fix: str = "") -> None:
-    """Warn about ledger variables in `sources`, [(where, environment)], highest first: what the ledger hooks would see.
-
-    The ledger hooks never read MEZMO_LEDGER_INCIDENT_KEY: they take the investigation from the Mezmo
-    investigation tools' replies. 0.6.0 and later never read MEZMO_LEDGER_ACCOUNT.
-    """
-
-    def found(name: str) -> Optional[tuple]:
-        return next(((where, str(env[name]).strip()) for where, env in sources if str(env.get(name) or "").strip()), None)
-
-    incident = found(LEDGER_INCIDENT_KEY_ENV)
-    if incident is not None:
-        where, key = incident
-        report.line(
-            "warn", f"{agent} incident key",
-            f"{LEDGER_INCIDENT_KEY_ENV}={key} is set {where}, but no longer read: the ledger hooks take the"
-            " investigation from the Mezmo investigation tools",
-            f"unset it{fix}",
-        )
-    account = found(LEDGER_ACCOUNT_ENV)
-    if account is not None:
-        report.line("warn", f"{agent} ledger account", f"{LEDGER_ACCOUNT_ENV} is set {account[0]}, but unused since 0.6.0", f"remove it{fix}")
+    """Warn about MEZMO_LEDGER_ACCOUNT in `sources`, [(where, environment)], highest first: 0.6.0 and later never read it."""
+    where = next((where for where, env in sources if str(env.get(LEDGER_ACCOUNT_ENV) or "").strip()), None)
+    if where is not None:
+        report.line("warn", f"{agent} ledger account", f"{LEDGER_ACCOUNT_ENV} is set {where}, but unused since 0.6.0", f"remove it{fix}")
 
 
 def state_folder(default: Path) -> Path:
@@ -1564,8 +1546,8 @@ def check_codex_mcp(report: Report, version: Optional[tuple] = None) -> None:
     # Codex reads its .env (the helper's grant) only when its process starts, and [mcp_servers] when a session does.
     report.line("info", "Codex MCP session", "quit Codex completely and start it again to use the Mezmo MCP if setup changed it since Codex started")
     tools = server.get("enabled_tools")
-    if isinstance(tools, list) and "get_ledger_investigation" not in tools:
-        report.line("warn", "Codex MCP tools", "enabled_tools leaves out get_ledger_investigation, which investigations read", CODEX_MCP_FIX)
+    if isinstance(tools, list) and "open_investigation" not in tools:
+        report.line("warn", "Codex MCP tools", "enabled_tools leaves out open_investigation, which investigations open with", CODEX_MCP_FIX)
     if server.get("enabled") is False:
         report.line("warn", "Codex MCP", "enabled = false, so Codex does not connect", CODEX_MCP_FIX)
         return

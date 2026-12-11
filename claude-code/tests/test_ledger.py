@@ -557,10 +557,9 @@ class EventTests(LedgerTestCase):
     def test_ledger_read_mcp_tools_are_not_recorded(self) -> None:
         fake = self.fake()
         for event_name in ("PreToolUse", "PostToolUse", "PermissionDenied"):
-            for tool_name in ("get_ledger_investigation", "list_ledger_entries"):
-                with self.subTest(event_name=event_name, tool_name=tool_name):
-                    event = mcp_input(event_name, tool_name=f"mcp__any_server__{tool_name}")
-                    self.assertIsNone(self.run_hook(event, fake))
+            with self.subTest(event_name=event_name):
+                event = mcp_input(event_name, tool_name="mcp__any_server__list_ledger_entries")
+                self.assertIsNone(self.run_hook(event, fake))
         self.assertEqual(fake.calls, [])
         self.assertEqual(ledger_hook.LEDGER_THREADS, [])
 
@@ -970,14 +969,6 @@ class InvestigationTests(LedgerTestCase):
                 event = self.sent()
                 self.assertNotIn("investigation_id", event)
                 self.assertNotIn("jira:LOG-1", json.dumps(event))
-
-    def test_the_incident_key_variables_launch_set_are_not_read(self) -> None:
-        os.environ.update({"MEZMO_LEDGER_INCIDENT_KEY": "pagerduty:Q34FCCWSTU9OI2", "MEZMO_LEDGER_LAUNCHED": "0" * 32})
-        event = self.sent()
-        self.assertNotIn("investigation_id", event)
-        self.assertNotIn("Q34FCCWSTU9OI2", json.dumps(event))
-        self.assertEqual(self.stderr, "")
-        self.assertNotIn("investigation", json.loads(hook.session_state_path("session-1").read_text(encoding="utf-8")))
 
     def test_an_unreadable_state_file_means_no_investigation(self) -> None:
         self.state_dir.mkdir(parents=True)
@@ -1490,7 +1481,6 @@ class ReferenceTests(LedgerTestCase):
         cases = {
             "a get tool not in the list": fixture("find_log_patterns", tool_name="mcp__mezmo__get_pipeline_overview"),
             "Bash": hook_input("PostToolUse"),
-            "get_ledger_investigation": fixture("find_log_patterns", tool_name="mcp__mezmo__get_ledger_investigation"),
             "list_ledger_entries": fixture("find_log_patterns", tool_name="mcp__mezmo__list_ledger_entries"),
             # These keep the brief's records, so only the event or its result keeps them out.
             "a failed brief": fixture("mezmo_memory_brief", tool_response=dict(brief["tool_response"], isError=True)),
@@ -2503,7 +2493,7 @@ class RefusedTests(LedgerTestCase):
 
     def test_refused_ledger_read_mcp_tools_are_not_recorded(self) -> None:
         fake = self.fake((202, b'{"accepted":1}'))
-        event = mcp_input("PreToolUse", tool_name="mcp__dev__get_ledger_investigation")
+        event = mcp_input("PreToolUse", tool_name="mcp__dev__list_ledger_entries")
         with patch.object(sys, "stderr", StringIO()) as stderr:
             self.assertIsNone(
                 ledger.record_governance_refusal(

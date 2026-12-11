@@ -67,9 +67,10 @@ What Mezmo does with this data is covered by the
    `mezmo` MCP server connects, and this session's id (from `CLAUDE_CODE_SESSION_ID`), which
    Claude passes to `list_ledger_entries` to read back its own calls.
    Each environment's URLs: [URLs for each Mezmo environment](../README.md#urls-for-each-mezmo-environment).
-5. **Investigate**: ask Claude to investigate an incident. It joins the incident's
-   [investigation](#investigations) and reads the ledger first, so it sees what other agents and
-   people already did. `/mezmo:investigate <incident>` does the same by name.
+5. **Investigate**: ask Claude to investigate an incident. It opens or joins the incident's Mezmo
+   [investigation](#investigations) and reads it first, so it sees what other agents and people
+   already found, then records findings on it. `/mezmo:investigate <incident>` does the same by
+   name.
 
 ### Upgrading from 0.11 or earlier
 
@@ -142,7 +143,7 @@ them.
 | `/mezmo:test` | Checks your tokens and shows what's set up and where it sends |
 | `/mezmo:remove [mezmo\|here\|telemetry\|all]` | Undoes setup. Uninstalling the plugin doesn't |
 | `/mezmo:governance-off` | Turns governance off when it blocks every call, `/mezmo:setup` included. See [Fail behavior](#fail-behavior) |
-| `/mezmo:investigate <incident>` | Joins the incident's investigation in the [ledger](#investigations), so other agents working on it see this session's tool calls |
+| `/mezmo:investigate <incident>` | Opens or joins the incident's Mezmo [investigation](#investigations) and records findings on it, citing the tool calls that show them |
 | `/mezmo` | Shows this session's status right away, without a Claude turn |
 
 To try the plugin for one session without installing it, run
@@ -451,8 +452,8 @@ changes the session before the hook sends the call's own `ran`; a close changes 
 So the open's `started` has no id and its `ran` has it, and the close's `started` and `ran` both
 have it. A reply that is an error, or whose text isn't a JSON object, changes
 nothing; so does a tool of the same name on another server. `get_investigation` and
-`list_investigations` aren't recorded, as `get_ledger_investigation` and `list_ledger_entries`
-aren't: reading the investigation is no work on it. The hook still reads `get_investigation`'s
+`list_investigations` aren't recorded, as `list_ledger_entries` isn't: reading the investigation
+is no work on it. The hook still reads `get_investigation`'s
 reply. The other investigation tools are recorded as
 ordinary calls.
 
@@ -578,9 +579,10 @@ The plugin brings the server, named `mezmo`. Claude Code connects to `MEZMO_MCP_
 `https://mcp.mezmo.com/mcp` when it isn't set, and gets the `Authorization` header from
 `scripts/mezmo_mcp_headers.py`, which prints the personal access token saved for that server's
 environment. No settings file holds the token. Its tools are named
-`mcp__plugin_mezmo_mezmo__<tool>`; `/mezmo:investigate` allows
-`mcp__plugin_mezmo_mezmo__get_ledger_investigation`. The governance hook and the ledger treat the
-server as namespace `mezmo`.
+`mcp__plugin_mezmo_mezmo__<tool>`; `/mezmo:investigate` allows its six investigation tools,
+`open_investigation`, `get_investigation`, `list_investigations`, `add_investigation_finding`,
+`close_investigation` and `reopen_investigation`, under that name and as `mcp__mezmo__<tool>`. The
+governance hook and the ledger treat the server as namespace `mezmo`.
 
 **The MCP URL decides every destination.** The plugin derives the Mezmo API from it, replacing the
 leading `mcp.` with `api.` (`https://mcp.use.dev.mezmo.it/mcp` gives `https://api.use.dev.mezmo.it`),
@@ -699,10 +701,10 @@ environment by setting `MEZMO_MCP_URL` in the managed settings' `env`, which win
 | Blocked with `approval still pending` | Nobody decided in time. Approve the call in Mezmo, and Claude's retry goes through |
 | `/mezmo:test` shows the ledger's last send failed with `HTTP 401` | The ledger rejected the personal access token: a wrong or expired one, or one for another environment. Run `/mezmo:setup` with a current one |
 | The `mezmo` MCP server fails to connect | No personal access token is saved for the server's environment, or Mezmo rejected it. Run `/mezmo:setup`, then `/reload-plugins` |
-| `get_ledger_investigation` isn't available right after setup | The session started before setup. Run `/reload-plugins`, or start a new session |
+| The Mezmo MCP tools aren't available right after setup | The session started before setup. Run `/reload-plugins`, or start a new session |
+| `/mezmo:investigate` says the investigation tools are not enabled | The `mezmo` MCP server is connected, but the investigation tools are not on in your account's region yet. A new token doesn't change that |
 | Telemetry checks pass, but nothing shows up in Mezmo | Start a new session, make sure a pipeline has an OpenTelemetry source, and give metrics a minute |
 | Telemetry setup reports conflicting settings | Your settings already send OpenTelemetry somewhere else. Claude Code only exports to one endpoint |
-| `/mezmo:test` warns that `MEZMO_LEDGER_INCIDENT_KEY` is set | The hooks no longer read it: the session's [investigation](#investigations) comes from the Mezmo investigation tools. Remove it where status says it's set |
 
 To see Claude Code's own telemetry export log:
 

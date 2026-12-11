@@ -643,10 +643,9 @@ class EventTests(LedgerTestCase):
     def test_ledger_read_mcp_tools_are_not_recorded(self) -> None:
         fake = self.fake()
         for event_name in ("PreToolUse", "PostToolUse"):
-            for tool_name in ("get_ledger_investigation", "list_ledger_entries"):
-                with self.subTest(event_name=event_name, tool_name=tool_name):
-                    event = mcp_input(event_name, tool_name=f"mcp__any_server__{tool_name}")
-                    self.assertIsNone(self.run_hook(event, fake))
+            with self.subTest(event_name=event_name):
+                event = mcp_input(event_name, tool_name="mcp__any_server__list_ledger_entries")
+                self.assertIsNone(self.run_hook(event, fake))
         self.assertEqual(fake.calls, [])
         self.assertEqual(ledger.LEDGER_THREADS, [])
 
@@ -663,9 +662,9 @@ class EventTests(LedgerTestCase):
 
     def test_non_mcp_ledger_tool_names_are_recorded(self) -> None:
         fake = self.fake()
-        self.run_hook(hook_input(tool_name="get_ledger_investigation"), fake)
+        self.run_hook(hook_input(tool_name="list_ledger_entries"), fake)
         (event,) = fake.events()
-        self.assertEqual(event["extra"]["tool_name"], "get_ledger_investigation")
+        self.assertEqual(event["extra"]["tool_name"], "list_ledger_entries")
 
     def test_an_unknown_identity_sends_nothing(self) -> None:
         fake = self.fake()
@@ -935,14 +934,6 @@ class InvestigationTests(LedgerTestCase):
                 event = self.sent()
                 self.assertNotIn("investigation_id", event)
                 self.assertNotIn("jira:LOG-1", json.dumps(event))
-
-    def test_the_incident_key_variables_launch_set_are_not_read(self) -> None:
-        os.environ.update({"MEZMO_LEDGER_INCIDENT_KEY": "pagerduty:Q34FCCWSTU9OI2", "MEZMO_LEDGER_LAUNCHED": "0" * 32})
-        event = self.sent()
-        self.assertNotIn("investigation_id", event)
-        self.assertNotIn("Q34FCCWSTU9OI2", json.dumps(event))
-        self.assertEqual(self.stderr, "")
-        self.assertNotIn("investigation", json.loads(ledger.session_state_path("session-1").read_text(encoding="utf-8")))
 
     def test_an_unreadable_state_file_means_no_investigation(self) -> None:
         self.state_dir.mkdir(parents=True)
@@ -1684,7 +1675,6 @@ class ReferenceTests(LedgerTestCase):
         cases = {
             "a get tool not in the list": fixture("find_log_patterns", tool_name="mcp__mezmo__get_pipeline_overview"),
             "Bash": hook_input("PostToolUse"),
-            "get_ledger_investigation": fixture("find_log_patterns", tool_name="mcp__mezmo__get_ledger_investigation"),
             "list_ledger_entries": fixture("find_log_patterns", tool_name="mcp__mezmo__list_ledger_entries"),
             # These keep the brief's records, so only the event or its result keeps them out. Codex
             # sends `failed` only for a result that states it, as an MCP result's `isError` does.

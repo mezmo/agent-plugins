@@ -43,6 +43,15 @@ REPO = ADAPTER_DIR.parent
 PRODUCTION_HOST = "api.mezmo.com"
 DEV_MCP = "https://mcp.use.dev.mezmo.it/mcp"
 DEV_HOST = "api.use.dev.mezmo.it"
+# The enabled_tools line setup writes: the ledger read, the six investigation tools and the read-only log tools.
+ENABLED_TOOLS = (
+    'enabled_tools = ["list_ledger_entries", "open_investigation", "get_investigation", "list_investigations",'
+    ' "add_investigation_finding", "close_investigation", "reopen_investigation",'
+    ' "get_current_time", "relative_time_to_time_range", "list_log_fields", "get_log_histogram",'
+    ' "group_logs_by_field", "deduplicate_logs_relative_time", "deduplicate_logs_time_range",'
+    ' "get_correlated_timeline_relative_time", "get_correlated_timeline_time_range",'
+    ' "analyze_logs_for_root_cause_relative_time", "analyze_logs_for_root_cause_time_range"]\n'
+)
 
 
 class FakeStore:
@@ -588,7 +597,8 @@ class NonInteractiveTests(NonInteractiveCase):
             '[mcp_servers.mezmo]\nurl = "https://mcp.mezmo.com/mcp"\n'
             f'http_headers_helper = "{self.dir}/codex-mcp/mezmo_mcp_headers.py"\n'
             'http_headers_helper_env_vars = ["MEZMO_CODEX_HELPER", "CODEX_HOME", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"]\n'
-            'enabled_tools = ["get_ledger_investigation", "list_ledger_entries"]\ndefault_tools_approval_mode = "auto"\n',
+            + ENABLED_TOOLS +
+            'default_tools_approval_mode = "auto"\n',
             config,
         )
 
@@ -606,6 +616,37 @@ class NonInteractiveTests(NonInteractiveCase):
         self.assertEqual(code, 0, text)
         self.assertEqual(self.codex_config(), before)
         self.assertFalse(mezmo_setup.helper_dir().exists())
+
+    def test_setup_turns_on_no_tool_that_changes_pipelines_or_memory(self) -> None:
+        # With "auto" Codex runs without asking a tool the server marks neither destructive nor open-world,
+        # and the server marks its pipeline-creating tools that way: only reads and the investigation
+        # writes may be on.
+        writes = {"open_investigation", "add_investigation_finding", "close_investigation", "reopen_investigation"}
+        for name in mezmo_setup.MCP_TOOLS:
+            with self.subTest(tool=name):
+                self.assertNotIn("pipeline", name)
+                self.assertFalse(name.startswith("mezmo_memory"))
+                self.assertTrue(name in writes or name.startswith(("get_", "list_", "relative_", "group_", "deduplicate_", "analyze_")))
+
+    def test_setup_rewrites_the_table_an_older_setup_wrote_with_the_investigation_tools(self) -> None:
+        self.codex.mkdir()
+        older = (
+            'model = "x"\n\n# Written by Mezmo setup: run it again to change this table, or with --remove to delete it.\n'
+            '[mcp_servers.mezmo]\nurl = "https://mcp.mezmo.com/mcp"\n'
+            f'http_headers_helper = "{self.dir}/codex-mcp/mezmo_mcp_headers.py"\n'
+            'http_headers_helper_env_vars = ["MEZMO_CODEX_HELPER", "CODEX_HOME", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"]\n'
+            # The older setup also enabled a Ledger read that mcp-service removes.
+            'enabled_tools = ["list_ledger_entries"]\ndefault_tools_approval_mode = "auto"\n'
+        )
+        (self.codex / "config.toml").write_text(older, encoding="utf-8")
+
+        code, text = self.main("--key-file", str(self.key_file()), "--delete-key-file")
+
+        self.assertEqual(code, 0, text)
+        config = self.codex_config()
+        self.assertEqual(config.count("[mcp_servers.mezmo]"), 1)
+        self.assertEqual(config.count("enabled_tools"), 1)
+        self.assertIn(ENABLED_TOOLS + 'default_tools_approval_mode = "auto"\n', config)
 
     def test_setup_ends_with_the_restart_line_only_when_the_mcp_changed(self) -> None:
         restart = mezmo_setup.NEW_SESSION
@@ -1602,10 +1643,11 @@ class SkillTests(unittest.TestCase):
         self.assertEqual(set(skills), {"mezmo-setup", "mezmo-investigate"})
         for name, text in skills.items():
             with self.subTest(skill=name):
-                # The skill finds the plugin from its own folder: no install path or version in it.
+                # No install path or version in it.
                 self.assertNotIn("plugins/cache", text)
                 self.assertIsNone(re.search(r"\b\d+\.\d+\.\d+\b", text))
-                self.assertIn(f"<plugin root>/skills/{name}/SKILL.md", text)
+        # Setup runs the plugin's scripts, found from the skill's own folder.
+        self.assertIn("<plugin root>/skills/mezmo-setup/SKILL.md", skills["mezmo-setup"])
 
     def test_the_closing_offers_only_tries_that_use_the_tools_setup_enables(self) -> None:
         text = " ".join(self.skills()["mezmo-setup"].split())
@@ -1618,7 +1660,8 @@ class SkillTests(unittest.TestCase):
         self.assertIn("With the ledger off or no MCP entry of setup's, offer none.", step)
         offered = set(re.findall(r"`((?:get|list)_\w+)`", step.split("1. ", 1)[1]))
         # Every tool a try calls is one the MCP entry setup writes turns on; none is a governance tool.
-        self.assertEqual(offered, set(mezmo_setup.MCP_TOOLS))
+        self.assertTrue(offered)
+        self.assertLessEqual(offered, set(mezmo_setup.MCP_TOOLS))
         self.assertNotIn("governance_decision", step.split("1. ", 1)[1])
 
     def test_setup_hands_the_user_one_terminal_command_that_asks_for_the_key(self) -> None:
@@ -1659,8 +1702,10 @@ class SkillTests(unittest.TestCase):
         block = " ".join(readme[start:readme.index("```", start)].split()).lower()
         text = " ".join(text.split()).lower()
         for step in (
-            'join --incident-key <key> --service <name>', "get_ledger_investigation", "close --incident-key <key>",
-            "pagerduty:<incident id>", "one command per shell call", "stay on the incident's service and namespace",
+            "`open_investigation`", "with the link or id the user gave as `reference`", "a title is required",
+            "`choose`", "`reopen_investigation`", "`get_investigation`", "`add_investigation_finding`", "`cites`",
+            "don't run a call again to cite it", "`close_investigation`", "`rests_on`", "one command per shell call",
+            "stay on the incident's service and namespace",
         ):
             with self.subTest(step=step):
                 self.assertIn(step, block)

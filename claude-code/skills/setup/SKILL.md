@@ -343,8 +343,8 @@ MCP is not connected yet, say "After you reload, try:" before them.
    (`list_governance_decision`, then `get_governance_decision`: its `approver_role_id`.)
 3. Ledger on: "What did I do in this session?" (`list_ledger_entries` with this session's id from
    `/mezmo:test`.)
-4. Ledger on: "Catch up on an incident." (`get_ledger_investigation` with its PagerDuty, Jira or
-   Slack key.)
+4. Ledger on: "Catch up on an incident." (`list_investigations` for its Mezmo investigation, then
+   `get_investigation`: its findings and the calls agents made in it.)
 5. Governance on: "What is waiting for approval?" (`list_governance_decision` with `status`
    `pending`.)
 
