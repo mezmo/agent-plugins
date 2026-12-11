@@ -1229,6 +1229,49 @@ class BashPartsTests(unittest.TestCase):
         self.assertNotEqual(payload["decision_id"], hook.approval_payload(bash_event("ls && pwd -P"))["decision_id"])
 
 
+@patch.dict(os.environ, environment(**ENV), clear=True)
+class IntentTests(unittest.TestCase):
+    """A Bash command's description goes to Mezmo as tool_call_intent, for approvers to read."""
+
+    def items(self, event: Dict[str, Any]) -> List[Dict[str, Any]]:
+        return hook.approval_payload(event)["items"]
+
+    def test_a_bash_description_is_the_intent_and_stays_an_argument(self) -> None:
+        (item,) = self.items(bash_event("git status --short", description="Show changes"))
+        self.assertEqual(item["tool_call_intent"], "Show changes")
+        self.assertEqual(item["arguments"]["description"], "Show changes")
+
+    def test_every_part_of_a_split_command_gets_the_intent(self) -> None:
+        items = self.items(bash_event("make build && make test", description="Build and test"))
+        self.assertEqual([item["tool_call_intent"] for item in items], ["Build and test", "Build and test"])
+
+    def test_a_command_sent_whole_still_gets_the_intent(self) -> None:
+        # More parts than the parser splits, so the command goes as one item.
+        command = " && ".join(["true"] * (hook.MAX_BASH_PARTS + 1))
+        (item,) = self.items(bash_event(command, description="Many steps"))
+        self.assertEqual(item["tool_call_intent"], "Many steps")
+
+    def test_no_usable_description_sends_no_intent(self) -> None:
+        for description in (None, "", "   ", 42, ["Show changes"]):
+            with self.subTest(description=description):
+                tool_input = {} if description is None else {"description": description}
+                for item in self.items(bash_event("ls && pwd", **tool_input)):
+                    self.assertNotIn("tool_call_intent", item)
+
+    def test_the_intent_is_trimmed_and_cut_to_mezmos_limit(self) -> None:
+        (item,) = self.items(bash_event("ls", description="  " + "x" * 3000 + "  "))
+        self.assertEqual(item["tool_call_intent"], "x" * hook.MAX_INTENT_CHARACTERS)
+        self.assertEqual(hook.MAX_INTENT_CHARACTERS, 2048)
+
+    def test_other_tools_send_no_intent_even_with_a_description(self) -> None:
+        for tool_name in ("mcp__terminal__run", "mcp__shell__Bash", "Task"):
+            with self.subTest(tool_name=tool_name):
+                event = {**hook_event("PreToolUse"), "tool_name": tool_name,
+                         "tool_input": {"command": "ls", "description": "List files"}}
+                (item,) = self.items(event)
+                self.assertNotIn("tool_call_intent", item)
+
+
 def blocked_event(tool_name: str = "Bash") -> Dict[str, Any]:
     return {
         **hook_event("PermissionDenied"),
