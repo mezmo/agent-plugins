@@ -1,6 +1,6 @@
 ---
 name: investigate
-description: Join an incident investigation in the Mezmo ledger, so every tool call Claude makes is filed under the incident and other agents and people working on it can see what was done. Use when the user asks Claude to investigate, triage or fix an incident, alert or outage from PagerDuty, Jira or Slack, or to pick up an investigation someone else started. Not for finding why errors spiked: that is the Mezmo MCP's investigate-error-spike skill, which works alongside this one.
+description: Join an incident investigation in the Mezmo ledger, so every tool call Claude makes is filed under the incident and other agents and people working on it can see what was done. Use when the user asks Claude to investigate, triage or fix an incident, alert or outage from PagerDuty, Jira or Slack, or to pick up an investigation someone else started. For an incident whose errors spiked, join here first, then find the cause with the Mezmo MCP's investigate-error-spike skill.
 argument-hint: "<PagerDuty incident, Jira key or Slack channel>"
 allowed-tools:
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ledger_investigation.py" join*)
