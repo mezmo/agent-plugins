@@ -540,14 +540,17 @@ class InstallTests(CliTestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertRegex(result.stdout, r"copy codex/mezmo_ledger_hook\.py to \S*/hooks/mezmo_ledger_hook\.py\n")
                 self.assertRegex(result.stdout, r"backup: \S*hooks\.json\.mezmo-backup-\S+\n      add the Mezmo ledger hook entries to \S*hooks\.json\n")
-                self.assertIn("next: Start codex, run /hooks, and trust the five Mezmo hook entries", result.stdout)
+                self.assertIn("next: Start codex, run /hooks, and trust the six Mezmo hook entries", result.stdout)
                 script = self.tmp / root / "hooks/mezmo_ledger_hook.py"
                 self.assertEqual(script.read_bytes(), (REPO / "codex/mezmo_ledger_hook.py").read_bytes())
                 now = json.loads(path.read_text())
-                self.assertEqual(list(now["hooks"]), list(older["hooks"]) + ["Stop"])
+                self.assertEqual(list(now["hooks"]), list(older["hooks"]) + ["Stop", "SessionStart"])
                 self.assertEqual(now["hooks"]["Stop"], [{"hooks": [{"command": f'python3 "{folder}/hooks/mezmo_ledger_hook.py" || true',
                                                                      "timeout": 15, "type": "command",
                                                                      "statusMessage": "Recording the turn's end in the Mezmo Ledger"}]}])
+                self.assertEqual(now["hooks"]["SessionStart"], [{"matcher": "compact", "hooks": [{
+                    "command": f'python3 "{folder}/hooks/mezmo_ledger_hook.py" || true', "timeout": 10, "type": "command",
+                    "statusMessage": "Listing the Mezmo Ledger's numbered calls"}]}])
                 for event, groups in older["hooks"].items():
                     self.assertEqual(len(now["hooks"][event]), len(groups), event)
                     for g, group in enumerate(groups):
@@ -743,7 +746,7 @@ class InstallTests(CliTestCase):
         for name in ("mezmo_ledger_hook.py", "ledger_investigation.py", "mezmo_settings.py", "mezmo_setup.py", "mezmo_key_file.py",
                      "mezmo_mcp_headers.py"):
             self.assertEqual((self.tmp / "codex/hooks" / name).read_bytes(), (REPO / "codex" / name).read_bytes())
-        self.assertIn("next: Start codex, run /hooks, and trust the five Mezmo hook entries", result.stdout)
+        self.assertIn("next: Start codex, run /hooks, and trust the six Mezmo hook entries", result.stdout)
         # No other agent has a ledger script.
         self.assertEqual([path for path in self.tmp.rglob("mezmo_ledger_hook.py") if "codex" not in path.parts], [])
         cursor = json.loads((self.tmp / "home/.cursor/hooks.json").read_text())

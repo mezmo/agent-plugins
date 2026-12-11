@@ -948,6 +948,129 @@ def ledger_context(*, hook_input: Mapping[str, Any]) -> Dict[str, Any]:
     return context
 
 
+# The Mezmo server's investigation tools. None of their calls gets a number.
+INVESTIGATION_TOOL_NAMES = frozenset({
+    "add_investigation_finding", "close_investigation", "get_investigation", "list_investigations",
+    "open_investigation", "reopen_investigation",
+})
+# The ones whose input the hook rewrites before the call goes out.
+REWRITTEN_TOOL_NAMES = frozenset({
+    "add_investigation_finding", "close_investigation", "open_investigation", "reopen_investigation",
+})
+# The fields the hook sets on those calls. The tools hide them from the model, which can still send them.
+HOOK_INPUT_FIELDS = ("calls", "session", "via_call_id")
+NEXT_CALL_NUMBER_FIELD = "next_call_number"
+# The investigation record refuses a longer title.
+MAX_COPY_TITLE_CHARACTERS = 200
+MAX_LISTED_CALLS = 40
+MAX_LISTED_ARGUMENT_CHARACTERS = 120
+UNKNOWN_CITE_REASON = (
+    "Ledger call {} is not one of this session's numbered calls. Cite only numbers the ledger gave you after a "
+    "call, or leave them out."
+)
+
+
+def calls_path(session_id: str) -> Path:
+    """The file beside the session's state that holds a copy of each numbered call, one line each."""
+    return session_state_path(session_id).with_suffix(".calls.jsonl")
+
+
+def call_copy(*, arguments: str, ended: Mapping[str, Any], title: str) -> Dict[str, Any]:
+    """The copy of a call that ended: what its events sent the ledger. `title` is the call's intent,
+    left out when it is only the tool's name."""
+    extra = ended["extra"]
+    tool = f"{extra['tool_namespace']}.{extra['tool_name']}"
+    copy: Dict[str, Any] = {"call_id": extra["call_id"], "tool": tool}
+    if title != tool:
+        copy["title"] = title[:MAX_COPY_TITLE_CHARACTERS]
+    copy.update(arguments=arguments, output=extra.get("output"), time=ended["timestamp"])
+    return copy
+
+
+def number_call(state: Dict[str, Any], *, copy: Mapping[str, Any], numbered: List[int], path: Path) -> None:
+    """Give the call `copy` describes the session's next number, from 1, and append its line to
+    `path`, while the session holds an investigation. The number goes in `numbered`.
+
+    A state change for update_session_state: under the state's lock, parallel calls never share a
+    number. An append that fails raises, so the state keeps the number for the next call.
+    """
+    if held_investigation(state) is None:
+        return
+    number = state.get(NEXT_CALL_NUMBER_FIELD)
+    number = number if isinstance(number, int) and not isinstance(number, bool) and number >= 1 else 1
+
+    def private(name: str, flags: int) -> int:
+        return os.open(name, flags, 0o600)
+
+    # The copies hold tool output, so only the owner may read them.
+    with open(path, "a", encoding="utf-8", opener=private) as handle:
+        handle.write(json.dumps({"n": number, **copy}, ensure_ascii=False, separators=(",", ":")) + "\n")
+    state[NEXT_CALL_NUMBER_FIELD] = number + 1
+    numbered.append(number)
+
+
+def numbered_calls(path: Path) -> Dict[int, Dict[str, Any]]:
+    """The copies in `path` by number, or {} without the file. A line that isn't a whole copy, as a
+    partial last line, is skipped."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError):
+        return {}
+    calls: Dict[int, Dict[str, Any]] = {}
+    for line in lines:
+        try:
+            copy = json.loads(line)
+        except ValueError:
+            continue
+        number = copy.get("n") if isinstance(copy, dict) else None
+        if isinstance(number, int) and not isinstance(number, bool):
+            calls[number] = copy
+    return calls
+
+
+def investigation_input(
+    *, arguments: Mapping[str, Any], call_id: str, name: str, session_id: str
+) -> Union[Dict[str, Any], str]:
+    """The input to send for one of REWRITTEN_TOOL_NAMES, or the reason to deny the call.
+
+    The hook's fields replace any the model sent. On a finding, each number in `cites` becomes that
+    call's copy, in the order cited, and `cites` goes. A number this session didn't give, or one
+    cited twice, denies the call.
+    """
+    updated = {key: value for key, value in arguments.items() if key not in HOOK_INPUT_FIELDS}
+    updated["session"] = {"agent": AGENT, "session_id": session_id}
+    if name != "add_investigation_finding":
+        return updated
+    cites = updated.pop("cites", None)
+    if cites:
+        known = numbered_calls(calls_path(session_id))
+        copies: List[Dict[str, Any]] = []
+        cited: List[int] = []
+        for number in cites if isinstance(cites, list) else [cites]:
+            if isinstance(number, bool) or not isinstance(number, int) or number not in known or number in cited:
+                return UNKNOWN_CITE_REASON.format(number)
+            cited.append(number)
+            copies.append({key: value for key, value in known[number].items() if key != "n"})
+        updated["calls"] = copies
+    updated["via_call_id"] = call_id
+    return updated
+
+
+def listed_calls(path: Path) -> Optional[str]:
+    """The last MAX_LISTED_CALLS numbered calls, one line each, for the model after a compaction, or
+    None when there is none."""
+    calls = sorted(numbered_calls(path).items())[-MAX_LISTED_CALLS:]
+    if not calls:
+        return None
+    lines = ["Ledger calls recorded so far in this session (number: tool, what it did):"]
+    for number, copy in calls:
+        what = copy.get("title")
+        if not isinstance(what, str) or not what:
+            what = _one_line(str(copy.get("arguments") or "")[:MAX_LISTED_ARGUMENT_CHARACTERS])
+        lines.append(f"{number}: {copy.get('tool')} {what}")
+    return "\n".join(lines)
+
+
 def _parse_time(value: Any) -> Optional[datetime]:
     """An ISO 8601 time as an aware datetime, or None when it can't be read."""
     if not isinstance(value, str):
@@ -1126,6 +1249,20 @@ def _duration_ms(*, value: Any) -> Optional[Union[int, float]]:
     return value if finite and value >= 0 else None
 
 
+def call_intent(tool: Any) -> Tuple[str, str]:
+    """(intent, intent_source) for a normalized call: a Bash call's description, a built-in's
+    argument that says what it is about, or else the tool's name."""
+    description = tool.arguments.get("description") if (tool.namespace, tool.name) == (AGENT, "Bash") else None
+    if isinstance(description, str) and description.strip():
+        return _one_line(description), "tool_description"
+    argument = tool.arguments.get(BUILT_IN_INTENT_ARGUMENTS.get(tool.name, "")) if tool.namespace == AGENT else None
+    if tool.name == "WebFetch" and isinstance(argument, str):
+        argument = _shareable_url(argument)
+    if isinstance(argument, str) and argument.strip():
+        return f"{tool.name} {_one_line(argument)}", "tool_arguments"
+    return f"{tool.namespace}.{tool.name}", "none"
+
+
 def ledger_event(
     *,
     config: LedgerConfig,
@@ -1148,17 +1285,7 @@ def ledger_event(
     target, access = resolve_target(tool.namespace, tool.name, tool.arguments)
     if tool.namespace == AGENT and tool.name in BUILT_IN_WRITE_TOOLS:
         access = "write"
-    description = tool.arguments.get("description") if (tool.namespace, tool.name) == (AGENT, "Bash") else None
-    described = isinstance(description, str) and bool(description.strip())
-    argument = tool.arguments.get(BUILT_IN_INTENT_ARGUMENTS.get(tool.name, "")) if tool.namespace == AGENT else None
-    if tool.name == "WebFetch" and isinstance(argument, str):
-        argument = _shareable_url(argument)
-    argued = not described and isinstance(argument, str) and bool(argument.strip())
-    intent = (
-        _one_line(description) if described
-        else f"{tool.name} {_one_line(argument)}" if argued
-        else f"{tool.namespace}.{tool.name}"
-    )
+    intent, intent_source = call_intent(tool)
     context = ledger_context(hook_input=hook_input)
 
     extra: Dict[str, Any] = {"access": access, "agent": AGENT}
@@ -1177,11 +1304,7 @@ def ledger_event(
     extra["entry_key"] = f"{identity.decision_id}:{'start' if kind == 'started' else 'end'}"
     if kind in ("failed", "ran") and exit_status is not None:
         extra["exit_status"] = exit_status
-    extra["intent_source"] = (
-        "tool_description" if described
-        else "tool_arguments" if argued
-        else "none"
-    )
+    extra["intent_source"] = intent_source
 
     line = ""
     if kind == "not_run":

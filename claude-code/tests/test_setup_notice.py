@@ -227,7 +227,7 @@ class SetupNoticeTests(unittest.TestCase):
     def test_it_runs_at_startup_and_on_each_prompt(self) -> None:
         hooks = json.loads(HOOKS.read_text(encoding="utf-8"))["hooks"]
         command = 'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/setup_notice.py"'
-        (start,) = hooks["SessionStart"]
+        (start,) = [group for group in hooks["SessionStart"] if "setup_notice.py" in json.dumps(group)]
         self.assertEqual(start["matcher"], "startup")
         (prompt,) = hooks["UserPromptSubmit"]
         for group in (start, prompt):

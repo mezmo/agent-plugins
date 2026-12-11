@@ -11,7 +11,17 @@ Codex runs it alongside mezmo_governance_hook.py for every tool call.
 - On once Mezmo setup turns the ledger on and saves a personal access token for the API host derived
   from the MCP URL (mezmo_settings.py). The ledger service takes the account and the person from the
   key.
-- It always exits 0 and prints no hook output, so it can never block or change a tool call.
+- While the session holds an investigation, each call whose PostToolUse it gets, other than the
+  investigation tools, gets the session's next number, which goes back to the model as
+  `Ledger call <n>.`, and a copy of what the ledger got for it in <session>.calls.jsonl beside the
+  session state. A SessionStart after a compaction gives the model the last of them again.
+- Before the Mezmo server's open, add finding, close and reopen investigation calls it adds the
+  session, and on a finding turns the numbers the model cites into those copies, with
+  `permissionDecision: allow`, which Codex needs to take the new input and which skips none of the
+  tool's own approval. A cited number the session didn't give denies the call. Any other failure
+  lets the call go out as written. The end of such a call takes its ids from the input its start
+  kept, so both pair with what governance decided on.
+- It always exits 0. Apart from that deny it never blocks a call.
 - The Mezmo server's open_investigation, close_investigation and reopen_investigation replies put
   the session in an investigation, or take it out, in the session state: an open or reopen before
   the call's end event is built, a close after. An add_investigation_finding or get_investigation
@@ -40,10 +50,11 @@ import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from functools import partial
 from http.client import HTTPException
 from itertools import islice
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
 from urllib.error import HTTPError
 from urllib.parse import quote, quote_plus, urlparse
 from urllib.request import Request, build_opener
@@ -987,6 +998,129 @@ def ledger_context(*, hook_input: Mapping[str, Any]) -> Dict[str, Any]:
     return context
 
 
+# The Mezmo server's investigation tools. None of their calls gets a number.
+INVESTIGATION_TOOL_NAMES = frozenset({
+    "add_investigation_finding", "close_investigation", "get_investigation", "list_investigations",
+    "open_investigation", "reopen_investigation",
+})
+# The ones whose input the hook rewrites before the call goes out.
+REWRITTEN_TOOL_NAMES = frozenset({
+    "add_investigation_finding", "close_investigation", "open_investigation", "reopen_investigation",
+})
+# The fields the hook sets on those calls. The tools hide them from the model, which can still send them.
+HOOK_INPUT_FIELDS = ("calls", "session", "via_call_id")
+NEXT_CALL_NUMBER_FIELD = "next_call_number"
+# The investigation record refuses a longer title.
+MAX_COPY_TITLE_CHARACTERS = 200
+MAX_LISTED_CALLS = 40
+MAX_LISTED_ARGUMENT_CHARACTERS = 120
+UNKNOWN_CITE_REASON = (
+    "Ledger call {} is not one of this session's numbered calls. Cite only numbers the ledger gave you after a "
+    "call, or leave them out."
+)
+
+
+def calls_path(session_id: str) -> Path:
+    """The file beside the session's state that holds a copy of each numbered call, one line each."""
+    return session_state_path(session_id).with_suffix(".calls.jsonl")
+
+
+def call_copy(*, arguments: str, ended: Mapping[str, Any], title: str) -> Dict[str, Any]:
+    """The copy of a call that ended: what its events sent the ledger. `title` is the call's intent,
+    left out when it is only the tool's name."""
+    extra = ended["extra"]
+    tool = f"{extra['tool_namespace']}.{extra['tool_name']}"
+    copy: Dict[str, Any] = {"call_id": extra["call_id"], "tool": tool}
+    if title != tool:
+        copy["title"] = title[:MAX_COPY_TITLE_CHARACTERS]
+    copy.update(arguments=arguments, output=extra.get("output"), time=ended["timestamp"])
+    return copy
+
+
+def number_call(state: Dict[str, Any], *, copy: Mapping[str, Any], numbered: List[int], path: Path) -> None:
+    """Give the call `copy` describes the session's next number, from 1, and append its line to
+    `path`, while the session holds an investigation. The number goes in `numbered`.
+
+    A state change for update_session_state: under the state's lock, parallel calls never share a
+    number. An append that fails raises, so the state keeps the number for the next call.
+    """
+    if held_investigation(state) is None:
+        return
+    number = state.get(NEXT_CALL_NUMBER_FIELD)
+    number = number if isinstance(number, int) and not isinstance(number, bool) and number >= 1 else 1
+
+    def private(name: str, flags: int) -> int:
+        return os.open(name, flags, 0o600)
+
+    # The copies hold tool output, so only the owner may read them.
+    with open(path, "a", encoding="utf-8", opener=private) as handle:
+        handle.write(json.dumps({"n": number, **copy}, ensure_ascii=False, separators=(",", ":")) + "\n")
+    state[NEXT_CALL_NUMBER_FIELD] = number + 1
+    numbered.append(number)
+
+
+def numbered_calls(path: Path) -> Dict[int, Dict[str, Any]]:
+    """The copies in `path` by number, or {} without the file. A line that isn't a whole copy, as a
+    partial last line, is skipped."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError):
+        return {}
+    calls: Dict[int, Dict[str, Any]] = {}
+    for line in lines:
+        try:
+            copy = json.loads(line)
+        except ValueError:
+            continue
+        number = copy.get("n") if isinstance(copy, dict) else None
+        if isinstance(number, int) and not isinstance(number, bool):
+            calls[number] = copy
+    return calls
+
+
+def investigation_input(
+    *, arguments: Mapping[str, Any], call_id: str, name: str, session_id: str
+) -> Union[Dict[str, Any], str]:
+    """The input to send for one of REWRITTEN_TOOL_NAMES, or the reason to deny the call.
+
+    The hook's fields replace any the model sent. On a finding, each number in `cites` becomes that
+    call's copy, in the order cited, and `cites` goes. A number this session didn't give, or one
+    cited twice, denies the call.
+    """
+    updated = {key: value for key, value in arguments.items() if key not in HOOK_INPUT_FIELDS}
+    updated["session"] = {"agent": AGENT, "session_id": session_id}
+    if name != "add_investigation_finding":
+        return updated
+    cites = updated.pop("cites", None)
+    if cites:
+        known = numbered_calls(calls_path(session_id))
+        copies: List[Dict[str, Any]] = []
+        cited: List[int] = []
+        for number in cites if isinstance(cites, list) else [cites]:
+            if isinstance(number, bool) or not isinstance(number, int) or number not in known or number in cited:
+                return UNKNOWN_CITE_REASON.format(number)
+            cited.append(number)
+            copies.append({key: value for key, value in known[number].items() if key != "n"})
+        updated["calls"] = copies
+    updated["via_call_id"] = call_id
+    return updated
+
+
+def listed_calls(path: Path) -> Optional[str]:
+    """The last MAX_LISTED_CALLS numbered calls, one line each, for the model after a compaction, or
+    None when there is none."""
+    calls = sorted(numbered_calls(path).items())[-MAX_LISTED_CALLS:]
+    if not calls:
+        return None
+    lines = ["Ledger calls recorded so far in this session (number: tool, what it did):"]
+    for number, copy in calls:
+        what = copy.get("title")
+        if not isinstance(what, str) or not what:
+            what = _one_line(str(copy.get("arguments") or "")[:MAX_LISTED_ARGUMENT_CHARACTERS])
+        lines.append(f"{number}: {copy.get('tool')} {what}")
+    return "\n".join(lines)
+
+
 def ledger_envelope(
     *,
     entity_id: Optional[str],
@@ -1021,6 +1155,16 @@ def ledger_envelope(
     return envelope
 
 
+def call_intent(tool: Any) -> str:
+    """A normalized call's intent. Codex gives a call no description, so it is the call's name and
+    the start of its command."""
+    intent = f"{tool.namespace}.{tool.name}"
+    command = tool.arguments.get("command")
+    if isinstance(command, str) and command.strip():
+        intent += f": {_one_line(command)[:MAX_INTENT_COMMAND_CHARACTERS]}"
+    return intent
+
+
 def ledger_event(
     *,
     config: LedgerConfig,
@@ -1044,11 +1188,7 @@ def ledger_event(
     except Exception:
         return None
     target, access = resolve_target(tool.namespace, tool.name, tool.arguments)
-    # Codex gives a call no description, so the intent is its name and the start of its command.
-    intent = f"{tool.namespace}.{tool.name}"
-    command = tool.arguments.get("command")
-    if isinstance(command, str) and command.strip():
-        intent += f": {_one_line(command)[:MAX_INTENT_COMMAND_CHARACTERS]}"
+    intent = call_intent(tool)
     context = ledger_context(hook_input=hook_input) if started_under is None else dict(started_under)
 
     extra: Dict[str, Any] = {"access": access, "agent": AGENT}
@@ -1647,7 +1787,7 @@ def _remove_old_start_times() -> None:
     cutoff = time.time() - STATE_RETENTION_SECONDS
     # Never a session's .lock: another hook may hold it, and a new file at that path would not be
     # locked against it.
-    for folder, suffixes in ((call_state_dir(), None), (state_dir(), (".json",))):
+    for folder, suffixes in ((call_state_dir(), None), (state_dir(), (".json", ".jsonl"))):
         try:
             with os.scandir(folder) as entries:
                 for entry in entries:
@@ -1983,6 +2123,79 @@ def _record_references(*, deadline: float, hook_input: Mapping[str, Any]) -> Non
         pass
 
 
+def _started_input(*, hook_input: Mapping[str, Any]) -> Mapping[str, Any]:
+    """`hook_input` with the input its start kept in the session state, for a call the hook
+    rewrote: its end then has the start's ids. As it is when nothing was kept. Never raises."""
+    try:
+        pending = _session_state(hook_input=hook_input).get(PENDING_CALLS_FIELD)
+        kept = pending.get(hook_input.get("tool_use_id")) if isinstance(pending, dict) else None
+        if isinstance(kept, dict) and isinstance(kept.get("tool_input"), dict):
+            return {**hook_input, "tool_input": kept["tool_input"]}
+    except Exception:
+        pass
+    return hook_input
+
+
+def _investigation_answer(*, event: Mapping[str, Any], started: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    """PreToolUse's answer for one of the Mezmo server's investigation writes: its input with the
+    hook's fields, or a deny for a number the session didn't give. None when the input can't be
+    built, and the call goes out as the model wrote it. Never raises."""
+    try:
+        if started is None:
+            return None
+        extra = started["extra"]
+        result = investigation_input(
+            arguments=event["tool_input"],
+            call_id=extra["call_id"],
+            name=extra["tool_name"],
+            session_id=extra["session_id"],
+        )
+    except Exception as error:
+        ledger_warn(message=f"Mezmo ledger could not add the session to this call: {str(error) or type(error).__name__}")
+        return None
+    if isinstance(result, str):
+        return {"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": result,
+        }}
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow", "updatedInput": result}}
+
+
+def _number_call(*, deadline: float, ended: Mapping[str, Any], event: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """Give a call that ended the session's next number and keep its copy, while the session holds
+    an investigation, and tell the model the number. The copy's arguments are the ones this end
+    sees. None without a number, as when the state's lock isn't won by the deadline. Never raises."""
+    try:
+        tool = normalize_tool_call(event)
+        copy = call_copy(arguments=ledger_json(tool.arguments), ended=ended, title=call_intent(tool))
+        session_id = event["session_id"].strip()
+        numbered: List[int] = []
+        update_session_state(
+            change=partial(number_call, copy=copy, numbered=numbered, path=calls_path(session_id)),
+            lock_timeout=_lock_timeout(deadline=deadline),
+            session_id=session_id,
+        )
+    except Exception as error:
+        ledger_warn(message=f"Mezmo ledger could not number this call: {str(error) or type(error).__name__}")
+        return None
+    if not numbered:
+        return None
+    return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": f"Ledger call {numbered[0]}."}}
+
+
+def _listed_calls(*, event: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """SessionStart's answer after a compaction: the session's numbered calls, while it holds an
+    investigation. Never raises."""
+    try:
+        if held_investigation(_session_state(hook_input=event)) is None:
+            return None
+        listed = listed_calls(calls_path(event["session_id"].strip()))
+    except Exception:
+        return None
+    if listed is None:
+        return None
+    return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": listed}}
+
+
 def _record_last_send(
     *, config: LedgerConfig, hook_input: Mapping[str, Any], sends: List[Tuple[int, Dict[str, Any]]]
 ) -> None:
@@ -2002,8 +2215,9 @@ def _record_last_send(
         pass
 
 
-def handle(event: Mapping[str, Any], *, ledger_http: Optional[LedgerHttp] = None) -> None:
-    """Send this call's event while resending saved ones, and wait up to one deadline. Never raises.
+def handle(event: Mapping[str, Any], *, ledger_http: Optional[LedgerHttp] = None) -> Optional[Dict[str, Any]]:
+    """Send this call's event while resending saved ones, and wait up to one deadline. Returns the
+    hook output to print, or None. Never raises.
 
     Every hooked tool is recorded. Only this thread saves the new events, so each is saved at most
     once and never by a thread os._exit could cut off. A thread still running at the deadline is
@@ -2018,23 +2232,33 @@ def handle(event: Mapping[str, Any], *, ledger_http: Optional[LedgerHttp] = None
     A call that ran and read Mezmo Memory or Insights adds its references to the state once the
     requests are started, so its own `ran` doesn't carry them and the next call's `started` does.
     It waits for the state's lock as an investigation change does.
+
+    Before one of the Mezmo server's investigation writes it answers with the rewritten input, or
+    a deny, which sends no `started`. A call numbered at its end is answered with its number.
     """
     try:
         # Looked up per call, not bound at definition, so tests can stand in for it.
         ledger_http = ledger_http or post_ledger_events
-        if event.get("hook_event_name") not in LEDGER_EVENTS:
-            return
+        name = event.get("hook_event_name")
+        compacted = name == "SessionStart" and event.get("source") == "compact"
+        if name not in LEDGER_EVENTS and not compacted:
+            return None
         # A skipped read still closes the investigation its reply says another session closed.
         skip = _skip_ledger_mcp_tool(hook_input=event)
         change = investigation_change(hook_input=event)
         if skip and change is None:
-            return
+            return None
         try:
             config = load_ledger_config()
         except Exception:
-            return
+            return None
         if config is None:
-            return
+            return None
+        if compacted:
+            return _listed_calls(event=event)
+        tool_name = _mezmo_tool_name(hook_input=event)
+        if name == "PostToolUse" and tool_name in REWRITTEN_TOOL_NAMES:
+            event = _started_input(hook_input=event)
         # Real monotonic time, so nothing a caller passes can stretch the deadline. From before the
         # events are built and the state written, so a slow git lookup or lock can't push the save
         # past main()'s timer.
@@ -2050,11 +2274,16 @@ def handle(event: Mapping[str, Any], *, ledger_http: Optional[LedgerHttp] = None
         exits: Dict[str, int] = {}
         caught_up = _catch_up(config=config, exits=exits, hook_input=event, update=update) if session else []
         if event.get("hook_event_name") == "Stop" and not caught_up:
-            return
+            return None
         if change is not None and change[0] == "hold":
             _apply_investigation_reply(change=change, deadline=deadline, hook_input=event)
         new_event = None if skip or event.get("hook_event_name") == "Stop" \
             else _new_event(config=config, exits=exits, hook_input=event)
+        answer: Optional[Dict[str, Any]] = None
+        if name == "PreToolUse" and tool_name in REWRITTEN_TOOL_NAMES:
+            answer = _investigation_answer(event=event, started=new_event)
+            if answer is not None and answer["hookSpecificOutput"]["permissionDecision"] == "deny":
+                new_event = None
         if change is not None and change[0] == "close":
             _apply_investigation_reply(change=change, deadline=deadline, hook_input=event)
         if new_event is not None:
@@ -2107,6 +2336,8 @@ def handle(event: Mapping[str, Any], *, ledger_http: Optional[LedgerHttp] = None
         if event.get("hook_event_name") == "PostToolUse" and new_event is not None \
                 and new_event.get("event") == "agent.tool_call.ran":
             _record_references(deadline=deadline, hook_input=event)
+        if name == "PostToolUse" and new_event is not None and tool_name not in INVESTIGATION_TOOL_NAMES:
+            answer = _number_call(deadline=deadline, ended=new_event, event=event)
         for thread in threads:
             thread.join(max(0.0, deadline - time.monotonic()))
         # Each event by its own result: one whose thread did not finish is saved.
@@ -2124,8 +2355,10 @@ def handle(event: Mapping[str, Any], *, ledger_http: Optional[LedgerHttp] = None
             + ([(len(caught_up), dict(outcome_caught_up))] if caught_up else []),
         )
         print_ledger_messages()
+        return answer
     except Exception as error:
         ledger_warn(message=f"Mezmo ledger failed: {str(error) or type(error).__name__}")
+        return None
 
 
 def main() -> int:
@@ -2142,7 +2375,9 @@ def main() -> int:
     try:
         event = json.load(sys.stdin)
         if isinstance(event, dict):
-            handle(event)
+            answer = handle(event)
+            if answer is not None:
+                sys.stdout.write(json.dumps(answer))
         else:
             ledger_warn(message="Mezmo ledger skipped this call: hook input must be a JSON object")
     except Exception as error:

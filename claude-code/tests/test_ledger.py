@@ -1215,6 +1215,235 @@ class InvestigationToolTests(LedgerTestCase):
         self.assertNotIn("investigation", self.state())
 
 
+class NumberedCallTests(LedgerTestCase):
+    """Call numbers, the copies in <session>.calls.jsonl, and the investigation writes the hook rewrites."""
+
+    FINDING = {"content": [{"type": "text", "value": "Pods are OOMKilled"}], "investigation_id": INVESTIGATION_ID}
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.calls = ledger.calls_path("session-1")
+
+    def hold(self) -> None:
+        self.write_state({"investigation": {"investigation_id": INVESTIGATION_ID, "joined_at": at(-60)}})
+
+    def bash(self, n: int, name: str = "PostToolUse", **fields: Any) -> Dict[str, Any]:
+        fields.setdefault("tool_input", {"command": f"echo {n}", "description": f"Echo {n}"})
+        return hook_input(name, tool_use_id=f"bash-{n}", **fields)
+
+    def call(self, event: Dict[str, Any], fake: Optional[FakeLedger] = None) -> Any:
+        """The call's PreToolUse, then `event` as its end. Returns the end's answer."""
+        fake = fake if fake is not None else self.fake()
+        self.run_hook({**event, "hook_event_name": "PreToolUse"}, fake)
+        return self.run_hook(event, fake)
+
+    def lines(self) -> List[Dict[str, Any]]:
+        if not self.calls.exists():
+            return []
+        return [json.loads(line) for line in self.calls.read_text(encoding="utf-8").splitlines()]
+
+    def numbered(self, *ns: int) -> None:
+        """Calls 1..max(ns), as Bash calls the hook numbered."""
+        self.hold()
+        for n in range(1, max(ns) + 1):
+            self.call(self.bash(n))
+
+    def finding(self, **arguments: Any) -> Dict[str, Any]:
+        return investigation_call(
+            "add_investigation_finding", "PreToolUse", tool_input={**self.FINDING, **arguments}
+        )
+
+    def updated(self, answer: Any) -> Dict[str, Any]:
+        output = answer["hookSpecificOutput"]
+        self.assertEqual((output["hookEventName"], output["permissionDecision"]), ("PreToolUse", "allow"))
+        return output["updatedInput"]
+
+    def test_calls_after_an_open_are_numbered_with_the_ledgers_text(self) -> None:
+        fake = self.fake()
+        self.call(investigation_call("open_investigation", reply=opened("created")), fake)
+        mcp = mcp_input("PostToolUse", tool_use_id="mcp-2")
+        failed = self.bash(3, "PostToolUseFailure")
+        answers = [self.call(event, fake) for event in (self.bash(1), mcp, failed)]
+        self.assertEqual(answers, [
+            {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "Ledger call 1."}},
+            {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "Ledger call 2."}},
+            {"hookSpecificOutput": {"hookEventName": "PostToolUseFailure", "additionalContext": "Ledger call 3."}},
+        ])
+        events = fake.events()[2:]
+        lines = self.lines()
+        self.assertEqual([line["n"] for line in lines], [1, 2, 3])
+        for line, (started, ended) in zip(lines, zip(events[::2], events[1::2])):
+            extra = ended["extra"]
+            with self.subTest(tool=extra["tool_name"]):
+                self.assertEqual(line["call_id"], started["extra"]["call_id"])
+                self.assertEqual(line["call_id"], extra["call_id"])
+                self.assertEqual(line["tool"], f"{extra['tool_namespace']}.{extra['tool_name']}")
+                self.assertEqual(line["arguments"], started["extra"]["arguments"])
+                self.assertEqual(line["output"], extra["output"])
+                self.assertEqual(line["time"], ended["timestamp"])
+        self.assertEqual(lines[0]["title"], "Echo 1")
+        # An MCP call's intent is only its name.
+        self.assertNotIn("title", lines[1])
+        self.assertEqual(sorted(lines[0]), ["arguments", "call_id", "n", "output", "time", "title", "tool"])
+
+    def test_these_calls_get_no_number(self) -> None:
+        cases = [
+            ("a call before the open", False, self.bash(1)),
+            ("a Read", True, hook_input("PostToolUse", tool_name="Read", tool_input={"file_path": "/etc/hosts"},
+                                        tool_response={"file": {"content": "x"}})),
+            ("get_investigation", True, investigation_call("get_investigation", reply={"state": "open"})),
+            ("add_investigation_finding", True, investigation_call("add_investigation_finding", reply={"state": "open"})),
+            ("the ledger off", True, self.bash(2)),
+        ]
+        for label, held, event in cases:
+            with self.subTest(label):
+                self.write_state({})
+                if held:
+                    self.hold()
+                if label == "the ledger off":
+                    self.set_ledger(False)
+                self.assertIsNone(self.call(event))
+                self.assertEqual(self.lines(), [])
+
+    def test_two_calls_ending_at_once_get_different_numbers(self) -> None:
+        self.hold()
+        fake = self.fake()
+        answers: List[Any] = []
+        threads = [
+            threading.Thread(target=lambda n=n: answers.append(ledger_hook.handle(self.bash(n), ledger_http=fake)))
+            for n in (1, 2)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+        self.assertEqual(
+            sorted(answer["hookSpecificOutput"]["additionalContext"] for answer in answers),
+            ["Ledger call 1.", "Ledger call 2."],
+        )
+        self.assertEqual(sorted(line["n"] for line in self.lines()), [1, 2])
+
+    def test_output_the_keep_list_leaves_out_is_null(self) -> None:
+        self.keep_output_for = None
+        self.save_settings()
+        self.hold()
+        self.call(self.bash(1))
+        (line,) = self.lines()
+        self.assertIsNone(line["output"])
+
+    def test_a_long_title_is_cut_to_200(self) -> None:
+        self.hold()
+        self.call(self.bash(1, tool_input={"command": "ls", "description": "x" * 300}))
+        (line,) = self.lines()
+        self.assertEqual(line["title"], "x" * 200)
+
+    def test_the_calls_file_is_owner_only(self) -> None:
+        self.hold()
+        self.call(self.bash(1))
+        self.assertEqual(stat.S_IMODE(self.calls.stat().st_mode), 0o600)
+
+    def test_a_new_state_folder_is_owner_only(self) -> None:
+        self.call(self.bash(1))
+        self.assertEqual(stat.S_IMODE(self.state_dir.stat().st_mode), 0o700)
+
+    def test_a_finding_carries_the_cited_copies_in_the_order_cited(self) -> None:
+        self.numbered(3)
+        copies = {line["n"]: {key: value for key, value in line.items() if key != "n"} for line in self.lines()}
+        # A partial last line, as from a write cut off, is skipped.
+        with self.calls.open("a", encoding="utf-8") as handle:
+            handle.write('{"n": 4, "call_')
+        fake = self.fake()
+        updated = self.updated(self.run_hook(self.finding(cites=[3, 1]), fake))
+        (started,) = fake.events()
+        self.assertEqual(updated, {
+            **self.FINDING,
+            "calls": [copies[3], copies[1]],
+            "session": {"agent": "claude_code", "session_id": "session-1"},
+            "via_call_id": started["extra"]["call_id"],
+        })
+
+    def test_the_hooks_fields_replace_the_models(self) -> None:
+        self.numbered(1)
+        sent = {"calls": [{"call_id": "made-up"}], "session": {"agent": "other"}, "via_call_id": "made-up"}
+        session = {"agent": "claude_code", "session_id": "session-1"}
+        for tool in sorted(ledger.REWRITTEN_TOOL_NAMES):
+            for cites in (DROP, []):
+                with self.subTest(tool=tool, cites=cites):
+                    written = {"investigation_id": INVESTIGATION_ID, "note": "kept", **sent}
+                    if cites is not DROP:
+                        written["cites"] = cites
+                    fake = self.fake()
+                    answer = self.run_hook(investigation_call(tool, "PreToolUse", tool_input=written), fake)
+                    expected = {"investigation_id": INVESTIGATION_ID, "note": "kept", "session": session}
+                    if tool == "add_investigation_finding":
+                        expected["via_call_id"] = fake.events()[0]["extra"]["call_id"]
+                    elif cites is not DROP:
+                        expected["cites"] = cites
+                    self.assertEqual(self.updated(answer), expected)
+
+    def test_a_number_the_session_did_not_give_denies_the_finding(self) -> None:
+        self.numbered(1)
+        for cites, n in (([99], 99), ([1, 1], 1), ([1, "2"], 2), ([True], True)):
+            with self.subTest(cites=cites):
+                fake = self.fake()
+                answer = self.run_hook(self.finding(cites=cites), fake)
+                self.assertEqual(answer, {"hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": f"Ledger call {n} is not one of this session's numbered calls. "
+                    "Cite only numbers the ledger gave you after a call, or leave them out.",
+                }})
+                self.assertEqual(fake.events(), [])
+
+    def test_a_rewritten_calls_ids_agree(self) -> None:
+        self.use_governance()
+        self.numbered(1)
+        before = self.finding(cites=[1])
+        fake = self.fake()
+        updated = self.updated(self.run_hook(before, fake))
+        after = investigation_call("add_investigation_finding", tool_input=updated, reply={"state": "open"})
+        self.run_hook(after, fake)
+        started, ran = fake.events()
+        decided = hook.call_identity(before).decision_id
+        self.assertEqual(updated["via_call_id"], decided)
+        for event in (started, ran):
+            self.assertEqual(event["extra"]["call_id"], decided)
+            self.assertEqual(event["extra"]["decision_id"], decided)
+
+    def test_a_failure_inside_the_rewrite_sends_the_call_unchanged(self) -> None:
+        self.numbered(1)
+        fake = self.fake()
+        with patch.object(ledger, "investigation_input", side_effect=RuntimeError("boom")):
+            self.assertIsNone(self.run_hook(self.finding(cites=[1]), fake))
+        # The call is still recorded.
+        self.assertEqual([event["event"] for event in fake.events()], ["agent.tool_call.started"])
+
+    def test_after_a_compaction_the_last_40_are_listed(self) -> None:
+        self.hold()
+        copies = [{"n": n, "tool": "claude_code.Bash", "title": f"Echo {n}", "arguments": "{}"} for n in range(1, 50)]
+        copies.append({"n": 50, "tool": "mezmo.find_log_patterns", "arguments": json.dumps({"query": "x" * 200})})
+        self.calls.write_text("".join(json.dumps(copy) + "\n" for copy in copies), encoding="utf-8")
+        answer = self.run_hook(hook_input("SessionStart", source="compact"))
+        lines = answer["hookSpecificOutput"]["additionalContext"].splitlines()
+        self.assertEqual(answer["hookSpecificOutput"]["hookEventName"], "SessionStart")
+        self.assertEqual(lines[0], "Ledger calls recorded so far in this session (number: tool, what it did):")
+        self.assertEqual(len(lines), 41)
+        self.assertEqual(lines[1], "11: claude_code.Bash Echo 11")
+        self.assertEqual(lines[-1], "50: mezmo.find_log_patterns " + json.dumps({"query": "x" * 200})[:120])
+        with self.subTest("another source"):
+            self.assertIsNone(self.run_hook(hook_input("SessionStart", source="startup")))
+        with self.subTest("no investigation held"):
+            self.write_state({})
+            self.assertIsNone(self.run_hook(hook_input("SessionStart", source="compact")))
+
+    def test_a_compaction_runs_the_ledger_hook(self) -> None:
+        hooks = json.loads((SCRIPTS.parent / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+        startup, compact = hooks["SessionStart"]
+        self.assertEqual((startup["matcher"], compact["matcher"]), ("startup", "compact"))
+        (handler,) = compact["hooks"]
+        self.assertEqual(handler["command"], 'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ledger_hook.py"')
+
+
 class ReferenceTests(LedgerTestCase):
     """The references a Mezmo Memory brief or Insights read saves in the session state."""
 
@@ -2500,6 +2729,16 @@ class LedgerHookMainTests(LedgerTestCase):
                 patch.object(os, "_exit", side_effect=exit_now) as exit_mock:
             code = ledger_hook.main()
         return code, stdout.getvalue(), stderr.getvalue(), exit_mock
+
+    def test_main_prints_the_hooks_answer(self) -> None:
+        self.write_state({"investigation": {"investigation_id": INVESTIGATION_ID, "joined_at": at(-60)}})
+        with patch.object(ledger, "post_ledger_events", self.fake()):
+            code, stdout, _, _ = self.run_main(stdin=json.dumps(hook_input("PostToolUse")))
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            json.loads(stdout),
+            {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "Ledger call 1."}},
+        )
 
     def test_main_exits_0_on_a_body_that_is_not_an_object(self) -> None:
         for body in ("[1]", '"text"', "null", "not json", ""):

@@ -745,11 +745,14 @@ class SessionStateTests(unittest.TestCase):
     def test_old_session_files_are_pruned(self) -> None:
         self.dir.mkdir(parents=True)
         old = self.dir / "old-session.json"
-        old.write_text("{}")
+        old_calls = self.dir / "old-session.calls.jsonl"
         week_ago = time.time() - 8 * 24 * 3600
-        os.utime(old, (week_ago, week_ago))
+        for path in (old, old_calls):
+            path.write_text("{}")
+            os.utime(path, (week_ago, week_ago))
         hook.handle_event(hook_event("PreToolUse"), http=FakeHttp([(200, {"approved": True})]))
         self.assertFalse(old.exists())
+        self.assertFalse(old_calls.exists())
         self.assertTrue(self.state.exists())
 
     def test_defaults_to_the_home_directory(self) -> None:
