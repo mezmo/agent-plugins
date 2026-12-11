@@ -43,6 +43,46 @@ class SetupSkillTests(unittest.TestCase):
             self.assertIn(words, warning)
         self.assertIn("If the user pastes a token without being asked, give the same warning once", step)
 
+    def offers(self) -> dict:
+        step = self.text[self.text.index("### Offer a first try"):]
+        parts = "1. " + step.split(" 1. ", 1)[1]
+        numbered = {}
+        for number in range(1, 6):
+            start = parts.index(f"{number}. ")
+            end = parts.index(f" {number + 1}. ") if number < 5 else parts.index(" So the ledger alone")
+            numbered[number] = parts[start:end]
+        return numbered
+
+    def test_the_closing_offers_first_tries_that_name_the_tool_each_calls(self) -> None:
+        step = self.text[self.text.index("### Offer a first try"):]
+        self.assertIn("the person picks one or none", step)
+        offers = self.offers()
+        expected = {
+            1: ("Ledger on", ("list_ledger_entries", "`target`")),
+            2: ("Governance on", ("list_governance_decision", "get_governance_decision", "approver_role_id")),
+            3: ("Ledger on", ("list_ledger_entries", "/mezmo:test")),
+            4: ("Ledger on", ("get_ledger_investigation",)),
+            5: ("Governance on", ("list_governance_decision", "`pending`")),
+        }
+        for number, (switch, tools) in expected.items():
+            with self.subTest(offer=number):
+                self.assertIn(f"{number}. {switch}:", offers[number])
+                for tool in tools:
+                    self.assertIn(tool, offers[number])
+        # The team view and the Governance view come first: the ruling on sd:13360.
+        self.assertIn("my team's agents", offers[1])
+        self.assertIn("last Governance decision and which role can approve it", offers[2])
+
+    def test_each_mode_gets_only_the_tries_its_switches_allow(self) -> None:
+        step = self.text[self.text.index("### Offer a first try"):]
+        self.assertIn("Offer a try only when setup turned on what it uses", step)
+        self.assertIn("governance tries when governance is on and its tool is among your tools", step)
+        self.assertIn(
+            "So the ledger alone gets 1, 3 and 4; governance alone gets 2 and 5; both get 1, 2 and 3.", step)
+        # A ledger-only or governance-only setup never gets the other switch's offer.
+        for number, switch in ((1, "Ledger"), (3, "Ledger"), (4, "Ledger"), (2, "Governance"), (5, "Governance")):
+            self.assertIn(f"{number}. {switch} on:", self.offers()[number])
+
     def test_no_token_goes_in_a_command_line(self) -> None:
         self.assertNotIn("--key ", self.text.replace("--key-file", ""))
         self.assertNotIn("--use-saved-key", self.text)

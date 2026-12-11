@@ -1424,6 +1424,17 @@ class SkillTests(unittest.TestCase):
                 self.assertIsNone(re.search(r"\b\d+\.\d+\.\d+\b", text))
                 self.assertIn(f"<plugin root>/skills/{name}/SKILL.md", text)
 
+    def test_the_closing_offers_only_tries_that_use_the_tools_setup_enables(self) -> None:
+        text = " ".join(self.skills()["mezmo-setup"].split())
+        step = text[text.index("## 8. Offer a first try"):]
+        self.assertIn("the person picks one or none", step)
+        self.assertIn("offer a try only when `--status` shows the ledger on", step)
+        self.assertIn("With the ledger off, offer none.", step)
+        offered = set(re.findall(r"`((?:get|list)_\w+)`", step.split("1. ", 1)[1]))
+        # Every tool a try calls is one the MCP entry setup writes turns on; none is a governance tool.
+        self.assertEqual(offered, set(mezmo_setup.MCP_TOOLS))
+        self.assertNotIn("governance_decision", step.split("1. ", 1)[1])
+
     def test_setup_hands_the_user_one_terminal_command_that_asks_for_the_key(self) -> None:
         text = self.skills()["mezmo-setup"]
         # Codex can't save the key: its sandbox can't reach the Keychain, and a fresh Codex can't
