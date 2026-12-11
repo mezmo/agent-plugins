@@ -256,6 +256,46 @@ class GuardrailTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(message, output.behavior["message"])
         self.assertEqual(http.calls, [])
 
+    async def test_an_intent_provider_sets_the_intent(self) -> None:
+        from mezmo_governance_openai_agents import MezmoGovernance
+
+        http = RecordingTransport((200, {"approved": True}))
+        seen: list[Any] = []
+
+        def intent(data: Any) -> str:
+            seen.append(data)
+            return "  Read the note before editing it " + "x" * 3000
+
+        data = guardrail_data()
+        output = await self.check(MezmoGovernance(http=http, intent_provider=intent), data)
+        self.assertEqual(output.behavior["type"], "allow")
+        self.assertEqual(seen, [data])
+        sent = http.calls[0]["payload"]["items"][0]["tool_call_intent"]
+        self.assertTrue(sent.startswith("Read the note before editing it"))
+        self.assertEqual(len(sent), 2048)
+
+    async def test_without_an_intent_provider_no_intent_is_sent(self) -> None:
+        from mezmo_governance_openai_agents import MezmoGovernance
+
+        for provider in (None, lambda _data: None, lambda _data: "", lambda _data: "   "):
+            with self.subTest(provider=provider):
+                http = RecordingTransport((200, {"approved": True}))
+                await self.check(MezmoGovernance(http=http, intent_provider=provider), guardrail_data())
+                self.assertNotIn("tool_call_intent", http.calls[0]["payload"]["items"][0])
+
+    async def test_an_intent_provider_that_raises_blocks_without_asking(self) -> None:
+        from mezmo_governance_openai_agents import MezmoGovernance
+
+        http = RecordingTransport((200, {"approved": True}))
+
+        def intent(_data: Any) -> str:
+            raise KeyError("intent")
+
+        output = await self.check(MezmoGovernance(http=http, intent_provider=intent), guardrail_data())
+        self.assertEqual(output.behavior["type"], "reject_content")
+        self.assertIn("could not authorize", output.behavior["message"])
+        self.assertEqual(http.calls, [])
+
     async def test_empty_arguments_are_sent_as_an_empty_object(self) -> None:
         from mezmo_governance_openai_agents import MezmoGovernance
 

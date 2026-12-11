@@ -165,6 +165,20 @@ it gets a random id, so it never reuses an earlier decision.
 `<digest>` hashes the tool and its arguments, so an edited call gets its own
 decision ([identity](../docs/protocol.md#identity)).
 
+The guardrail sees the call but none of the model's text, so it sends no
+reason for the call on its own. `MezmoGovernance(intent_provider=...)` is
+opt-in and off by default. It gets the `ToolInputGuardrailData` and returns a
+string or `None`. Its value goes in `items[0].tool_call_intent`, cut at 2,048
+characters, and Mezmo shows it to approvers as the call's reason. If it raises,
+the call is blocked like any other failure before a decision
+([optional item field](../docs/protocol.md#optional-item-field)).
+
+```python
+governance = MezmoGovernance(
+    intent_provider=lambda data: my_reasons.get(data.context.tool_call_id),
+)
+```
+
 ### Tool names for policy
 
 | Tool | `tool_namespace` | `tool_name` | Policy |
