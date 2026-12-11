@@ -1,21 +1,22 @@
 """The Mezmo ledger: tool-call events for Mezmo audit-service, shared by two hooks.
 
 - ledger_hook.py, registered for every tool beside governance_hook.py, sends `started` for each
-  call and, when Claude Code reports back, `ran`, `failed` or auto mode's `not_run`. After a
-  Bash call that ran ledger_investigation.py's join or close, it also sends `joined` or `closed`.
-  After a Mezmo Memory brief or Insights read, it saves the references that call gives in the
-  session state, and every later tool call event carries them.
+  call and, when Claude Code reports back, `ran`, `failed` or auto mode's `not_run`. The Mezmo
+  server's open_investigation, close_investigation and reopen_investigation replies, and an
+  add_investigation_finding or get_investigation reply that says it is closed, set or clear the
+  investigation the session holds (investigation_change), and every event sent while it holds
+  one carries its `investigation_id`. After a Mezmo Memory brief or Insights read, it saves the
+  references that call gives in the session state, and every later tool call event carries them.
   It also sends what Claude wrote between calls, read from the transcript, as
-  `agent.investigation.step`, filed under the investigation the session was in when Claude wrote
-  it; a Stop hook sends the turn's last words.
+  `agent.session.step`, filed under the investigation the session held when Claude wrote it; a
+  Stop hook sends the turn's last words.
 - governance_hook.py calls `record_governance_refusal` when governance denies a call, its
   approval expires or it errors, since no hook runs after a deny. That is its only use of this
   module.
 - On once /mezmo:setup turns it on and saves a personal access token (load_ledger_config). It
   sends to the ledger on the API host derived from the MCP URL (mezmo_settings.py), and the ledger
-  service takes the account and the person from the key and the investigation from
-  `extra.incident_key`. Nothing here may change a decision, a deny
-  message, the exit code or the local audit log. What isn't sent is saved to
+  service takes the account and the person from the key. Nothing here may change a decision, a
+  deny message, the exit code or the local audit log. What isn't sent is saved to
   ~/.mezmo/ledger-spool.jsonl, and a later ledger_hook.py run resends it.
 """
 
@@ -27,12 +28,10 @@ import json
 import math
 import os
 import re
-import secrets
 import shlex
 import stat
 import sys
 import threading
-import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -48,6 +47,7 @@ import mezmo_settings
 from governance_hook import (
     AGENT,
     MAX_DETAIL_CHARACTERS,
+    OWN_MCP_SERVERS,
     HookContractError,
     RefuseRedirect,
     _locked,
@@ -61,24 +61,17 @@ from governance_hook import (
     refuse_exposed_token,
     result_has_known_error,
     session_state_path,
-    state_dir,
 )
 
-LEDGER_INCIDENT_KEY_ENV = "MEZMO_LEDGER_INCIDENT_KEY"
-# Set by ledger_investigation.py launch beside MEZMO_LEDGER_INCIDENT_KEY, to the name of its claim
-# file in launches_dir(): the first session to take that file joins the investigation.
-LEDGER_LAUNCHED_ENV = "MEZMO_LEDGER_LAUNCHED"
-# Where the session state keeps the launch it claimed, so the session never warns about its own.
-LAUNCH_CLAIMED_FIELD = "launch_claimed"
-# A claim no session has taken within this long is dropped: the launch's session never started.
-LAUNCH_CLAIM_MAX_AGE_SECONDS = 24 * 3600
-LAUNCH_MARKER_PATTERN = re.compile(r"[0-9a-f]{32}")
-# Where the session state keeps the MEZMO_LEDGER_INCIDENT_KEY it warned is ignored, so it warns once.
-IGNORED_INCIDENT_KEY_FIELD = "ignored_incident_key"
 LEDGER_SPOOL_ENV = "MEZMO_LEDGER_SPOOL"
 DEFAULT_LEDGER_SPOOL = Path.home() / ".mezmo" / "ledger-spool.jsonl"
 LEDGER_APPLICATION = "mezmo-claude-code-plugin"
 SKIP_LEDGER_MCP_TOOL_NAMES = frozenset({"get_ledger_investigation", "list_ledger_entries"})
+# The Mezmo server's investigation reads, not recorded: reading the investigation is not work on it.
+SKIP_MEZMO_TOOL_NAMES = frozenset({"get_investigation", "list_investigations"})
+# The Mezmo server's tools whose reply says the investigation is closed: by this session's close,
+# or, for a finding or a read, by another session.
+CLOSING_TOOL_NAMES = frozenset({"close_investigation", "add_investigation_finding", "get_investigation"})
 # What tool_references reads. The fields an Insights reference takes its id from, in priority order,
 # not alphabetical: the first template_id found wins over any edge_key, and an edge_key over any trace_id.
 INSIGHTS_ID_FIELDS = ("template_id", "edge_key", "trace_id")
@@ -113,18 +106,6 @@ MAX_REFERENCE_VERSION = 2**53 - 1
 MAX_REFERENCES = 20
 # The Memory tool whose records become references.
 MEMORY_BRIEF_TOOL_NAME = "mezmo_memory_brief"
-# The investigation CLI, and what its join and close print as `action` when they succeed.
-INVESTIGATION_ACTIONS = {"close": "closed", "join": "joined"}
-# The statuses ledger_investigation.py close takes, and the most of its summary the hook sends.
-CLOSE_STATUSES = ("resolved", "mitigated", "ongoing", "no_action")
-MAX_SUMMARY_CHARACTERS = 2000
-INVESTIGATION_SCRIPT = "ledger_investigation.py"
-# What _investigation_call takes for a Python interpreter's file name, and for its flags that take
-# no argument, such as -I or -Su.
-PYTHON_FLAGS = re.compile(r"-[BEIOPRSbdiqsuvx]+")
-PYTHON_INTERPRETER = re.compile(r"python(3(\.[0-9]+)?)?")
-# A `NAME=value` word, which before a command sets that variable for it.
-SHELL_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
 # The plugin's manifest, for application.version. This file is in <plugin>/scripts.
 PLUGIN_MANIFEST = Path(__file__).resolve().parent.parent / ".claude-plugin" / "plugin.json"
 # The socket timeout of each ledger_hook.py request, and the deadline its main thread waits for
@@ -141,12 +122,13 @@ LEDGER_DRAIN_BATCH = 10
 LEDGER_SPOOL_MAX_LINES = 200
 MAX_LEDGER_JSON_CHARACTERS = 4096
 MAX_LEDGER_MESSAGE_CHARACTERS = 200
-STEP_EVENT = "agent.investigation.step"
+STEP_EVENT = "agent.session.step"
+STEP_ENTITY_TYPE = "agent_step"
 MAX_STEP_CHARACTERS = 2000
 # How far the transcript has been read for steps. Only a speed-up: a step read twice is sent with
 # the same step_id, and readers keep one.
 TRANSCRIPT_OFFSET_FIELD = "transcript_offset"
-# Investigations the session has closed, {incident_key, joined_at, closed_at}, so a step Claude
+# Investigations the session has closed, {investigation_id, joined_at, closed_at}, so a step Claude
 # wrote before a close but read after it is still filed under that investigation.
 CLOSED_INVESTIGATIONS_FIELD = "closed_investigations"
 # Each call's start ids, {tool_use_id: {decision_id, request_id}}, so its end keeps them when a
@@ -684,112 +666,66 @@ def ledger_result(*, hook_input: Mapping[str, Any]) -> Tuple[str, int]:
     return "ran", 0
 
 
+def _mezmo_tool_name(*, hook_input: Mapping[str, Any]) -> Optional[str]:
+    """The tool's name when the call is to the plugin's Mezmo server, else None."""
+    tool_name = hook_input.get("tool_name")
+    parts = tool_name.split("__", 2) if isinstance(tool_name, str) and tool_name.startswith("mcp__") else []
+    return parts[2] if len(parts) == 3 and OWN_MCP_SERVERS.get(parts[1], parts[1]) == "mezmo" else None
+
+
 def _skip_ledger_mcp_tool(*, hook_input: Mapping[str, Any]) -> bool:
-    """Whether this MCP call reads the ledger and should not itself be recorded in the ledger."""
+    """Whether this MCP call reads the ledger or the investigation, and should not itself be
+    recorded in the ledger. The Ledger reads are skipped on any server, the investigation reads
+    only on the Mezmo server."""
     tool_name = hook_input.get("tool_name")
     if not isinstance(tool_name, str) or not tool_name.startswith("mcp__"):
         return False
     parts = tool_name.split("__", 2)
-    return len(parts) == 3 and parts[2] in SKIP_LEDGER_MCP_TOOL_NAMES
+    if len(parts) == 3 and parts[2] in SKIP_LEDGER_MCP_TOOL_NAMES:
+        return True
+    return _mezmo_tool_name(hook_input=hook_input) in SKIP_MEZMO_TOOL_NAMES
 
 
-def _investigation_call(words: Sequence[str]) -> Optional[Tuple[str, str, Optional[str]]]:
-    """(subcommand, incident_key, service) when the call starts by running the investigation CLI's
-    join or close, else None. `service` is None when the command gives none.
+def investigation_reply(*, response: Any) -> Optional[Dict[str, Any]]:
+    """The JSON object in the first text block of an investigation tool's reply, or None.
 
-    Only the call's first simple command is read: its words up to the first shell punctuation word.
-    They must be any `NAME=value` words, a Python interpreter, its flags that take no argument,
-    INVESTIGATION_SCRIPT, `join` or `close`, and arguments that give the key as `--incident-key K`
-    or `--incident-key=K`, and the service likewise as `--service S`. The last one given wins, as
-    argparse takes it, and other arguments are left to the CLI, which refuses them. What follows, such as `2>&1` or a pipe, is not read, so a
-    later command, a here-doc's body or an echo or printf of the CLI's words is no call.
+    Claude Code gives the reply as the list of content blocks, Codex as {content, isError}. An
+    error reply is plain text.
     """
-    # A separator is a word of nothing but punctuation: a quoted argument, such as a summary that
-    # starts with "(", is one word with other characters in it.
-    end = next((index for index, word in enumerate(words) if word and not word.strip(SHELL_PUNCTUATION)), len(words))
-    position = 0
-    while position < end and SHELL_ASSIGNMENT.fullmatch(words[position]):
-        position += 1
-    if position == end or not PYTHON_INTERPRETER.fullmatch(words[position].rsplit("/", 1)[-1]):
+    if isinstance(response, dict):
+        if response.get("isError") is True:
+            return None
+        response = response.get("content")
+    if not isinstance(response, list):
         return None
-    position += 1
-    while position < end and PYTHON_FLAGS.fullmatch(words[position]):
-        position += 1
-    if end - position < 2 or words[position].rsplit("/", 1)[-1] != INVESTIGATION_SCRIPT:
-        return None
-    subcommand = words[position + 1]
-    if subcommand not in INVESTIGATION_ACTIONS:
-        return None
-    given: Dict[str, str] = {}
-    for index in range(position + 2, end):
-        for name in ("--incident-key", "--service"):
-            if words[index] == name and index + 1 < end:
-                given[name] = words[index + 1]
-            elif words[index].startswith(f"{name}="):
-                given[name] = words[index][len(name) + 1:]
-    key = given.get("--incident-key", "").strip()
-    if not key:
-        return None
-    service = given.get("--service")
-    return subcommand, key, None if service is None else service.strip()
-
-
-def _investigation_intent(tool: Any) -> Optional[str]:
-    """The title of a Bash call that runs the investigation CLI's join or close, "Investigation
-    joined" or "Investigation closed", else None. Those calls are records, not tasks, so the
-    agent's own wording, which reads as an instruction, is not their title.
-    """
-    command = tool.arguments.get("command")
-    if (tool.namespace, tool.name) != (AGENT, "Bash") or not isinstance(command, str):
-        return None
-    call = _investigation_call(_command_words(command))
-    return f"Investigation {INVESTIGATION_ACTIONS[call[0]]}" if call else None
-
-
-def investigation_action(
-    *, hook_input: Mapping[str, Any]
-) -> Optional[Tuple[str, str, Optional[str], Optional[Dict[str, str]]]]:
-    """("joined" or "closed", incident_key, service, closing) when this Bash call ran the investigation
-    CLI's join or close and it succeeded, else None. Never raises.
-
-    `closing` is a close's {status, summary} from the printed line, None for a join or a line
-    without a valid pair.
-
-    Both must hold: the command starts by running the CLI, as _investigation_call reads it, and a
-    line of the output is the JSON object that subcommand prints, with its `action` and the key and
-    service the command gave. So a key the command passes through a shell variable is not recognized.
-    """
+    text = next((
+        block["text"] for block in response
+        if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
+    ), None)
     try:
-        if hook_input.get("hook_event_name") != "PostToolUse" or hook_input.get("tool_name") != "Bash":
-            return None
-        tool_input = hook_input.get("tool_input")
-        command = tool_input.get("command") if isinstance(tool_input, dict) else None
-        if not isinstance(command, str):
-            return None
-        call = _investigation_call(_command_words(command))
-        if call is None:
-            return None
-        action, incident_key, service = INVESTIGATION_ACTIONS[call[0]], call[1], call[2]
-        for line in _output_text(hook_input.get("tool_response")).splitlines():
-            try:
-                printed = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(printed, dict) and printed.get("action") == action \
-                    and printed.get("incident_key") == incident_key and printed.get("service") == service:
-                return action, incident_key, service, _closing(printed) if action == "closed" else None
-    except Exception:
-        pass
-    return None
-
-
-def _closing(printed: Mapping[str, Any]) -> Optional[Dict[str, str]]:
-    """{status, summary} from a close's printed line, or None unless both are valid."""
-    status, summary = printed.get("status"), printed.get("summary")
-    if status not in CLOSE_STATUSES or not isinstance(summary, str):
+        reply = json.loads(text) if text is not None else None
+    except ValueError:
         return None
-    summary = _one_line(summary)[:MAX_SUMMARY_CHARACTERS]
-    return {"status": status, "summary": summary} if summary else None
+    return reply if isinstance(reply, dict) else None
+
+
+def investigation_change(*, hook_input: Mapping[str, Any]) -> Optional[Tuple[str, str]]:
+    """("hold", investigation_id) or ("close", investigation_id) when this PostToolUse's reply
+    changes the session's investigation, else None. A close's `state` is closed also when the
+    investigation already was; a finding's or a read's is closed when another session closed it."""
+    name = _mezmo_tool_name(hook_input=hook_input)
+    if hook_input.get("hook_event_name") != "PostToolUse" or name is None:
+        return None
+    reply = investigation_reply(response=hook_input.get("tool_response")) or {}
+    investigation_id = reply.get("investigation_id")
+    if not isinstance(investigation_id, str) or not investigation_id.strip():
+        return None
+    if (name, reply.get("result")) in (("open_investigation", "created"), ("open_investigation", "joined")) \
+            or (name, reply.get("state")) == ("reopen_investigation", "open"):
+        return "hold", investigation_id.strip()
+    if name in CLOSING_TOOL_NAMES and reply.get("state") == "closed":
+        return "close", investigation_id.strip()
+    return None
 
 
 def _reference_string(*, value: Any) -> Optional[str]:
@@ -969,63 +905,6 @@ def tool_references(*, hook_input: Mapping[str, Any], read_at: str) -> List[Dict
         return []
 
 
-def launches_dir() -> Path:
-    """Where ledger_investigation.py launch leaves its one-time claims, beside the session states."""
-    return state_dir() / "launches"
-
-
-def record_launch(incident_key: str) -> str:
-    """Leave a one-time claim on `incident_key`'s investigation, and return the MEZMO_LEDGER_LAUNCHED value naming it.
-
-    Claims older than LAUNCH_CLAIM_MAX_AGE_SECONDS are dropped first. Raises OSError when the claim
-    can't be written.
-    """
-    folder = launches_dir()
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    cutoff = time.time() - LAUNCH_CLAIM_MAX_AGE_SECONDS
-    for entry in folder.iterdir():
-        try:
-            if entry.stat().st_mtime < cutoff:
-                entry.unlink()
-        except OSError:
-            pass
-    marker = secrets.token_hex(16)
-    path = folder / marker
-    # In a private folder, so the moment before chmod exposes nothing.
-    with open(path, "x", encoding="utf-8") as claim:
-        claim.write(incident_key + "\n")
-    os.chmod(path, 0o600)
-    return marker
-
-
-def is_launch_marker(marker: Optional[str]) -> bool:
-    """Whether `marker` has the shape of a MEZMO_LEDGER_LAUNCHED value record_launch gives."""
-    return marker is not None and LAUNCH_MARKER_PATTERN.fullmatch(marker) is not None
-
-
-def _hold_launch_claim(*, holder: str, incident_key: str, marker: str) -> Optional[Path]:
-    """Hold `marker`'s claim on `incident_key` for `holder`, and return where it is held. Never raises.
-
-    None when it isn't there, is another key's, or is stale (then it is dropped). Renaming the file
-    is the hold: only one process can, so only one session joins. The held file is deleted once the
-    session state is saved, or put back if it wasn't, so a failed save doesn't lose the launch.
-    """
-    try:
-        if not is_launch_marker(marker):
-            return None
-        path = launches_dir() / marker
-        if path.read_text(encoding="utf-8").strip() != incident_key:
-            return None
-        if path.stat().st_mtime < time.time() - LAUNCH_CLAIM_MAX_AGE_SECONDS:
-            path.unlink()
-            return None
-        held = path.with_name(f"{marker}.{holder}")
-        os.rename(path, held)
-        return held
-    except OSError:
-        return None
-
-
 def _session_state(*, hook_input: Mapping[str, Any]) -> Dict[str, Any]:
     """This session's state, or {} when there is none or it can't be read. Never raises."""
     state: Any = {}
@@ -1038,77 +917,20 @@ def _session_state(*, hook_input: Mapping[str, Any]) -> Dict[str, Any]:
     return state if isinstance(state, dict) else {}
 
 
-def adopt_launched_investigation(
-    *, hook_input: Mapping[str, Any], update: Callable[[Callable[[Dict[str, Any]], None]], None]
-) -> None:
-    """Join the investigation ledger_investigation.py launch opened, once, or warn that MEZMO_LEDGER_INCIDENT_KEY is ignored. Never raises.
-
-    The hooks never read the incident key from the environment directly: a long-lived process,
-    such as Codex's app-server, keeps it for every later session, and after the investigation
-    closes. Only the first session to take launch's claim joins, in its own state, so a close
-    ends it for good. `update(change)` applies `change` to the session state under its lock.
-    """
-    try:
-        incident_key = _setting(LEDGER_INCIDENT_KEY_ENV)
-        if incident_key is None:
-            return
-        marker = _setting(LEDGER_LAUNCHED_ENV) or ""
-        state = _session_state(hook_input=hook_input)
-        if (marker and state.get(LAUNCH_CLAIMED_FIELD) == marker) or state.get(IGNORED_INCIDENT_KEY_FIELD) == incident_key:
-            return
-        joined_at = datetime.now(timezone.utc).isoformat()
-        holder = hashlib.sha256(str(hook_input.get("session_id")).encode("utf-8")).hexdigest()[:16]
-        ignored: List[str] = []
-        held: List[Path] = []
-
-        def adopt(state: Dict[str, Any]) -> None:
-            if marker and state.get(LAUNCH_CLAIMED_FIELD) == marker:
-                return
-            claim = held[0] if held else _hold_launch_claim(holder=holder, incident_key=incident_key, marker=marker)
-            if claim is not None:
-                held[:] = [claim]
-                state[LAUNCH_CLAIMED_FIELD] = marker
-                current = state.get("investigation")
-                current_key = current.get("incident_key") if isinstance(current, dict) else None
-                # An investigation the session already joined stays; launch's only fills an empty slot.
-                if not (isinstance(current_key, str) and current_key.strip()):
-                    # Joined when launch wrote the claim, just before it started the agent, so what
-                    # the agent wrote before this first hook still counts.
-                    try:
-                        launched_at = datetime.fromtimestamp(claim.stat().st_mtime, timezone.utc).isoformat()
-                    except OSError:
-                        launched_at = joined_at
-                    state["investigation"] = {"incident_key": incident_key, "joined_at": launched_at}
-                return
-            if state.get(IGNORED_INCIDENT_KEY_FIELD) != incident_key:
-                state[IGNORED_INCIDENT_KEY_FIELD] = incident_key
-                ignored.append(incident_key)
-
-        update(adopt)
-        if held:
-            try:
-                if _session_state(hook_input=hook_input).get(LAUNCH_CLAIMED_FIELD) == marker:
-                    held[0].unlink()
-                else:
-                    os.replace(held[0], held[0].with_name(marker))
-            except OSError:
-                pass
-        if ignored:
-            LEDGER_MESSAGES.append(
-                f"Mezmo ledger ignores {LEDGER_INCIDENT_KEY_ENV}={incident_key}: only the first session"
-                " ledger_investigation.py launch starts joins its investigation, so this session's calls are not"
-                " filed under it. Join it to work on it, or unset it where it is set; a long-running process keeps"
-                " the environment it started with."
-            )
-    except Exception:
-        pass
+def held_investigation(state: Mapping[str, Any]) -> Optional[str]:
+    """The id of the investigation the session state holds, or None."""
+    investigation = state.get("investigation")
+    investigation_id = investigation.get("investigation_id") if isinstance(investigation, dict) else None
+    if isinstance(investigation_id, str) and investigation_id.strip():
+        return investigation_id.strip()
+    return None
 
 
 def ledger_context(*, hook_input: Mapping[str, Any]) -> Dict[str, Any]:
-    """{incident_key, references} for this session, absent ones left out.
+    """{investigation_id, references} for this session, absent ones left out.
 
-    The incident key is the session state's investigation, which a launched session joins through
-    adopt_launched_investigation. `references` are the state's valid ones as merge_references keeps
+    The investigation is the one the session state holds, which the investigation tools' replies
+    set (investigation_change). `references` are the state's valid ones as merge_references keeps
     them, left out when none is.
     """
     state = _session_state(hook_input=hook_input)
@@ -1116,10 +938,9 @@ def ledger_context(*, hook_input: Mapping[str, Any]) -> Dict[str, Any]:
     references = merge_references(existing=state.get("references"), new=[])
     if references:
         context["references"] = references
-    investigation = state.get("investigation")
-    incident_key = investigation.get("incident_key") if isinstance(investigation, dict) else None
-    if isinstance(incident_key, str) and incident_key.strip():
-        context["incident_key"] = incident_key.strip()
+    investigation_id = held_investigation(state)
+    if investigation_id is not None:
+        context["investigation_id"] = investigation_id
     return context
 
 
@@ -1135,8 +956,8 @@ def _parse_time(value: Any) -> Optional[datetime]:
 
 
 def investigation_windows(state: Mapping[str, Any]) -> List[Tuple[str, datetime, Optional[datetime]]]:
-    """(incident_key, joined_at, closed_at) for each investigation the session was in, the open
-    one last with no closed_at. Ones whose times can't be read are left out."""
+    """(investigation_id, joined_at, closed_at) for each investigation the session held, the one it
+    holds last with no closed_at. Ones whose times can't be read are left out."""
     windows: List[Tuple[str, datetime, Optional[datetime]]] = []
     closed = state.get(CLOSED_INVESTIGATIONS_FIELD)
     entries = [entry for entry in closed if isinstance(entry, dict)] if isinstance(closed, list) else []
@@ -1144,19 +965,19 @@ def investigation_windows(state: Mapping[str, Any]) -> List[Tuple[str, datetime,
     if isinstance(current, dict):
         entries.append({**current, "closed_at": None})
     for entry in entries:
-        incident_key = entry.get("incident_key")
+        investigation_id = entry.get("investigation_id")
         joined_at = _parse_time(entry.get("joined_at"))
         closed_at = _parse_time(entry.get("closed_at"))
-        if not isinstance(incident_key, str) or not incident_key.strip() or joined_at is None:
+        if not isinstance(investigation_id, str) or not investigation_id.strip() or joined_at is None:
             continue
         if entry.get("closed_at") is not None and closed_at is None:
             continue
-        windows.append((incident_key.strip(), joined_at, closed_at))
+        windows.append((investigation_id.strip(), joined_at, closed_at))
     return windows
 
 
 def close_investigation(state: Dict[str, Any], *, closed_at: str) -> None:
-    """Take the session out of its investigation, keeping it among the closed ones."""
+    """Take the session out of the investigation it holds, keeping it among the closed ones."""
     current = state.pop("investigation", None)
     if not isinstance(current, dict):
         return
@@ -1164,7 +985,7 @@ def close_investigation(state: Dict[str, Any], *, closed_at: str) -> None:
     closed = [entry for entry in closed if isinstance(entry, dict)] if isinstance(closed, list) else []
     closed.append({
         "closed_at": closed_at,
-        "incident_key": current.get("incident_key"),
+        "investigation_id": current.get("investigation_id"),
         "joined_at": current.get("joined_at"),
     })
     state[CLOSED_INVESTIGATIONS_FIELD] = closed[-MAX_CLOSED_INVESTIGATIONS:]
@@ -1232,23 +1053,23 @@ def transcript_step(record: Mapping[str, Any]) -> Optional[Tuple[str, Optional[s
 
 
 def step_event(
-    *, hook_input: Mapping[str, Any], incident_key: str, step_id: Optional[str], text: str, written_at: datetime
+    *, hook_input: Mapping[str, Any], investigation_id: str, step_id: Optional[str], text: str, written_at: datetime
 ) -> Optional[Dict[str, Any]]:
-    """`agent.investigation.step`: what Claude said between its calls, in its own words, at the
-    time the transcript gives it, so it sorts before the call it led to."""
+    """`agent.session.step`: what Claude said between its calls, in its own words, at the time the
+    transcript gives it, so it sorts before the call it led to. Its entity is the session."""
     session_id = hook_input.get("session_id")
     if not isinstance(session_id, str) or not session_id.strip():
         return None
     text = text.strip()[:MAX_STEP_CHARACTERS]
-    extra = {"agent": AGENT, "incident_key": incident_key, "session_id": session_id.strip(), "text": text}
+    extra = {"agent": AGENT, "session_id": session_id.strip(), "text": text}
     if step_id is not None:
         extra["step_id"] = step_id
-    # No entity_id: the ledger service sets it to the investigation it derives from the incident key.
     event = ledger_envelope(
-        entity_id=None,
-        entity_type="investigation",
+        entity_id=session_id.strip(),
+        entity_type=STEP_ENTITY_TYPE,
         event=STEP_EVENT,
         extra=extra,
+        investigation_id=investigation_id,
         message=_one_line(text)[:MAX_LEDGER_MESSAGE_CHARACTERS],
         session_id=session_id.strip(),
     )
@@ -1262,14 +1083,15 @@ def ledger_envelope(
     entity_type: str,
     event: str,
     extra: Mapping[str, Any],
+    investigation_id: Optional[str] = None,
     message: str,
     session_id: str,
 ) -> Dict[str, Any]:
     """The top-level fields audit-service takes, for any entity. `event` is the event name.
 
-    No account and no correlation_id: the ledger service sets them from the key and from
-    `extra.incident_key`, and sets entity_id too when it is None, as for an investigation's events.
-    The person is the one the key names: the client never says who it is.
+    `investigation_id` is the investigation the session holds: set only when it is a non-empty
+    string, never null or empty. No account: the ledger service sets it from the key. The person is
+    the one the key names: the client never says who it is.
     """
     extra = dict(extra)
     envelope: Dict[str, Any] = {
@@ -1284,6 +1106,8 @@ def ledger_envelope(
     }
     if entity_id is not None:
         envelope["entity_id"] = entity_id
+    if isinstance(investigation_id, str) and investigation_id.strip():
+        envelope["investigation_id"] = investigation_id.strip()
     return envelope
 
 
@@ -1326,8 +1150,7 @@ def ledger_event(
     if tool.name == "WebFetch" and isinstance(argument, str):
         argument = _shareable_url(argument)
     argued = not described and isinstance(argument, str) and bool(argument.strip())
-    investigation = _investigation_intent(tool)
-    intent = investigation or (
+    intent = (
         _one_line(description) if described
         else f"{tool.name} {_one_line(argument)}" if argued
         else f"{tool.namespace}.{tool.name}"
@@ -1350,11 +1173,8 @@ def ledger_event(
     extra["entry_key"] = f"{identity.decision_id}:{'start' if kind == 'started' else 'end'}"
     if kind in ("failed", "ran") and exit_status is not None:
         extra["exit_status"] = exit_status
-    if "incident_key" in context:
-        extra["incident_key"] = context["incident_key"]
     extra["intent_source"] = (
-        "investigation" if investigation
-        else "tool_description" if described
+        "tool_description" if described
         else "tool_arguments" if argued
         else "none"
     )
@@ -1401,41 +1221,9 @@ def ledger_event(
         entity_type="tool_call",
         event=f"agent.tool_call.{kind}",
         extra=extra,
+        investigation_id=context.get("investigation_id"),
         message=message[:MAX_LEDGER_MESSAGE_CHARACTERS],
         session_id=identity.session_id,
-    )
-
-
-def investigation_event(
-    *,
-    action: str,
-    config: LedgerConfig,
-    hook_input: Mapping[str, Any],
-    incident_key: str,
-    service: Optional[str] = None,
-    closing: Optional[Mapping[str, str]] = None,
-) -> Optional[Dict[str, Any]]:
-    """The session's `agent.investigation.<action>`: `action` is joined or closed. None without an identity.
-
-    It has no entity_id: the ledger service sets it to the investigation it derives from the incident key.
-    A close's `closing`, {status, summary}, goes in its extra.
-    """
-    try:
-        session_id = call_identity(hook_input).session_id
-    except Exception:
-        return None
-    extra = {"agent": AGENT, "incident_key": incident_key, "session_id": session_id}
-    if service is not None:
-        extra["service"] = service
-    if closing is not None:
-        extra.update(status=closing["status"], summary=closing["summary"])
-    return ledger_envelope(
-        entity_id=None,
-        entity_type="investigation",
-        event=f"agent.investigation.{action}",
-        extra=extra,
-        message=f"{AGENT} {action} investigation {incident_key}"[:MAX_LEDGER_MESSAGE_CHARACTERS],
-        session_id=session_id,
     )
 
 

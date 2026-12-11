@@ -553,7 +553,6 @@ with `Token ` or `Bearer `.
 
 | Variable | Purpose |
 | --- | --- |
-| `MEZMO_LEDGER_INCIDENT_KEY` | Incident the session is working on, such as `pagerduty:<incident id>`. Joined only by the first session [`launch`](#investigations) starts |
 | `MEZMO_LEDGER_SPOOL` | Retry file. Optional, defaults to `~/.mezmo/ledger-spool.jsonl` |
 
 A record the service refuses with a 401 is kept for retry, and waits for its
@@ -587,48 +586,57 @@ the hook, or for input the hook cannot read.
 
 ### Investigations
 
-Agents working the same incident can share one investigation. Their records
-carry the same incident key, and the ledger service files them under the
-investigation it works out from that key and the key's account, so a second
-agent can read what the first did, with the `get_ledger_investigation` MCP
-tool, before it acts. Every session on the account that uses the same incident
-key lands in the same one.
+Agents working the same incident can share one investigation, so a second
+agent can read what the first did before it acts. The session holds an
+investigation's id once a tool of the `mezmo` MCP server says it is in one, and
+every record the hook sends while it holds one carries that id as a top-level
+`investigation_id`. A record sent while it holds none has no
+`investigation_id`. No record carries an incident key.
 
-| Event | When |
+The hook reads the reply of five of the Mezmo server's tools after they run. An
+open or reopen changes the session before the hook sends the call's own `ran`; a
+close changes it after:
+
+| Tool and reply | Session |
 | --- | --- |
-| `agent.investigation.closed` | The session ran `ledger_investigation.py close`, saying where things stand: `extra.status` and `extra.summary` |
-| `agent.investigation.joined` | The session ran `ledger_investigation.py join` |
-| `agent.investigation.opened` | `ledger_investigation.py launch` started a command for an alert |
+| `open_investigation`, `result` `joined` or `created` | holds its `investigation_id`, in place of one held before |
+| `open_investigation`, `result` `closed` or `choose` | unchanged |
+| `close_investigation`, `state` `closed`, of the investigation held | holds none |
+| `reopen_investigation`, `state` `open` | holds its `investigation_id`, as for an open |
+| `add_investigation_finding` or `get_investigation`, `state` `closed`, of the investigation held | holds none: another session closed it |
 
-Each carries the incident key. `joined` and `closed` also
-carry the session id, and `opened` carries `opened_by: "alert"`. `joined` and
-`opened` carry `service` when the command gave `--service`: the deployment or
-app the incident is about, such as `checkout`, as a DNS label.
+So the open's `started` has no id and its `ran` has it, and the close's
+`started` and `ran` both have it. A reply that is an error, or whose first
+text block isn't a JSON object, changes nothing; so does a tool of the same name
+on another server. A call that ends from the rollout, because Codex sent no
+`PostToolUse` for it, ends under the investigation it started under.
+`get_investigation` and `list_investigations` aren't recorded, as
+`get_ledger_investigation` and `list_ledger_entries` aren't: reading the
+investigation is no work on it. The hook still reads `get_investigation`'s
+reply. The other investigation tools are recorded as
+ordinary calls.
 
-An incident key is `<source>:<id>`, with source `jira`, `pagerduty` or
-`slack`, such as `pagerduty:Q34FCCWSTU9OI2`. The CLI,
-`ledger_investigation.py`, has three commands:
+What Codex says between its calls, read from the rollout, is sent as a step
+while the session holds an investigation:
+
+| Field | Value |
+| --- | --- |
+| `event` | `agent.session.step` |
+| `entity_type` | `agent_step` |
+| `entity_id` | the session id |
+| `investigation_id` | the investigation the session holds when the hook reads it |
+| `extra` | `agent`, `session_id`, `text` (at most 2,000 characters) and `step_id`, the rollout item's id |
+
+The hook reads the rollout before an investigation tool's reply changes the
+session, so a message is filed as the session stood when the hook read it.
+
+The CLI, `ledger_investigation.py`, still prints a `join` or `close` line, but
+the ledger hook no longer reads it:
 
 | Command | What it does |
 | --- | --- |
 | `close --incident-key <key> --status <status> --summary <text>` | Prints one line, `{"action": "closed", "incident_key": ..., "status": ..., "summary": ...}`. Status is `resolved`, `mitigated`, `ongoing` or `no_action`; the summary says what happened, what was changed and what's left, in 2,000 characters or fewer. Refused without both |
 | `join --incident-key <key> [--service <name>]` | Prints one line, `{"action": "joined", "incident_key": ..., "service": ...}`, `service` only when given |
-| `launch --incident-key <key> [--service <name>] -- <command...>` | Sends `opened`, then runs the command in the investigation |
-
-`join` and `close` need no setting and send nothing themselves. The ledger hook does the rest when a `Bash` call starts by running
-the CLI with a Python interpreter, as `python3 <cli> join --incident-key <key>`,
-and its output has that line for the same key. So run `join` and `close` each
-on its own as the whole call, with the key written out: one after a `cd ... &&`,
-or with a key passed through a shell variable such as `"$KEY"`, is not
-recognized. Codex gives the hook no exit code, so the line is the sign the
-command worked.
-
-- After a `join`, the hook writes the investigation to the
-  [session state](#session-state) and then sends `joined`. Every later call of
-  the session carries the incident key, and so does the join call's own `ran`.
-  If the state can't be written, it warns on stderr and sends no `joined`.
-- After a `close`, it sends `closed` and clears the session's investigation,
-  but only when it is the one closed.
 
 With the plugin, ask Codex to investigate: the `mezmo-investigate` skill
 follows the steps below, and runs the CLI from the plugin's own folder.
@@ -652,8 +660,7 @@ the path of `ledger_investigation.py`.
    investigations and never see each other's work.
 2. Run `python3 <cli> join --incident-key <key> --service <name>` on its own,
    as the whole shell call, with the key written out in the command: no `cd` or
-   other command before it, and no shell variable for the key. Do this even when
-   the session was started by `ledger_investigation.py launch`. `--service` is
+   other command before it, and no shell variable for the key. `--service` is
    the service the incident is about, from the incident itself, such as the
    PagerDuty incident's service or its alert's source. Give the deployment or
    app name, not a display name: `checkout`, not `Checkout Production`. If you
@@ -673,32 +680,6 @@ the path of `ledger_investigation.py`.
    out. The status is `resolved`, `mitigated`, `ongoing` or `no_action`, and the
    summary says what happened, what you changed and what's left.
 ```
-
-`launch` is for an alert that starts an agent, for example
-`python3 ~/.codex/hooks/ledger_investigation.py launch --incident-key <key> -- codex exec "<prompt>"`.
-It sends `opened` with `opened_by: "alert"`, then runs the command in its
-place with `MEZMO_LEDGER_INCIDENT_KEY` set, and `MEZMO_LEDGER_LAUNCHED` set to
-a one-time claim, so `launch` exits with the command's exit code. It uses the same settings as the hooks: what setup
-saved. With the ledger off, or no personal access token for the environment,
-it runs nothing.
-An `opened` that can't be sent is saved for retry and the command still runs.
-
-The first session to see the claim joins the investigation, as `join` would,
-and `close` ends it for good. No later session, such as another one Codex's
-`app-server` starts with the same environment, and no call after the close, is
-filed under the key. A `MEZMO_LEDGER_INCIDENT_KEY` set any other way, such as
-one left from testing, is ignored, and the hook says so once per session on stderr.
-Otherwise it would file every call made outside an investigation under that
-incident. `doctor codex` warns of it too, and of a `MEZMO_LEDGER_ACCOUNT`,
-which no release since 0.6.0 reads.
-
-Codex runs hooks in its `app-server` process, which keeps the environment it
-started with, even for a new terminal. So the variables `launch` sets may
-never reach the ledger hook, and a variable you unset in your shell can still
-be set there: `pkill -f "codex app-server"` resets it. That is why a launched
-session still runs `join`: the session state wins over the environment. When
-the variables do reach the hook, every call of the session carries the
-investigation, even after `close`.
 
 ### References
 
@@ -756,22 +737,19 @@ wait included.
 The local audit log and the ledger can disagree. For a `Bash` output that is
 itself JSON, such as `{"exit_code":1}`, the audit log may say `failed` while
 the ledger says `ran`: the ledger never takes an exit code from a `Bash`
-string. The only `Bash` output it reads is the result line of an
-[investigation](#investigations) `join` or `close`.
+string.
 
 ### Session state
 
 The ledger hook reads a session's investigation and references from
 `~/.mezmo/governance/codex-sessions/<session id>.json`, when that file exists.
-An investigation there wins over `MEZMO_LEDGER_INCIDENT_KEY`. The ledger
-hook writes the investigation there after an [investigation](#investigations)
-`join` and clears it after a `close`, and adds the [references](#references)
-of each Memory or Insights read, keeping whatever else the file holds. It
-also notes an ignored `MEZMO_LEDGER_INCIDENT_KEY` there, so it warns of it
-once per session. A call
+The ledger hook writes the investigation there, `{investigation_id, joined_at}`,
+when an [investigation tool](#investigations) holds one and clears it when one
+closes it, and adds the [references](#references) of each Memory or Insights
+read, keeping whatever else the file holds. A call
 that reads neither writes nothing there. The file is readable only by you
 (file 0600, folder 0700). Nothing else in this plugin writes these files, and
-nothing in this plugin removes them, so any session that joined an
+nothing in this plugin removes them, so any session that held an
 investigation or read Memory or Insights keeps its file. They are small.
 `MEZMO_GOVERNANCE_STATE_DIR` moves the folder. Claude Code reads the same
 variable, so with it set the two share one folder, and Claude Code's 7 day
