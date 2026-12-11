@@ -13,6 +13,7 @@ Mezmo's MCP server. (The Claude Code plugin needs a key first: see
 [Claude Code](#claude-code).)
 
 To get access to Mezmo Governance, see [mezmo.com/platform/governance](https://www.mezmo.com/platform/governance).
+To have an agent set it up, give it [Set up Mezmo](docs/set-up-mezmo.md).
 
 ```text
 Coding agents: Claude Code, Codex, Cursor, Gemini CLI, Antigravity CLI,
