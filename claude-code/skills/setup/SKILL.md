@@ -83,14 +83,18 @@ an expanded command substitution: governance and the ledger record Bash argument
 
 **The personal access token: a hidden prompt in the user's own terminal.**
 
-1. Run the `save-key --kind pat` command from section 4 as written, with no `--key-file`. Claude
-   Code gives its commands no terminal, so it reads no token: it prints a command and exits 3.
+1. Note the `Personal access token for` line before the handoff from status (step 3). Run the
+   `save-key --kind pat` command from section 4 as written, with no `--key-file`. Claude Code gives
+   its commands no terminal, so it reads no token: it prints a command and exits 3. That command
+   names the MCP URL and account this session resolved, so the user's terminal saves it there.
 2. Show that command to the user in a code block. Ask them to run it in a terminal window of their
    own, outside Claude Code, then come back. It asks for the token at a hidden prompt, checks it
    with Mezmo and saves it, as `save-key` does here. They copy the token in Mezmo when it asks.
-3. Run status (step 3) again with the same `--mcp-url` once they say it is done. Go on once it
-   shows the personal access token for this environment (with `--here`, under this project's
-   `Account:` line). If it shows none, ask what the command printed: a `FAIL` line says what to fix.
+3. Run status (step 3) again with the same `--mcp-url` once they say it is done. Go on only once
+   its `Personal access token for` line shows a token other than the one noted before (with
+   `--here`, under this project's `Account:` line). `save-key` saves a token only after Mezmo
+   accepts it, so a new one there is saved and checked; the same token as before means nothing was
+   saved. Then ask what the command printed: a `FAIL` line says what to fix.
 
 **The ingestion key, or a person who can't run that command: a private file.**
 

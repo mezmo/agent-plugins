@@ -722,9 +722,16 @@ def interactive() -> bool:
         return False
 
 
-def terminal_command(argv: Sequence[str], cwd: pathlib.Path) -> str:
-    """This save-key, as the user runs it in a terminal of their own: from this directory, by full paths."""
+def terminal_command(args: argparse.Namespace, cwd: pathlib.Path) -> str:
+    """This save-key, as the user runs it in a terminal of their own: from this directory, by full paths, and with
+    the MCP URL and account resolved here. The terminal's environment may lack this session's MEZMO_MCP_URL or
+    MEZMO_ACCOUNT, and would then send the token to another environment or save it for another account."""
     script = pathlib.Path(__file__).resolve()
+    url = current_url(args.mcp_url, cwd)[0] or ms.PRODUCTION_MCP_URL
+    ms.api_base(url)  # one that can't be a Mezmo URL fails here, not in the user's terminal
+    argv = ["save-key", "--kind", args.kind, "--mcp-url", url, "--account", current_account(args.account, cwd) or ""]
+    if args.here:
+        argv.append("--here")
     return " ".join(shlex.quote(str(part)) for part in ("cd", cwd)) + " && " + " ".join(
         shlex.quote(str(part)) for part in (sys.executable, script, *argv))
 
@@ -861,7 +868,7 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
                 if not interactive():
                     print("No terminal here, so no token was read. Ask the user to run this in a terminal window of "
                           "their own; it asks for the token at a prompt that doesn't show it:")
-                    print(f"  {terminal_command(argv if argv is not None else sys.argv[1:], cwd)}")
+                    print(f"  {terminal_command(args, cwd)}")
                     return NEEDS_TERMINAL
             try:
                 key = mc.read_key_file(args.key_file) if args.key_file is not None else ask_key(args.kind)

@@ -1212,8 +1212,32 @@ class HiddenPromptTests(SetupTestCase):
         self.assertEqual(send.calls, [])
         self.assertIsNone(ms.saved_key(ms.PAT, self.host).value)
         script = pathlib.Path(setup.__file__).resolve()
-        self.assertIn(f"cd {self.cwd} && {sys.executable} {script} save-key --kind pat --mcp-url {DEV} --here",
-                      out)
+        self.assertIn(f"cd {self.cwd} && {sys.executable} {script} save-key --kind pat --mcp-url {DEV} "
+                      "--account '' --here", out)
+
+    def test_the_printed_command_names_the_sessions_environment_and_account(self) -> None:
+        # Only this Claude Code session's environment names them: the user's terminal won't have them.
+        import shlex
+
+        send = FakeSend()
+        with patch.dict(os.environ, {"MEZMO_MCP_URL": DEV, "MEZMO_ACCOUNT": "stage"}), \
+                patch.object(sys, "stdin", Stdin(False)):
+            code, out, err = self.run_setup("save-key", "--kind", "pat", send=send)
+        self.assertEqual(code, 3, err)
+        line = next(text for text in out.splitlines() if " && " in text)
+        argv = shlex.split(line.split(" && ", 1)[1])[2:]
+        self.assertEqual(argv[:3], ["save-key", "--kind", "pat"])
+        self.assertIn(["--mcp-url", DEV], [argv[i:i + 2] for i in range(len(argv))])
+        self.assertIn(["--account", "stage"], [argv[i:i + 2] for i in range(len(argv))])
+        # Run in a terminal whose environment names neither, it still sends the token to that environment and
+        # saves it for that account.
+        send = FakeSend((202, '{"accepted": 0}'))
+        with patch("getpass.getpass", lambda prompt="": "sta_stage"), patch.object(sys, "stdin", Stdin(True)):
+            code, out, err = self.run_setup(*argv, send=send)
+        self.assertEqual(code, 0, err)
+        self.assertEqual({url.split("/")[2] for _, url, _ in send.calls}, {self.host})
+        self.assertEqual(ms.saved_key(ms.PAT, f"{self.host}#stage").value, "sta_stage")
+        self.assertIsNone(ms.saved_key(ms.PAT, self.host).value)
 
     def test_a_prompt_that_would_show_the_token_is_refused(self) -> None:
         import getpass

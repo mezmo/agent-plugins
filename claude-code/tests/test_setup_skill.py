@@ -52,6 +52,9 @@ class SetupSkillTests(unittest.TestCase):
         self.assertIn("hidden prompt", step)
         # Then status, not the user's word, says the token is saved.
         self.assertIn("Run status (step 3) again", step)
+        # A failed replacement leaves the old token saved: only a changed token counts as done.
+        self.assertIn("Note the `Personal access token for` line before", step)
+        self.assertIn("the same token as before means nothing was saved", step)
         # The private file stays for the ingestion key, and for a person who can't run the command.
         self.assertIn("create-key-file", step)
         self.assertIn('`! pbpaste > "<KEY_FILE>"`', step)
