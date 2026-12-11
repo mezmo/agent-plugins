@@ -9,6 +9,7 @@ import json
 import os
 import pathlib
 import re
+import socketserver
 import stat
 import subprocess
 import sys
@@ -860,6 +861,54 @@ class UnreadableReplyTests(unittest.TestCase):
                     output = hook.handle_event(hook_event("PreToolUse"))
                     self.assertEqual(decision_of(output), "deny")
                     self.assertIn(message, reason_of(output))
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    def test_a_reply_that_is_not_http_denies_without_showing_the_token(self) -> None:
+        def echo_authorization(headers: bytes) -> bytes:
+            # A status line that is the request's Authorization header: http.client raises BadStatusLine quoting it.
+            (line,) = [line for line in headers.split(b"\r\n") if line.lower().startswith(b"authorization:")]
+            return line + b"\r\n\r\n"
+
+        def cut_short(headers: bytes) -> bytes:
+            # A reply that ends before the length it names: http.client raises IncompleteRead.
+            return b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{"
+
+        for reply in (echo_authorization, cut_short):
+
+            class Broken(socketserver.BaseRequestHandler):
+                def handle(self) -> None:
+                    received = b""
+                    while b"\r\n\r\n" not in received:
+                        chunk = self.request.recv(4096)
+                        if not chunk:
+                            return
+                        received += chunk
+                    headers, _, body = received.partition(b"\r\n\r\n")
+                    # Read the whole request first: a socket closed with bytes unread resets, a different error.
+                    length = next((int(line.split(b":", 1)[1]) for line in headers.split(b"\r\n")
+                                   if line.lower().startswith(b"content-length:")), 0)
+                    while len(body) < length:
+                        chunk = self.request.recv(4096)
+                        if not chunk:
+                            return
+                        body += chunk
+                    self.request.sendall(reply(headers))
+
+            server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Broken)
+            server.daemon_threads = True
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            url = f"http://127.0.0.1:{server.server_address[1]}/governance/workflow/authorize"
+            try:
+                with self.subTest(reply=reply.__name__), \
+                        patch.dict(os.environ, local_environment(url, **ENV), clear=True):
+                    mezmo_env.save_key(HOME, mezmo_settings.GOVERNANCE, "sts_echo_secret",
+                                       host=urlparse(url).netloc)
+                    output = hook.handle_event(hook_event("PreToolUse"))
+                    self.assertNotIn("echo_secret", json.dumps(output))
+                    self.assertEqual(decision_of(output), "deny")
+                    self.assertIn("Mezmo Governance is unavailable", reason_of(output))
             finally:
                 server.shutdown()
                 server.server_close()

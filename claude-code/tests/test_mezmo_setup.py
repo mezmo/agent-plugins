@@ -637,6 +637,18 @@ class CheckAndStatusTests(SetupTestCase):
         self.assertTrue(send.calls[1][1].startswith("https://api.use.dev.mezmo.it/governance/workflow/authorize?decision_id="))
         self.assertEqual(send.calls[1][2], "Token sts_g")
 
+    def test_an_unexpected_answer_never_shows_its_body(self) -> None:
+        # A proxy or a broken server may echo the request, token included: name the status only.
+        base = "https://api.example.test"
+        body = "<html>proxy echo: Authorization: Token sta_echo_secret</html>"
+        for check in (setup.check_pat, setup.check_governance):
+            with self.subTest(check=check.__name__):
+                result = check("sta_echo_secret", base, send=FakeSend((502, body)))
+                self.assertFalse(result.ok)
+                self.assertIn("HTTP 502", result.detail)
+                self.assertNotIn("sta_echo_secret", result.detail)
+                self.assertNotIn("proxy echo", result.detail)
+
     def test_check_without_tokens_says_where_to_make_each(self) -> None:
         mezmo_env.write_settings(str(self.home), governance=True, ledger=True, pat=None, governance_key=None,
                                  host="api.mezmo.com")

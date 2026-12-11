@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import socket
+import socketserver
 import stat
 import subprocess
 import sys
@@ -14,7 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import StringIO
 from pathlib import Path
@@ -1030,6 +1031,7 @@ SHARED_DEFINITIONS = (
     "audit_log_path",
     "RefuseRedirect",
     "http_json",
+    "unreadable_reply",
     "MAX_ERROR_DETAIL_CHARACTERS",
     "error_detail",
     "http_failure",
@@ -1066,6 +1068,7 @@ CLAUDE_CODE_SHARED_DEFINITIONS = (
     "timeout_seconds",
     "poll_interval_seconds",
     "audit_log_path",
+    "unreadable_reply",
     "MAX_ERROR_DETAIL_CHARACTERS",
     "error_detail",
     "http_failure",
@@ -1319,6 +1322,61 @@ class DripGovernance(ThreadingHTTPServer):
     @property
     def url(self) -> str:
         return f"http://127.0.0.1:{self.server_address[1]}/governance/workflow/authorize"
+
+
+class BrokenHttpGovernance(socketserver.ThreadingTCPServer):
+    """A server that is not quite HTTP: it answers each request with `reply(request headers)`."""
+
+    daemon_threads = True
+
+    def __init__(self, reply: Callable[[bytes], bytes]) -> None:
+        super().__init__(("127.0.0.1", 0), BrokenHttpHandler)
+        self.reply = reply
+
+    def __enter__(self) -> BrokenHttpGovernance:
+        threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.shutdown()
+        self.server_close()
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.server_address[1]}/governance/workflow/authorize"
+
+
+class BrokenHttpHandler(socketserver.BaseRequestHandler):
+    server: BrokenHttpGovernance
+
+    def handle(self) -> None:
+        received = b""
+        while b"\r\n\r\n" not in received:
+            chunk = self.request.recv(4096)
+            if not chunk:
+                return
+            received += chunk
+        headers, _, body = received.partition(b"\r\n\r\n")
+        # Read the whole request first: a socket closed with bytes unread resets, which reads as another error.
+        length = next((int(line.split(b":", 1)[1]) for line in headers.split(b"\r\n")
+                       if line.lower().startswith(b"content-length:")), 0)
+        while len(body) < length:
+            chunk = self.request.recv(4096)
+            if not chunk:
+                return
+            body += chunk
+        self.request.sendall(self.server.reply(headers))
+
+
+def echo_authorization(headers: bytes) -> bytes:
+    """A status line that is the request's Authorization header: http.client raises BadStatusLine quoting it."""
+    (line,) = [line for line in headers.split(b"\r\n") if line.lower().startswith(b"authorization:")]
+    return line + b"\r\n\r\n"
+
+
+def cut_short(headers: bytes) -> bytes:
+    """A reply that ends before the length it names: http.client raises IncompleteRead."""
+    return b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{"
 
 
 class EndToEndTests(unittest.TestCase):
@@ -1628,6 +1686,16 @@ class EndToEndTests(unittest.TestCase):
                     self.assertEqual(set(stdout_json(result)), set(deny_schema("x")))
                     self.assertNotIn("sts_secret", result.stdout + result.stderr)
             self.assertEqual(stub.requests, [])
+
+    def test_a_reply_that_is_not_http_denies_without_showing_the_token(self) -> None:
+        settings = {"SETTINGS": {"governance_key": "sts_echo_secret", "pat": "sta_echo_secret"}}
+        for reply in (echo_authorization, cut_short):
+            with self.subTest(reply=reply.__name__), BrokenHttpGovernance(reply) as server:
+                result = self.run_hook(hook_event(PRE_EVENT), server.url, extra=settings)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("echo_secret", result.stdout + result.stderr)
+                self.assertEqual(set(stdout_json(result)), set(deny_schema("x")))
+                self.assertIn("Mezmo Governance is unavailable", result.stdout)
 
     def test_a_refusal_the_ledger_cannot_take_is_saved_in_the_tests_own_home(self) -> None:
         # The ledger the hook derives from the stub's URL takes nothing, so the refusal is saved for

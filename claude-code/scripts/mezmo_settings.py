@@ -964,6 +964,10 @@ def best_store(platform: Optional[str] = None) -> str:
 
 def write_key(store: str, kind: str, host: str, key: str) -> None:
     """Save the key. Raises SettingsError when the store didn't take it."""
+    # security -i reads one command per line, so a line break in a value would start another command.
+    # Refuse it, and any other character a key or host never holds, before any store runs.
+    if not all(value.isprintable() for value in (kind, host, key)):
+        raise SettingsError("the key or host holds a line break or another character that is not printable")
     label = f"Mezmo {kind} key for {host}"
     _cached_key.cache_clear()
     KEY_PROBLEMS.clear()
