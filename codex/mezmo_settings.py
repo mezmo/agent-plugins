@@ -45,7 +45,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple, Union
-from urllib.parse import quote, urlsplit, urlunsplit
+from urllib.parse import parse_qs, quote, urlsplit, urlunsplit
 
 try:
     import tomllib  # Python 3.11+
@@ -774,6 +774,62 @@ def authorization(key: str) -> str:
     return key if key.lower().startswith(("token ", "bearer ")) else f"Token {key}"
 
 
+# --- experimental demo bridges (MEZMO_EXPERIMENTAL) ----------------------------------------------
+
+EXPERIMENTAL_ENV = "MEZMO_EXPERIMENTAL"
+EXPERIMENTAL_KEY_FILE_ENV = "MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE"
+# Each flag bridges a gap the Mezmo backend has not closed yet, for a demo of the end state, and names the
+# ticket that retires it. MEZMO_EXPERIMENTAL lists the flags that are on, comma-separated; unset, none is.
+EXPERIMENTAL_FLAGS = {
+    # Setup assigns the new agent an allow-all policy when the account has no default policy for agents.
+    "admin-default-policy": "LOG-25677",
+    # policy apply creates, publishes and assigns a policy; without it apply stops at the draft (LOG-25744).
+    "admin-policy-apply": "MEZMOPM-24",
+}
+_WARNED_FLAGS: set = set()
+
+
+def experimental(flag: str) -> bool:
+    """Whether MEZMO_EXPERIMENTAL names flag. Any other name, "1" too, is warned of once and ignored."""
+    names = {name.strip() for name in os.environ.get(EXPERIMENTAL_ENV, "").split(",") if name.strip()}
+    for name in sorted(names - set(EXPERIMENTAL_FLAGS) - _WARNED_FLAGS):
+        _WARNED_FLAGS.add(name)
+        warn(f"{EXPERIMENTAL_ENV} names {name[:64]!r}, which is no experimental flag, so it is ignored; the flags"
+             f" are {', '.join(EXPERIMENTAL_FLAGS)}")
+    return flag in EXPERIMENTAL_FLAGS and flag in names
+
+
+def experimental_key_file() -> Optional[str]:
+    """The admin key in the file MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE names; None when it names none. Raises
+    ValueError for a file group or others may read, a symlink, another user's file, an empty file, or a key
+    that is not one line of printable text. The key is never saved, shown or logged."""
+    named = os.environ.get(EXPERIMENTAL_KEY_FILE_ENV, "").strip()
+    if not named:
+        return None
+    path = Path(named).expanduser()
+    try:
+        key = read_key_file(path)
+    except OSError as error:
+        raise ValueError(f"{EXPERIMENTAL_KEY_FILE_ENV} names {path}, which can't be read: {error.strerror}") from None
+    if not key:
+        raise ValueError(f"{EXPERIMENTAL_KEY_FILE_ENV} names {path}, which is missing or empty")
+    if not (key.isascii() and key.isprintable()):
+        raise ValueError(f"{path} holds no key on one line of printable text")
+    return key
+
+
+def experimental_admin_key(ask: Callable[[str], str] = getpass.getpass) -> str:
+    """The admin key an experimental flag uses: from MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE, else typed, not shown.
+    Raises ValueError for a bad file or no key typed, and EOFError when there is no terminal to type it in."""
+    key = experimental_key_file()
+    if key is None:
+        key = ask(f"Mezmo admin key for {EXPERIMENTAL_ENV} (not shown; a 0600 file named in"
+                  f" {EXPERIMENTAL_KEY_FILE_ENV} skips this): ").strip()
+        if not key or not (key.isascii() and key.isprintable()):
+            raise ValueError("no admin key was entered on one line")
+    return key
+
+
 # --- the agent for the personal access token (setup only) ----------------------------------------
 
 AGENT_PATH = "/v3/governance/agent"
@@ -783,6 +839,17 @@ NO_DEFAULT_POLICY = (
     "the account has no default policy for agents. An admin must set one in Mezmo"
     " Governance, then run setup again"
 )
+
+UNASSIGNED_POLICY = (
+    "the agent already registered for this personal access token has no policy, and no default policy"
+    " applies to it. An admin must assign it a policy, or set a default"
+    " policy, in Mezmo Governance, then run setup again"
+)
+POLICY_PATH = "/v3/governance/policy"
+# The policy admin-default-policy assigns: every call allowed, as an account default policy would until LOG-25677.
+ALLOW_ALL_POLICY = "Mezmo Default Allow All (experimental)"
+POLICY_PAGE = 50
+BRIDGE = "[experimental: admin-default-policy]"
 
 # (method, URL, JSON body or None) -> (HTTP status, the JSON body as a dict, else {}). It sends the personal access
 # token, and raises what its transport raises when Mezmo can't be reached.
@@ -806,9 +873,12 @@ def agent_identity() -> Tuple[str, str]:
     return f"{user} on {machine}"[:128], f"mezmo-plugins:{user}@{machine}"[:256]
 
 
-def connect_agent(send: JsonSend, base: str, probe: dict) -> AgentCheck:
+def connect_agent(send: JsonSend, base: str, probe: dict, admin: Optional[Callable[[str], JsonSend]] = None) -> AgentCheck:
     """Register the agent for the personal access token send uses, with no policy_id so the account's default policy
-    applies, then send probe, a made-up tool call, to authorize. ok only when Mezmo Governance answers it."""
+    applies, then send probe, a made-up tool call, to authorize. ok only when Mezmo Governance answers it.
+
+    admin makes a send with another key. With MEZMO_EXPERIMENTAL naming admin-default-policy, an agent left with no
+    policy gets one from default_policy_bridge, with an admin key; otherwise admin is never called."""
     name, instance_id = agent_identity()
     user_id = _own_user_id(send, base)
     if isinstance(user_id, AgentCheck):
@@ -819,12 +889,16 @@ def connect_agent(send: JsonSend, base: str, probe: dict) -> AgentCheck:
         request["user_id"] = user_id
     status, body = send("POST", base + AGENT_PATH, request)
     code = str(body.get("code") or "")
-    if code == "ENODEFAULTPOLICY":
-        return AgentCheck(False, NO_DEFAULT_POLICY)
-    if status not in (200, 201, 409):
+    if code != "ENODEFAULTPOLICY" and status not in (200, 201, 409):
         return _refused("registering the agent", status, code, user_id)
     registered = status != 409
-    result = probe_agent(send, base, probe, registered, instance_id)
+    if code == "ENODEFAULTPOLICY":
+        result = AgentCheck(False, NO_DEFAULT_POLICY)
+    else:
+        result = probe_agent(send, base, probe, registered, instance_id)
+    if not result.ok and result.detail in (NO_DEFAULT_POLICY, UNASSIGNED_POLICY) and admin is not None \
+            and experimental("admin-default-policy"):
+        return default_policy_bridge(send, base, probe, request, admin)
     if not result.ok:
         return result
     how = "registered the agent" if registered else "found the agent already registered"
@@ -853,10 +927,7 @@ def probe_agent(send: JsonSend, base: str, probe: dict, registered: Optional[boo
     if code == "ENODEFAULTPOLICY" or (code == "EPOLICYUNASSIGNED" and registered):
         return AgentCheck(False, NO_DEFAULT_POLICY)
     if code == "EPOLICYUNASSIGNED":
-        return AgentCheck(False, (
-            "the agent already registered for this personal access token has no policy, and no default policy"
-            " applies to it. An admin must assign it a policy, or set a default"
-            " policy, in Mezmo Governance, then run setup again"))
+        return AgentCheck(False, UNASSIGNED_POLICY)
     if code == "ENOAGENT" and registered is False:
         return AgentCheck(False, (
             f"another active agent already has the instance id {instance_id!r}. An admin"
@@ -868,6 +939,112 @@ def probe_agent(send: JsonSend, base: str, probe: dict, registered: Optional[boo
         return AgentCheck(False, "no agent is registered for this personal access token: run setup for governance"
                                  " again, which registers one")
     return _refused("the test call", status, code, None, registering=False)
+
+
+def default_policy_bridge(send: JsonSend, base: str, probe: dict, request: dict, admin: Callable[[str], JsonSend],
+                          ask: Callable[[str], str] = getpass.getpass) -> AgentCheck:
+    """admin-default-policy, a bridge until LOG-25677 gives every account a default policy for agents: with an admin
+    key, find or create ALLOW_ALL_POLICY, put the personal access token's agent on it, then send probe again with
+    the token. request is the registration body. The admin key is never saved, shown or logged."""
+    try:
+        key = experimental_admin_key(ask)
+    except EOFError:
+        return AgentCheck(False, f"{BRIDGE} no admin key: name a 0600 file holding it in {EXPERIMENTAL_KEY_FILE_ENV};"
+                                 " nothing was changed")
+    except ValueError as error:
+        return AgentCheck(False, f"{BRIDGE} {error}; nothing was changed")
+    call = admin(key)
+    found = _allow_all_policy(call, base)
+    if isinstance(found, AgentCheck):
+        return found
+    policy_id, made = found
+    agent = _registered_agent(call, base, str(request.get("instance_id")))
+    if isinstance(agent, AgentCheck):
+        return agent
+    if agent is None:
+        # Mezmo refused the registration for want of a default policy: register again, on this policy.
+        status, body = send("POST", base + AGENT_PATH, {**request, "policy_id": policy_id})
+        if status not in (200, 201):
+            return _bridge_refused("registering the agent on that policy", status, body, policy_id)
+    elif agent.get("policy_id"):
+        return AgentCheck(False, f"{BRIDGE} the agent has policy {agent.get('policy_id')} by now, so setup leaves it as"
+                                 " it is: run setup again")
+    else:
+        path = f"{base}{AGENT_PATH}/{quote(str(agent.get('agent_id')), safe='')}"
+        status, body = call("PUT", path, {"name": agent.get("name"), "policy_id": policy_id})
+        if status != 200:
+            return _bridge_refused("assigning the policy to the agent", status, body, policy_id)
+    result = probe_agent(send, base, probe, None, str(request.get("instance_id")))
+    how = "created" if made else "found"
+    if not result.ok:
+        return AgentCheck(False, f"{BRIDGE} the agent is on policy {ALLOW_ALL_POLICY!r} ({policy_id}), but {result.detail}")
+    return AgentCheck(True, f"{BRIDGE} the account has no default policy for agents, so setup {how} policy"
+                            f" {ALLOW_ALL_POLICY!r} ({policy_id}) with the admin key and put the agent"
+                            f" {str(request.get('name'))!r} on it; Mezmo Governance answered its test call. It allows"
+                            " every call until an admin changes it")
+
+
+def _bridge_refused(step: str, status: int, body: dict, policy_id: str = "") -> AgentCheck:
+    code = str(body.get("code") or "")[:40]
+    left = f" Policy {policy_id} stays as it is." if policy_id else ""
+    return AgentCheck(False, f"{BRIDGE} Mezmo Governance refused {step} with the admin key (HTTP {status}"
+                             f"{', ' + code if code else ''}).{left} Check the key may read and write Governance"
+                             " policies and agents, then run setup again")
+
+
+def _allow_all_policy(call: JsonSend, base: str) -> Union[Tuple[str, bool], AgentCheck]:
+    """(policy_id, created) of ALLOW_ALL_POLICY: an earlier run's, else a new one. A policy of that name with any
+    rule or another default is left alone: it is not ours to change."""
+    url, seen = f"{base}{POLICY_PATH}?limit={POLICY_PAGE}", set()
+    while True:
+        status, body = call("GET", url, None)
+        page = body.get("data")
+        if status != 200 or not isinstance(page, list):
+            return _bridge_refused("reading the policies", status, body)
+        for policy in page:
+            if not isinstance(policy, dict) or policy.get("name") != ALLOW_ALL_POLICY:
+                continue
+            action = policy.get("default_action")
+            if not (isinstance(action, dict) and action.get("recourse") == "allow" and policy.get("rules") == []
+                    and isinstance(policy.get("policy_id"), str) and policy.get("policy_id")):
+                return AgentCheck(False, f"{BRIDGE} a policy named {ALLOW_ALL_POLICY!r} holds rules or another default,"
+                                         " so setup leaves it alone: rename or delete it in Mezmo, then run setup again")
+            return policy["policy_id"], False
+        meta = body.get("meta")
+        link = (meta.get("page") or {}).get("next") if isinstance(meta, dict) and isinstance(meta.get("page"), dict) else None
+        if not link:
+            break
+        after = parse_qs(urlsplit(str(link)).query).get("after")
+        if not after or after[0] in seen:
+            return AgentCheck(False, f"{BRIDGE} the policy list's next page can't be followed, so setup can't tell"
+                                     f" whether {ALLOW_ALL_POLICY!r} exists; nothing was changed")
+        seen.add(after[0])
+        url = f"{base}{POLICY_PATH}?limit={POLICY_PAGE}&after={quote(after[0], safe='')}"
+    status, body = call("POST", base + POLICY_PATH, {
+        "name": ALLOW_ALL_POLICY, "description": "Allows every call. Made by setup's admin-default-policy bridge until"
+        " the account has a default policy for agents (LOG-25677).",
+        "default_action": {"recourse": "allow"}, "rules": [], "hitl_approval_channels": []})
+    data = body.get("data")
+    policy_id = data.get("policy_id") if isinstance(data, dict) else None
+    if status != 201 or not isinstance(policy_id, str) or not policy_id:
+        return _bridge_refused("creating the allow-all policy", status, body)
+    return policy_id, True
+
+
+def _registered_agent(call: JsonSend, base: str, instance_id: str) -> Union[dict, None, AgentCheck]:
+    """The active agent with this instance id, as the admin key reads it; None when there is none."""
+    status, body = call("GET", base + AGENT_PATH, None)
+    agents = body.get("data")
+    if status != 200 or not isinstance(agents, list):
+        return _bridge_refused("reading the agents", status, body)
+    for agent in agents:
+        if (isinstance(agent, dict) and agent.get("instance_id") == instance_id
+                and str(agent.get("status") or "active").lower() == "active"):
+            if not isinstance(agent.get("agent_id"), str) or not isinstance(agent.get("name"), str):
+                return AgentCheck(False, f"{BRIDGE} Mezmo's agent list has no agent_id or name for this agent; nothing"
+                                         " was changed")
+            return agent
+    return None
 
 
 def moved_to_pat_note(host: str) -> str:

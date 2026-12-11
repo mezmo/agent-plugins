@@ -867,6 +867,46 @@ class OneKeyGovernanceTests(SetupTestCase):
                 self.assertFalse(ms.governance_on_for("api.mezmo.com"))
                 self.assert_no_token_written_or_shown(out, err)
 
+    def test_admin_default_policy_puts_the_agent_on_an_allow_all_policy_with_the_admin_key(self) -> None:
+        # MEZMO_EXPERIMENTAL=admin-default-policy, a bridge until LOG-25677 (mezmo_settings.default_policy_bridge).
+        admin = "canary-admin-key-8c03f1"
+        folder = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(folder))
+        (folder / "admin").write_text(admin)
+        (folder / "admin").chmod(0o600)
+        agent = {"agent_id": "a-1", "name": "me on box", "instance_id": ms.agent_identity()[1], "policy_id": None}
+        unassigned = [(403, {"code": "EPOLICYUNASSIGNED"})]
+        answers = {("GET", "/v3/governance/policy"): (200, {"data": [], "meta": {"page": {"next": None}}}),
+                   ("POST", "/v3/governance/policy"): (201, {"data": {"policy_id": "p-new"}}),
+                   ("GET", "/v3/governance/agent"): (200, {"data": [agent]}),
+                   ("PUT", "/v3/governance/agent/a-1"): (200, {"data": {}})}
+        api = FakeApi()
+
+        def send(method, url, headers, body=None, timeout=None):  # type: ignore[no-untyped-def]
+            path = "/" + url.split("://", 1)[1].split("/", 1)[1].split("?")[0]
+            if (method, path) in answers:
+                status, answer = answers[(method, path)]
+            elif path == "/governance/workflow/authorize" and unassigned:
+                status, answer = unassigned.pop()
+            else:
+                return api(method, url, headers, body, timeout)
+            api.calls.append((method, path, headers.get("Authorization"), json.loads(body) if body else None))
+            return status, json.dumps(answer)
+
+        env = {"MEZMO_EXPERIMENTAL": "admin-default-policy", "MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE": str(folder / "admin")}
+        with patch.dict(os.environ, env):
+            code, out, err = self.run_setup("set", "--governance", "on", send=send)
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("[experimental: admin-default-policy]", out)
+        self.assertNotIn(admin, out + err)
+        self.assertEqual([(method, path) for method, path, auth, _ in api.calls if auth == f"Token {admin}"], [
+            ("GET", "/v3/governance/policy"), ("POST", "/v3/governance/policy"), ("GET", "/v3/governance/agent"),
+            ("PUT", "/v3/governance/agent/a-1")])
+        self.assertEqual([auth for _, path, auth, _ in api.calls if path == "/governance/workflow/authorize"],
+                         [f"Token {PAT}"] * 2)
+        self.assertTrue(ms.governance_on_for("api.mezmo.com"))
+        self.assert_no_token_written_or_shown(out, err)
+
     def test_a_crash_between_registration_and_switch_on_is_finished_by_a_rerun(self) -> None:
         with patch.object(ms, "write_config", side_effect=OSError("disk full")):
             code, _, err = self.run_setup("set", "--governance", "on", send=FakeApi())

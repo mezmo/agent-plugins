@@ -840,6 +840,45 @@ class OneKeyGovernanceTests(NonInteractiveCase):
         self.assertEqual(mezmo_settings.saved_key(mezmo_settings.PAT, PRODUCTION_HOST).value, KEY)
         self.assert_no_token_written()
 
+    def test_admin_default_policy_puts_the_agent_on_an_allow_all_policy_with_the_admin_key(self) -> None:
+        # MEZMO_EXPERIMENTAL=admin-default-policy, a bridge until LOG-25677 (mezmo_settings.default_policy_bridge).
+        admin = "canary-admin-key-41b7e2"
+        routes = self.api()
+        unassigned = [(403, {"code": "EPOLICYUNASSIGNED"})]
+        agent = {"agent_id": "a-1", "name": "me on box", "instance_id": mezmo_settings.agent_identity()[1], "policy_id": None}
+
+        def send(method: str, url: str, key: str, body: Any) -> tuple:
+            path = "/" + url.split("://", 1)[1].split("/", 1)[1].split("?")[0]
+            if path == "/governance/workflow/authorize" and unassigned:
+                self.sent.append((method, path, key, None))
+                return unassigned.pop()
+            answers = {("GET", "/v3/governance/policy"): (200, {"data": [], "meta": {"page": {"next": None}}}),
+                       ("POST", "/v3/governance/policy"): (201, {"data": {"policy_id": "p-new"}}),
+                       ("GET", "/v3/governance/agent"): (200, {"data": [agent]}),
+                       ("PUT", "/v3/governance/agent/a-1"): (200, {"data": {}})}
+            if (method, path) in answers:
+                self.sent.append((method, path, key, json.loads(body) if body else None))
+                return answers[(method, path)]
+            return routes(method, url, key, body)
+
+        self.send = send
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(folder))
+        (folder / "admin").write_text(admin)
+        (folder / "admin").chmod(0o600)
+        env = {"MEZMO_EXPERIMENTAL": "admin-default-policy", "MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE": str(folder / "admin")}
+        with patch.dict(os.environ, env):
+            code, text = self.main("--key-file", str(self.key_file()), "--delete-key-file", "--governance", "on")
+        self.assertEqual(code, 0, text)
+        self.assertNotIn(admin, text)
+        self.assertIn("[experimental: admin-default-policy]", text)
+        self.assertEqual([(method, path, key) for method, path, key, _ in self.sent if key == admin], [
+            ("GET", "/v3/governance/policy", admin), ("POST", "/v3/governance/policy", admin),
+            ("GET", "/v3/governance/agent", admin), ("PUT", "/v3/governance/agent/a-1", admin)])
+        self.assertEqual([key for _, path, key, _ in self.sent if path == "/governance/workflow/authorize"], [KEY, KEY])
+        self.assertEqual(self.config()["governance"], {PRODUCTION_HOST: True})
+        self.assert_no_token_written()
+
     def test_a_new_token_whose_agent_fails_saves_nothing_while_governance_is_on(self) -> None:
         self.send = self.api()
         self.assertEqual(self.main("--key-file", str(self.key_file()), "--governance", "on")[0], 0)

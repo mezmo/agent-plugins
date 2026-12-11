@@ -335,12 +335,175 @@ class FakeMezmo:
         step = {("GET", ms.TOKENS_PATH): "tokens", ("POST", ms.AGENT_PATH): "register",
                 ("POST", ms.GOVERNANCE_PATH): "authorize", ("DELETE", ms.GOVERNANCE_PATH): "cancel"}
         answer = self.answers[step[(method, url[len(BASE):].split("?")[0])]]
+        if isinstance(answer, list):
+            # Answers in turn, for a step sent more than once.
+            answer = answer.pop(0)
         if isinstance(answer, BaseException):
             raise answer
         return answer
 
     def steps(self) -> list:
         return [(method, url[len(BASE):]) for method, url, _ in self.calls]
+
+
+ADMIN_KEY = "admin-key-3f9d6c20"
+ALLOW_ALL = {"policy_id": "p-allow", "name": ms.ALLOW_ALL_POLICY, "default_action": {"recourse": "allow"}, "rules": []}
+AGENT = {"agent_id": "a-1", "name": "pat on box", "instance_id": "mezmo-plugins:pat@box", "policy_id": None,
+         "status": "active"}
+
+
+class FakeAdmin:
+    """Mezmo's answers to the admin key's calls, by method and path; records each request and the key it came with."""
+
+    def __init__(self, policies: list = (), agents: list = (AGENT,), **answers) -> None:  # type: ignore[no-untyped-def]
+        self.answers = {"policies": (200, {"data": list(policies), "meta": {"page": {"next": None}}}),
+                        "create": (201, {"data": {**ALLOW_ALL, "policy_id": "p-new"}}),
+                        "agents": (200, {"data": [dict(agent) for agent in agents]}),
+                        "assign": (200, {"data": {}}), **answers}
+        self.calls: list = []
+        self.keys: list = []
+
+    def sender(self, key: str):  # type: ignore[no-untyped-def]
+        self.keys.append(key)
+
+        def call(method, url, payload):  # type: ignore[no-untyped-def]
+            self.calls.append((method, url[len(BASE):], payload))
+            path = url[len(BASE):].split("?")[0]
+            step = {("GET", ms.POLICY_PATH): "policies", ("POST", ms.POLICY_PATH): "create",
+                    ("GET", ms.AGENT_PATH): "agents"}.get((method, path))
+            return self.answers[step or ("assign" if method == "PUT" else "none")]
+        return call
+
+    def steps(self) -> list:
+        return [(method, path.split("?")[0]) for method, path, _ in self.calls]
+
+
+class DefaultPolicyBridgeTests(unittest.TestCase):
+    """MEZMO_EXPERIMENTAL=admin-default-policy, a bridge until LOG-25677: setup gives the agent an allow-all policy."""
+
+    def setUp(self) -> None:
+        folder = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(folder))
+        self.key_file = folder / "admin"
+        self.key_file.write_text(ADMIN_KEY + "\n")
+        self.key_file.chmod(0o600)
+        self.env = {"MEZMO_EXPERIMENTAL": "admin-default-policy", "MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE": str(self.key_file)}
+
+    def connect(self, admin: FakeAdmin, env: dict = None, **answers):  # type: ignore[no-untyped-def]
+        answers.setdefault("authorize", [(403, {"code": "EPOLICYUNASSIGNED"}), (200, {"approved": True})])
+        mezmo = FakeMezmo(**answers)
+        with patch.dict(os.environ, self.env if env is None else env), \
+                patch.object(ms, "agent_identity", return_value=("pat on box", "mezmo-plugins:pat@box")), \
+                patch("getpass.getpass", side_effect=AssertionError("asked for a key")), \
+                patch.object(sys, "stderr", io.StringIO()) as err:
+            result = ms.connect_agent(mezmo, BASE, PROBE, admin.sender)
+        self.assertNotIn(ADMIN_KEY, result.detail + err.getvalue())
+        return result, mezmo
+
+    def test_without_the_flag_the_admin_key_is_never_read(self) -> None:
+        admin = FakeAdmin()
+        for env in ({"MEZMO_EXPERIMENTAL": "", "MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE": str(self.key_file)},
+                    {"MEZMO_EXPERIMENTAL": "1", "MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE": str(self.key_file)},
+                    {"MEZMO_EXPERIMENTAL": "admin-policy-apply"}):
+            with self.subTest(env=env["MEZMO_EXPERIMENTAL"]):
+                result, _ = self.connect(admin, env)
+                self.assertEqual(result.detail, ms.NO_DEFAULT_POLICY)
+        self.assertEqual(admin.keys, [])
+
+    def test_the_flag_creates_the_allow_all_policy_and_assigns_it(self) -> None:
+        admin = FakeAdmin()
+        result, mezmo = self.connect(admin)
+        self.assertTrue(result.ok, result.detail)
+        self.assertTrue(result.detail.startswith("[experimental: admin-default-policy]"), result.detail)
+        self.assertEqual(admin.keys, [ADMIN_KEY])
+        self.assertEqual(admin.steps(), [("GET", ms.POLICY_PATH), ("POST", ms.POLICY_PATH), ("GET", ms.AGENT_PATH),
+                                         ("PUT", f"{ms.AGENT_PATH}/a-1")])
+        created = admin.calls[1][2]
+        self.assertEqual((created["name"], created["default_action"], created["rules"]),
+                         (ms.ALLOW_ALL_POLICY, {"recourse": "allow"}, []))
+        self.assertEqual(admin.calls[3][2], {"name": "pat on box", "policy_id": "p-new"})
+        # The test call runs again with the personal access token, never the admin key.
+        self.assertEqual([step for step in mezmo.steps() if "authorize" in step[1]],
+                         [("POST", "/governance/workflow/authorize?response_type=poll")] * 2)
+
+    def test_an_earlier_runs_allow_all_policy_is_reused(self) -> None:
+        admin = FakeAdmin(policies=[{"policy_id": "p-other", "name": "Other"}, ALLOW_ALL])
+        result, _ = self.connect(admin, register=(409, {"code": "ECONFLICT"}))
+        self.assertTrue(result.ok, result.detail)
+        self.assertNotIn(("POST", ms.POLICY_PATH), admin.steps())
+        self.assertEqual(admin.calls[-1][2], {"name": "pat on box", "policy_id": "p-allow"})
+
+    def test_a_policy_of_that_name_with_rules_is_left_alone(self) -> None:
+        admin = FakeAdmin(policies=[{**ALLOW_ALL, "rules": [{"rule_id": "r-1"}]}])
+        result, _ = self.connect(admin)
+        self.assertFalse(result.ok)
+        self.assertIn("leaves it alone", result.detail)
+        self.assertEqual(admin.steps(), [("GET", ms.POLICY_PATH)])
+
+    def test_an_agent_given_a_policy_meanwhile_is_not_overwritten(self) -> None:
+        admin = FakeAdmin(agents=[{**AGENT, "policy_id": "p-theirs"}])
+        result, _ = self.connect(admin)
+        self.assertFalse(result.ok)
+        self.assertIn("has policy p-theirs by now", result.detail)
+        self.assertNotIn("PUT", [method for method, _ in admin.steps()])
+
+    def test_no_agent_after_enodefaultpolicy_registers_it_on_the_policy(self) -> None:
+        admin = FakeAdmin(agents=[])
+        result, mezmo = self.connect(admin, register=[(400, {"code": "ENODEFAULTPOLICY"}), (201, {})],
+                                     authorize=(200, {"approved": True}))
+        self.assertTrue(result.ok, result.detail)
+        self.assertEqual(mezmo.calls[2][2]["policy_id"], "p-new")
+        self.assertNotIn("PUT", [method for method, _ in admin.steps()])
+
+    def test_a_refused_assign_names_the_policy_and_the_key_stays_hidden(self) -> None:
+        admin = FakeAdmin(assign=(403, {"code": "EFORBIDDEN", "message": f"bad key {ADMIN_KEY}"}))
+        result, _ = self.connect(admin)
+        self.assertFalse(result.ok)
+        self.assertIn("refused assigning the policy to the agent with the admin key (HTTP 403, EFORBIDDEN)", result.detail)
+        self.assertIn("p-new", result.detail)
+
+    def test_a_key_file_group_or_others_may_read_is_refused_before_any_call(self) -> None:
+        for mode in (0o640, 0o604):
+            with self.subTest(mode=oct(mode)):
+                self.key_file.chmod(mode)
+                admin = FakeAdmin()
+                result, _ = self.connect(admin)
+                self.assertFalse(result.ok)
+                self.assertIn(f"has mode {mode:o}; run chmod 600 on it", result.detail)
+                self.assertEqual(admin.keys, [])
+
+    def test_with_no_key_file_the_key_is_typed_into_getpass(self) -> None:
+        admin = FakeAdmin()
+        env = {"MEZMO_EXPERIMENTAL": "admin-default-policy", "MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE": ""}
+        mezmo = FakeMezmo()
+        with patch.dict(os.environ, env), patch.object(ms, "agent_identity", return_value=("pat on box", "mezmo-plugins:pat@box")):
+            result = ms.default_policy_bridge(mezmo, BASE, PROBE, {"name": "pat on box", "instance_id": "mezmo-plugins:pat@box"},
+                                              admin.sender, ask=lambda prompt: f" {ADMIN_KEY} ")
+            self.assertTrue(result.ok, result.detail)
+            self.assertEqual(admin.keys, [ADMIN_KEY])
+
+            def no_terminal(prompt: str) -> str:
+                raise EOFError
+            result = ms.default_policy_bridge(mezmo, BASE, PROBE, {"instance_id": "x"}, admin.sender, ask=no_terminal)
+            self.assertFalse(result.ok)
+            self.assertIn("name a 0600 file holding it in MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE", result.detail)
+
+
+class ExperimentalFlagTests(unittest.TestCase):
+    def test_flags_are_off_unless_named_and_unknown_names_warn_once(self) -> None:
+        ms._WARNED_FLAGS.clear()
+        with patch.dict(os.environ, {"MEZMO_EXPERIMENTAL": " admin-default-policy , 1,bogus"}), \
+                patch.object(sys, "stderr", io.StringIO()) as err:
+            self.assertTrue(ms.experimental("admin-default-policy"))
+            self.assertFalse(ms.experimental("admin-policy-apply"))
+            self.assertFalse(ms.experimental("bogus"))
+        self.assertEqual(err.getvalue().count("which is no experimental flag"), 2)
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(any(ms.experimental(flag) for flag in ms.EXPERIMENTAL_FLAGS))
+
+    def test_every_flag_names_the_ticket_that_retires_it(self) -> None:
+        for flag, ticket in ms.EXPERIMENTAL_FLAGS.items():
+            self.assertRegex(ticket, r"^[A-Z]+-\d+$", flag)
 
 
 class ConnectAgentTests(unittest.TestCase):
