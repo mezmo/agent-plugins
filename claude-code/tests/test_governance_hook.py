@@ -885,7 +885,16 @@ class UnreadableReplyTests(unittest.TestCase):
                         if not chunk:
                             return
                         received += chunk
-                    self.request.sendall(reply(received.split(b"\r\n\r\n", 1)[0]))
+                    headers, _, body = received.partition(b"\r\n\r\n")
+                    # Read the whole request first: a socket closed with bytes unread resets, a different error.
+                    length = next((int(line.split(b":", 1)[1]) for line in headers.split(b"\r\n")
+                                   if line.lower().startswith(b"content-length:")), 0)
+                    while len(body) < length:
+                        chunk = self.request.recv(4096)
+                        if not chunk:
+                            return
+                        body += chunk
+                    self.request.sendall(reply(headers))
 
             server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Broken)
             server.daemon_threads = True
