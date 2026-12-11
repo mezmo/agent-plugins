@@ -277,6 +277,12 @@ VS Code Local sends `tool_use_id`, so there `request_id` is
 `copilot:<session_id>:<tool_use_id>#<digest>`, and post-tool records carry the
 decision's ids.
 
+In VS Code Local, a `run_in_terminal` call's `goal`, else its `explanation`,
+also goes on every item as `tool_call_intent`, cut to 2,048 characters, which
+Mezmo shows approvers as the call's reason. The model writes both, so it is a
+claim, not proof. The Copilot CLI's tools document no such field, so its calls
+send none ([optional item field](../docs/protocol.md#optional-item-field)).
+
 `toolArgs` may arrive as JSON text or as an object; the hook accepts both.
 `postToolUse` and `postToolUseFailure` only append the local JSONL audit log.
 A failure event, or a `toolResult.resultType` other than `success`, is
