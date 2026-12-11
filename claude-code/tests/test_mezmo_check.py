@@ -88,6 +88,16 @@ class RunTest(unittest.TestCase):
         self.assertEqual(len(failed), 3)
         self.assertIn("maximum message size", failed[0].detail)
 
+    def test_an_error_answer_never_shows_its_body(self):
+        # A proxy or a broken server may echo the request, key included: name the status only.
+        body = f"<html>proxy echo: apikey: {KEY}</html>"
+        for status in (400, 418):
+            with self.subTest(status=status):
+                detail = check.explain(status, body)
+                self.assertNotIn(KEY, detail)
+                self.assertNotIn("proxy echo", detail)
+                self.assertIn(f"HTTP {status}", detail)
+
     def test_network_error_is_reported(self):
         results = check.run(KEY, send=FakeTransport(error=OSError("Name or service not known")))
         self.assertFalse(results[0].ok)
