@@ -20,12 +20,22 @@ Post-tool hooks only append a local JSONL file. They do not call the
 Governance service. The Claude Code and Codex plugins can also send each
 call's start and result to the Mezmo ledger service, at `/v1/audit/events` on
 the Mezmo API next to their MCP URL, once their setup saves a personal access
-token. Neither plugin reads the variables below: setup saves a personal access
-token for the ledger and MCP, and an optional governance service token, for
-one Mezmo environment. The ledger is a separate hook that never blocks a
-call; for a call governance refuses, the governance hook sends the one ledger
+token. Neither plugin reads the variables below: setup saves one personal
+access token, for the ledger, MCP and governance, for one Mezmo environment.
+A governance service token saved by an older setup is sent instead until
+`/mezmo:setup governance` (Claude Code) or setup `--governance on` (Codex)
+moves governance to the personal access token. The ledger is a separate hook
+that never blocks a call; for a call governance refuses, the governance hook sends the one ledger
 record itself (see [claude-code/README.md](../claude-code/README.md#ledger)
 and [codex/README.md](../codex/README.md#ledger)).
+
+The Strands plugin also publishes the MCP tools it can call. Its
+`sync_catalog` sends `POST /v3/governance/catalog` on the same API host, with
+the same `Authorization` header, a JSON envelope (`event: "mcp_catalog"`,
+`version: "1"`, `event_id`, `emitted_at`, and `agent.mcp_servers` with each
+server's tool names, descriptions and input schemas) and no call arguments.
+The service answers HTTP 202 when it accepts the snapshot. The service
+identifies the agent from the credential, so the body carries no agent id.
 
 ## Authentication
 
@@ -43,6 +53,10 @@ user session token in its place.
 
 If the token already starts with `Token ` or `Bearer `, plugins send it
 unchanged.
+
+The Claude Code and Codex plugins differ: they send the personal access token
+their setup saved, for which setup registers an agent with no policy, so Mezmo
+applies the account's default policy.
 
 ## Authorize request
 
@@ -247,6 +261,7 @@ The table lists the pieces before `#<digest>`.
 | OpenAI Agents SDK | `openai_agents`, `RunConfig.group_id`, the run's trace id, or one random id per `MezmoGovernance` instance; `call_id`, or a random id when it is missing | `openai_agents_guardrail` | `openai_agents`, the MCP server's `name`, or the SDK tool namespace |
 | Mastra | `mastra`, `threadId` or workflow `runId`, `toolCallId` or a random id when it is missing | `mastra_hooks` | `mastra` |
 | Claude Agent SDK | `claude_agent_sdk`, `session_id`, `tool_use_id` or a random id when it is missing | `claude_agent_sdk_hooks` | `claude_agent_sdk`, or MCP server from `mcp__<server>__<tool>` |
+| Strands | `strands`, a `strands-<random>` session id, `<toolUseId>:<random>`: each execution attempt gets a new id, so a retry opens a new decision | `strands_middleware` | `strands`, or the namespace you map the tool to in `tool_namespaces` |
 
 MCP tool names of the form `mcp__<server>__<tool>` split into namespace
 `<server>` and name `<tool>`. Arguments are never rewritten.
@@ -255,8 +270,8 @@ MCP tool names of the form `mcp__<server>__<tool>` split into namespace
 
 | Variable | Required | Default | Meaning |
 | --- | --- | --- | --- |
-| `MEZMO_GOVERNANCE_URL` | yes (Claude Code and Codex: not read) | — | Full authorize URL. The Claude Code and Codex plugins derive it from their MCP URL |
-| `MEZMO_GOVERNANCE_TOKEN` | yes (Claude Code and Codex: not read) | — | Service account token (plugins prefix `Token `). The Claude Code and Codex plugins use the governance service token their setup saved |
+| `MEZMO_GOVERNANCE_URL` | yes (Claude Code, Codex and Strands: not read) | — | Full authorize URL. The Claude Code, Codex and Strands plugins derive it from their MCP URL (Strands: `MEZMO_MCP_URL`) |
+| `MEZMO_GOVERNANCE_TOKEN` | yes (Claude Code and Codex: not read) | — | Service account token (plugins prefix `Token `). The Claude Code and Codex plugins use the personal access token their setup saved |
 | `MEZMO_GOVERNANCE_TIMEOUT_SECONDS` | no | `590` | Overall deadline, under the 600s hook timeout. Capped at 590; `nan`, `inf` and values ≤ 0 are refused |
 | `MEZMO_GOVERNANCE_POLL_INTERVAL_SECONDS` | no | `5` | Status poll spacing, at least 1 second |
 | `MEZMO_GOVERNANCE_AUDIT_LOG` | no | `~/.mezmo/governance-audit.jsonl` | Local post-tool log |
@@ -290,6 +305,10 @@ id, as with Cursor's shell and MCP events and every Gemini CLI, Antigravity
 CLI, Copilot, Droid and Windsurf event. VS Code Local's events carry one, so
 its Copilot records are joined.
 
+Claude Code also appends a line with `"status": "blocked_by_auto_mode"` and the
+classifier's `reason` (never the arguments) when auto mode's classifier blocks
+a call that Governance allowed.
+
 `status` is `failed` when the result looks like an error (`isError`, `is_error`,
 or non-zero `exit_code` or `exitCode`), otherwise `observed`. A result sent as
 JSON text, such as Cursor's `tool_output`, is parsed first. Gemini CLI also marks a
@@ -304,7 +323,7 @@ approval; on OpenCode 2.x this includes a tool rename). OpenCode also reads a
 failure from `metadata.exit`.
 
 LangChain writes no JSONL file; it can emit an OpenTelemetry span instead.
-The OpenAI Agents SDK guardrail writes none either.
+The OpenAI Agents SDK guardrail and the Strands plugin write none either.
 
 ## Optional item field
 
@@ -325,7 +344,7 @@ in `arguments`.
 | LangChain, OpenAI Agents SDK | an `intent_provider` you pass, off by default |
 | Mastra | an `intentProvider` you pass, off by default |
 
-Codex, Cursor, Droid, Goose, Windsurf, Pi and OpenCode send none: their hooks
+Codex, Cursor, Droid, Goose, Windsurf, Pi, OpenCode and Strands send none: their hooks
 get no reason for a call.
 
 ## How policy shows up
