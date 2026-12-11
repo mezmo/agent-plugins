@@ -251,7 +251,9 @@ So a policy that sends force pushes to a person needs a rule for each spelling: 
 `flag_force_with_lease`. Rules can't say "either". A push of `+main` forces without any flag.
 
 The first part also carries `full_command`, the whole command as Claude wrote it, and the call's
-`description`. The wrappers Claude Code skips (`timeout`, `time`, `nice`, `nohup`, `stdbuf`,
+`description`. Every part also carries that description as `tool_call_intent`, cut to 2,048
+characters, which Mezmo shows approvers as the call's reason. Claude writes it, so it says what
+Claude claims the command does, not what it does. Policy rules can't match on it. The wrappers Claude Code skips (`timeout`, `time`, `nice`, `nohup`, `stdbuf`,
 `command`, `builtin` and a bare `xargs`) are skipped here too, as are `env` and `exec` without an
 option or assignment, so `timeout 60 npm test` has `program` `npm`.
 
