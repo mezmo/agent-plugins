@@ -129,6 +129,7 @@ them.
 | Command | What it does |
 | --- | --- |
 | `/mezmo:setup [ledger\|governance\|telemetry\|all] [--mcp-url <url>] [--here]` | The only setup: the personal access token, the ledger, governance, telemetry, and another Mezmo environment for everywhere or only this directory |
+| `/mezmo:get-started` | Walks you from no setup to a first governed call: account, token, `/mezmo:setup governance`, then a test call. Claude also uses it when you ask it to set up Mezmo |
 | `/mezmo:test` | Checks your tokens and shows what's set up and where it sends |
 | `/mezmo:remove [mezmo\|here\|telemetry\|all]` | Undoes setup. Uninstalling the plugin doesn't |
 | `/mezmo:governance-off` | Turns governance off when it blocks every call, `/mezmo:setup` included. See [Fail behavior](#fail-behavior) |
