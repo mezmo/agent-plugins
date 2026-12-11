@@ -1431,9 +1431,7 @@ class SkillTests(unittest.TestCase):
         # setup turns on, and tie it to this run by a check word in the command: the `codex:` prefix is shared by
         # every Codex session.
         import mezmo_governance_hook
-        from datetime import datetime
-
-        template = "date -u +%Y-%m-%dT%H:%M:%SZ-mezmo-check-<nonce>"
+        template = "echo mezmo-check-<nonce>"
         reads = ("list_governance_decision", "get_governance_decision")
         self.assertEqual(set(reads) & set(mezmo_setup.MCP_TOOLS), set(reads))
         block = "\n".join(mezmo_setup.mcp_block("https://mcp.example.test/mcp"))
@@ -1447,7 +1445,7 @@ class SkillTests(unittest.TestCase):
                 self.assertIn("A call that runs is not proof that Mezmo Governance checked it", flat)
                 self.assertIn(f"```bash\n{template}\n```", text.replace("   ```", "```").replace("\n   ", "\n"))
                 for shown in (*reads, "12 random lowercase letters and digits", "new each time",
-                              "`created_at` is within two minutes of the time `date` printed", "`codex:`",
+                              "up to five pages", "`codex:`",
                               "`meta.nextCursor`", "`arguments.command` is exactly the command you ran, check word and all",
                               "another session's decision has another word", "`evaluation.errors` is empty",
                               "`evaluation.recourse` is `allow` or `deny`", "Mezmo failed closed",
@@ -1455,19 +1453,17 @@ class SkillTests(unittest.TestCase):
                               "whatever the hook's message said", "relay the hook's", "/hooks",
                               "skip them"):
                     self.assertIn(shown, flat)
-                for local in ("governance-audit.jsonl", "python3 -c", "`pwd`"):
+                self.assertIn("A denied call prints nothing: select the decision by the check word in its "
+                              "`arguments.command`, never by output or by a time", flat)
+                for local in ("governance-audit.jsonl", "python3 -c", "`pwd`", "two minutes", "date -u"):
                     self.assertNotIn(local, text)
                 # An older setup's MCP entry lacks the decision reads: unknown, never a pass, and setup fixes it.
                 self.assertIn("unknown, not a pass", flat)
                 self.assertIn("older setup turned on only the ledger tools", flat)
         self.assertIn("`tool_namespace` `codex`", " ".join(skill.split()))
-        # date prints the time the decision is matched against, then the check word.
         command = template.replace("<nonce>", "k3f9q2x7m1ab")
-        printed = subprocess.run(["sh", "-c", command], capture_output=True, text=True, check=True).stdout.strip()
-        self.assertRegex(printed, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ-mezmo-check-k3f9q2x7m1ab$")
-        stamp = printed.split("-mezmo-check-")[0]
 
-        def decision(session: str, nonce: str, created_at: str = stamp, errors: tuple = (),
+        def decision(session: str, nonce: str, created_at: str = "2026-12-10T21:00:00Z", errors: tuple = (),
                      recourse: Any = "allow") -> dict:
             payload = mezmo_governance_hook.approval_payload({
                 "hook_event_name": "PreToolUse", "session_id": session, "turn_id": "turn-1", "tool_use_id": "t1",
@@ -1476,23 +1472,24 @@ class SkillTests(unittest.TestCase):
                     "evaluation": {"errors": list(errors), "recourse": recourse}}
 
         def is_proof(found: dict) -> bool:
-            # The texts' rule: agent, the exact command with its check word, time, and a policy's verdict.
-            def when(value: str) -> datetime:
-                return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
-
+            # The texts' rule: agent, the exact command with its check word, and a policy's verdict. A denied call
+            # prints nothing and never runs, so no output and no printed time takes part.
             evaluation = found["evaluation"]
             return (found["request_id"].startswith("codex:")
                     and any((item["tool_namespace"], item["tool_name"], item["arguments"].get("command"))
                             == ("codex", "Bash", command) for item in found["items"])
-                    and abs((when(found["created_at"]) - when(stamp)).total_seconds()) <= 120
                     and not evaluation["errors"] and evaluation["recourse"] in ("allow", "deny"))
 
         self.assertTrue(is_proof(decision("s1", "k3f9q2x7m1ab")))
+        # A call the policy denied: the hook blocks it before it runs, so nothing is printed. The decision's check
+        # word alone finds it, at any time.
+        for created_at in ("2026-12-10T21:00:00Z", "2000-01-01T00:00:00Z"):
+            with self.subTest(denied_at=created_at):
+                self.assertTrue(is_proof(decision("s1", "k3f9q2x7m1ab", created_at, recourse="deny")))
         refused = {
-            # Another session ran the same check within the window, with its own word: the prefix alone matched it.
+            # Another session ran the same check with its own word: the prefix alone matched it.
             "another session": decision("s2", "p0w8e2r6t4y1"),
             "another check word": decision("s1", "p0w8e2r6t4y1"),
-            "five minutes old": decision("s1", "k3f9q2x7m1ab", "2000-01-01T00:00:00Z"),
             "failed closed": decision("s1", "k3f9q2x7m1ab", errors=({"message": "timeout"},), recourse="deny"),
             "no verdict": decision("s1", "k3f9q2x7m1ab", recourse=None),
         }

@@ -59,11 +59,10 @@ agent's section says.
 
 1. Make up a check word for this run: 12 random lowercase letters and
    digits, such as `k3f9q2x7m1ab`, new each time. Run this harmless shell
-   command with it in place of `<nonce>`. It prints the time it ran, in
-   UTC, then the check word:
+   command with it in place of `<nonce>`:
 
    ```bash
-   date -u +%Y-%m-%dT%H:%M:%SZ-mezmo-check-<nonce>
+   echo mezmo-check-<nonce>
    ```
 
    Whether it runs or is blocked, the outcome proves nothing. A hook's
@@ -77,14 +76,13 @@ agent's section says.
      `claude_code` for Claude Code, `codex` for Codex.
    - Its `request_id` starts with `claude_code:` in Claude Code, or
      `codex:` in Codex.
-   - Its `created_at` is within two minutes of the time `date` printed.
 
-   Read further pages with `meta.nextCursor` until the decisions are older
-   than that. Read each candidate with `get_governance_decision`, with its
+   Read further pages with `meta.nextCursor`, up to five pages. Read each candidate with `get_governance_decision`, with its
    `workflow_id`. It is the one when an item's `arguments.command` is
    exactly the command you ran, check word and all. Only the check word
    ties a decision to this run: another session's decision has another
-   word.
+   word. A denied call prints nothing: select the decision by the check
+   word in its `arguments.command`, never by output or by a time.
 3. That decision is the proof only when Mezmo's policy judged the call:
    its `evaluation.errors` is empty and its `evaluation.recourse` is
    `allow` or `deny`. `allow` ran the call; `deny` blocked it. A decision
@@ -242,12 +240,15 @@ says. Don't ask for it.
 ## Rules after setup
 
 Setup registers the agent with no policy, so the account's default
-policy decides its calls. To add starter rules, the person runs
+policy decides its calls. To draft starter rules, the person runs
 `./mezmo-governance policy apply` from a clone of this repository, with
-their own personal access token in `MEZMO_GOVERNANCE_ADMIN_KEY`. It
-stops at a draft in Mezmo. Only the person who opened the draft can
-accept it, so the person accepts it, signed in as themselves. Never
-run `policy apply` yourself, and never hold their admin key. See
+their own personal access token in `MEZMO_GOVERNANCE_ADMIN_KEY`. By
+itself it prints a plan and changes nothing. With `--yes` it opens a
+draft in Mezmo, writes the rules into it and stops. It never publishes,
+creates or assigns a policy. Only the person who opened a draft can
+accept it, so the person runs `--yes` with their own key and accepts the
+draft in Mezmo, signed in as themselves. Never run `policy apply`
+yourself, and never hold their admin key. See
 [Set up rules](https://github.com/mezmo/agent-plugins#set-up-rules).
 
 ## Skills without the plugin

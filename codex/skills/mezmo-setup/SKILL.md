@@ -169,10 +169,10 @@ ledger and the MCP connection.
 
 With governance on, make the first governed call. Make up a check word for this run: 12 random
 lowercase letters and digits, such as `k3f9q2x7m1ab`, new each time. Run this harmless shell command
-with it in place of `<nonce>`. It prints the time it ran, in UTC, then the check word:
+with it in place of `<nonce>`:
 
 ```bash
-date -u +%Y-%m-%dT%H:%M:%SZ-mezmo-check-<nonce>
+echo mezmo-check-<nonce>
 ```
 
 **A call that runs is not proof that Mezmo Governance checked it, and a block is not proof that a
@@ -185,12 +185,12 @@ the call ran or was blocked, read the decision from Mezmo:
 2. Look for a decision that meets all of these:
    - Its `request_id` starts with `codex:`.
    - Its `items` hold a `Bash` call with `tool_namespace` `codex`.
-   - Its `created_at` is within two minutes of the time `date` printed.
 
-   Read further pages with `meta.nextCursor` until the decisions are older than that.
+   Read further pages with `meta.nextCursor`, up to five pages.
 3. Read each candidate with `get_governance_decision`, with its `workflow_id`. It is the one when an
    item's `arguments.command` is exactly the command you ran, check word and all. Only the check word ties a
-   decision to this run: another session's decision has another word.
+   decision to this run: another session's decision has another word. A denied call prints nothing:
+   select the decision by the check word in its `arguments.command`, never by output or by a time.
 
 That decision is the proof only when Mezmo's policy judged the call: its `evaluation.errors` is empty
 and its `evaluation.recourse` is `allow` or `deny`. A decision with errors means Mezmo failed closed,

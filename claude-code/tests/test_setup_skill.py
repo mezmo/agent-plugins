@@ -87,9 +87,8 @@ class GetStartedTests(unittest.TestCase):
         setup = " ".join((ROOT / "skills" / "setup" / "SKILL.md").read_text(encoding="utf-8").split())
         self.assertIn("disable-model-invocation: true", setup)
 
-    TEMPLATE = "date -u +%Y-%m-%dT%H:%M:%SZ-mezmo-check-<nonce>"
+    TEMPLATE = "echo mezmo-check-<nonce>"
     RULES = ("Its `request_id` starts with `claude_code:`", "Bash` call with `tool_namespace` `claude_code`",
-             "`created_at` is within two minutes of the time `date` printed",
              "`arguments.command` is exactly the command you ran, check word and all",
              "another session's decision has another word", "`evaluation.errors` is empty",
              "`evaluation.recourse` is `allow` or `deny`", "Mezmo failed closed")
@@ -109,18 +108,13 @@ class GetStartedTests(unittest.TestCase):
                 "evaluation": {"errors": list(errors), "recourse": recourse}}
 
     @staticmethod
-    def is_proof(decision: dict, namespace: str, command: str, printed: str) -> bool:
-        """The texts' rule, step by step: agent, the exact command with its check word, time, a policy verdict."""
-        from datetime import datetime
-
-        def when(stamp: str) -> datetime:
-            return datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")
-
+    def is_proof(decision: dict, namespace: str, command: str) -> bool:
+        """The texts' rule, step by step: agent, the exact command with its check word, a policy verdict. A denied
+        call prints nothing and never runs, so neither its output nor a time it printed takes part."""
         evaluation = decision["evaluation"]
         return (decision["request_id"].startswith(namespace + ":")
                 and any((item["tool_namespace"], item["tool_name"], item["arguments"].get("command"))
                         == (namespace, "Bash", command) for item in decision["items"])
-                and abs((when(decision["created_at"]) - when(printed)).total_seconds()) <= 120
                 and not evaluation["errors"] and evaluation["recourse"] in ("allow", "deny"))
 
     def test_the_proof_is_mezmos_decision_on_this_runs_call(self) -> None:
@@ -144,26 +138,46 @@ class GetStartedTests(unittest.TestCase):
                 for local in ("`Latest session:`", "`Last result:`", "governance-audit.jsonl", "`pwd`",
                               "CLAUDE_SESSION_ID"):
                     self.assertNotIn(local, text)
-        # date prints the time the decision is matched against, then the check word.
         command = self.TEMPLATE.replace("<nonce>", "k3f9q2x7m1ab")
-        printed = subprocess.run(["sh", "-c", command], capture_output=True, text=True, check=True).stdout.strip()
-        self.assertRegex(printed, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ-mezmo-check-k3f9q2x7m1ab$")
-        stamp = printed.split("-mezmo-check-")[0]
+        stamp = "2026-12-10T21:00:00Z"
         mine = self.decision("sid-1", "k3f9q2x7m1ab", stamp)
-        self.assertTrue(self.is_proof(mine, "claude_code", command, stamp))
-        # Another session (its own check word), another check word in this session, an old decision, a fail-closed
-        # one and one with no verdict: none of them is proof.
+        self.assertTrue(self.is_proof(mine, "claude_code", command))
+        # Another session (its own check word), another check word in this session, a fail-closed one and one with
+        # no verdict: none of them is proof.
         refused = {
             "another session": self.decision("sid-2", "p0w8e2r6t4y1", stamp),
             "another check word": self.decision("sid-1", "p0w8e2r6t4y1", stamp),
-            "five minutes old": self.decision("sid-1", "k3f9q2x7m1ab", "2000-01-01T00:00:00Z"),
             "failed closed": self.decision("sid-1", "k3f9q2x7m1ab", stamp, errors=({"message": "timeout"},),
                                            recourse="deny"),
             "no verdict": self.decision("sid-1", "k3f9q2x7m1ab", stamp, recourse=None),
         }
         for case, decision in refused.items():
             with self.subTest(refused=case):
-                self.assertFalse(self.is_proof(decision, "claude_code", command, stamp))
+                self.assertFalse(self.is_proof(decision, "claude_code", command))
+
+    def test_a_denied_call_prints_nothing_so_the_check_word_alone_selects_its_decision(self) -> None:
+        # Under a policy that denies Bash the hook blocks the call before it runs: it prints no time and no word.
+        # The decision is found by the check word in the call's own arguments, whatever time it carries.
+        import subprocess
+
+        hook = (ROOT / "scripts" / "governance_hook.py").read_text(encoding="utf-8")
+        self.assertIn('"permissionDecision": "deny"', hook)
+        command = self.TEMPLATE.replace("<nonce>", "k3f9q2x7m1ab")
+        ran = subprocess.run(["sh", "-c", command], capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(ran, "mezmo-check-k3f9q2x7m1ab")
+        # A denied run has no output to read: the proof is the decision alone, at any time.
+        for created_at in ("2026-12-10T21:00:00Z", "2000-01-01T00:00:00Z"):
+            with self.subTest(created_at=created_at):
+                denied = self.decision("sid-1", "k3f9q2x7m1ab", created_at, recourse="deny")
+                self.assertTrue(self.is_proof(denied, "claude_code", command))
+        for name, text in (("skill", self.skill), ("guide", self.guide)):
+            with self.subTest(text=name):
+                self.assertIn("A denied call prints nothing: select the decision by the check word in its "
+                              "`arguments.command`, never by output or by a time", text)
+                self.assertNotIn("two minutes", text)
+                self.assertNotIn("time `date` printed", text)
+                self.assertNotIn("date -u", text)
+                self.assertIn("up to five pages", text)
 
     def test_a_block_is_never_proof_either_way(self) -> None:
         # The hook says "Policy denied the call." when authorize answers no without a reason, a failed evaluation
@@ -183,9 +197,9 @@ class GetStartedTests(unittest.TestCase):
         stamp = "2026-12-10T21:00:00Z"
         failed = self.decision("sid-1", "k3f9q2x7m1ab", stamp, errors=({"message": "evaluation failed"},),
                                recourse="deny")
-        self.assertFalse(self.is_proof(failed, "claude_code", command, stamp))
+        self.assertFalse(self.is_proof(failed, "claude_code", command))
         self.assertTrue(self.is_proof(self.decision("sid-1", "k3f9q2x7m1ab", stamp, recourse="deny"), "claude_code",
-                                      command, stamp))
+                                      command))
 
     def test_with_no_environment_named_the_skill_uses_the_one_setup_uses(self) -> None:
         # A machine set up for dev: assuming production sent a dev session round setup and restarts forever.
@@ -280,7 +294,7 @@ class GetStartedTests(unittest.TestCase):
         self.assertIn("/mezmo:setup governance", self.guide)
         self.assertIn("~/.mezmo/bin/mezmo-setup --governance on", self.guide)
         self.assertIn("Don't run setup yourself.", self.guide)
-        self.assertIn("date -u +%Y-%m-%dT%H:%M:%SZ", self.guide)
+        self.assertIn("echo mezmo-check-<nonce>", self.guide)
 
     QUESTION = '"Do you already have a Mezmo account?"'
 
@@ -331,8 +345,11 @@ class GetStartedTests(unittest.TestCase):
 
     def test_the_guide_keeps_policy_apply_with_the_person_and_names_the_mcp_skills(self) -> None:
         rules = self.guide[self.guide.index("## Rules after setup"):self.guide.index("## Skills without the plugin")]
-        for words in ("`./mezmo-governance policy apply`", "`MEZMO_GOVERNANCE_ADMIN_KEY`", "stops at a draft in Mezmo",
-                      "Only the person who opened the draft can accept it", "Never run `policy apply` yourself"):
+        for words in ("`./mezmo-governance policy apply`", "`MEZMO_GOVERNANCE_ADMIN_KEY`",
+                      "By itself it prints a plan and changes nothing",
+                      "With `--yes` it opens a draft in Mezmo, writes the rules into it and stops",
+                      "It never publishes, creates or assigns a policy",
+                      "Only the person who opened a draft can accept it", "Never run `policy apply` yourself"):
             self.assertIn(words, rules)
         # The README and the command say the same: apply opens a draft and never publishes.
         readme = " ".join((self.REPO / "README.md").read_text(encoding="utf-8").split())
