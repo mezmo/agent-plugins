@@ -940,13 +940,18 @@ def mezmo_setup_state(report: Report, agent: str, mcp: Any, fix: str, account: O
                     "whatever those tools print is stored in the ledger, on your responsibility" if widened else "")
     if not governance:
         report.line("info", f"{agent} governance", "off (the default), so the hooks let every call run without asking Mezmo")
-    elif saved[codex_settings.GOVERNANCE]:
-        report.line("ok", f"{agent} governance", f"on, with a service token saved for {codex_settings.scope_label(host)}")
     else:
-        report.line(
-            "FAIL", f"{agent} governance", f"on, but {codex_settings.missing_key_reason(codex_settings.GOVERNANCE, host)}, so the hooks block every call",
-            f"{fix}, or turn governance off there",
-        )
+        with contextlib.redirect_stderr(io.StringIO()):
+            chosen = codex_settings.governance_key(host)
+        if chosen.problem:
+            report.line(
+                "FAIL", f"{agent} governance", f"on, but {chosen.problem}, so the hooks block every call",
+                f"{fix}, or turn governance off there",
+            )
+        elif chosen.kind == codex_settings.GOVERNANCE:
+            report.line("ok", f"{agent} governance", f"on, with a service token saved for {codex_settings.scope_label(host)}")
+        else:
+            report.line("ok", f"{agent} governance", f"on, with the personal access token saved for {codex_settings.scope_label(host)}")
     return MezmoSetup(True, api, host, ledger, governance, saved[codex_settings.PAT], saved[codex_settings.GOVERNANCE])
 
 

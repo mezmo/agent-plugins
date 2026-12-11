@@ -10,8 +10,10 @@ import atexit
 import json
 import os
 import pwd
+import shutil
 import sys
 import tempfile
+import pathlib
 from pathlib import Path
 from typing import Optional
 
@@ -25,6 +27,7 @@ _REAL_HOME = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
 _GUARDED = tuple(os.path.join(_REAL_HOME, name) + os.sep for name in (".mezmo", ".codex", ".claude"))
 # The key stores, and the developer's own Codex: setup's version check is faked in the tests.
 _STORES = {"security", "secret-tool", "codex"}
+_REAL_STORES = {"security", "secret-tool"}
 # Temporary folders are the tests' own, even under a guarded folder, as a Claude Code background job's are.
 _TEMP = os.path.realpath(tempfile.gettempdir()) + os.sep
 _WRITES = {"os.remove", "os.rename", "os.mkdir", "os.chmod", "os.rmdir", "os.symlink", "os.truncate"}
@@ -46,16 +49,44 @@ def _guard(event: str, args: tuple) -> None:
             raise OSError(f"test guard: the real {os.path.basename(os.fsdecode(first))}")
 
 
+def _stand_in_stores() -> "pathlib.Path":
+    """A child process escapes the audit hook, and a key store command it runs reaches the developer's own Keychain or
+    keyring (a tools test once wrote a test token there). So a stand-in for each store command on PATH goes first on
+    PATH: it logs the call and exits 1. Only those on PATH: one more would change which store best_store picks."""
+    folder = pathlib.Path(tempfile.mkdtemp(prefix="mezmo-test-stores-"))
+    calls = folder / "calls.log"
+    for name in sorted(_REAL_STORES):
+        if shutil.which(name):
+            stub = folder / name
+            stub.write_text(f'#!/bin/sh\necho "{name} $1" >> "{calls}"\nexit 1\n')
+            stub.chmod(0o755)
+    os.environ["PATH"] = f"{folder}{os.pathsep}{os.environ.get('PATH', '')}"
+    return calls
+
+
+def store_calls() -> list:
+    """The key store commands a child process ran: each one a test that reached a real store but for the stand-in."""
+    try:
+        return STORE_CALLS.read_text().splitlines()
+    except FileNotFoundError:
+        return []
+
+
 def _report() -> None:
     if VIOLATIONS:
         print(f"test guard: tests touched the developer's own files or key stores: {VIOLATIONS}", file=sys.stderr)
+        os._exit(1)
+    if store_calls():
+        print(f"test guard: a child process ran a key store command: {store_calls()}", file=sys.stderr)
         os._exit(1)
 
 
 if not getattr(sys, "_mezmo_test_guard", False):
     sys._mezmo_test_guard = True  # type: ignore[attr-defined]
     sys.addaudithook(_guard)
+    sys._mezmo_store_calls = _stand_in_stores()  # type: ignore[attr-defined]
     atexit.register(_report)
+STORE_CALLS = sys._mezmo_store_calls  # type: ignore[attr-defined]
 
 MCP_URL = "https://mcp.example.test/mcp"
 

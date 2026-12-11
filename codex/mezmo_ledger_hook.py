@@ -314,7 +314,8 @@ def governance_configured() -> bool:
     if not mezmo_settings.governance_enabled(mezmo_settings.CODEX):
         return False
     try:
-        return mezmo_settings.key_for(mezmo_settings.GOVERNANCE, mezmo_settings.CODEX).value is not None
+        host = mezmo_settings.api_host(mezmo_settings.mcp_url(mezmo_settings.CODEX).value or "")
+        return not mezmo_settings.governance_key(host).problem
     except mezmo_settings.SettingsError:
         return False
 

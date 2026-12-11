@@ -163,14 +163,26 @@ class SetupNoticeTests(unittest.TestCase):
         self.assertIn("Mezmo is off in this session", output["systemMessage"])
         self.assertIn("must start with mcp.", output["systemMessage"])
 
-    def test_governance_on_without_its_service_token_says_calls_are_blocked(self) -> None:
-        self.set_up(governance=True)
+    def test_governance_on_without_a_key_says_calls_are_blocked(self) -> None:
+        self.set_up(governance=True, pat=None)
         message = self.run_hook()["systemMessage"]
         self.assertIn("every Bash and MCP call is blocked", message)
-        self.assertIn("Organization > API Keys", message)
+        self.assertIn("User Preferences > Access Tokens", message)
         self.assertIn("/mezmo:setup governance", message)
+        self.assertEqual(message.count("personal access token"), 1)
+        # Governance runs on the personal access token; an older setup's service token works too.
+        self.set_up(governance=True)
+        self.assertIsNone(self.run_hook())
         self.set_up(governance=True, governance_key="sts_gov")
         self.assertIsNone(self.run_hook())
+
+    def test_an_unreadable_service_token_is_named_not_a_missing_personal_access_token(self) -> None:
+        self.set_up(governance=True, governance_key="sts_gov")
+        (self.home / ".mezmo" / "keys" / "api.mezmo.com.governance").chmod(0o644)
+        message = self.run_hook()["systemMessage"]
+        self.assertIn("every Bash and MCP call is blocked", message)
+        self.assertIn("chmod 600", message)
+        self.assertNotIn("no personal access token", message)
 
     def test_an_unreadable_config_names_itself(self) -> None:
         self.set_up(governance=True)

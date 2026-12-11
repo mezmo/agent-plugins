@@ -290,8 +290,8 @@ class ServiceProtocolTests(unittest.TestCase):
     def test_rejected_key(self) -> None:
         body = {"status": 401, "code": "EAUTH", "message": "Unauthorized"}
         output = hook.handle_event(hook_event("PreToolUse"), http=FakeHttp([(401, body)]))
-        self.assertIn("service token", reason_of(output))
-        self.assertIn("Organization > API Keys", reason_of(output))
+        self.assertIn("personal access token", reason_of(output))
+        self.assertIn("User Preferences > Access Tokens", reason_of(output))
         self.assertIn("/mezmo:setup governance", reason_of(output))
 
     def test_argument_name_the_service_rejects(self) -> None:
@@ -384,13 +384,24 @@ class ConfigurationTests(unittest.TestCase):
                 hook.handle_event(hook_event("PostToolUse"))
             self.assertFalse(log_path.exists())
 
-    def test_on_without_a_service_token_denies_and_says_where_to_make_one(self) -> None:
-        output, http = self.run_hook(mezmo_env.make_home(governance=True, governance_key=None))
+    def test_on_without_a_key_denies_and_says_where_to_make_one(self) -> None:
+        output, http = self.run_hook(mezmo_env.make_home(governance=True, pat=None, governance_key=None))
         self.assertEqual(decision_of(output), "deny")
-        self.assertIn("no governance service token is saved for api.example.test", reason_of(output))
-        self.assertIn("Organization > API Keys", reason_of(output))
+        self.assertIn("no personal access token is saved for api.example.test", reason_of(output))
+        self.assertIn("User Preferences > Access Tokens", reason_of(output))
         self.assertIn("/mezmo:setup governance", reason_of(output))
         self.assertEqual(http.calls, [])
+
+    def test_on_with_only_the_personal_access_token_sends_it(self) -> None:
+        home = mezmo_env.make_home(governance=True, pat="sta_one_key", governance_key=None)
+        with patch.dict(os.environ, environment(home), clear=True):
+            mezmo_settings._cached_key.cache_clear()
+            self.assertEqual(hook.load_config().access_key, "sta_one_key")
+        # An older setup's service token wins while it is saved.
+        home = mezmo_env.make_home(governance=True, pat="sta_one_key", governance_key="sts_older")
+        with patch.dict(os.environ, environment(home), clear=True):
+            mezmo_settings._cached_key.cache_clear()
+            self.assertEqual(hook.load_config().access_key, "sts_older")
 
     def test_on_with_an_unreadable_config_denies(self) -> None:
         home = mezmo_env.make_home(governance=True)
@@ -415,7 +426,7 @@ class ConfigurationTests(unittest.TestCase):
         http = FakeHttp([(403, {"code": "EFORBIDDEN", "message": "Forbidden"})])
         with patch.dict(os.environ, environment(HOME), clear=True):
             output = hook.handle_event(hook_event("PreToolUse"), http=http)
-        self.assertIn("Organization > API Keys", reason_of(output))
+        self.assertIn("User Preferences > Access Tokens", reason_of(output))
 
     def test_the_authorize_url_follows_the_mcp_url(self) -> None:
         home = mezmo_env.make_home(governance=True, host="api.use.dev.mezmo.it")

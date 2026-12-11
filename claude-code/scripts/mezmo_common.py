@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import http.client
 import ipaddress
 import json
 import os
@@ -254,7 +255,13 @@ def http_request(
         with urllib.request.build_opener(RefuseRedirect).open(request, timeout=timeout) as response:
             return response.status, response.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as err:
-        return err.code, err.read().decode("utf-8", "replace")
+        try:
+            return err.code, err.read().decode("utf-8", "replace")
+        except http.client.HTTPException as error:
+            raise OSError(f"the reply was cut short ({type(error).__name__})") from error
+    except http.client.HTTPException as error:
+        # A reply cut short (IncompleteRead) or malformed is a network failure like any other.
+        raise OSError(f"the reply was cut short ({type(error).__name__})") from error
 
 
 def claude_executable() -> str:

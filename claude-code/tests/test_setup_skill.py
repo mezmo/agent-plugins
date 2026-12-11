@@ -21,9 +21,16 @@ class SetupSkillTests(unittest.TestCase):
         self.assertIn("**User Preferences > Access Tokens**", pat)
         self.assertIn("save-key --kind pat --key-file", pat)
         governance = self.text[self.text.index("## 5. "):self.text.index("## 6. ")]
-        self.assertIn("**Organization > API Keys**", governance)
-        self.assertIn("save-key --kind governance --key-file", governance)
+        # Governance runs on the personal access token: no second token to ask for.
+        self.assertNotIn("Organization > API Keys", governance)
+        self.assertNotIn("save-key --kind governance", governance)
         self.assertIn("set --governance on", governance)
+        for fix in ("default policy", "deactivated", "agent:write", "service_account:read", "instance id"):
+            self.assertIn(fix, governance)
+        # Governance alone, on a new install, still saves the token it runs on before turning on.
+        before_on = governance[:governance.index("set --governance on")]
+        self.assertIn("even when the user chose only", before_on)
+        self.assertIn("save-key --kind pat", before_on)
 
     def test_no_token_goes_in_a_command_line(self) -> None:
         self.assertNotIn("--key ", self.text.replace("--key-file", ""))
@@ -87,7 +94,7 @@ class GovernanceOffTests(unittest.TestCase):
         import setup_notice
 
         messages = [governance_hook.ERROR_HINTS[401], governance_hook.ERROR_HINTS[403], setup_notice.NO_GOVERNANCE_KEY]
-        home = mezmo_env.make_home(governance=True, governance_key=None)
+        home = mezmo_env.make_home(governance=True, pat=None, governance_key=None)
         with mock.patch.dict(os.environ, mezmo_env.clean_environment(home), clear=True):
             mezmo_settings._cached_key.cache_clear()
             with self.assertRaises(governance_hook.HookContractError) as raised:

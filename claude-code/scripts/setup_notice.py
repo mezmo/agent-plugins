@@ -7,7 +7,7 @@ installed before the session at its start. It names:
 - no setup yet: run /mezmo:setup;
 - an MCP URL with no Mezmo API to derive, or no personal access token saved for its API host (a
   directory pointed at another environment needs that environment's token);
-- governance turned on with no service token saved for that host, which blocks every Bash and MCP call;
+- governance turned on with no token saved for that host, which blocks every Bash and MCP call;
 - a `mezmo` server an earlier setup added to Claude Code's user or local config: it duplicates the
   plugin's tools, and how to remove it.
 
@@ -50,9 +50,8 @@ NO_PAT = (
     "Run /mezmo:setup and paste one in: " + mezmo_settings.PAT_WHERE + "."
 )
 NO_GOVERNANCE_KEY = (
-    "Mezmo Governance is on, but no governance service token is saved for {host}, so every Bash and MCP "
-    "call is blocked, /mezmo:setup included. Type /mezmo:governance-off, then run /mezmo:setup governance "
-    "and paste one in (" + mezmo_settings.GOVERNANCE_WHERE + ")."
+    "Mezmo Governance is on, but {reason}, so every Bash and MCP call is blocked, /mezmo:setup included. "
+    "Type /mezmo:governance-off, then run /mezmo:setup governance."
 )
 OLD_SERVER = (
     "Claude Code has a mezmo MCP server an earlier Mezmo setup added, and the plugin now brings its own, so "
@@ -196,9 +195,11 @@ def _notice(*, cwd: str, environ: Mapping[str, str]) -> Optional[str]:
                      "/mezmo:setup --here gives it its own.")
     if (mezmo_settings.read_config() or {}).get("unreadable"):
         return " ".join(lines + [UNREADABLE.format(path=mezmo_settings.config_path())])
-    if mezmo_settings.governance_on_for(host) and not mezmo_settings.saved_key(mezmo_settings.GOVERNANCE, host).value:
-        lines.append(NO_GOVERNANCE_KEY.format(host=label))
-    if not mezmo_settings.saved_key(mezmo_settings.PAT, host).value:
+    chosen = mezmo_settings.governance_key(host) if mezmo_settings.governance_on_for(host) else None
+    if chosen is not None and chosen.problem:
+        lines.append(NO_GOVERNANCE_KEY.format(reason=chosen.problem))
+    if not mezmo_settings.saved_key(mezmo_settings.PAT, host).value and not (
+            chosen is not None and chosen.problem and chosen.kind == mezmo_settings.PAT):
         lines.append(NO_PAT.format(host=label))
     scope = old_server_scope(cwd=cwd, environ=environ)
     if scope:

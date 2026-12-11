@@ -1,6 +1,6 @@
 ---
 name: setup
-description: Set up Mezmo for Claude Code - record every tool call in the Mezmo ledger and connect Mezmo's MCP server with a personal access token, optionally check Bash and MCP tool calls with Mezmo Governance using a service token, and send telemetry (metrics, events and traces) to Mezmo. The only way to set up the plugin; also points one directory at another Mezmo environment.
+description: Set up Mezmo for Claude Code - record every tool call in the Mezmo ledger and connect Mezmo's MCP server with a personal access token, optionally check Bash and MCP tool calls with Mezmo Governance with the same token, and send telemetry (metrics, events and traces) to Mezmo. The only way to set up the plugin; also points one directory at another Mezmo environment.
 argument-hint: "[ledger|governance|telemetry|all] [--mcp-url <url>] [--here]"
 disable-model-invocation: true
 allowed-tools:
@@ -19,8 +19,8 @@ This is the only setup the plugin has: `/plugin configure` has nothing to set. T
   the same token, so Claude can read the ledger, query Mezmo logs and work on pipelines. The ledger
   is on once a token is saved.
 - **Mezmo Governance**, off unless turned on here. Before each Bash or MCP tool call, a hook asks
-  Mezmo Governance whether the call may run and blocks it when the answer is no. It uses a
-  **service token**: the token of a service account bound to an agent with a policy.
+  Mezmo Governance whether the call may run and blocks it when the answer is no. It uses the
+  same personal access token: setup registers an agent for it.
 - **Telemetry**: Claude Code exports OpenTelemetry metrics, events and traces to
   `https://logs.mezmo.com/otel`, with an ingestion key.
 
@@ -138,33 +138,48 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" set --keep-output-for "me
 `--keep-output-for default` goes back to the default. The list is in `~/.mezmo/config.json`, which
 the Codex plugin shares.
 
-## 5. Governance: service token
+## 5. Governance
 
 Skip this section unless the user chose Governance. Explain first that once it is on, every Bash and
 MCP tool call waits for Mezmo Governance, and is blocked if it can't get an answer.
 
-Ask for the **service token** of the service account Claude Code's agent uses. It's created in Mezmo
-under **Organization > API Keys**. In Mezmo Governance, that service account must be bound to an
-agent, and the agent must have a policy; until then every call is refused with `ENOAGENT` or
-`EPOLICYUNASSIGNED`.
+Governance uses the personal access token from section 4; ask for no other token. If status shows
+none saved for this environment, save one first, as in section 4, even when the user chose only
+Governance: tell them to create it under **User Preferences > Access Tokens**, then run the
+`save-key --kind pat` command there with a fresh private file. Do the same when governance said
+Mezmo rejected its token. `set` registers the agent on the saved personal access token and, once
+its test call passes, moves governance to it. An older setup's governance service token stays
+saved for a plugin not yet updated; `set` prints how to remove it by hand once the Claude Code and
+Codex plugins are both updated. Relay that, and a `FAIL` line from status or `set`: it says how to
+fix it.
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" save-key --kind governance --key-file "<KEY_FILE>" --delete-key-file [--mcp-url <url>]
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" set --governance on [--mcp-url <url>]
 ```
 
-Give `set` the same `--mcp-url` as `save-key` when there is one, so governance goes on for the
-environment the token was saved for. With `--here`, always give `save-key` and `set` this project's
-MCP URL (the one status shows) as `--mcp-url`, even when you kept it: they then follow this project's
-settings, including the account the personal access token step just wrote, not this session's.
-`set --governance on` refuses an environment with no governance token.
+Give `set` the same `--mcp-url` as `save-key` when there is one. With `--here`, always give
+`save-key` and `set` this project's MCP URL (the one status shows) as `--mcp-url`, even when you
+kept it, and save the personal access token with `--here` as in section 4: they then follow this
+project's settings, including the account the personal access token step wrote, not this session's.
+It registers an agent for the token, named for this user and machine, with no policy: Mezmo applies
+the account's default policy. The Codex plugin and a rerun reuse that agent. Then it sends a test
+call, and turns governance on only if Mezmo answers it. Otherwise it prints `FAIL`, keeps governance
+off and exits 1. Relay what it names, and who can fix it:
 
-`save-key` checks that Mezmo Governance accepts the token, and records nothing. To turn governance
-off again: `set --governance off`. Governance is on or off per Mezmo environment and account, like
-its token: `set` changes only one: `--mcp-url`'s, else this session's (it refuses `on` when the
-settings files name another), so tell the user that
-other environments keep their own setting, and that turning it on in another one needs that
-environment's token too. The switches are in `~/.mezmo/config.json`, which the Codex plugin shares,
+- No default policy: an admin sets one in Mezmo Governance, then the user runs setup again.
+- The agent is deactivated: the user creates a new personal access token and saves it.
+- The token lacks a permission it names (`agent:write`, `service_account:read`,
+  `access_token:read`): an admin grants it, or the user makes a token that has it.
+- Another active agent has this user and machine's instance id: an admin deactivates it.
+
+While governance runs on the token, `save-key --kind pat` registers and tests a new token before it
+saves it. An older setup's governance service token keeps working until `set --governance on`
+runs again. To turn governance off again: `set --governance off`.
+
+Governance is on or off per Mezmo environment and account, like its token: `set` changes only one:
+`--mcp-url`'s, else this session's (it refuses `on` when the settings files name another), so tell
+the user that other environments and accounts keep their own setting, and that turning it on in
+another one needs that environment's or account's token too. The switches are in `~/.mezmo/config.json`, which the Codex plugin shares,
 so they apply to Codex's environment of the same name too: tell the user.
 
 ## 6. Telemetry
@@ -252,7 +267,8 @@ Tell the user:
   token and a new `MEZMO_MCP_URL` applies. With `--here`, start the session in that directory.
 - The ledger: each tool call is recorded as the person the token belongs to. To try it, ask Claude
   to run `printf 'mezmo-onboarding-test\n'`, then `/mezmo:test`.
-- Governance, if on: decisions show up in Mezmo Governance under the agent for the service token.
+- Governance, if on: decisions show up in Mezmo Governance under the agent named for this user and
+  machine.
   While a call waits for a person, a band above the prompt shows it.
 - MCP: tools named `mcp__plugin_mezmo_mezmo__<tool>`. Ask Claude something like "what errors did my
   apps log in the last hour?"
