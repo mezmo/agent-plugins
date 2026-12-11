@@ -66,7 +66,10 @@ class InvestigateSkillTests(unittest.TestCase):
             with self.subTest(path=path.parent.name):
                 raw = path.read_text(encoding="utf-8")
                 description = raw.split("\ndescription: ", 1)[1].split("\n", 1)[0]
-                self.assertIn("Not for finding why errors spiked", description)
+                # Join first: an error-spike incident must still route here.
+                self.assertIn("join here first, then find the cause", description)
+                # An unquoted ": " makes the YAML frontmatter invalid.
+                self.assertNotIn(": ", description)
                 self.assertIn("`investigate-error-spike`", " ".join(raw.split()))
 
 
