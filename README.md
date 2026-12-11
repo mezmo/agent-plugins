@@ -520,7 +520,7 @@ Then run `/mezmo:setup` with a Mezmo personal access token (User Preferences >
 Access Tokens). It keeps the token in the system credential store, turns on
 the ledger and connects Mezmo MCP with it, so you can ask Claude to
 investigate and it reads the ledger first. Governance is optional:
-`/mezmo:setup governance` turns it on with a service token. `/mezmo:test`
+`/mezmo:setup governance` turns it on with the same token. `/mezmo:test`
 shows the ledger's last send. The plugin reads none of the variables below:
 setup is its only configuration, and `MEZMO_MCP_URL` picks another Mezmo
 environment. Details: [claude-code/](claude-code/).
@@ -588,8 +588,8 @@ adapter at your installed `claude` with `CLAUDE_CODE_EXECUTABLE`. See
 | `MEZMO_GOVERNANCE_AUDIT_LOG` | no | `~/.mezmo/governance-audit.jsonl` |
 
 The Claude Code and Codex plugins differ: they read neither variable. Their
-setup saves a personal access token and an optional governance service token
-for one Mezmo environment, and the URLs come from that environment's MCP URL
+setup saves a personal access token for one Mezmo environment, and governance
+registers an agent for it, and the URLs come from that environment's MCP URL
 (see [claude-code/](claude-code/#mezmo-mcp) and [codex/](codex/README.md#setup)).
 
 The hook examples set a 600 second hook timeout, so the plugin's own deadline

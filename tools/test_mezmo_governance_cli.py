@@ -1580,10 +1580,27 @@ class CommandTests(CliTestCase):
             with self.subTest(tail=tail):
                 self.assertEqual(line, f"{LAUNCHER} setup codex {tail}")
                 self.assertIsNone(command_problem(line))
-        # Once this run saved both keys, the retry needs neither file.
+        # Once this run saved both keys, the retry still names the service token: without it, --governance on
+        # moves governance to the personal access token, whose agent's policy may differ.
         saved = "saved the keys for api.example.test in /h/.mezmo/config.json\nFAIL  the Mezmo MCP was not set up: x\n"
         self.assertEqual(cli.setup_stop(saved, ["--keep-key", *gov]).next_step,
-                         f"{LAUNCHER} setup codex --governance on --keep-key")
+                         f"{LAUNCHER} setup codex --governance on --governance-key-file /tmp/gov --keep-key")
+
+    def test_a_retry_after_the_mcp_step_keeps_the_governance_key_file(self) -> None:
+        # The keys and settings were saved, then the MCP step failed. A retry without --governance-key-file
+        # would move governance to the personal access token's agent.
+        saved = "saved the keys for api.example.test in /h/.mezmo/config.json\nFAIL  the Mezmo MCP was not set up: x\n"
+        given = ["--governance", "on", "--key-file", "/tmp/pat", "--governance-key-file", "/tmp/gov"]
+        stop = cli.setup_stop(saved, given)
+        self.assertEqual(stop.next_step, f"{LAUNCHER} setup codex --governance on --governance-key-file /tmp/gov"
+                                         " --keep-key")
+        self.assertIsNone(command_problem(stop.next_step))
+        # Deleted with --delete-key-file: the retry names FILE, and the need says to write it again.
+        stop = cli.setup_stop(saved, [*given, "--delete-key-file"])
+        self.assertEqual(stop.next_step, f"{LAUNCHER} setup codex --governance on --governance-key-file FILE"
+                                         " --delete-key-file --keep-key")
+        self.assertIn("FILE", stop.need)
+        self.assertIsNone(command_problem(stop.next_step))
 
     def test_no_retry_names_a_key_file_setup_deleted(self) -> None:
         # --delete-key-file deletes the files on failure too. Each retry keeps a saved key with --keep-key and
@@ -1603,7 +1620,8 @@ class CommandTests(CliTestCase):
              "--key-file FILE --governance-key-file FILE --delete-key-file"),
             (cli.setup_stop(before_save, ["--key-file=/tmp/pat", "--delete-key-file"]), "--key-file FILE --delete-key-file"),
             (cli.setup_stop("", [*pat, "--delete-key-file"]), "--key-file FILE --delete-key-file"),
-            (cli.setup_stop(saved, [*pat, *gov, "--delete-key-file"]), "--keep-key"),
+            (cli.setup_stop(saved, [*pat, *gov, "--delete-key-file"]),
+             "--governance-key-file FILE --delete-key-file --keep-key"),
             # Without --delete-key-file the files are still there: the retry names them.
             (cli.setup_stop(before_save, [*pat, *gov]), "--key-file /tmp/pat --governance-key-file /tmp/gov"),
         )
@@ -1615,13 +1633,17 @@ class CommandTests(CliTestCase):
                     self.assertIn("FILE", stop.need)
 
     def test_a_retry_after_the_keys_were_saved_and_the_settings_were_not_keeps_them(self) -> None:
-        # Both keys were stored, then config.json could not be written. --delete-key-file deleted the files, so
-        # the retry uses the saved keys. A run that only turned a switch off gave no key file: it runs as given.
+        # Both keys were stored, then config.json could not be written. The retry keeps the saved personal access
+        # token and names the service token again, as FILE since --delete-key-file deleted it: without it,
+        # --governance on would move governance to the personal access token. A run that only turned a switch off
+        # gave no key file: it runs as given.
         output = "FAIL  could not save /h/.mezmo/config.json: [Errno 28] No space left. The previous settings are unchanged.\n"
         given = ["--governance", "on", "--key-file", "/tmp/pat", "--governance-key-file", "/tmp/gov", "--delete-key-file"]
         stop = cli.setup_stop(output, given)
-        self.assertEqual(stop.next_step, f"{LAUNCHER} setup codex --governance on --keep-key")
+        self.assertEqual(stop.next_step, f"{LAUNCHER} setup codex --governance on --governance-key-file FILE"
+                                         " --delete-key-file --keep-key")
         self.assertIn("the keys are saved", stop.need)
+        self.assertIn("FILE", stop.need)
         stop = cli.setup_stop(output, ["--no-ledger"])
         self.assertEqual(stop.next_step, f"{LAUNCHER} setup codex --no-ledger")
         source = (REPO / "codex" / "mezmo_setup.py").read_text(encoding="utf-8")

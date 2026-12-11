@@ -437,6 +437,27 @@ class CodexGovernanceHookTests(unittest.TestCase):
         finally:
             governance_key("sts_test")
 
+    def test_an_unreadable_service_token_blocks_with_its_reason(self) -> None:
+        path = mezmo_settings.settings_dir() / "keys" / "api.example.test.governance"
+        path.chmod(0o644)
+        mezmo_settings._cached_key.cache_clear()
+        try:
+            with patch.dict(os.environ, ENV), patch.object(sys, "stderr", StringIO()):
+                with self.assertRaises(hook.HookContractError) as raised:
+                    hook.authorization_header()
+            self.assertIn("chmod 600", str(raised.exception))
+        finally:
+            path.chmod(0o600)
+            mezmo_settings._cached_key.cache_clear()
+
+    def test_without_a_service_token_it_sends_the_personal_access_token(self) -> None:
+        governance_key(None)
+        try:
+            with patch.dict(os.environ, ENV):
+                self.assertEqual(hook.authorization_header(), "Token sta_test")
+        finally:
+            governance_key("sts_test")
+
 
 class PollingTests(unittest.TestCase):
     @patch.dict(os.environ, ENV)
@@ -766,14 +787,14 @@ class HookConfigTests(unittest.TestCase):
     def test_the_crash_guard_keeps_the_hook_deny_output(self) -> None:
         pre, _ = self.pre_and_post_commands()
         with tempfile.TemporaryDirectory() as home:
-            # Governance on, but no service token is saved: it denies.
-            support_settings.set_up_home(Path(home), governance_key=None)
+            # Governance on, but no key is saved: it denies.
+            support_settings.set_up_home(Path(home), pat=None, governance_key=None)
             result = self.run_command(pre, HOOK_PATH, home=home)
 
         self.assertEqual(result.returncode, 0, result.stderr)
         output = json.loads(result.stdout)
         self.assertEqual(set(output), set(deny_schema("x")))
-        self.assertIn("no governance service token is saved", result.stdout)
+        self.assertIn("no personal access token is saved", result.stdout)
 
 
 HOOK_PATH = Path(__file__).resolve().with_name("mezmo_governance_hook.py")
@@ -1377,15 +1398,15 @@ class EndToEndTests(unittest.TestCase):
         self.assertFalse((Path(self.tmp.name) / "audit.jsonl").exists())
 
     def test_on_without_a_service_token_denies_before_any_request(self) -> None:
-        extra = {"HOME": self.tmp.name, "SETTINGS": {"governance_key": None}}
+        extra = {"HOME": self.tmp.name, "SETTINGS": {"pat": None, "governance_key": None}}
         with StubGovernance([]) as stub:
             result = self.run_hook(hook_event(PRE_EVENT), stub.url, extra)
             self.assertEqual(stub.requests, [])
         self.assertEqual(result.returncode, 0, result.stderr)
         output = json.dumps(stdout_json(result))
         self.assertEqual(set(stdout_json(result)), set(deny_schema("x")))
-        self.assertIn("no governance service token is saved", output)
-        self.assertIn("Organization > API Keys", output)
+        self.assertIn("no personal access token is saved", output)
+        self.assertIn("User Preferences > Access Tokens", output)
         self.assertIn("mezmo-setup", output)
 
     def test_an_unreadable_config_denies_before_any_request(self) -> None:
@@ -1403,13 +1424,13 @@ class EndToEndTests(unittest.TestCase):
             support_settings.write_codex_mcp(Path(env["CODEX_HOME"]), "https://mcp.use.dev.mezmo.it/mcp")
             result = self.run_hook(hook_event(PRE_EVENT), stub.url, {"HOME": self.tmp.name, "SETTINGS": False})
             self.assertEqual(stub.requests, [])
-        self.assertIn("no governance service token is saved for api.use.dev.mezmo.it", result.stdout)
+        self.assertIn("no personal access token is saved for api.use.dev.mezmo.it", result.stdout)
 
-    def test_a_401_says_where_a_current_service_token_comes_from(self) -> None:
+    def test_a_401_says_where_a_current_token_comes_from(self) -> None:
         with StubGovernance([(401, {"code": "EAUTH", "message": "Unauthorized"})]) as stub:
             result = self.run_hook(hook_event(PRE_EVENT), stub.url)
         self.assertIn("HTTP 401", result.stdout)
-        self.assertIn("Organization > API Keys", result.stdout)
+        self.assertIn("User Preferences > Access Tokens", result.stdout)
 
     def test_a_reply_it_cannot_read_denies(self) -> None:
         cases = [
@@ -1765,8 +1786,8 @@ class RefusalMainTests(unittest.TestCase):
 
     # On with no service token: the hook denies before any request.
     NO_KEY = (
-        "Mezmo Governance is on, but no governance service token is saved for api.example.test"
-        f" ({mezmo_settings.GOVERNANCE_WHERE}). Run ~/.mezmo/bin/mezmo-setup, or turn governance off there"
+        "Mezmo Governance is on, but no personal access token is saved for api.example.test"
+        f" ({mezmo_settings.PAT_WHERE}). Run ~/.mezmo/bin/mezmo-setup, or turn governance off there"
     )
     REASON = f"Mezmo Governance could not authorize this exact tool call, so Codex blocked it: {NO_KEY}"
 
@@ -1799,7 +1820,7 @@ class RefusalMainTests(unittest.TestCase):
         return code, out.getvalue()
 
     def test_the_ledger_is_told_once_the_deny_is_printed(self) -> None:
-        code, stdout = self.run_main(env={"SETTINGS": {"governance_key": None}})
+        code, stdout = self.run_main(env={"SETTINGS": {"pat": None, "governance_key": None}})
 
         self.assertEqual((code, stdout), (0, deny_line(self.REASON)))
         (call,) = self.calls

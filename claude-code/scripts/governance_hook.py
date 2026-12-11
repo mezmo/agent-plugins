@@ -13,10 +13,11 @@ plugins repo, with these changes:
 - When auto mode's classifier blocks one of these calls (PermissionDenied), the hook counts it
   and logs it locally. Mezmo isn't asked: the call already didn't run.
 - Off until /mezmo:setup turns it on: the hook then allows every call and records nothing.
-  Once on, it fails closed, as the adapter does: an unusable MCP URL or no saved governance
-  service token blocks every call.
+  Once on, it fails closed, as the adapter does: an unusable MCP URL or no saved key blocks
+  every call.
 - mezmo_settings.py decides where to ask and with which key: the API host derived from the MCP
-  URL, and the governance service token saved for that host.
+  URL, and the key saved for that host (an older setup's governance service token, else the
+  personal access token).
 - The service answers HTTP 207 while a person decides, with {approved, reason} on both the
   POST and the status GET. 207 means pending, whatever `approved` says. The adapter's
   {status: ...} poll body is still accepted.
@@ -83,19 +84,22 @@ ARGUMENT_NAME_MAX = 64
 
 ERROR_HINTS = {
     401: (
-        "Mezmo rejected the governance service token. Every Bash and MCP call is blocked, /mezmo:setup included: "
-        "type /mezmo:governance-off, then run /mezmo:setup governance with a current one: "
-        + mezmo_settings.GOVERNANCE_WHERE
+        "Mezmo rejected the token governance sends. Every Bash and MCP call is blocked, /mezmo:setup included: "
+        "type /mezmo:governance-off, then run /mezmo:setup governance with a current personal access token, which "
+        "moves governance to it: " + mezmo_settings.PAT_WHERE
     ),
     403: (
-        "Mezmo refused the governance service token: its service account may lack Governance permissions. "
-        "Check it in Mezmo, or type /mezmo:governance-off, then run /mezmo:setup governance with another: "
-        + mezmo_settings.GOVERNANCE_WHERE
+        "Mezmo refused the token governance sends: it may lack Governance permissions. "
+        "Check it in Mezmo, or type /mezmo:governance-off, then run /mezmo:setup governance with another personal "
+        "access token, which moves governance to it: " + mezmo_settings.PAT_WHERE
     ),
     402: "the Mezmo plan doesn't include governance",
-    "ENOAGENT": "no agent is registered for this service token",
-    "EAGENTINACTIVE": "the agent for this service token is inactive",
-    "EPOLICYUNASSIGNED": "the agent for this service token has no policy",
+    "ENOAGENT": (
+        "no agent is registered for this token. Every Bash and MCP call is blocked, /mezmo:setup included: type "
+        "/mezmo:governance-off, then run /mezmo:setup governance, which registers one"
+    ),
+    "EAGENTINACTIVE": "the agent for this token is deactivated; it needs a new personal access token",
+    "EPOLICYUNASSIGNED": "no policy applies to this token's agent; an admin must set a default policy",
 }
 
 HttpJson = Callable[[str, str, Optional[Mapping[str, Any]], float], Tuple[int, Dict[str, Any]]]
@@ -151,7 +155,8 @@ def load_config() -> Optional[Config]:
     """The governance settings, or None when governance is off.
 
     On, it raises HookContractError when they can't be used: an MCP URL with no Mezmo API, or no
-    governance service token saved for that API's host. The PreToolUse hook then blocks the call.
+    key saved for that API's host (an older setup's governance service token, else the personal
+    access token). The PreToolUse hook then blocks the call.
     """
     if not enabled():
         return None
@@ -166,11 +171,11 @@ def load_config() -> Optional[Config]:
     try:
         url = mezmo_settings.governance_url(mezmo_settings.CLAUDE_CODE)
         host = mezmo_settings.key_scope(urlparse(url).netloc, mezmo_settings.account_name(mezmo_settings.CLAUDE_CODE))
-        key = mezmo_settings.saved_key(mezmo_settings.GOVERNANCE, host).value
+        chosen = mezmo_settings.governance_key(host)
     except mezmo_settings.SettingsError as error:
         raise HookContractError(f"Mezmo Governance is on, but {error}") from error
-    if key is None:
-        reason = mezmo_settings.missing_key_reason(mezmo_settings.GOVERNANCE, host)
+    if chosen.problem or not chosen.key.value:
+        reason = chosen.problem
         if (mezmo_settings.read_config() or {}).get("unreadable"):
             # /mezmo:governance-off refuses an unreadable config.json too: only fixing the file helps.
             raise HookContractError(f"Mezmo Governance is on, but {reason}. Every Bash and MCP call is blocked until then")
@@ -178,7 +183,7 @@ def load_config() -> Optional[Config]:
             f"Mezmo Governance is on, but {reason}. Every Bash and MCP call is blocked, /mezmo:setup included: type "
             "/mezmo:governance-off, then run /mezmo:setup governance"
         )
-    return Config(url, key)
+    return Config(url, chosen.key.value)
 
 
 def required_config() -> Config:

@@ -1,12 +1,11 @@
 ---
 name: mezmo-setup
-description: Set up, reconfigure or check Mezmo for Codex - the Mezmo ledger and the Mezmo MCP server with a personal access token, and optionally Mezmo Governance on each tool call with a service token. Use when the user asks Codex to set up, configure, connect or check Mezmo, Mezmo Governance, the ledger, the Mezmo MCP or a Mezmo token.
+description: Set up, reconfigure or check Mezmo for Codex - the Mezmo ledger and the Mezmo MCP server with a personal access token, and optionally Mezmo Governance on each tool call with the same token. Use when the user asks Codex to set up, configure, connect or check Mezmo, Mezmo Governance, the ledger, the Mezmo MCP or a Mezmo token.
 ---
 
 # Set up Mezmo for Codex
 
-A **personal access token** turns on the ledger and the Mezmo MCP, and an optional **service token**
-turns on governance:
+One **personal access token** turns on the ledger, the Mezmo MCP and, if asked, governance:
 
 - **The ledger**: a hook records each tool call, with its arguments, in the Mezmo ledger, as the
   person the token belongs to. Only the Mezmo MCP server's tools keep their output unless setup
@@ -74,9 +73,13 @@ Tell the user, briefly:
   nothing, and says how to upgrade.
 - **A personal access token**, created in Mezmo under **User Preferences > Access Tokens**. If
   `--status` shows one is already saved for this environment, setup can keep it: add `--keep-key`.
-- **For governance only, a service token**: the token of the service account bound to Codex's agent
-  in Mezmo Governance, created under **Organization > API Keys**. The agent needs a policy, or every
-  call is refused.
+- **For governance, nothing more.** Setup registers an agent for the personal access token, named for
+  this user and machine, and Mezmo applies the account's default policy. The Claude Code plugin and a
+  rerun reuse that agent. Setup sends a test call and turns governance on only if Mezmo answers it.
+  An older setup's service token (from **Organization > API Keys**) keeps working until a run with
+  `--governance on`, or until Mezmo refuses it; then setup moves governance to the personal access
+  token once the test call passes. The service token stays saved for a plugin not yet updated, and
+  setup prints how to remove it once both plugins are updated.
 - **For another Mezmo environment only, its MCP URL**, such as `https://mcp.use.dev.mezmo.it/mcp`:
   add `--mcp-url <url>`. Don't ask for it otherwise.
 
@@ -108,9 +111,16 @@ it asks for no token, sends nothing to Mezmo and changes nothing else. To replac
 setup without them first.
 
 Tell them what it asks, in order: the personal access token, which they paste at a prompt that shows
-nothing, then press Enter; whether to turn on Mezmo Governance; and, if so, its service token. On a
-rerun, Enter at a token prompt keeps the one already saved. It checks each token with Mezmo, and saves
-nothing unless every check passes. The ledger switch is shared with the Claude Code plugin on this
+nothing, then press Enter; and whether to turn on Mezmo Governance. On a rerun, Enter at a token
+prompt keeps the one already saved. It checks the token with Mezmo, and saves nothing unless every
+check passes. If the governance test call fails, setup saves the rest with governance off, prints
+`FAIL` and what to fix, and exits 1:
+
+- No default policy: an admin sets one in Mezmo Governance, then they run setup again.
+- The agent is deactivated: they create a new personal access token and run setup again.
+- The token lacks a permission it names (`agent:write`, `service_account:read`,
+  `access_token:read`): an admin grants it, or they make a token that has it.
+- Another active agent has this user and machine's instance id: an admin deactivates it. The ledger switch is shared with the Claude Code plugin on this
 machine. Governance is on or off per Mezmo environment, and applies to Claude Code wherever it uses
 the same one. Ask them to tell you when
 it's done, and what it printed if it failed.

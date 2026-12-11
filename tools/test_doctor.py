@@ -837,7 +837,10 @@ class ClaudeCodeTests(DoctorTestCase):
             (None, {}, "warn", "Claude Code Mezmo", "not set up"),
             ({}, {}, "info", "Claude Code governance", "off (the default)"),
             ({"governance": True}, {}, "ok", "Claude Code governance", f"on, with a service token saved for {self.stub.api_host}"),
-            ({"governance": True, "governance_key": None}, {}, "FAIL", "Claude Code governance", "the hooks block every call"),
+            ({"governance": True, "governance_key": None}, {}, "ok", "Claude Code governance",
+             f"on, with the personal access token saved for {self.stub.api_host}"),
+            ({"governance": True, "pat": None, "governance_key": None}, {}, "FAIL", "Claude Code governance",
+             "the hooks block every call"),
             # A key saved for another host is never sent to this one.
             ({"governance": True, "host": "api.example.test"}, {}, "FAIL", "Claude Code governance", "the hooks block every call"),
             ({"governance": True}, {"MEZMO_MCP_URL": "https://api.example.test/mcp"}, "FAIL", "Claude Code Mezmo", "must start with mcp."),
@@ -863,7 +866,7 @@ class ClaudeCodeTests(DoctorTestCase):
                 on = setup is not None and setup.get("governance") is True
                 self.assertEqual(closed[0].startswith("ok") and "fails closed" in closed[0], on, result.stdout)
                 if status == "FAIL" and subject == "Claude Code governance":
-                    self.assertIn("Organization > API Keys", line)
+                    self.assertIn("User Preferences > Access Tokens", line)
                 if env:
                     self.assertIn("MEZMO_MCP_URL under env in ~/.claude/settings.json", line)
                 self.assertNotIn(PAT, result.stdout)
@@ -1363,7 +1366,9 @@ class CodexTests(DoctorTestCase):
             (None, "warn", "Codex Mezmo", "not set up"),
             ({}, "info", "Codex governance", "off (the default)"),
             ({"governance": True}, "ok", "Codex governance", "on, with a service token saved"),
-            ({"governance": True, "governance_key": None}, "FAIL", "Codex governance", "the hooks block every call"),
+            ({"governance": True, "governance_key": None}, "ok", "Codex governance", "on, with the personal access token"),
+            ({"governance": True, "pat": None, "governance_key": None}, "FAIL", "Codex governance",
+             "the hooks block every call"),
         ]
         for setup, status, subject, words in cases:
             with self.subTest(setup=setup):
@@ -1380,8 +1385,20 @@ class CodexTests(DoctorTestCase):
                 if status == "warn":
                     self.assertIn("~/.mezmo/bin/mezmo-setup", line)
                 if status == "FAIL":
-                    self.assertIn("Organization > API Keys", line)
+                    self.assertIn("User Preferences > Access Tokens", line)
                 self.assertIn("(from ~/.codex/config.toml)", self.lines(result, "Codex Mezmo")[0])
+
+    def test_an_unreadable_service_token_fails_as_the_hooks_do(self) -> None:
+        # The hooks block every call while it is saved: the personal access token beside it is not sent instead.
+        self.install(extra=f'\n[mcp_servers.mezmo]\nurl = "{self.stub.mcp_url}"\n')
+        self.set_up_mezmo(governance=True)
+        (self.home / ".mezmo" / "keys" / f"{self.stub.api_host.replace(':', '_')}.governance").chmod(0o644)
+
+        result = self.doctor()
+
+        line = next(found for found in self.lines(result, "Codex governance") if found.startswith("FAIL "))
+        self.assertIn("chmod 600", line)
+        self.assertEqual(result.returncode, 1, result.stdout)
 
     def test_settings_saved_by_setup_pass_with_no_variables(self) -> None:
         # What setup codex saves: the MCP URL in config.toml, config.json, and the keys in 0600 files (the store with no OS service).

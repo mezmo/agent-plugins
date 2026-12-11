@@ -183,14 +183,58 @@ class MockGovernanceTests(unittest.TestCase):
         support_settings.set_up_home(self.home, mcp_url=self.mcp_url, governance=None, ledger=None)
         result = self.run_hook(event("Read", "c5"), CODEX_HOOK)
         self.assertIn("isn't set up", json.loads(result.stdout)["systemMessage"])
-        # Governance on with no service token for the mock's host: denied, and Mezmo is never asked.
+        # Governance on with no key for the mock's host: denied, and Mezmo is never asked.
         support_settings.set_up_home(self.home, mcp_url=self.mcp_url, pat=None, governance_key=None)
         for hook in (HOOK, CODEX_HOOK):
             with self.subTest(hook=hook.name):
                 # A tool the mock would approve: the deny is the hook's own.
                 result = self.run_hook(event("mcp__github__list_issues", "c6"), hook)
                 self.assertEqual(self.decision(result), "deny")
-                self.assertIn("no governance service token is saved", result.stdout)
+                self.assertIn("no personal access token is saved", result.stdout)
+
+
+class SetupAgainstTheMockTests(unittest.TestCase):
+    """The README's walkthrough: Codex setup, with only a personal access token, registers its agent with the mock
+    and turns governance on; the hook then asks the mock with that token."""
+
+    def test_codex_setup_registers_its_agent_and_turns_governance_on(self) -> None:
+        state = mock_governance.governance_state()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), mock_governance.make_handler(["Bash"], [], state))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        mcp_url = f"http://127.0.0.1:{server.server_port}/mcp"
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            key_file = home / "keys-in" / "key"
+            key_file.parent.mkdir(mode=0o700)
+            key_file.write_text("local-test-pat", encoding="utf-8")
+            key_file.chmod(0o600)
+            # The file store, which config.json names: the child is past the tests' guard, and the Keychain or
+            # keyring it would pick is the developer's own, whatever HOME says.
+            settings = home / ".mezmo"
+            settings.mkdir(mode=0o700)
+            (settings / "config.json").write_text(json.dumps({"key_store": "file"}), encoding="utf-8")
+            calls = support_settings.store_calls()
+            env = {key: value for key, value in os.environ.items() if not key.startswith("MEZMO_")}
+            env.update(HOME=str(home), CODEX_HOME=str(home / ".codex"), NO_PROXY="*")
+            setup = Path(__file__).parent.parent / "codex" / "mezmo_setup.py"
+            command = [sys.executable, str(setup), "--key-file", str(key_file), "--delete-key-file", "--governance", "on",
+                       "--mcp-url", mcp_url, "--no-ledger", "--skip-codex-check"]
+            result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertNotIn("local-test-pat", result.stdout + result.stderr)
+            self.assertIn("registered the agent", result.stdout)
+            self.assertEqual(support_settings.store_calls(), calls)
+            self.assertTrue(any((settings / "keys").iterdir()))
+            registered = [agent for agent in state["agents"] if agent.get("instance_id")]
+            self.assertEqual(len(registered), 1)
+            self.assertEqual(registered[0]["user_id"], mock_governance.USER_ID)
+            # The hook sends the personal access token, and the mock denies Bash.
+            hook = subprocess.run([sys.executable, str(CODEX_HOOK)], input=json.dumps(event("Bash", "w1")), env=env,
+                                  capture_output=True, text=True, timeout=60)
+            self.assertIn('"permissionDecision":"deny"', hook.stdout.replace(" ", ""))
+            self.assertIn("mock policy", hook.stdout)
 
 
 class PolicyCreateTests(unittest.TestCase):

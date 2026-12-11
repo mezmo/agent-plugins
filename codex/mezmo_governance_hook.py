@@ -3,7 +3,7 @@
 
 Off unless Mezmo setup turned it on: until then it allows every call and records nothing, and before
 setup has run at all it says so once a session. Once on, it fails closed: an MCP URL with no Mezmo API
-to derive, or no governance service token saved for that API's host, blocks every call.
+to derive, or no key saved for that API's host, blocks every call.
 mezmo_settings.py decides where to ask and with which key.
 """
 
@@ -135,9 +135,10 @@ def status_url(decision_id: str, base: str | None = None) -> str:
 
 def authorization_header() -> str:
     host = urlparse(authorize_url()).netloc
-    key = mezmo_settings.saved_key(mezmo_settings.GOVERNANCE, host).value
-    if not key:
-        reason = mezmo_settings.missing_key_reason(mezmo_settings.GOVERNANCE, host)
+    chosen = mezmo_settings.governance_key(host)
+    key = chosen.key.value
+    if chosen.problem or not key:
+        reason = chosen.problem
         raise HookContractError(
             f"Mezmo Governance is on, but {reason}. Run ~/.mezmo/bin/mezmo-setup, or turn governance off there"
         )
@@ -1108,9 +1109,11 @@ def handle_event(
         except Exception as error:
             if refusal is not None:
                 refusal.append(("error", str(error)))
-            # A rejected service token: say where a current one comes from.
+            # A rejected token: say where a current one comes from.
             rejected = "HTTP 401" in str(error) or "HTTP 403" in str(error)
-            hint = f". Run ~/.mezmo/bin/mezmo-setup with a current service token: {mezmo_settings.GOVERNANCE_WHERE}" if rejected else ""
+            hint = (". In a terminal, outside Codex, which governance blocks, run ~/.mezmo/bin/mezmo-setup with a"
+                    " current personal access token: it registers its agent and moves governance to"
+                    " it: " + mezmo_settings.PAT_WHERE if rejected else "")
             return deny_output(
                 "Mezmo Governance could not authorize this exact tool call, so "
                 f"Codex blocked it: {error}{hint}"

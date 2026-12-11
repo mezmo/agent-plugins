@@ -80,7 +80,7 @@ Code 2.1.295 or later. Older
 versions ignore the hook's `onFailure: "block"`, so the tool runs. `--safe-mode` and
 `"disableAllHooks": true` turn the governance check off along with your other hooks.
 
-When governance blocks every call, as with a rejected, revoked or missing service token, Claude
+When governance blocks every call, as with a rejected, revoked or missing token, Claude
 can't run `/mezmo:setup` either: its steps are Bash calls. Type `/mezmo:governance-off`, then run
 `/mezmo:setup governance` with a working token. Claude Code runs that command's one script while it
 expands the command, not as a tool call, so the governance hook doesn't stop it. Claude can't run
@@ -126,7 +126,7 @@ them.
 
 | Command | What it does |
 | --- | --- |
-| `/mezmo:setup [ledger\|governance\|telemetry\|all] [--mcp-url <url>] [--here]` | The only setup: the personal access token, the ledger, governance and its service token, telemetry, and another Mezmo environment for everywhere or only this directory |
+| `/mezmo:setup [ledger\|governance\|telemetry\|all] [--mcp-url <url>] [--here]` | The only setup: the personal access token, the ledger, governance, telemetry, and another Mezmo environment for everywhere or only this directory |
 | `/mezmo:test` | Checks your tokens and shows what's set up and where it sends |
 | `/mezmo:remove [mezmo\|here\|telemetry\|all]` | Undoes setup. Uninstalling the plugin doesn't |
 | `/mezmo:governance-off` | Turns governance off when it blocks every call, `/mezmo:setup` included. See [Fail behavior](#fail-behavior) |
@@ -203,12 +203,19 @@ for its own task list, panes and sessions (`ccd_turn`, `ccd_session` and the lik
 Governance stays off until you turn it on in `/mezmo:setup governance`, and the ledger and Mezmo MCP
 don't need it. Until then the hook lets every call through and sends nothing to Governance.
 
-To use it, register an agent for Claude Code in Mezmo Governance, bind it to a service account,
-and attach a policy. Create the service account's token in Mezmo under **Organization > API Keys**.
-Setup checks the token without recording a decision, saves it for the environment's API host, and
-turns governance on.
+It uses your personal access token. Setup registers an agent for that token, named for your
+user and machine, with no policy, so Mezmo applies the account's default policy; the Codex
+plugin and a rerun reuse it. Setup then sends a test call and turns governance on only if Mezmo
+answers it. When it can't, it keeps governance off and says what failed and who can fix it: an
+admin sets a default policy, grants the token `agent:write` and `service_account:read`, or
+deactivates another agent with your instance id; or you create a new token for a deactivated
+agent. A governance service token an older setup saved keeps working until you run
+`/mezmo:setup governance` again, which moves governance to the personal access token once the test
+call passes. The new agent gets the account's default policy, which may differ from the older
+agent's. The service token stays saved, so a Codex plugin not yet updated keeps working; setup
+prints how to remove it once both plugins are updated.
 
-Once it is on, governance fails closed: with no service token saved for the environment in use,
+Once it is on, governance fails closed: with no token saved for the environment in use,
 an MCP URL with no Mezmo API, or an unreadable `~/.mezmo/config.json`, every Bash and MCP call is
 blocked, with a message that says how to fix it. Governance sends to
 `<API>/governance/workflow/authorize`, where `<API>` comes from the [MCP URL](#mezmo-mcp).
@@ -574,9 +581,9 @@ naming an account only ever uses that account's token, never the environment's o
 account's; with none saved it sends nothing and says so. `/mezmo:test` shows the account and company
 of the token the directory uses.
 
-- **Governance is per account.** Each account has its own switch and governance token, as its
-  service account belongs to that account. Turning governance on for the environment, or for one
-  account, changes no other.
+- **Governance is per account.** Each account has its own switch, and governance sends that
+  account's own personal access token, whose agent belongs to that account. Turning governance on
+  for the environment, or for one account, changes no other.
 - **Directories naming no account** use the token saved for the environment itself. Once an
   environment has account tokens, the session notice says which account that is.
 - **Telemetry isn't per account.** It goes to the one ingestion key set by `/mezmo:setup telemetry`.
@@ -630,8 +637,8 @@ environment by setting `MEZMO_MCP_URL` in the managed settings' `env`, which win
 | The session says Mezmo isn't set up | Run `/mezmo:setup` |
 | No personal access token for this environment | Create one in Mezmo under **User Preferences > Access Tokens**, then run `/mezmo:setup` in that directory |
 | Calls go to the wrong Mezmo environment | `/mezmo:test` shows the MCP URL in use and the settings file that set it. Fix or remove `MEZMO_MCP_URL` there |
-| Every call blocked: no governance service token is saved | Governance is on without a token for this environment. `/mezmo:setup` is blocked too: type `/mezmo:governance-off`, then create one under **Organization > API Keys** and run `/mezmo:setup governance` |
-| Tool calls blocked with `HTTP 401` | Mezmo Governance rejected the service token, and `/mezmo:setup` is blocked too: type `/mezmo:governance-off`, then run `/mezmo:setup governance` with a current one |
+| Every call blocked: no personal access token is saved | Governance is on without a token for this environment. `/mezmo:setup` is blocked too: type `/mezmo:governance-off`, then create one under **User Preferences > Access Tokens** and run `/mezmo:setup governance` |
+| Tool calls blocked with `HTTP 401` | Mezmo Governance rejected the token, and `/mezmo:setup` is blocked too: type `/mezmo:governance-off`, then run `/mezmo:setup governance` with a current one |
 | Blocked with `ENOAGENT`, `EAGENTINACTIVE` or `EPOLICYUNASSIGNED` | The token works, but no active agent with a policy is bound to its service account |
 | Blocked with `approval still pending` | Nobody decided in time. Approve the call in Mezmo, and Claude's retry goes through |
 | `/mezmo:test` shows the ledger's last send failed with `HTTP 401` | The ledger rejected the personal access token: a wrong or expired one, or one for another environment. Run `/mezmo:setup` with a current one |
