@@ -13,6 +13,7 @@ import {
   callDigest,
   callIdentity,
   GovernanceError,
+  MAX_INTENT,
   splitToolName,
 } from "../client.ts";
 
@@ -376,3 +377,28 @@ test(
       }
     }),
 );
+
+test("an intent goes on every item, trimmed and cut by code point to Mezmo's limit", () => {
+  const shell = { command: "cd /repo && rm -rf build" };
+  const split = approvalPayload({
+    sessionId: "s",
+    toolCallId: "c",
+    toolName: "Bash",
+    arguments: shell,
+    shellCommandField: "command",
+    intent: "  Clear the build  ",
+  });
+  assert.deepEqual(
+    split.items.map((item) => item.tool_call_intent),
+    ["Clear the build", "Clear the build"],
+  );
+  // A character outside the BMP is two UTF-16 units: the cut keeps it whole.
+  const long = "x".repeat(MAX_INTENT - 1) + "😀😀";
+  const cut = approvalPayload({ sessionId: "s", toolCallId: "c", toolName: "weatherTool", arguments: {}, intent: long });
+  assert.equal(MAX_INTENT, 2048);
+  assert.equal(cut.items[0].tool_call_intent, "x".repeat(MAX_INTENT - 1) + "😀");
+  for (const intent of [undefined, null, "", "   "]) {
+    const none = approvalPayload({ sessionId: "s", toolCallId: "c", toolName: "weatherTool", arguments: {}, intent });
+    assert.equal("tool_call_intent" in none.items[0], false);
+  }
+});

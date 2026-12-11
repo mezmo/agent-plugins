@@ -10,11 +10,12 @@ import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, List
 
 from mezmo_governance_claude_agent_sdk.bash_parts import bash_items, drop_part_fields
 from mezmo_governance_claude_agent_sdk.client import (
     AGENT,
+    MAX_INTENT_CHARACTERS,
     GovernanceError,
     HttpJson,
     approval_payload,
@@ -52,6 +53,18 @@ def tool_use_id_from(input_data: Mapping[str, Any], tool_use_id: str | None) -> 
     return None
 
 
+def add_intent(items: List[Dict[str, Any]], intent: Any) -> List[Dict[str, Any]]:
+    """Give every item the agent's stated reason for the call, cut to Mezmo's limit.
+
+    The parts of a split command share one reason, so each gets it. The agent writes the reason
+    itself and nothing checks it against the call. A missing, blank or non-string one sends none.
+    """
+    if isinstance(intent, str) and intent.strip():
+        for item in items:
+            item["tool_call_intent"] = intent.strip()[:MAX_INTENT_CHARACTERS]
+    return items
+
+
 def hook_payload(input_data: Any, tool_use_id: str | None) -> dict[str, Any]:
     if not isinstance(input_data, Mapping):
         raise GovernanceError("hook input must be a JSON object")
@@ -77,6 +90,8 @@ def hook_payload(input_data: Any, tool_use_id: str | None) -> dict[str, Any]:
         else:
             # Sent whole, it still never takes the parser's field names from the input.
             payload["items"][0]["arguments"] = drop_part_fields(arguments)
+        # Claude writes a description for every Bash command: approvers see it as the reason.
+        add_intent(payload["items"], arguments.get("description"))
     return payload
 
 
