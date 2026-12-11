@@ -339,6 +339,46 @@ class AntigravityGovernanceHookTests(unittest.TestCase):
         self.assertIn("disk full", stderr.getvalue())
 
 
+class IntentTests(unittest.TestCase):
+    """Antigravity's toolAction, else its toolSummary, goes to Mezmo as tool_call_intent."""
+
+    def test_an_mcp_call_sends_its_tool_action(self) -> None:
+        (item,) = hook.approval_payload("PreToolUse", hook_event("PreToolUse"))["items"]
+        self.assertEqual(item["tool_call_intent"], "Deleting the demo pod")
+        # The MCP call's arguments are still only its own.
+        self.assertEqual(item["arguments"], {"namespace": "staging", "name": "demo-pod"})
+
+    def test_every_part_of_a_split_command_gets_the_intent(self) -> None:
+        event = shell_event("PreToolUse")
+        event["toolCall"]["args"]["CommandLine"] = "cd /repo && rm -rf build"
+        items = hook.approval_payload("PreToolUse", event)["items"]
+        self.assertEqual([item["tool_call_intent"] for item in items], ["Deleting the demo pod"] * 2)
+
+    def test_the_summary_is_used_without_an_action(self) -> None:
+        for action in (None, "", "   ", 3):
+            with self.subTest(action=action):
+                event = shell_event("PreToolUse")
+                if action is None:
+                    del event["toolCall"]["args"]["toolAction"]
+                else:
+                    event["toolCall"]["args"]["toolAction"] = action
+                (item,) = hook.approval_payload("PreToolUse", event)["items"]
+                self.assertEqual(item["tool_call_intent"], "Delete pod")
+
+    def test_no_usable_reason_sends_no_intent(self) -> None:
+        event = shell_event("PreToolUse")
+        del event["toolCall"]["args"]["toolAction"]
+        event["toolCall"]["args"]["toolSummary"] = " "
+        (item,) = hook.approval_payload("PreToolUse", event)["items"]
+        self.assertNotIn("tool_call_intent", item)
+
+    def test_the_intent_is_cut_to_mezmos_limit(self) -> None:
+        event = hook_event("PreToolUse")
+        event["toolCall"]["args"]["toolAction"] = "x" * 3000
+        (item,) = hook.approval_payload("PreToolUse", event)["items"]
+        self.assertEqual(item["tool_call_intent"], "x" * 2048)
+
+
 class ShellCommandPartsTests(unittest.TestCase):
     COMMAND = "cd /repo && rm -rf build"
 

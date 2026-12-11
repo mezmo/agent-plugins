@@ -190,7 +190,11 @@ through HTTP 409 ([identity](../docs/protocol.md#identity)). The post-tool
 record has `decision_id` and `request_id` set to `null` for the same reason.
 
 Built-in tool arguments go to Mezmo as Antigravity sends them, including the
-model's `toolAction` and `toolSummary` notes.
+model's `toolAction` and `toolSummary` notes. For every call, MCP calls too,
+`toolAction`, else `toolSummary`, also goes on every item as
+`tool_call_intent`, cut to 2,048 characters, which Mezmo shows approvers as the
+call's reason. The model writes it, so it is a claim, not proof
+([optional item field](../docs/protocol.md#optional-item-field)).
 
 PreToolUse deny stdout:
 

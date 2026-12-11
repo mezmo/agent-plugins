@@ -656,6 +656,40 @@ def shell_command_field(tool_call: NormalizedToolCall) -> Optional[str]:
     return SHELL_TOOLS.get(tool_call.name)
 
 
+# Mezmo answers HTTP 400 to a longer tool_call_intent.
+MAX_INTENT_CHARACTERS = 2048
+
+
+def add_intent(items: List[Dict[str, Any]], intent: Any) -> List[Dict[str, Any]]:
+    """Give every item the agent's stated reason for the call, cut to Mezmo's limit.
+
+    The parts of a split command share one reason, so each gets it. The agent writes the reason
+    itself and nothing checks it against the call. A missing, blank or non-string one sends none.
+    """
+    if isinstance(intent, str) and intent.strip():
+        for item in items:
+            item["tool_call_intent"] = intent.strip()[:MAX_INTENT_CHARACTERS]
+    return items
+
+
+# Antigravity gives every tool call, MCP calls included, a line on what it does and a shorter
+# summary, both written by the model. Either is the call's reason, the action line first.
+INTENT_FIELDS = ("toolAction", "toolSummary")
+
+
+def stated_intent(event: Mapping[str, Any]) -> Optional[str]:
+    """The model's own reason for the call, from toolCall.args, which MCP calls keep it in too."""
+    tool_call = event.get("toolCall")
+    arguments = tool_call.get("args") if isinstance(tool_call, dict) else None
+    if not isinstance(arguments, dict):
+        return None
+    for field in INTENT_FIELDS:
+        value = arguments.get(field)
+        if isinstance(value, str) and value.strip():
+            return value
+    return None
+
+
 def approval_payload(event_name: str, event: Mapping[str, Any]) -> dict[str, Any]:
     tool_call = normalize_tool_call(event)
     identity = call_identity(event, tool_call)
@@ -672,6 +706,7 @@ def approval_payload(event_name: str, event: Mapping[str, Any]) -> dict[str, Any
             "arguments": drop_part_fields(tool_call.arguments) if field else tool_call.arguments,
         }
     ]
+    add_intent(items, stated_intent(event))
     return {
         "version": 1,
         "decision_id": identity.decision_id,
