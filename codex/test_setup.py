@@ -1428,8 +1428,11 @@ class SkillTests(unittest.TestCase):
         text = " ".join(self.skills()["mezmo-setup"].split())
         step = text[text.index("## 8. Offer a first try"):]
         self.assertIn("the person picks one or none", step)
-        self.assertIn("offer a try only when `--status` shows the ledger on", step)
-        self.assertIn("With the ledger off, offer none.", step)
+        self.assertIn(
+            "offer a try only when `--status` shows the ledger on and the Codex MCP line shows setup's own entry",
+            step)
+        self.assertIn("`not set up` or `(not written by setup)`", step)
+        self.assertIn("With the ledger off or no MCP entry of setup's, offer none.", step)
         offered = set(re.findall(r"`((?:get|list)_\w+)`", step.split("1. ", 1)[1]))
         # Every tool a try calls is one the MCP entry setup writes turns on; none is a governance tool.
         self.assertEqual(offered, set(mezmo_setup.MCP_TOOLS))

@@ -73,15 +73,27 @@ class SetupSkillTests(unittest.TestCase):
         self.assertIn("my team's agents", offers[1])
         self.assertIn("last Governance decision and which role can approve it", offers[2])
 
-    def test_each_mode_gets_only_the_tries_its_switches_allow(self) -> None:
+    def offered(self, ledger: bool, governance: bool) -> list:
+        """The offers the closing yields for a mode: its first three whose switch is on, whatever tools are loaded."""
+        on = {"Ledger": ledger, "Governance": governance}
+        offers = self.offers()
+        return [n for n in sorted(offers) if on[offers[n].split(" on:", 1)[0].split(". ", 1)[1]]][:3]
+
+    def test_each_mode_gets_the_tries_its_switches_allow(self) -> None:
         step = self.text[self.text.index("### Offer a first try"):]
-        self.assertIn("Offer a try only when setup turned on what it uses", step)
-        self.assertIn("governance tries when governance is on and its tool is among your tools", step)
-        self.assertIn(
-            "So the ledger alone gets 1, 3 and 4; governance alone gets 2 and 5; both get 1, 2 and 3.", step)
-        # A ledger-only or governance-only setup never gets the other switch's offer.
-        for number, switch in ((1, "Ledger"), (3, "Ledger"), (4, "Ledger"), (2, "Governance"), (5, "Governance")):
-            self.assertIn(f"{number}. {switch} on:", self.offers()[number])
+        self.assertIn("Choose the tries by what setup turned on, not by which tools are loaded", step)
+        self.assertEqual(self.offered(ledger=True, governance=False), [1, 3, 4])
+        self.assertEqual(self.offered(ledger=False, governance=True), [2, 5])
+        self.assertEqual(self.offered(ledger=True, governance=True), [1, 2, 3])
+        self.assertEqual(self.offered(ledger=False, governance=False), [])
+        self.assertIn("So the ledger alone gets 1, 3 and 4; governance alone gets 2 and 5; both get 1, 2 and 3.", step)
+
+    def test_a_first_time_setup_offers_governance_before_the_mcp_is_connected(self) -> None:
+        # The MCP connects only after a reload, so a tool-presence gate drops these for every new user.
+        step = self.text[self.text.index("### Offer a first try"):]
+        self.assertNotIn("among your tools", step)
+        self.assertIn("After you reload, try:", step)
+        self.assertIn("Mezmo's MCP does not serve it yet", step)
 
     def test_no_token_goes_in_a_command_line(self) -> None:
         self.assertNotIn("--key ", self.text.replace("--key-file", ""))

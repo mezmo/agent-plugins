@@ -287,10 +287,10 @@ Tell the user:
 
 ### Offer a first try
 
-End with up to three numbered one-line offers; the person picks one or none. Offer a try only when
-setup turned on what it uses: ledger tries when the ledger is on, governance tries when governance
-is on and its tool is among your tools, loaded or deferred. Take the first three that apply, in
-this order, and name no tool that is not here:
+End with up to three numbered one-line offers; the person picks one or none. Choose the tries by
+what setup turned on, not by which tools are loaded: the Mezmo MCP connects only after a reload,
+so a new setup has none of them yet. Take the first three whose switch is on, in this order. If the
+MCP is not connected yet, say "After you reload, try:" before them.
 
 1. Ledger on: "What did my team's agents do on `<service/env>` in the last 24 hours?"
    (`list_ledger_entries` with `target`; each entry names the person.) Ask for the service.
@@ -304,4 +304,5 @@ this order, and name no tool that is not here:
    `pending`.)
 
 So the ledger alone gets 1, 3 and 4; governance alone gets 2 and 5; both get 1, 2 and 3. They run
-once the MCP is connected (after the reload above).
+once the MCP is connected (after the reload above). If the person picks a governance try and its
+tool is missing after the reload, say Mezmo's MCP does not serve it yet; never fail silently.
