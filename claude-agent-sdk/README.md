@@ -192,6 +192,11 @@ comes from the callback's second argument, else the input's `tool_use_id`. A
 call without either gets a random `generated-<uuid>`, so it never reuses an
 earlier decision. An audit line for such a call has `null` ids.
 
+A Bash call's `description` also goes on every item as `tool_call_intent`, cut
+to 2,048 characters, which Mezmo shows approvers as the call's reason. Claude
+writes it, so it is a claim, not proof. Other tools send none
+([optional item field](../docs/protocol.md#optional-item-field)).
+
 ### Tool names for policy
 
 Built-in tools (`Bash`, `Read`, `Write`, `Edit`, `WebFetch` and the rest) use

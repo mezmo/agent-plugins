@@ -61,6 +61,19 @@ function toolUseIdFrom(input: HookInput, toolUseID: string | undefined): string 
   return "";
 }
 
+// Claude writes a description for every Bash command: approvers see it as the call's reason.
+function bashDescription(input: HookInput): string | undefined {
+  if (input.tool_name !== "Bash") {
+    return undefined;
+  }
+  const toolInput = input.tool_input;
+  if (!toolInput || typeof toolInput !== "object" || Array.isArray(toolInput)) {
+    return undefined;
+  }
+  const description = (toolInput as Record<string, unknown>).description;
+  return typeof description === "string" ? description : undefined;
+}
+
 function deny(reason: string): PreToolUseDeny {
   return {
     hookSpecificOutput: {
@@ -88,6 +101,7 @@ export function createMezmoGovernanceHooks(options: { fetchImpl?: FetchLike } = 
         eventName: "PreToolUse",
         // The Bash tool runs bash on every OS (Git Bash on Windows), so it splits everywhere.
         shellCommandField: input.tool_name === "Bash" ? "command" : undefined,
+        intent: bashDescription(input),
       });
       const decision = await authorize(payload, { fetchImpl: options.fetchImpl });
       if (decision.approved) {
