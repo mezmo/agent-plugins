@@ -651,6 +651,38 @@ def shell_command_field(tool_call: NormalizedToolCall) -> Optional[str]:
     return SHELL_TOOLS.get(tool_call.name)
 
 
+# Mezmo answers HTTP 400 to a longer tool_call_intent.
+MAX_INTENT_CHARACTERS = 2048
+
+
+def add_intent(items: List[Dict[str, Any]], intent: Any) -> List[Dict[str, Any]]:
+    """Give every item the agent's stated reason for the call, cut to Mezmo's limit.
+
+    The parts of a split command share one reason, so each gets it. The agent writes the reason
+    itself and nothing checks it against the call. A missing, blank or non-string one sends none.
+    """
+    if isinstance(intent, str) and intent.strip():
+        for item in items:
+            item["tool_call_intent"] = intent.strip()[:MAX_INTENT_CHARACTERS]
+    return items
+
+
+# The tools whose input holds the model's own reason for the call, each with the fields that
+# may hold it, best first. Gemini CLI asks for an optional description of each shell command.
+INTENT_FIELDS = {"run_shell_command": ("description",)}
+
+
+def stated_intent(tool_call: NormalizedToolCall) -> Optional[str]:
+    """The agent's stated reason for a call to its own tool: the first INTENT_FIELDS field it filled."""
+    if tool_call.namespace != AGENT:
+        return None
+    for field in INTENT_FIELDS.get(tool_call.name, ()):
+        value = tool_call.arguments.get(field)
+        if isinstance(value, str) and value.strip():
+            return value
+    return None
+
+
 def approval_payload(event: Mapping[str, Any]) -> dict[str, Any]:
     tool_call = normalize_tool_call(event)
     identity = call_identity(event, tool_call)
@@ -667,6 +699,7 @@ def approval_payload(event: Mapping[str, Any]) -> dict[str, Any]:
             "arguments": drop_part_fields(tool_call.arguments) if field else tool_call.arguments,
         }
     ]
+    add_intent(items, stated_intent(tool_call))
     return {
         "version": 1,
         "decision_id": identity.decision_id,

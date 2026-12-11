@@ -276,6 +276,50 @@ class GeminiCliGovernanceHookTests(unittest.TestCase):
         self.assertIn("disk full", stderr.getvalue())
 
 
+class IntentTests(unittest.TestCase):
+    """A shell command's description goes to Mezmo as tool_call_intent, for approvers to read."""
+
+    def items(self, command: str, **tool_input: Any) -> list[dict[str, Any]]:
+        event = shell_event("BeforeTool")
+        event["tool_input"] = {"command": command, **tool_input}
+        return hook.approval_payload(event)["items"]
+
+    def test_a_description_is_the_intent_and_stays_an_argument(self) -> None:
+        (item,) = self.items("kubectl get pods", description="List the pods")
+        self.assertEqual(item["tool_call_intent"], "List the pods")
+        self.assertEqual(item["arguments"]["description"], "List the pods")
+
+    def test_every_part_of_a_split_command_gets_the_intent(self) -> None:
+        items = self.items("cd /repo && rm -rf build", description="Clear the build")
+        self.assertEqual([item["tool_call_intent"] for item in items], ["Clear the build"] * 2)
+
+    def test_a_command_sent_whole_still_gets_the_intent(self) -> None:
+        with patch.object(hook.os, "name", "nt"):
+            (item,) = self.items("cd /repo && rm -rf build", description="Clear the build")
+        self.assertEqual(item["tool_call_intent"], "Clear the build")
+
+    def test_no_usable_description_sends_no_intent(self) -> None:
+        for tool_input in ({}, {"description": ""}, {"description": "   "}, {"description": 42}):
+            with self.subTest(tool_input=tool_input):
+                for item in self.items("cd /repo && ls", **tool_input):
+                    self.assertNotIn("tool_call_intent", item)
+
+    def test_the_intent_is_cut_to_mezmos_limit(self) -> None:
+        (item,) = self.items("ls", description="x" * 3000)
+        self.assertEqual(item["tool_call_intent"], "x" * 2048)
+
+    def test_other_tools_send_no_intent_even_with_a_description(self) -> None:
+        event = hook_event("BeforeTool")
+        event["tool_input"] = {**event["tool_input"], "description": "Delete the pod"}
+        (item,) = hook.approval_payload(event)["items"]
+        self.assertNotIn("tool_call_intent", item)
+        event = shell_event("BeforeTool")
+        event["tool_name"] = "write_file"
+        event["tool_input"] = {"file_path": "a.txt", "description": "Write a file"}
+        (item,) = hook.approval_payload(event)["items"]
+        self.assertNotIn("tool_call_intent", item)
+
+
 class ShellCommandPartsTests(unittest.TestCase):
     COMMAND = "cd /repo && rm -rf build"
 
