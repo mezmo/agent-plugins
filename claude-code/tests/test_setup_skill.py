@@ -19,7 +19,7 @@ class SetupSkillTests(unittest.TestCase):
     def test_each_token_says_where_to_make_it(self) -> None:
         pat = self.text[self.text.index("## 4. "):self.text.index("## 5. ")]
         self.assertIn("**User Preferences > Access Tokens**", pat)
-        self.assertIn("save-key --kind pat --key-file", pat)
+        self.assertIn("save-key --kind pat --from-clipboard", pat)
         governance = self.text[self.text.index("## 5. "):self.text.index("## 6. ")]
         # Governance runs on the personal access token: no second token to ask for.
         self.assertNotIn("Organization > API Keys", governance)
@@ -32,16 +32,38 @@ class SetupSkillTests(unittest.TestCase):
         self.assertIn("even when the user chose only", before_on)
         self.assertIn("save-key --kind pat", before_on)
 
-    def test_the_user_picks_the_file_or_the_chat_and_is_warned_about_the_chat(self) -> None:
-        step = self.text[self.text.index("### Pass new tokens through a private file"):self.text.index("## 4. ")]
-        own = step.index("**Recommended: fill the file yourself.**")
-        chat = step.index("**Or paste it in the chat.**")
-        self.assertLess(own, chat)
-        self.assertIn('`! pbpaste > "<KEY_FILE>"`', step)
-        warning = step[chat:]
-        for words in ("stays in this conversation's transcript", "model provider", "local session log"):
-            self.assertIn(words, warning)
-        self.assertIn("If the user pastes a token without being asked, give the same warning once", step)
+    def test_tokens_come_from_the_clipboard_and_no_command_is_offered_to_copy(self) -> None:
+        # Copying a command out of the chat would replace the token on the clipboard.
+        self.assertIn("Don't show them a command to run or copy", self.text)
+        self.assertNotIn("pbpaste >", self.text)
+        # The fallback makes a fresh private file, never one at a fixed path that could hold something already.
+        self.assertIn("create-key-file", self.text)
+        self.assertNotIn("install -m 600", self.text)
+
+    def test_a_token_pasted_in_the_chat_is_warned_about_once_and_goes_through_a_file(self) -> None:
+        self.assertIn("If the user pastes a token in the chat anyway, warn once", self.text)
+        self.assertIn("stays in this conversation's transcript", self.text)
+        self.assertIn("delete-key-file", self.text)
+
+    def test_an_inherited_account_gets_its_own_token_not_the_shared_one(self) -> None:
+        step = self.text[self.text.index("## 4. "):self.text.index("## 5. ")]
+        self.assertIn("except on the different-account path or with `--here`", step)
+        self.assertIn("one whose account comes from somewhere other than this project's", step)
+
+    def test_another_account_never_switches_the_ledger_for_every_project(self) -> None:
+        self.assertIn("on the different-account path leave it as it is", self.text)
+
+    def test_it_offers_another_account_for_this_project(self) -> None:
+        self.assertIn("**A different Mezmo account for this project**", self.text)
+        self.assertIn("as if the arguments had `--here`", self.text)
+        # Another account in the same environment needs no MCP URL.
+        self.assertIn("keep the MCP URL already in effect", self.text)
+        # ...but its commands still name it, so they follow this project's settings, not the session's.
+        self.assertIn("give `save-key` and `set` the MCP URL status shows as `--mcp-url`", self.text)
+
+    def test_it_says_what_each_part_needs(self) -> None:
+        self.assertIn("Mezmo MCP and governance all use one **personal access token**", self.text)
+        self.assertIn("leave `--from-clipboard` out of the `configure` command", self.text)
 
     def test_no_token_goes_in_a_command_line(self) -> None:
         self.assertNotIn("--key ", self.text.replace("--key-file", ""))

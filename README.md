@@ -565,14 +565,21 @@ in your local audit log.
 /plugin install mezmo@mezmo
 ```
 
-Then run `/mezmo:setup` with a Mezmo personal access token (User Preferences >
-Access Tokens). It keeps the token in the system credential store, turns on
-the ledger and connects Mezmo MCP with it, so you can ask Claude to
-investigate and it reads the ledger first. Governance is optional:
-`/mezmo:setup governance` turns it on with the same token. `/mezmo:test`
-shows the ledger's last send. The plugin reads none of the variables below:
-setup is its only configuration, and `MEZMO_MCP_URL` picks another Mezmo
-environment. Details: [claude-code/](claude-code/).
+This installs at user scope, for every project, which is right: the install
+scope doesn't pick a Mezmo environment or account, setup does. Then run
+`/mezmo:setup`: it asks you to copy a Mezmo personal access token (User
+Preferences > Access Tokens) and reads it from the clipboard. It keeps the token
+in the system credential store, turns on the ledger and connects Mezmo MCP
+with it, so you can ask Claude to investigate and it reads the ledger first.
+Governance is optional: `/mezmo:setup governance` turns it on with the same
+token. `/mezmo:test` shows the ledger's last send.
+
+For a project in another Mezmo environment or account, run
+`/mezmo:setup --here` in that project: its environment and account then apply
+there only, so one directory per environment or account works. The plugin
+reads none of the variables below: setup is its only configuration, and
+`MEZMO_MCP_URL` picks another Mezmo environment. Details:
+[claude-code/](claude-code/).
 
 ### Codex CLI, Copilot CLI and Droid
 

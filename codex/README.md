@@ -101,7 +101,7 @@ script runs it, it asks nothing and needs a token from `--key-file` or
 | Flag | What it does |
 | --- | --- |
 | `--mcp-url URL` | Another Mezmo environment's MCP URL. Default: the one Codex uses now, else `https://mcp.mezmo.com/mcp` |
-| `--key-file PATH` | Read the personal access token from a private file: mode `0600`, in a `0700` folder, not a symlink. `python3 mezmo_key_file.py create-key-file` makes an empty one and prints its path |
+| `--key-file PATH` | Read the personal access token from a private file: mode `0600`, not a symlink, in a folder only you can write to, such as your home folder. `python3 mezmo_key_file.py create-key-file` makes an empty one and prints its path |
 | `--keep-key` | Use the personal access token saved for this environment |
 | `--governance on\|off` | Turn Mezmo Governance on or off for this MCP URL's Mezmo environment only; others keep their own setting. Default: as saved, else off. Once Codex setup has run, turning it or the ledger off with no other option only saves that switch: no token prompt, nothing sent to Mezmo, nothing else changed |
 | `--governance-key-file PATH` | Read an older setup's governance service token from a private file |

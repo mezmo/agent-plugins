@@ -18,8 +18,8 @@ governance go to the Mezmo API derived from it. Production unless MEZMO_MCP_URL 
   remove     delete the settings and this host's keys, and MEZMO_MCP_URL from the user's settings
              (--here: from this directory's)
 
-Keys are only ever read from a private file (--key-file, which mezmo_common.py create-key-file
-makes), so they never appear in a command line, and they are never printed.
+Keys are only ever read from the clipboard (--from-clipboard) or a private file (--key-file), so they
+never appear in a command line, and they are never printed.
 """
 
 from __future__ import annotations
@@ -250,6 +250,11 @@ def _write_settings(path: pathlib.Path, data: Mapping[str, Any]) -> None:
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise
+
+
+# Mezmo's tokens, as auth-provider makes them: a type prefix, then 32 hex digits and an 8-digit checksum.
+TOKEN_SHAPES = {ms.PAT: re.compile(r"sta_[0-9a-f]{40}"), ms.GOVERNANCE: re.compile(r"sts_[0-9a-f]{40}")}
+TOKEN_WHAT = {ms.PAT: "personal access token (sta_...)", ms.GOVERNANCE: "service token (sts_...)"}
 
 
 def check_writable(path: pathlib.Path) -> None:
@@ -542,7 +547,9 @@ def status(claude: ClaudeRunner = mc.run_claude, cwd: Optional[pathlib.Path] = N
         print(f"FAIL: {error}")
         return 1
     if account:
-        print(f"Account:    {account} (its own tokens; MEZMO_ACCOUNT)")
+        where = ("--account" if account_override is not None
+                 else settings_mcp_url(cwd, ms.ACCOUNT_ENV)[1] or "the environment")
+        print(f"Account:    {account} (its own tokens; MEZMO_ACCOUNT from {where})")
     try:
         session_account = ms.account_name(ms.CLAUDE_CODE)
     except ms.SettingsError:
@@ -721,7 +728,10 @@ def _parser() -> argparse.ArgumentParser:
                      "it stays while the API host does. save-key --kind pat --here sets it from the token")
     save = sub.add_parser("save-key", help="Check a key against Mezmo and save it for the API host", allow_abbrev=False)
     save.add_argument("--kind", choices=ms.KINDS, required=True)
-    save.add_argument("--key-file", type=pathlib.Path, required=True, help="a private 0600 file holding the key")
+    source = save.add_mutually_exclusive_group(required=True)
+    source.add_argument("--from-clipboard", action="store_true",
+                        help="read the key from the clipboard, so it is never in a command, the chat or a file")
+    source.add_argument("--key-file", type=mc.key_file_path, help="a private 0600 file holding the key")
     save.add_argument("--delete-key-file", action="store_true", help="delete the key file afterwards, even on failure")
     save.add_argument("--mcp-url", help="save it for this MCP URL's environment instead of the current one")
     save.add_argument("--account", help="save it for this account id instead of the current one ('' for none)")
@@ -811,7 +821,11 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
             return 0
         if args.command == "save-key":
             try:
-                key = mc.read_key_file(args.key_file)
+                key = mc.read_clipboard() if args.from_clipboard else mc.read_key_file(args.key_file)
+                # Whatever else the clipboard holds, such as a password copied after the token, is never sent.
+                if args.from_clipboard and not TOKEN_SHAPES[args.kind].fullmatch(key):
+                    raise SetupError(f"The clipboard doesn't hold a Mezmo {TOKEN_WHAT[args.kind]}: copy it again, "
+                                     "then try again. Nothing was sent or saved.")
                 here = args.here and args.kind == ms.PAT
                 if here:
                     # Checked first, so a settings file it can't write never leaves a token saved for nothing.
@@ -820,12 +834,13 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
                 # another one keeps it: a pasted token for the wrong account is refused, and moving it takes
                 # --account with the token's own id.
                 account = current_account(args.account, cwd)
-                scope = save_key(args.kind, key, current_url(args.mcp_url, cwd)[0], send, account=account,
-                                 here=cwd if here else None)
+                url = current_url(args.mcp_url, cwd)[0]
+                scope = save_key(args.kind, key, url, send, account=account, here=cwd if here else None)
                 if here:
                     path = local_settings_path(cwd)
-                    named = {ms.ACCOUNT_ENV: scope.partition("#")[2], **({ms.MCP_URL_ENV: args.mcp_url.strip()}
-                                                                        if args.mcp_url else {})}
+                    # The environment too, the one the token was saved for: a project inheriting its URL would
+                    # otherwise move with a later user-wide change, away from its token.
+                    named = {ms.ACCOUNT_ENV: scope.partition("#")[2], ms.MCP_URL_ENV: url.strip()}
                     set_env(path, named)
                     print(f"ok    {' and '.join(f'{k}={v}' for k, v in named.items())} in {path}")
             finally:
