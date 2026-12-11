@@ -459,6 +459,41 @@ class CodexGovernanceHookTests(unittest.TestCase):
             governance_key("sts_test")
 
 
+@patch.dict(os.environ, ENV)
+class EndedAccountTests(unittest.TestCase):
+    """LOG-25781, in this process: the switch-off write failing, and another hook writing it first."""
+
+    PAYMENT = (402, {"code": "EPAYMENTREQUIRED", "status": 402, "message": "Payment Required"})
+
+    def setUp(self) -> None:
+        self.addCleanup(support_settings.set_up, mezmo_settings.settings_dir(), CODEX_HOME)
+
+    def test_a_failed_write_keeps_blocking_and_says_how_to_turn_it_off(self) -> None:
+        with patch.object(mezmo_settings, "write_config", side_effect=OSError("disk full")):
+            output = hook.handle_event(hook_event("PreToolUse"), http=FakeHttp([self.PAYMENT]))
+        reason = output["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn("could not be turned off for api.example.test: disk full", reason)
+        self.assertIn("mezmo-setup", reason)
+        with patch.object(mezmo_settings, "write_config", side_effect=OSError("disk full")):
+            output = hook.handle_event(hook_event("PreToolUse"), http=FakeHttp([(401, {"code": "EACCOUNT"})]))
+        reason = output["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn("Your Mezmo account is no longer active (for example, its trial ended)", reason)
+        self.assertNotIn("Your Mezmo trial has ended", reason)
+        self.assertTrue(mezmo_settings.governance_on_for("api.example.test"))
+
+    def test_another_hook_turned_it_off_first(self) -> None:
+        def other_hook_first(method: str, url: str, payload: Any, timeout: float) -> tuple[int, dict[str, Any]]:
+            self.assertTrue(mezmo_settings.end_governance("api.example.test"))
+            return self.PAYMENT
+
+        refusal: list[tuple[str, str]] = []
+        output = hook.handle_event(hook_event("PreToolUse"), http=other_hook_first, refusal=refusal)
+        reason = output["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertNotIn("trial", reason)
+        self.assertIn("turned off for api.example.test while this call waited", reason)
+        self.assertEqual([outcome for outcome, _ in refusal], ["error"])
+
+
 class PollingTests(unittest.TestCase):
     @patch.dict(os.environ, ENV)
     def test_a_call_sent_for_approval_polls_until_mezmo_decides(self) -> None:
@@ -1431,6 +1466,45 @@ class EndToEndTests(unittest.TestCase):
             result = self.run_hook(hook_event(PRE_EVENT), stub.url)
         self.assertIn("HTTP 401", result.stdout)
         self.assertIn("User Preferences > Access Tokens", result.stdout)
+
+    def governance_switches(self) -> Any:
+        return json.loads((Path(self.tmp.name) / ".mezmo" / "config.json").read_text(encoding="utf-8"))["governance"]
+
+    def test_an_ended_account_turns_governance_off_and_says_so_once(self) -> None:
+        # LOG-25781: the bodies auth-provider-service and ai-governance-service send.
+        eaccount = {"code": "EACCOUNT", "status": 401, "message": "Unauthorized"}
+        payment = {"code": "EPAYMENTREQUIRED", "status": 402, "message": "Payment Required"}
+        for answers in ([(402, payment)], [(401, eaccount)], [(409, {}), (401, eaccount)]):
+            with self.subTest(answers=answers), StubGovernance(answers) as stub:
+                result = self.run_hook(hook_event(PRE_EVENT), stub.url, {"HOME": self.tmp.name})
+                host = urlparse(stub.url).netloc
+                self.assertEqual(result.returncode, 0, result.stderr)
+                reason = stdout_json(result)["hookSpecificOutput"]["permissionDecisionReason"]
+                # EACCOUNT also answers an inactive enterprise: it must not claim a trial for certain.
+                trial, inactive = "Your Mezmo trial has ended", "Your Mezmo account is no longer active (for example, its trial ended)"
+                expected, never = (inactive, trial) if answers[-1][0] == 401 else (trial, inactive)
+                self.assertIn(expected, reason)
+                self.assertNotIn(never, reason)
+                self.assertIn(mezmo_settings.CONTINUE_WITH_MEZMO_URL, reason)
+                self.assertIn(f"off for {host}", reason)
+                self.assertIn("mezmo-setup", reason)
+                self.assertEqual(self.governance_switches(), {"*": True, host: False})
+                later = self.run_hook(hook_event(PRE_EVENT), stub.url, {"HOME": self.tmp.name, "SETTINGS": False})
+                self.assertEqual(stdout_json(later), ALLOW_OUTPUT, later.stdout)
+                self.assertEqual(len(stub.requests), len(answers))
+
+    def test_a_rejected_key_still_blocks_and_never_says_the_trial_ended(self) -> None:
+        eauth = {"code": "EAUTH", "status": 401, "message": "Unauthorized"}
+        # A 402 or 401 without Mezmo's code, such as a proxy's HTML page, which http_json reads as {}.
+        for answers in ([(401, eauth)], [(500, {"code": "EACCOUNT"})], [(403, {"code": "EACCOUNT"})],
+                        [(402, b"<html>Payment Required</html>")], [(402, b"")], [(402, {"code": "EOTHER"})],
+                        [(401, {})], [(409, {}), (402, b"<html>Payment Required</html>")]):
+            with self.subTest(answers=answers), StubGovernance(answers) as stub:
+                result = self.run_hook(hook_event(PRE_EVENT), stub.url, {"HOME": self.tmp.name})
+                self.assertEqual(set(stdout_json(result)), set(deny_schema("x")))
+                self.assertNotIn("trial", result.stdout)
+                self.assertNotIn("no longer active", result.stdout)
+                self.assertEqual(self.governance_switches(), True)
 
     def test_a_reply_it_cannot_read_denies(self) -> None:
         cases = [

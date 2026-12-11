@@ -638,6 +638,7 @@ environment by setting `MEZMO_MCP_URL` in the managed settings' `env`, which win
 | No personal access token for this environment | Create one in Mezmo under **User Preferences > Access Tokens**, then run `/mezmo:setup` in that directory |
 | Calls go to the wrong Mezmo environment | `/mezmo:test` shows the MCP URL in use and the settings file that set it. Fix or remove `MEZMO_MCP_URL` there |
 | Every call blocked: no personal access token is saved | Governance is on without a token for this environment. `/mezmo:setup` is blocked too: type `/mezmo:governance-off`, then create one under **User Preferences > Access Tokens** and run `/mezmo:setup governance` |
+| One call blocked with "Your Mezmo trial has ended" or "Your Mezmo account is no longer active" | Mezmo answered `HTTP 402 EPAYMENTREQUIRED` or `HTTP 401 EACCOUNT`, so the plugin turned governance off for that environment and later calls run. Follow the message's link to continue with Mezmo, then run `/mezmo:setup governance` to turn it back on |
 | Tool calls blocked with `HTTP 401` | Mezmo Governance rejected the token, and `/mezmo:setup` is blocked too: type `/mezmo:governance-off`, then run `/mezmo:setup governance` with a current one |
 | Blocked with `ENOAGENT`, `EAGENTINACTIVE` or `EPOLICYUNASSIGNED` | The token works, but no active agent with a policy is bound to its service account |
 | Blocked with `approval still pending` | Nobody decided in time. Approve the call in Mezmo, and Claude's retry goes through |

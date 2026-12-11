@@ -1092,6 +1092,7 @@ def ledger_envelope(
 def ledger_event(
     *,
     config: LedgerConfig,
+    decided: bool = False,
     duration_ms: Optional[int] = None,
     exit_status: Optional[int] = None,
     hook_input: Mapping[str, Any],
@@ -1123,7 +1124,8 @@ def ledger_event(
     if kind == "started":
         extra["arguments"] = ledger_json(tool.arguments)
     extra["call_id"] = identity.decision_id
-    if governance_configured():
+    # `decided`: governance decided this call, then turned itself off before the ledger was told.
+    if decided or governance_configured():
         extra["decision_id"] = identity.decision_id
     if kind in ("failed", "ran") and duration_ms is not None:
         extra["duration_ms"] = duration_ms
@@ -1650,7 +1652,12 @@ def start_ledger_thread(*, work: Callable[[], None]) -> threading.Thread:
 
 
 def record_governance_refusal(
-    *, hook_input: Mapping[str, Any], ledger_http: Optional[LedgerHttp] = None, outcome: str, reason: Optional[str]
+    *,
+    decided: bool = False,
+    hook_input: Mapping[str, Any],
+    ledger_http: Optional[LedgerHttp] = None,
+    outcome: str,
+    reason: Optional[str],
 ) -> bool:
     """Send governance's refusal of this call as one `not_run` event. Never raises.
 
@@ -1670,7 +1677,9 @@ def record_governance_refusal(
         config = load_ledger_config()
         if config is None:
             return False
-        event = ledger_event(config=config, hook_input=hook_input, kind="not_run", outcome=outcome, reason=reason)
+        event = ledger_event(
+            config=config, decided=decided, hook_input=hook_input, kind="not_run", outcome=outcome, reason=reason
+        )
         if event is None:
             return False
         # Looked up per call, not bound at definition, so tests can stand in for it.
@@ -1696,7 +1705,9 @@ def record_governance_refusal(
     return thread is not None and thread.is_alive()
 
 
-def end_governance_refusal(*, hook_input: Mapping[str, Any], outcome: str, reason: Optional[str]) -> None:
+def end_governance_refusal(
+    *, decided: bool = False, hook_input: Mapping[str, Any], outcome: str, reason: Optional[str]
+) -> None:
     """Tell the ledger governance refused this call, then end the process with exit code 0.
 
     mezmo_governance_hook.py calls this once its deny is printed. Telling the ledger must not lose
@@ -1719,7 +1730,7 @@ def end_governance_refusal(*, hook_input: Mapping[str, Any], outcome: str, reaso
         # With no timer the ledger's time has no bound, so it is not told.
         return
     try:
-        record_governance_refusal(hook_input=hook_input, outcome=outcome, reason=reason)
+        record_governance_refusal(decided=decided, hook_input=hook_input, outcome=outcome, reason=reason)
     except BaseException:
         pass
     # The interpreter's exit would flush stderr again and turn a failure there into exit 120,

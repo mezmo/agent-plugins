@@ -23,6 +23,8 @@ plugins repo, with these changes:
   {status: ...} poll body is still accepted.
 - Deny messages carry the service's error code and message on a 4xx, one line each, plus a fixed
   local hint.
+- An ended trial (401 EACCOUNT or 402 EPAYMENTREQUIRED) turns governance off for that environment: the call that got
+  the answer is denied with why, once, and later calls run. A rejected token (401 EAUTH) still blocks.
 - Each session's counts, pending decisions and last result, never the tool's arguments, go to
   ~/.mezmo/governance/sessions/<session id>.json, for the status mod and /mezmo:test.
 - Ledger: `ledger_hook.py`, registered beside this hook, records each call. This hook only
@@ -93,7 +95,6 @@ ERROR_HINTS = {
         "Check it in Mezmo, or type /mezmo:governance-off, then run /mezmo:setup governance with another personal "
         "access token, which moves governance to it: " + mezmo_settings.PAT_WHERE
     ),
-    402: "the Mezmo plan doesn't include governance",
     "ENOAGENT": (
         "no agent is registered for this token. Every Bash and MCP call is blocked, /mezmo:setup included: type "
         "/mezmo:governance-off, then run /mezmo:setup governance, which registers one"
@@ -1256,6 +1257,27 @@ def governed(event: Mapping[str, Any]) -> bool:
     return name in GOVERNED_BUILT_IN_TOOLS
 
 
+def ended_account_reason(ended: mezmo_settings.AccountEnded) -> str:
+    """Turn governance off for the host that answered, for this directory's account only, and say why once. The
+    call itself never runs."""
+    try:
+        account = mezmo_settings.account_name(mezmo_settings.CLAUDE_CODE)
+        turned_off = mezmo_settings.end_governance(mezmo_settings.key_scope(ended.host, account))
+    except Exception as error:
+        return (
+            f"Mezmo Governance could not authorize this exact tool call, so Claude Code blocked it: {ended}."
+            f" {mezmo_settings.ended_account_headline(ended)} ({mezmo_settings.CONTINUE_WITH_MEZMO_URL}), but"
+            f" governance could not be turned off for {ended.host}: {error}. Every Bash and MCP"
+            " call stays blocked: type /mezmo:governance-off"
+        )
+    if not turned_off:
+        return mezmo_settings.turned_off_meanwhile_message(ended)
+    return (
+        mezmo_settings.trial_ended_message(ended)
+        + ". Once the account is active again, run /mezmo:setup governance to turn governance back on"
+    )
+
+
 def handle_event(
     event: Mapping[str, Any],
     http: HttpJson = http_json,
@@ -1270,7 +1292,9 @@ def handle_event(
         if not configured:
             return None
         try:
-            return handle_pre_tool_use(event, http, clock, sleep)
+            return handle_pre_tool_use(event, mezmo_settings.watching_for_ended_account(http), clock, sleep)
+        except mezmo_settings.AccountEnded as ended:
+            return deny_output(ended_account_reason(ended))
         except Exception as error:
             return deny_output(f"Mezmo Governance could not authorize this exact tool call, so Claude Code blocked it: {error}")
     if event_name in {"PostToolUse", "PostToolUseFailure"}:

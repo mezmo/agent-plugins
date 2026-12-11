@@ -247,7 +247,7 @@ class Recorder:
         self.requests: list[dict[str, Any]] = []
         self.status = status
         # How POST /governance/... is answered on the same host: None (not Governance), "deny" after
-        # self.delay seconds, or "pending" (GET says pending too).
+        # self.delay seconds, "pending" (GET says pending too), or "ended" (401 EACCOUNT).
         self.governance: str | None = None
         self.delay = 0.0
 
@@ -274,6 +274,8 @@ def serve(recorder: Recorder, test: unittest.TestCase) -> str:
                 time.sleep(recorder.delay)
                 if recorder.governance == "pending":
                     self.governance(207, {"approved": False})
+                elif recorder.governance == "ended":
+                    self.governance(401, {"code": "EACCOUNT", "status": 401, "message": "Unauthorized"})
                 else:
                     self.governance(200, {"approved": False, "reason": DENY_REASON})
                 return
@@ -2566,6 +2568,20 @@ class GovernanceMainTests(LedgerTestCase):
         self.assertEqual(output["outcome"], "error")
         self.assertIn("Mezmo Governance is unavailable", output["reason"])
         self.assertTrue(reason.endswith(output["reason"]))
+
+    def test_the_call_that_turns_governance_off_keeps_its_decision_id(self) -> None:
+        # Governance decided this call, so its not_run event names the decision, though the
+        # ledger is told only after the hook turned governance off.
+        self.use_governance(self.governance_server("ended"))
+        fake = self.fake()
+        code, stdout, _, exit_now = self.run_main(hook_input(), fake)
+        self.assertEqual(code, 0)
+        self.assertIn("is now off", json.loads(stdout)["hookSpecificOutput"]["permissionDecisionReason"])
+        self.assertFalse(mezmo_settings.governance_enabled(mezmo_settings.CODEX))
+        exit_now.assert_called_once_with(0)
+        (not_run,) = fake.events()
+        self.assertEqual(json.loads(not_run["extra"]["output"])["outcome"], "error")
+        self.assertEqual(not_run["extra"]["decision_id"], identity(hook_input()).decision_id)
 
     def test_a_send_still_running_ends_the_process_after_the_deny(self) -> None:
         self.use_governance(self.governance_server("deny"))

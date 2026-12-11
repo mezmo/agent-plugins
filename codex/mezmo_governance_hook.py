@@ -4,7 +4,9 @@
 Off unless Mezmo setup turned it on: until then it allows every call and records nothing, and before
 setup has run at all it says so once a session. Once on, it fails closed: an MCP URL with no Mezmo API
 to derive, or no key saved for that API's host, blocks every call.
-mezmo_settings.py decides where to ask and with which key.
+mezmo_settings.py decides where to ask and with which key. An ended trial (401 EACCOUNT or 402 EPAYMENTREQUIRED)
+turns governance off for that environment: the call that got the answer is denied with why, once, and later
+calls run. A rejected token (401 EAUTH) still blocks.
 """
 
 from __future__ import annotations
@@ -1087,6 +1089,30 @@ def _tell_ledger(name: str, **details: Any) -> None:
         pass
 
 
+# Set while handling a call governance decided and then turned itself off for: the ledger, told
+# later, still names that call's decision.
+_DECIDED_THEN_TURNED_OFF: list = []
+
+
+def ended_account_reason(ended: mezmo_settings.AccountEnded) -> str:
+    """Turn governance off for the host that answered, and say why once. The call itself never runs."""
+    try:
+        turned_off = mezmo_settings.end_governance(ended.host)
+    except Exception as error:
+        return (
+            f"Mezmo Governance could not authorize this exact tool call, so Codex blocked it: {ended}."
+            f" {mezmo_settings.ended_account_headline(ended)} ({mezmo_settings.CONTINUE_WITH_MEZMO_URL}), but"
+            f" governance could not be turned off for {ended.host}: {error}. Every call stays"
+            " blocked: run ~/.mezmo/bin/mezmo-setup --governance off in a terminal"
+        )
+    if not turned_off:
+        return mezmo_settings.turned_off_meanwhile_message(ended)
+    return (
+        mezmo_settings.trial_ended_message(ended)
+        + ". Once the account is active again, run ~/.mezmo/bin/mezmo-setup --governance on to turn it back on"
+    )
+
+
 def handle_event(
     event: Mapping[str, Any],
     http: HttpJson = http_json,
@@ -1097,6 +1123,7 @@ def handle_event(
 ) -> dict[str, Any] | None:
     """Decide one hook event. Each refusal is noted in `refusal` as (outcome, reason)."""
     _RESOLVED_URL.clear()
+    _DECIDED_THEN_TURNED_OFF.clear()
     event_name = event.get("hook_event_name")
     if event_name in ("PreToolUse", "PostToolUse") and not mezmo_settings.governance_enabled(mezmo_settings.CODEX):
         # Off unless setup turned it on, as in Claude Code: allow and record nothing.
@@ -1105,7 +1132,15 @@ def handle_event(
         return unconfigured_output(event)
     if event_name == "PreToolUse":
         try:
-            return handle_pre_tool_use(event, http, clock, sleep, refusal=refusal)
+            return handle_pre_tool_use(
+                event, mezmo_settings.watching_for_ended_account(http), clock, sleep, refusal=refusal
+            )
+        except mezmo_settings.AccountEnded as ended:
+            reason = ended_account_reason(ended)
+            _DECIDED_THEN_TURNED_OFF.append(True)
+            if refusal is not None:
+                refusal.append(("error", reason))
+            return deny_output(reason)
         except Exception as error:
             if refusal is not None:
                 refusal.append(("error", str(error)))
@@ -1152,7 +1187,8 @@ def main() -> int:
     if refusal:
         # Once the deny is printed. With the ledger on, this ends the process with this exit code.
         outcome, reason = refusal[-1]
-        _tell_ledger("end_governance_refusal", hook_input=event, outcome=outcome, reason=reason)
+        decided = {"decided": True} if _DECIDED_THEN_TURNED_OFF else {}
+        _tell_ledger("end_governance_refusal", hook_input=event, outcome=outcome, reason=reason, **decided)
     return 0
 
 
