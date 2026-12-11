@@ -99,7 +99,7 @@ def check_pat(key: str, base: str, send: Transport = mc.http_request) -> CheckRe
             f"Mezmo ({base}) rejected the personal access token (HTTP {status}). Use a current token for this "
             f"environment: {ms.PAT_WHERE}."
         ))
-    return CheckResult(False, status, f"Unexpected answer from the Mezmo ledger at {base} (HTTP {status}): {body.strip()[:200]}")
+    return CheckResult(False, status, f"Unexpected answer from the Mezmo ledger at {base} (HTTP {status}).")
 
 
 def lookup_account(key: str, base: str, send: Transport = mc.http_request) -> Tuple[str, str]:
@@ -158,7 +158,7 @@ def check_governance(key: str, base: str, send: Transport = mc.http_request) -> 
         ))
     if status == 402:
         return CheckResult(False, status, "The Mezmo plan doesn't include governance (HTTP 402).")
-    return CheckResult(False, status, f"Unexpected answer from Mezmo Governance at {base} (HTTP {status}): {body.strip()[:200]}")
+    return CheckResult(False, status, f"Unexpected answer from Mezmo Governance at {base} (HTTP {status}).")
 
 
 CHECKS = {ms.PAT: check_pat, ms.GOVERNANCE: check_governance}

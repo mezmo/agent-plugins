@@ -91,10 +91,10 @@ def explain(status: int, body: str) -> str:
     if status == 404:
         return f"Not found. The endpoint should be {mc.MEZMO_OTEL_ENDPOINT}/v1/<signal>."
     if status == 400:
-        return f"Mezmo rejected the payload: {body.strip()[:200]}"
+        return "Mezmo rejected the payload (HTTP 400)."
     if status >= 500:
         return "Mezmo returned a server error. Try again in a few minutes."
-    return f"Unexpected response: {body.strip()[:200]}"
+    return f"Unexpected response (HTTP {status})."
 
 
 def _post(signal: str, key: str, payload: Mapping[str, Any], step: str, send: Transport) -> Result:
