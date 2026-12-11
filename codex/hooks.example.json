@@ -49,6 +49,19 @@
           }
         ]
       }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$HOME/.codex/hooks/mezmo_ledger_hook.py\" || true",
+            "timeout": 10,
+            "statusMessage": "Listing the Mezmo Ledger's numbered calls"
+          }
+        ]
+      }
     ]
   }
 }
