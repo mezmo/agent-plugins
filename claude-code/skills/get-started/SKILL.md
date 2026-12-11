@@ -13,8 +13,8 @@ The same steps, for any agent, are in the Set up Mezmo guide:
 https://github.com/mezmo/agent-plugins/blob/main/docs/set-up-mezmo.md
 
 **Never ask for a token in the chat, and never put one in a command.** `/mezmo:setup` asks the
-person for it itself, through a private file. If they paste one into the chat before setup, tell them
-to revoke it in Mezmo and make a new one.
+person for it itself. If they paste one into the chat anyway, tell them to revoke it in Mezmo and
+make a new one.
 
 ## 1. See what this session uses
 
@@ -61,7 +61,7 @@ Ask them to type:
 ```
 
 Add `--mcp-url <url>` only for an environment they named that differs from status's `MCP URL:` line. You can't run `/mezmo:setup`: only
-the person can type it. It asks for the token, checks it with Mezmo, turns on the ledger, connects
+the person can type it. When setup asks how to hand over the token, tell the person to pick the private file, and never to paste the token in the chat: a pasted token stays in the conversation's transcript, goes to the model provider and stays in the local session log. Setup checks the token with Mezmo, turns on the ledger, connects
 the Mezmo MCP and registers a Governance agent for the token. It turns Governance on only after a
 test call passes.
 
@@ -96,18 +96,20 @@ the call ran or was blocked, read the decision from Mezmo:
    - Its `request_id` starts with `claude_code:`.
    - Its `items` hold a `Bash` call with `tool_namespace` `claude_code`.
 
-   Read further pages with `meta.nextCursor`, up to five pages.
+   Read pages with `meta.nextCursor`, up to five pages first.
 3. Read each candidate with `mcp__plugin_mezmo_mezmo__get_governance_decision`, with its `workflow_id`. It is the one when an item's
    `arguments.command` is exactly the command you ran, check word and all. Only the check word ties a
    decision to this run: another session's decision has another word. A denied call prints nothing:
    select the decision by the check word in its `arguments.command`, never by output or by a time.
+
+If the pages you read end with a `meta.nextCursor` and hold no match, the decision was not found in the pages read: the result is unknown, not a pass. Read further pages, or ask the person.
 
 That decision is the proof only when Mezmo's policy judged the call: its `evaluation.errors` is empty
 and its `evaluation.recourse` is `allow` or `deny`. A decision with errors means Mezmo failed closed,
 not that a policy checked the call, whatever the hook's message said. Tell the person the session
 is governed, and name the decision's time and recourse: `allow` ran the call; `deny` blocked it.
 
-No such decision means Mezmo Governance did not check the call. If the call was blocked, relay the
+Only a list read to its end, with no `meta.nextCursor`, and no match means Mezmo Governance did not check the call. If the call was blocked, relay the
 hook's message too. Run status again, as in step 1:
 
 - `Governance for <host>: off`: the person runs `/mezmo:setup governance` for that environment.
