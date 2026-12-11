@@ -179,6 +179,27 @@ class GetStartedTests(unittest.TestCase):
                 self.assertNotIn("date -u", text)
                 self.assertIn("up to five pages", text)
 
+    UNFINISHED = ("If the pages you read end with a `meta.nextCursor` and hold no match, the decision was not found in "
+                  "the pages read: the result is unknown, not a pass. Read further pages, or ask the person.")
+    FINISHED = "Only a list read to its end, with no `meta.nextCursor`, and no match means"
+
+    def test_an_unfinished_search_is_unknown_never_a_skipped_call(self) -> None:
+        # Page five with a nextCursor and no match proves nothing: the decision may be on a later page. Only a list
+        # read to its end without a match says Governance did not check the call, and only then are hooks blamed.
+        codex = " ".join((ROOT.parent / "codex" / "skills" / "mezmo-setup" / "SKILL.md").read_text(
+            encoding="utf-8").split())
+        for name, text in (("skill", self.skill), ("guide", self.guide), ("codex skill", codex)):
+            with self.subTest(text=name):
+                flat = " ".join(text.split())
+                self.assertIn(self.UNFINISHED, flat)
+                self.assertIn(self.FINISHED, flat)
+                self.assertLess(flat.index(self.UNFINISHED), flat.index(self.FINISHED))
+                end = flat.index(self.FINISHED)
+                self.assertIn("did not check the call", flat[end:end + 140])
+                # The sentence that blames the hooks or a skipped call comes only after the list was read to its end.
+                self.assertNotIn("did not check the call", flat[:end])
+                self.assertNotIn("No such decision means", flat)
+
     def test_a_block_is_never_proof_either_way(self) -> None:
         # The hook says "Policy denied the call." when authorize answers no without a reason, a failed evaluation
         # included. So a block, like a run, is checked against the decision, and an errored deny is refused.
@@ -362,8 +383,28 @@ class GetStartedTests(unittest.TestCase):
         # The name is the one the investigate skills hand off to.
         self.assertIn("investigate-error-spike", INVESTIGATE.read_text(encoding="utf-8"))
 
+    PICK_FILE = ("When setup asks how to hand over the token, tell the person to pick the private file, and never to "
+                 "paste the token in the chat: a pasted token stays in the conversation's transcript, goes to the "
+                 "model provider and stays in the local session log.")
+
+    def test_claude_texts_tell_the_person_to_pick_the_private_file_not_the_chat(self) -> None:
+        # /mezmo:setup still offers the chat (setup/SKILL.md): the texts must not promise private entry, but tell the
+        # person which choice to make, and why.
+        setup = " ".join((ROOT / "skills" / "setup" / "SKILL.md").read_text(encoding="utf-8").split())
+        self.assertIn("**Or paste it in the chat.**", setup)
+        self.assertIn("**Recommended: fill the file yourself.**", setup)
+        guide = " ".join(self.guide[self.guide.index("## Claude Code"):self.guide.index("## Codex")].split())
+        for name, text in (("skill", self.skill), ("guide", guide)):
+            with self.subTest(text=name):
+                self.assertIn(self.PICK_FILE, text)
+        for name, text in (("skill", self.skill), ("guide", self.guide)):
+            with self.subTest(promise=name):
+                self.assertNotIn("asks the person for it itself, through a private file", text)
+                self.assertNotIn("Claude Code through a private file", text)
+
     def test_the_guide_says_who_hands_over_the_token_and_that_claude_never_runs_setup(self) -> None:
-        self.assertIn("Claude Code through a private file, Codex at a prompt that shows nothing", self.guide)
+        self.assertIn("Codex asks at a prompt that shows nothing. Claude Code offers a private file or the chat, so "
+                      "tell the person to pick the file", self.guide)
         self.assertIn("In Claude Code `/mezmo:setup` is for the person only: you never run it.", self.guide)
         self.assertIn("registers an agent for it", self.guide)
         # What the guide says matches the code: the file, the hidden prompt, and the agent with no policy.

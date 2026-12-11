@@ -7,9 +7,10 @@ Governance checks.
 Three rules hold throughout:
 
 - **Never ask for a token in the chat, and never put one in a command.**
-  Setup asks the person for the token itself: Claude Code through a
-  private file, Codex at a prompt that shows nothing. If the person
-  pastes a token into the chat before setup, tell them to revoke it in
+  Setup asks the person for the token itself. Codex asks at a prompt
+  that shows nothing. Claude Code offers a private file or the chat, so
+  tell the person to pick the file (see the Claude Code steps). If the
+  person pastes a token into the chat anyway, tell them to revoke it in
   Mezmo and make a new one.
 - **A call that runs is not proof that Mezmo Governance checked it.** Only
   Mezmo's own decision on the call is proof: read it through the Mezmo MCP,
@@ -77,20 +78,24 @@ agent's section says.
    - Its `request_id` starts with `claude_code:` in Claude Code, or
      `codex:` in Codex.
 
-   Read further pages with `meta.nextCursor`, up to five pages. Read each candidate with `get_governance_decision`, with its
-   `workflow_id`. It is the one when an item's `arguments.command` is
+   Read pages with `meta.nextCursor`, up to five pages first. Read each
+   candidate with `get_governance_decision`, with its `workflow_id`. It is the one when an item's `arguments.command` is
    exactly the command you ran, check word and all. Only the check word
    ties a decision to this run: another session's decision has another
    word. A denied call prints nothing: select the decision by the check
    word in its `arguments.command`, never by output or by a time.
+   If the pages you read end with a `meta.nextCursor` and hold no match,
+   the decision was not found in the pages read: the result is unknown,
+   not a pass. Read further pages, or ask the person.
 3. That decision is the proof only when Mezmo's policy judged the call:
    its `evaluation.errors` is empty and its `evaluation.recourse` is
    `allow` or `deny`. `allow` ran the call; `deny` blocked it. A decision
    with errors means Mezmo failed closed, not that a policy checked the
    call, whatever the hook's message said.
-4. No such decision means Mezmo Governance did not check the call. The
-   agent's section says why, and the fix. If the call was blocked, relay
-   the hook's message too.
+4. Only a list read to its end, with no `meta.nextCursor`, and no match
+   means Mezmo Governance did not check the call. The agent's section
+   says why, and the fix. If the call was blocked, relay the hook's
+   message too.
 5. If the tool is missing or Mezmo refuses the read, the result is
    unknown, not a pass. Tell the person Mezmo couldn't show the decision,
    and don't say the session is governed. The agent's section says the fix.
@@ -134,8 +139,11 @@ Needs Python 3.9 or later and Claude Code 2.1.295 or later.
    ```
 
    For another environment, add `--mcp-url <url>`. Claude can't run this
-   command: only the person can. Setup asks for the token, checks it with
-   Mezmo, turns on the ledger, connects the Mezmo MCP and registers a
+   command: only the person can. When setup asks how to hand over the
+   token, tell the person to pick the private file, and never to paste
+   the token in the chat: a pasted token stays in the conversation's
+   transcript, goes to the model provider and stays in the local session
+   log. Setup checks the token with Mezmo, turns on the ledger, connects the Mezmo MCP and registers a
    Governance agent for the token, with no policy of its own. It turns
    Governance on only after a test call passes.
 5. **If setup prints `FAIL`**, relay the line: it names the fix and who

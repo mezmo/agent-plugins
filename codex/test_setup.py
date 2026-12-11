@@ -1453,6 +1453,9 @@ class SkillTests(unittest.TestCase):
                               "whatever the hook's message said", "relay the hook's", "/hooks",
                               "skip them"):
                     self.assertIn(shown, flat)
+                self.assertIn("If the pages you read end with a `meta.nextCursor` and hold no match, the decision was "
+                              "not found in the pages read: the result is unknown, not a pass.", flat)
+                self.assertNotIn("No such decision means", flat)
                 self.assertIn("A denied call prints nothing: select the decision by the check word in its "
                               "`arguments.command`, never by output or by a time", flat)
                 for local in ("governance-audit.jsonl", "python3 -c", "`pwd`", "two minutes", "date -u"):

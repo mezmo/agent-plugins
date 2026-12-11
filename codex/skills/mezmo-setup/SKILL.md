@@ -186,18 +186,20 @@ the call ran or was blocked, read the decision from Mezmo:
    - Its `request_id` starts with `codex:`.
    - Its `items` hold a `Bash` call with `tool_namespace` `codex`.
 
-   Read further pages with `meta.nextCursor`, up to five pages.
+   Read pages with `meta.nextCursor`, up to five pages first.
 3. Read each candidate with `get_governance_decision`, with its `workflow_id`. It is the one when an
    item's `arguments.command` is exactly the command you ran, check word and all. Only the check word ties a
    decision to this run: another session's decision has another word. A denied call prints nothing:
    select the decision by the check word in its `arguments.command`, never by output or by a time.
+
+If the pages you read end with a `meta.nextCursor` and hold no match, the decision was not found in the pages read: the result is unknown, not a pass. Read further pages, or ask the person.
 
 That decision is the proof only when Mezmo's policy judged the call: its `evaluation.errors` is empty
 and its `evaluation.recourse` is `allow` or `deny`. A decision with errors means Mezmo failed closed,
 not that a policy checked the call, whatever the hook's message said. Tell the user the session is
 governed, and name the decision's time and recourse: `allow` ran the call; `deny` blocked it.
 
-No such decision means Mezmo Governance did not check the call; if it was blocked, relay the hook's
+Only a list read to its end, with no `meta.nextCursor`, and no match means Mezmo Governance did not check the call. If it was blocked, relay the hook's
 message too. The user trusts the five Mezmo hooks
 in `/hooks` (step 6), or turns governance on for this environment with setup (step 4). `--status`
 (step 1) shows whether governance is on.
