@@ -610,8 +610,13 @@ Not every plugin sends only that, and not only to the Governance service:
   span. With `trace_payloads=True` the span also carries the full arguments
   and up to 8,000 characters of the result. The span goes wherever the app's
   OpenTelemetry exporter sends it; see [langchain/README.md](langchain/README.md).
-  If you pass an `intent_provider`, its text also goes to Mezmo as
-  `tool_call_intent`.
+- Where the agent gives a reason for a call, it goes to Mezmo as
+  `tool_call_intent`, which approvers see: Bash's `description` in Claude
+  Code and the Claude Agent SDK, `run_shell_command`'s `description` in
+  Gemini CLI, `run_in_terminal`'s `goal` or `explanation` in VS Code Local,
+  and Antigravity's `toolAction` or `toolSummary`. The LangChain and OpenAI
+  Agents SDK `intent_provider` and Mastra's `intentProvider` send yours. See
+  [docs/protocol.md](docs/protocol.md#optional-item-field).
 - Claude Code's telemetry is opt-in (`/mezmo:setup telemetry`). It sends
   metrics, events and traces to Mezmo's OpenTelemetry endpoint, which is not
   the Governance service. While your settings point it at Mezmo, the plugin's
@@ -637,7 +642,9 @@ Not every plugin sends only that, and not only to the Governance service:
   `./mezmo-governance setup codex --no-ledger`. See
   [codex/README.md](codex/README.md#ledger).
 - Antigravity CLI sends its built-in tools' arguments as it gets them,
-  including the model's `toolAction` and `toolSummary` notes.
+  including the model's `toolAction` and `toolSummary` notes. For every call,
+  MCP calls too, the first of those that is set also goes as
+  `tool_call_intent`.
 
 Write policy on the assumption that Mezmo sees every argument, and keep secrets
 out of tool arguments.
