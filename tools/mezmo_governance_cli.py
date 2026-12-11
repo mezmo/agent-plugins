@@ -1454,9 +1454,23 @@ def run(command: list, stdin: str, env: dict, script: Path, seconds: float = 30.
 KEY_BREAK = re.compile(r"[\s\x00-\x1f\x7f]")
 
 
-def admin_key(show: str = "./mezmo-governance policy show") -> str:
-    """The admin key; with none, the stop's next step reads it, then runs SHOW, the policy show for the --url given."""
-    key = (os.environ.get(ADMIN_KEY) or "").strip()
+def admin_key(show: str = "./mezmo-governance policy show", publish: bool = False) -> str:
+    """The admin key; with none, the stop's next step reads it, then runs SHOW, the policy show for the --url given.
+    With PUBLISH (MEZMO_EXPERIMENTAL=admin-policy-apply), a 0600 file MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE names
+    comes first."""
+    key = ""
+    if publish:
+        try:
+            key = doctor.codex_settings.experimental_key_file() or ""
+        except ValueError as error:
+            raise Failure(
+                f"{error}; nothing was sent",
+                need=f"{doctor.codex_settings.EXPERIMENTAL_KEY_FILE_ENV} naming a file only you may read (chmod 600)"
+                     " that holds the admin key on one line",
+                who=setup_output.WHO_YOU,
+                next_step=show,
+            ) from None
+    key = key or (os.environ.get(ADMIN_KEY) or "").strip()
     if not key and sys.stdin.isatty():
         key = getpass.getpass(f"{ADMIN_KEY} (a Mezmo key that may write policies; not shown): ").strip()
     # A reply may echo the key: every stop masks it from here on.
@@ -1728,12 +1742,14 @@ def policy_show(records: list, policies: list, fixed: Optional[dict]) -> int:
     return 0
 
 
-def write_rules(base: str, key: str, policy: dict, names: list, show: str = "./mezmo-governance policy show") -> tuple:
+def write_rules(base: str, key: str, policy: dict, names: list, show: str = "./mezmo-governance policy show",
+                publish: bool = False) -> tuple:
     """Open a draft, write the kept rules plus the starter rules, check it holds them; on a failure, delete it.
 
     The run stops at the draft: a person accepts it in Mezmo, as an agent holding the key may not publish a
     policy (LOG-25744). Returns (added, kept, draft_id). The next run stops on the open draft.
     A reply that is no wanted status and no 4xx, such as a gateway's 502, is read back like no answer at all.
+    PUBLISH, which only MEZMO_EXPERIMENTAL=admin-policy-apply sets, accepts the draft too, as apply did before.
     """
     http = rules_http(base, key)
     path = f"/policy/{quote(str(policy.get('policy_id')), safe='')}"
@@ -1797,11 +1813,39 @@ def write_rules(base: str, key: str, policy: dict, names: list, show: str = "./m
         # Ctrl-C before the draft holds the rules: delete it too, then let the interrupt end the run.
         policy_rules.drop_draft(http, f"{path}/draft/{quote(draft_id, safe='')}")
         raise
+    if publish:
+        accept_draft(http, policy, path, draft_id, content, show)
     return added, kept, draft_id
 
 
+def accept_draft(http: policy_rules.Http, policy: dict, path: str, draft_id: str, content: dict, show: str) -> None:
+    """MEZMO_EXPERIMENTAL=admin-policy-apply: accept the draft that holds CONTENT. A refused accept deletes it; a
+    Ctrl-C, or an answer that does not show the accept landed, leaves it, as the accept may have landed, and only
+    the revision read-back certifies it."""
+    parent = str(policy.get("revision_id") or "none")
+    status, body, _ = policy_rules.sent(http, "accept the draft", "PATCH", path, {"draft_id": draft_id})
+    # A 200 that shows no policy at the draft's revision holding the written content is read back like no
+    # answer at all: the revision id alone does not show the rules Mezmo kept.
+    unknown = not policy_rules.settled(status, (200,)) or (
+        status == 200 and not policy_rules.published(body, draft_id, content, str(policy.get("policy_id"))))
+    if not unknown:
+        try:
+            answer((status, as_dict(body)), 200, "accept the draft")
+        except Failure as error:
+            policy_rules.sent(http, "delete the draft", "DELETE", f"{path}/draft/{quote(draft_id, safe='')}")
+            raise Failure(f"{error}; {policy_rules.standing(http, parent, path, draft_id, show)}") from error
+        return
+    try:
+        policy_rules.settle_accept(http, parent, path, draft_id, content, show)
+    except policy_rules.Refused as error:
+        raise Failure(str(error)) from error
+    except Exception as error:
+        raise Failure(f"{policy_rules.unexpected('accept the draft', error)}; its result is unknown, and draft"
+                      f" {draft_id} may be open or published. Run {show}") from error
+
+
 def policy_apply(base: str, key: str, records: list, policies: list, fixed: Optional[dict], names: list, yes: bool,
-                 show: str = "./mezmo-governance policy show") -> int:
+                 show: str = "./mezmo-governance policy show", publish: bool = False) -> int:
     failed = False
     plans: dict = {}
     for name in names:
@@ -1827,15 +1871,22 @@ def policy_apply(base: str, key: str, records: list, policies: list, fixed: Opti
         if not yes:
             continue
         try:
-            added, kept, draft_id = write_rules(base, key, policy, chosen, show)
+            added, kept, draft_id = write_rules(base, key, policy, chosen, show, publish)
         except Failure as error:
             print(f"FAIL  {policy.get('name')}: {error}", flush=True)
             failed = True
             continue
+        if publish:
+            print(f"ok    {policy.get('name')}: {len(added)} rule{'' if len(added) == 1 else 's'} added, {len(kept)} kept;"
+                  f" draft {policy_rules.safe(draft_id)} accepted {policy_rules.MARK}", flush=True)
+            continue
         print(f"ok    {policy.get('name')}: {len(added)} rule{'' if len(added) == 1 else 's'} added, {len(kept)} kept;"
               f" draft {policy_rules.safe(draft_id)} holds them, unpublished: accept it in Mezmo to publish them, signed in as the person whose key"
               " ran this: only they can accept it", flush=True)
-    if planned and not yes:
+    if planned and not yes and publish:
+        print(f"Nothing changed. Run again with --yes to write these rules into a Mezmo draft and accept it"
+              f" {policy_rules.MARK}.", flush=True)
+    elif planned and not yes:
         print("Nothing changed. Run again with --yes to write these rules into a Mezmo draft; a person accepts it"
               " in Mezmo.", flush=True)
     return 1 if failed else 0
@@ -1902,7 +1953,8 @@ def rules_http(base: str, key: str) -> policy_rules.Http:
     return policy_rules.Http(call, every)
 
 
-def apply_rules(base: str, key: str, yes: bool, rules: dict, show: str = "./mezmo-governance policy show") -> int:
+def apply_rules(base: str, key: str, yes: bool, rules: dict, show: str = "./mezmo-governance policy show",
+                publish: bool = False) -> int:
     try:
         # A file that does not read or parse is fixed here, not by a Mezmo admin: stop before any request.
         policy_rules.read_file(rules["path"])
@@ -1923,7 +1975,7 @@ def apply_rules(base: str, key: str, yes: bool, rules: dict, show: str = "./mezm
     try:
         code = policy_rules.apply(
             base, rules["path"], rules_http(base, key), yes, rules["expect"], rules["channels"], rules["drops"],
-            rules["no_channel"], out, show, needs.append,
+            rules["no_channel"], out, show, needs.append, publish,
         )
         if code and needs:
             # The file, a flag or a new preview fixes it here: the default policy stop names a Mezmo admin.
@@ -1944,9 +1996,11 @@ def policy(action: str, names: list, yes: bool, url: Optional[str], chosen_agent
         # may name another environment by the time a person runs it.
         pinned = url or base
         show = policy_show_line(pinned, chosen_agent)
-        key = admin_key(show)
+        # MEZMO_EXPERIMENTAL=admin-policy-apply lets apply publish, create and assign, for a demo (MEZMOPM-24).
+        publish = action == "apply" and doctor.codex_settings.experimental("admin-policy-apply")
+        key = admin_key(show, publish)
         if rules and rules["path"]:
-            return apply_rules(base, key, yes, rules, show)
+            return apply_rules(base, key, yes, rules, show, publish)
         records = shaped_list("read agents", policy_rules.server_agent, listed(base, key, "/agent", "read agents"))
         policies = shaped_list("read policies", policy_rules.server_policy, listed(base, key, "/policy", "read policies"))
         fixed = mezmo_agent(records, chosen_agent)
@@ -1956,7 +2010,7 @@ def policy(action: str, names: list, yes: bool, url: Optional[str], chosen_agent
         if not chosen:
             print("ok    policy apply: no agent is installed; name the agents to add rules for", flush=True)
             return 0
-        return policy_apply(base, key, records, policies, fixed, chosen, yes, show)
+        return policy_apply(base, key, records, policies, fixed, chosen, yes, show, publish)
     except Failure as error:
         setup_output.emit_stop(policy_stop(error, show), f"policy {action}", False)
         return 1

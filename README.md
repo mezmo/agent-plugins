@@ -388,6 +388,30 @@ agents. The API is `https://api.mezmo.com/v3/governance`, or the host of
 query or fragment is refused before any request: a printed retry would
 copy it.
 
+### Experimental demo flags
+
+`MEZMO_EXPERIMENTAL` turns on bridges for a demo of features the Mezmo
+backend does not have yet. It takes flag names, comma-separated; unset, no
+flag is on and nothing above changes. A name it does not know, `1` too, gets
+a warning and is ignored. Each step a flag unlocks prints
+`[experimental: <flag>]`.
+
+| Flag | What it does | Retires on |
+| --- | --- | --- |
+| `admin-default-policy` | Claude Code and Codex setup: when the account has no default policy for agents, put the new agent on `Mezmo Default Allow All (experimental)`, created if missing, then run the test call again | LOG-25677 |
+| `admin-policy-apply` | `policy apply` publishes the draft it writes, and for an agent with no policy creates one and assigns it | MEZMOPM-24 |
+
+Both use an admin key that may write policies and agents. They read it from
+the file `MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE` names, which only you may read
+(`chmod 600`); a file group or others may read is refused before any
+request. With no file, setup asks for the key and `policy` reads
+`MEZMO_GOVERNANCE_ADMIN_KEY` or asks, as above. The key is never saved or
+printed. Without its flag, the file is never read.
+
+The allow-all policy allows every call, so the agent runs ungoverned until
+an admin changes it. `admin-policy-apply` lets the key's holder publish
+policy, which LOG-25744 rules out for an agent: use it only for a demo.
+
 ## Install options
 
 ### The mezmo-governance command
