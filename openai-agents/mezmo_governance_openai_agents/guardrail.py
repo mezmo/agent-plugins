@@ -84,6 +84,7 @@ class MezmoGovernance:
         *,
         access_key: str | None = None,
         matched_pattern: str = "*",
+        intent_provider: Callable[[ToolInputGuardrailData], str | None] | None = None,
         http: Callable[
             [str, str, Mapping[str, Any] | None, float],
             Awaitable[tuple[int, dict[str, Any]]],
@@ -95,6 +96,9 @@ class MezmoGovernance:
         self.endpoint = endpoint
         self.access_key = access_key
         self.matched_pattern = matched_pattern
+        # Opt-in: the guardrail sees no model text, so only your code can say why
+        # the model made a call. Its answer goes to Mezmo as tool_call_intent.
+        self.intent_provider = intent_provider
         self.http = http
         # Session for runs without a group_id or a trace: one per instance.
         self.session_id = f"openai-agents-{uuid.uuid4()}"
@@ -174,12 +178,14 @@ class MezmoGovernance:
         session_id = session_id_from_context(context, self.session_id)
         # A call without an id gets a random one, so it never reuses a decision.
         tool_call_id = str(getattr(context, "tool_call_id", "") or f"generated-{uuid.uuid4()}")
+        intent = self.intent_provider(data) if self.intent_provider else None
         return approval_payload(
             session_id=session_id,
             tool_call_id=tool_call_id,
             tool_name=str(context.tool_name),
             arguments=tool_arguments(context.tool_arguments),
             matched_pattern=self.matched_pattern,
+            intent=intent,
             # An MCP server name, else a namespace the SDK gives the tool.
             tool_namespace=namespace or getattr(context, "tool_namespace", None),
         )
