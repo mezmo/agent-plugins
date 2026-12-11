@@ -637,7 +637,8 @@ scope doesn't pick a Mezmo environment or account, setup does. Then run
 `/mezmo:setup`: it asks you to copy a Mezmo personal access token (User
 Preferences > Access Tokens) and reads it from the clipboard. It keeps the token
 in the system credential store, turns on the ledger and connects Mezmo MCP
-with it, so you can ask Claude to investigate and it reads the ledger first.
+with it, so you can ask Claude to investigate: it opens or joins the
+incident's Mezmo investigation, reads it first and records findings on it.
 Governance is optional: `/mezmo:setup governance` turns it on with the same
 token. `/mezmo:test` shows the ledger's last send.
 
@@ -660,6 +661,7 @@ both run the hook twice. `smoke` checks only the file install; `doctor` also che
   For a headless setup, `codex app-server` method `hooks/list` gives each hook's key and current hash; add a
   `[hooks.state."<key>"]` table with `trusted_hash = "<hash>"` to `$CODEX_HOME/config.toml` for each.
   After each plugin update, approve every hook again; until then Codex runs tools ungoverned (see [Upgrading](codex/README.md#upgrading)).
+  Codex's setup adds the Mezmo MCP server with only `list_ledger_entries`, the six investigation tools and the read-only log tools on, which run without asking (see [The Mezmo MCP](codex/README.md#the-mezmo-mcp)).
 - Copilot CLI: `copilot plugin marketplace add mezmo/agent-plugins`, then `copilot plugin install mezmo-governance@mezmo`.
   A local-path marketplace loads the hook from that checkout, so editing it or switching its branch changes the hook.
 - Droid: `droid plugin marketplace add mezmo/agent-plugins`, then `droid plugin install mezmo-governance@agent-plugins --scope user`.

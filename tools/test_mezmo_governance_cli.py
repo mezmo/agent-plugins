@@ -168,7 +168,7 @@ LEFTOVERS = {
 
 # What install copies beside Codex's governance hook: the ledger hook, the investigation CLI, and the setup command
 # with every module it imports (mezmo_scan.py for --scan).
-CODEX_COPIES = ("mezmo_ledger_hook.py", "ledger_investigation.py", "mezmo_settings.py", "mezmo_setup.py",
+CODEX_COPIES = ("mezmo_ledger_hook.py", "mezmo_settings.py", "mezmo_setup.py",
                 "mezmo_key_file.py", "mezmo_mcp_headers.py", "mezmo_scan.py")
 
 
@@ -330,7 +330,7 @@ class InstallTests(CliTestCase):
         # A user reinstalls to get a fix, such as a new deny in the hook; a stale copy keeps the old hook running.
         copied = {
             "codex": (
-                "codex/hooks/mezmo_governance_hook.py", "codex/hooks/mezmo_ledger_hook.py", "codex/hooks/ledger_investigation.py",
+                "codex/hooks/mezmo_governance_hook.py", "codex/hooks/mezmo_ledger_hook.py",
                 "codex/hooks/mezmo_settings.py", "codex/hooks/mezmo_setup.py", "codex/hooks/mezmo_key_file.py",
                 "codex/hooks/mezmo_mcp_headers.py", "codex/hooks/mezmo_scan.py",
             ),
@@ -644,10 +644,25 @@ class InstallTests(CliTestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertRegex(result.stdout, r"delete \S*/codex/hooks/mezmo_governance_hook\.py\n")
         self.assertRegex(result.stdout, r"delete \S*/codex/hooks/mezmo_ledger_hook\.py\n")
-        self.assertRegex(result.stdout, r"delete \S*/codex/hooks/ledger_investigation\.py\n")
         after = {name: content for name, content in self.files().items() if ".mezmo-backup-" not in name}
         self.assertEqual(sorted(after), sorted(original))
         self.assertEqual(json.loads(after["codex/hooks.json"]), json.loads(original["codex/hooks.json"]))
+        self.assertFalse((self.tmp / "codex/hooks").exists())
+
+    def test_codex_install_and_uninstall_delete_a_script_an_older_release_copied(self) -> None:
+        # An older release copied an investigation CLI beside the hooks; this one ships none.
+        self.write(ORIGINALS["codex"])
+        self.assertEqual(self.cli("install", "codex").returncode, 0)
+        retired = self.tmp / "codex/hooks/ledger_investigation.py"
+        for command in ("install", "uninstall"):
+            with self.subTest(command=command):
+                retired.write_text("# an older release's CLI\n")
+
+                result = self.cli(command, "codex")
+
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertRegex(result.stdout, r"delete \S*/codex/hooks/ledger_investigation\.py\n")
+                self.assertFalse(retired.exists())
         self.assertFalse((self.tmp / "codex/hooks").exists())
 
     def test_the_ledger_command_counts_as_one_install_wrote(self) -> None:
@@ -760,7 +775,9 @@ class InstallTests(CliTestCase):
             ledger = {"command": f'python3 "{self.tmp}/codex/hooks/mezmo_ledger_hook.py" || true', "timeout": timeout, "type": "command",
                       "statusMessage": f"Recording the {name} in the Mezmo Ledger"}
             self.assertEqual(group["hooks"][1], ledger)
-        # Beside it, the investigation CLI, which no handler runs, the settings loader and the setup command.
+        # Beside it, the settings loader and the setup command, and nothing else.
+        self.assertEqual(sorted(path.name for path in (self.tmp / "codex/hooks").iterdir()),
+                         sorted(set(CODEX_COPIES) | {"mezmo_governance_hook.py"}))
         for name in CODEX_COPIES:
             self.assertEqual((self.tmp / "codex/hooks" / name).read_bytes(), (REPO / "codex" / name).read_bytes())
         self.assertIn("next: Start codex, run /hooks, and trust the six Mezmo hook entries", result.stdout)
@@ -875,7 +892,7 @@ class InstallTests(CliTestCase):
         self.write({"gemini/.gemini/settings.json": gemini, "codex/hooks.json": codex, "factory/.factory/hooks.json": droid,
                     "home/.codeium/windsurf/hooks.json": windsurf, "home/.gemini/config/hooks.json": antigravity})
         shutil.copytree(REPO / "pi", self.tmp / "pi/extensions/mezmo-governance")
-        # Each README's first step copies the hook script; Codex's copies the ledger script and the investigation CLI beside it.
+        # Each README's first step copies the hook script; Codex's copies the ledger script and setup's files beside it.
         for adapter, folder in (("codex", "codex"), ("droid", "factory/.factory"), ("windsurf", "home/.codeium/windsurf"),
                                 ("antigravity", "home/.gemini/config")):
             (self.tmp / folder / "hooks").mkdir(parents=True, exist_ok=True)
