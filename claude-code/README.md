@@ -24,8 +24,9 @@ sends nothing to Anthropic or to anyone else.
 | [Mezmo MCP](#mezmo-mcp) | Setup saves a personal access token | `https://mcp.mezmo.com/mcp` | The calls Claude makes to the `mezmo` server's tools, with their arguments, and your personal access token |
 | [Ledger](#ledger) | Setup saves a personal access token. `/mezmo:setup ledger` turns it off | `https://api.mezmo.com/v1/audit/events` | A record when each tool call starts and one when it ends: the session id, the tool's name, and whether it ran. For Bash and MCP calls, their arguments, exit status and duration, and their output only for the tools you list (by default, the `mezmo` server's). For other tools, such as Read or WebFetch, only the file path, search path, URL host, description or subagent type, never file contents, patterns, prompts or results. Arguments and output are cut at 4,096 characters and are not redacted. In an [investigation](#investigations), also what Claude writes between its calls, up to 2,000 characters each |
 | [Governance](#governance) | You turn it on with `/mezmo:setup governance` | `https://api.mezmo.com/governance/workflow/authorize` | Each Bash command, split into its parts, and each MCP tool call with its arguments, before it runs, and the governance service token |
-| [Telemetry](#telemetry) | You turn it on with `/mezmo:setup telemetry` | `https://logs.mezmo.com/otel` | Claude Code's own OpenTelemetry metrics, events and traces, sent by Claude Code from the settings setup writes. Prompt text, response text and tool details only if you opt in. Once per session the status display checks the ingestion key with an empty request |
+| [Telemetry](#telemetry) | You turn it on with `/mezmo:setup telemetry` | `https://logs.mezmo.com/otel` | Claude Code's own OpenTelemetry metrics, events and traces, sent by Claude Code from the settings setup writes. Prompt text, response text and tool details only if you opt in |
 | Setup and `/mezmo:test` | You run them | The Mezmo API | Checks that record nothing: an empty batch to the ledger, and a status read of a made-up governance decision |
+| [Status display](#the-status-display-mod) | This session or your user settings send telemetry to Mezmo | `https://logs.mezmo.com/otel/v1/logs` | Once per session, `{}` with your ingestion key, to check that Mezmo accepts the key. Mezmo publishes nothing from it |
 
 On your machine, setup keeps each token in the macOS Keychain, the Linux keyring or a file under
 `~/.mezmo/keys` readable only by you, and its settings in `~/.mezmo/config.json`. Ledger records
@@ -35,6 +36,30 @@ yourself to discard what's waiting there.
 
 What Mezmo does with this data is covered by the
 [Mezmo Privacy Policy](https://www.mezmo.com/privacy-policy).
+
+### The status display (mod)
+
+The [status display](#status-in-claude-code) is a mod, `hooks/register.ts`, that Claude Code runs
+inside its own process. It reads:
+
+- Claude Code's telemetry variables (`CLAUDE_CODE_ENABLE_TELEMETRY`,
+  `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_HEADERS`), from its environment and from the
+  `env` of your user settings file
+- this session's governance status file in `~/.mezmo/governance/sessions/`, which the governance
+  hook writes
+- each tool call Claude makes: the tool's name and the first 60 characters of its command, path,
+  URL, pattern, query or description. It keeps these in memory only while the call runs, to show
+  which call is waiting for a person
+
+It makes one network request. When this session or your user settings send telemetry to Mezmo, it
+sends `{}` in a `POST` to `https://logs.mezmo.com/otel/v1/logs`, with your ingestion key in the
+`apikey` header, once per key per session. Mezmo answers whether it accepts the key and publishes
+nothing. The mod sends no tool call, prompt, file or setting, and contacts no other host.
+
+It runs no commands, scripts or tools. Its tool-call hook passes every call on unchanged and never
+runs, changes, approves or blocks one: the governance check is the separate
+`scripts/governance_hook.py` command hook. The `/mezmo` command it adds only prints this session's
+status.
 
 ## Getting started
 
@@ -673,12 +698,8 @@ claude plugin test
 claude plugin validate .claude-plugin/plugin.json
 ```
 
-Validation also lists every event the mod hooks and every call it makes. To type-check the mod,
-use the config Claude Code generates when it validates or tests the plugin:
-
-```bash
-npx -p typescript@7.0.2 tsc -p .claude-plugin/types/tsconfig.json
-```
+Validation also lists every event the mod hooks and every call it makes, and type-checks the mod
+and `tests/mod.test.ts`.
 
 `scripts/` holds the Python that runs the governance and ledger hooks, the MCP header helper, and
 setup. `mezmo_settings.py` decides where every call goes and which token it sends, and is the same

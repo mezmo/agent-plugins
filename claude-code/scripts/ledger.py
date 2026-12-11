@@ -125,8 +125,9 @@ PYTHON_FLAGS = re.compile(r"-[BEIOPRSbdiqsuvx]+")
 PYTHON_INTERPRETER = re.compile(r"python(3(\.[0-9]+)?)?")
 # A `NAME=value` word, which before a command sets that variable for it.
 SHELL_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
-# The plugin's manifest, for application.version. This file is in <plugin>/scripts.
-PLUGIN_MANIFEST = Path(__file__).resolve().parent.parent / ".claude-plugin" / "plugin.json"
+# For application.version. A constant, not read from the manifest, so no script names the
+# manifest, which names the icon. test_ledger.py checks it against .claude-plugin/plugin.json.
+LEDGER_VERSION = "0.12.3"
 # The socket timeout of each ledger_hook.py request, and the deadline its main thread waits for
 # its ledger threads from when they start. A socket timeout alone bounds neither DNS nor the whole
 # request, hence the threads. Read at call time, so a test can patch it.
@@ -281,15 +282,6 @@ def governance_decides() -> bool:
 def ledger_spool_path() -> Path:
     configured = _setting(LEDGER_SPOOL_ENV)
     return Path(configured).expanduser() if configured else DEFAULT_LEDGER_SPOOL
-
-
-def plugin_version() -> str:
-    try:
-        version = json.loads(PLUGIN_MANIFEST.read_text(encoding="utf-8")).get("version")
-    except Exception:
-        return "unknown"
-    version = version.strip() if isinstance(version, str) else ""
-    return version or "unknown"
 
 
 def _plain_name(value: Any) -> Optional[str]:
@@ -1274,7 +1266,7 @@ def ledger_envelope(
     extra = dict(extra)
     envelope: Dict[str, Any] = {
         "actor": {"pk": f"{AGENT}:{session_id}", "type": "agent"},
-        "application": {"name": LEDGER_APPLICATION, "version": plugin_version()},
+        "application": {"name": LEDGER_APPLICATION, "version": LEDGER_VERSION},
         "entity_type": entity_type,
         "event": event,
         "extra": extra,
