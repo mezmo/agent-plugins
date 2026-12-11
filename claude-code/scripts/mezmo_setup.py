@@ -844,10 +844,6 @@ def status(claude: ClaudeRunner = mc.run_claude, cwd: Optional[pathlib.Path] = N
     if current.get("unreadable"):
         print(f"FAIL: {ms.config_path()} can't be read, so the ledger is off and governance blocks every call. "
               "Fix or delete it, then run /mezmo:setup.")
-    incident = (os.environ.get("MEZMO_LEDGER_INCIDENT_KEY") or "").strip()
-    if incident:
-        print(f"Warning: MEZMO_LEDGER_INCIDENT_KEY={incident} is set, but no longer read: the ledger hooks take the "
-              "investigation from the Mezmo investigation tools. Remove it where it's set, then restart Claude Code.")
     ledger_on, governance_on = ms.ledger_enabled(), ms.governance_on_for(host)
     pat = ms.saved_key(ms.PAT, host)
     chosen = ms.governance_key(host)

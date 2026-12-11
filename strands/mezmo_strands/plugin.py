@@ -63,7 +63,6 @@ class MezmoStrands(Plugin):
         governance_token: str | None = None,
         ledger_token: str | None = None,
         investigation_id: str | None = None,
-        incident_key: str | None = None,
         tool_namespaces: Mapping[str, str] | None = None,
     ) -> None:
         if governance_token is None and ledger_token is None:
@@ -74,13 +73,10 @@ class MezmoStrands(Plugin):
                 raise ValueError(f"{name} token must be one non-empty line of printable ASCII")
         if investigation_id is not None and not re.fullmatch(r"[0-9a-f]{24}", investigation_id):
             raise ValueError("investigation_id must be 24 lowercase hexadecimal characters")
-        if investigation_id is not None and incident_key is not None:
-            raise ValueError("Set investigation_id or the legacy incident_key, not both")
         self._base = _api_base(mcp_url)
         self._governance_token = governance_token
         self._ledger_token = ledger_token
         self._investigation_id = investigation_id
-        self._incident_key = incident_key
         self._namespaces = dict(tool_namespaces or {})
         super().__init__()
 
@@ -198,8 +194,6 @@ class MezmoStrands(Plugin):
         }
         if decision_id is not None:
             extra["decision_id"] = decision_id
-        if self._incident_key is not None:
-            extra["incident_key"] = self._incident_key
         if duration is not None:
             extra["duration_ms"] = round(duration * 1000, 2)
         event = {

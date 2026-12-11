@@ -66,7 +66,7 @@ from governance_hook import (
 LEDGER_SPOOL_ENV = "MEZMO_LEDGER_SPOOL"
 DEFAULT_LEDGER_SPOOL = Path.home() / ".mezmo" / "ledger-spool.jsonl"
 LEDGER_APPLICATION = "mezmo-claude-code-plugin"
-SKIP_LEDGER_MCP_TOOL_NAMES = frozenset({"get_ledger_investigation", "list_ledger_entries"})
+SKIP_LEDGER_MCP_TOOL_NAMES = frozenset({"list_ledger_entries"})
 # The Mezmo server's investigation reads, not recorded: reading the investigation is not work on it.
 SKIP_MEZMO_TOOL_NAMES = frozenset({"get_investigation", "list_investigations"})
 # The Mezmo server's tools whose reply says the investigation is closed: by this session's close,
@@ -668,7 +668,7 @@ def _mezmo_tool_name(*, hook_input: Mapping[str, Any]) -> Optional[str]:
 
 def _skip_ledger_mcp_tool(*, hook_input: Mapping[str, Any]) -> bool:
     """Whether this MCP call reads the ledger or the investigation, and should not itself be
-    recorded in the ledger. The Ledger reads are skipped on any server, the investigation reads
+    recorded in the ledger. The Ledger read is skipped on any server, the investigation reads
     only on the Mezmo server."""
     tool_name = hook_input.get("tool_name")
     if not isinstance(tool_name, str) or not tool_name.startswith("mcp__"):

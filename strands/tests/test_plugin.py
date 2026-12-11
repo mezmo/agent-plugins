@@ -178,6 +178,7 @@ class PluginTest(unittest.TestCase):
         records = self.audit(requests)
         self.assertEqual([r["event"] for r in records], ["agent.tool_call.started", "agent.tool_call.ran"])
         self.assertEqual([r["investigation_id"] for r in records], ["a" * 24] * 2)
+        self.assertFalse(any("incident_key" in r["extra"] for r in records))
         self.assertEqual({r["extra"]["call_id"] for r in records}, {payload["decision_id"]})
         self.assertEqual({r["extra"]["decision_id"] for r in records}, {payload["decision_id"]})
         self.assertNotIn("private tool output", json.dumps(records))
@@ -222,12 +223,11 @@ class PluginTest(unittest.TestCase):
         self.assertIn(requests[0][3]["decision_id"], requests[1][1])
 
     def test_ledger_only_records_failure_without_policy_call(self):
-        runs, requests = self.run_agent(governance=False, failure=True, incident_key="synthetic:test")
+        runs, requests = self.run_agent(governance=False, failure=True)
         self.assertEqual(runs, ["sandbox"])
         self.assertTrue(all(q[1] == "/v1/audit/events" for q in requests))
         records = self.audit(requests)
         self.assertEqual([r["event"] for r in records], ["agent.tool_call.started", "agent.tool_call.failed"])
-        self.assertEqual({r["extra"]["incident_key"] for r in records}, {"synthetic:test"})
         self.assertNotIn("decision_id", records[1]["extra"])
         self.assertNotIn("private failure data", json.dumps(records))
 
