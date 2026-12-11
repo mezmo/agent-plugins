@@ -131,6 +131,62 @@ test(
 );
 
 test(
+  "beforeToolCall sends the intentProvider's reason, and none without one",
+  () =>
+    withEnv(ENV, async () => {
+      const bodies: Record<string, any>[] = [];
+      const fetchImpl = async (_url: string, init?: { body?: string }) => {
+        bodies.push(JSON.parse(init?.body ?? "{}"));
+        return jsonResponse(200, { approved: true });
+      };
+      const call = {
+        toolName: "weatherTool",
+        input: { location: "Austin" },
+        context: { agent: { threadId: "thread-1", toolCallId: "call-1" } },
+      };
+      const seen: unknown[] = [];
+      const hooks = createMezmoGovernanceHooks({
+        fetchImpl,
+        intentProvider: (hook) => {
+          seen.push(hook);
+          return "Check the forecast before the trip";
+        },
+      });
+      assert.equal(await hooks.beforeToolCall(call), undefined);
+      assert.deepEqual(seen, [call]);
+      assert.equal(bodies[0].items[0].tool_call_intent, "Check the forecast before the trip");
+
+      await createMezmoGovernanceHooks({ fetchImpl }).beforeToolCall(call);
+      assert.equal("tool_call_intent" in bodies[1].items[0], false);
+    }),
+);
+
+test(
+  "beforeToolCall skips the tool when the intentProvider throws",
+  () =>
+    withEnv(ENV, async () => {
+      let asked = false;
+      const hooks = createMezmoGovernanceHooks({
+        fetchImpl: async () => {
+          asked = true;
+          return jsonResponse(200, { approved: true });
+        },
+        intentProvider: () => {
+          throw new Error("no reason on hand");
+        },
+      });
+      const result = await hooks.beforeToolCall({
+        toolName: "weatherTool",
+        input: { location: "Austin" },
+        context: { agent: { threadId: "thread-1", toolCallId: "call-1" } },
+      });
+      assert.equal(result?.proceed, false);
+      assert.match(String(result?.output), /could not authorize.*no reason on hand/);
+      assert.equal(asked, false);
+    }),
+);
+
+test(
   "afterToolCall appends a local audit line",
   () =>
     withEnv(ENV, async () => {
