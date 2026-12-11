@@ -208,6 +208,32 @@ class ConfigAndKeyTests(unittest.TestCase):
         self.assertIn('-a "api.example.test pat"', commands[0][1])
         self.assertEqual(commands[2][0][-4:], ["service", "mezmo", "account", "api.example.test governance"])
 
+    def test_a_line_break_or_control_character_is_refused_before_any_store_runs(self) -> None:
+        # security -i reads one command per line: a newline in a value would start a second command.
+        commands = []
+
+        def run(args, input="", **kwargs):  # type: ignore[no-untyped-def]
+            commands.append((list(args), input))
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        cases = [
+            ("api.example.test", "sta_cut\ndelete-generic-password -s mezmo"),
+            ("api.example.test", "sta_cut\rmore"),
+            ("api.example.test", "sta_cut\x00more"),
+            ("api.example.test", "sta_cut\x1bmore"),
+            ("api.example.test", "sta_cut more"),
+            ("api.example.test\ndelete-keychain x", "sta_fine"),
+        ]
+        with patch.object(ms.subprocess, "run", run):
+            for store in (ms.KEYCHAIN, ms.SECRET_TOOL, ms.KEY_FILE):
+                for host, key in cases:
+                    with self.subTest(store=store, host=host, key=key):
+                        with self.assertRaises(ms.SettingsError) as caught:
+                            ms.write_key(store, ms.PAT, host, key)
+                        self.assertNotIn("sta_", str(caught.exception))
+        self.assertEqual(commands, [])
+        self.assertFalse((ms.settings_dir() / "keys").exists())
+
 
 class KeepOutputForTests(unittest.TestCase):
     def setUp(self) -> None:
