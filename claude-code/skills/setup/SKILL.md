@@ -284,3 +284,25 @@ Tell the user:
 - Telemetry, if set up: look for `service.name` = `claude-code` in Mezmo once a pipeline has an
   **OpenTelemetry** source.
 - `/mezmo:test` checks the setup, and `/mezmo:remove` undoes it.
+
+### Offer a first try
+
+End with up to three numbered one-line offers; the person picks one or none. Choose the tries by
+what setup turned on, not by which tools are loaded: the Mezmo MCP connects only after a reload,
+so a new setup has none of them yet. Take the first three whose switch is on, in this order. If the
+MCP is not connected yet, say "After you reload, try:" before them.
+
+1. Ledger on: "What did my team's agents do on `<service/env>` in the last 24 hours?"
+   (`list_ledger_entries` with `target`; each entry names the person.) Ask for the service.
+2. Governance on: "Explain the last Governance decision and which role can approve it."
+   (`list_governance_decision`, then `get_governance_decision`: its `approver_role_id`.)
+3. Ledger on: "What did I do in this session?" (`list_ledger_entries` with this session's id from
+   `/mezmo:test`.)
+4. Ledger on: "Catch up on an incident." (`get_ledger_investigation` with its PagerDuty, Jira or
+   Slack key.)
+5. Governance on: "What is waiting for approval?" (`list_governance_decision` with `status`
+   `pending`.)
+
+So the ledger alone gets 1, 3 and 4; governance alone gets 2 and 5; both get 1, 2 and 3. They run
+once the MCP is connected (after the reload above). If the person picks a governance try and its
+tool is missing after the reload, say Mezmo's MCP does not serve it yet; never fail silently.

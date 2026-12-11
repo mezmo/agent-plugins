@@ -162,3 +162,16 @@ Then the user can ask Codex to investigate an incident: it reads the Mezmo ledge
 To undo all of it, the user runs `~/.mezmo/bin/mezmo-setup --remove` in their own terminal, as in step
 4: it deletes this environment's saved tokens, the settings and the MCP entry setup wrote, and turns
 Mezmo off for the Claude Code plugin too.
+
+## 8. Offer a first try
+
+Codex has only the two ledger tools turned on (`get_ledger_investigation`, `list_ledger_entries`),
+so offer a try only when `--status` shows the ledger on and the Codex MCP line shows setup's own
+entry (not `not set up` or `(not written by setup)`), and never a governance one. End with up to
+two numbered one-line offers; the person picks one or none:
+
+1. "What did my team's agents do on `<service/env>` in the last 24 hours?" (`list_ledger_entries`
+   with `target`; each entry names the person.) Ask for the service.
+2. "Catch up on an incident." (`get_ledger_investigation` with its PagerDuty, Jira or Slack key.)
+
+With the ledger off or no MCP entry of setup's, offer none.
