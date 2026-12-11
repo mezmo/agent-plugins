@@ -1073,6 +1073,12 @@ CLAUDE_CODE_SHARED_DEFINITIONS = (
     "result_preview",
     "append_audit",
 )
+# Only the adapters whose agent states a reason for a call send one as tool_call_intent, so only
+# they hold these, word for word as in the Claude Code hook. Antigravity reads its reason from the
+# raw event, so it has its own stated_intent.
+INTENT_DEFINITIONS = ("MAX_INTENT_CHARACTERS", "add_intent")
+INTENT_ADAPTERS = ("gemini-cli", "copilot", "antigravity")
+STATED_INTENT_ADAPTERS = ("gemini-cli", "copilot")
 
 
 def top_level_definitions(path: Path) -> dict[str, str]:
@@ -1124,6 +1130,22 @@ class SharedCoreDriftTests(unittest.TestCase):
         for name in CLAUDE_CODE_SHARED_DEFINITIONS:
             with self.subTest(definition=name):
                 self.assertEqual(claude_code.get(name), reference[name])
+
+    def test_intent_helpers_match_the_claude_code_hook(self) -> None:
+        path = HOOK_PATH.parent.parent / CLAUDE_CODE_HOOK
+        if not path.is_file():
+            self.skipTest("the Claude Code hook is not checked out next to this one")
+        reference = top_level_definitions(path)
+        for adapter in INTENT_ADAPTERS:
+            sibling_path = HOOK_PATH.parent.parent / adapter / HOOK_PATH.name
+            if not sibling_path.is_file():
+                continue
+            sibling = top_level_definitions(sibling_path)
+            names = INTENT_DEFINITIONS + (("stated_intent",) if adapter in STATED_INTENT_ADAPTERS else ())
+            for name in names:
+                with self.subTest(adapter=adapter, definition=name):
+                    self.assertIn(name, reference)
+                    self.assertEqual(sibling.get(name), reference[name])
 
     def test_bash_parts_match_the_claude_code_hook(self) -> None:
         path = HOOK_PATH.parent.parent / CLAUDE_CODE_HOOK

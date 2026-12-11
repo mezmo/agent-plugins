@@ -308,9 +308,25 @@ The OpenAI Agents SDK guardrail writes none either.
 
 ## Optional item field
 
-The LangChain middleware adds `items[].tool_call_intent`, why the model made
-the call, only when you pass an `intent_provider`. Mezmo accepts up to 2048
-characters; the middleware cuts a longer intent.
+`items[].tool_call_intent` is why the model made the call. Mezmo shows it to
+approvers next to the call's arguments. Policy rules can't match on it. The
+model writes it and nothing checks it against the call, so it is a claim,
+never proof of what the call does. Every part of a split shell command gets
+the same intent. Mezmo accepts up to 2048 characters and plugins cut a longer
+one. A missing or blank source sends no intent. The source field also stays
+in `arguments`.
+
+| Plugin | Sent from |
+| --- | --- |
+| Claude Code, Claude Agent SDK | the Bash tool's `description` |
+| Gemini CLI | `run_shell_command`'s `description`, which is optional |
+| Copilot (VS Code Local) | `run_in_terminal`'s `goal`, else its `explanation`. The Copilot CLI's tools document neither, so it sends none |
+| Antigravity CLI | every call's `toolAction`, else its `toolSummary`, MCP calls included |
+| LangChain, OpenAI Agents SDK | an `intent_provider` you pass, off by default |
+| Mastra | an `intentProvider` you pass, off by default |
+
+Codex, Cursor, Droid, Goose, Windsurf, Pi and OpenCode send none: their hooks
+get no reason for a call.
 
 ## How policy shows up
 
