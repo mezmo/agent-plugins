@@ -254,6 +254,8 @@ def make_handler(deny: list[str], hold: list[str], governance: dict | None = Non
                 draft = {"draft_id": object_id(), "policy_id": policy["policy_id"], "base_revision_id": policy.get("revision_id"),
                          **json.loads(json.dumps({key: policy[key] for key in DRAFT_FIELDS}))}
                 state["drafts"][draft["draft_id"]] = draft
+                # Like Mezmo: the subject that opened a draft holds it, and only it can accept it.
+                state.setdefault("openers", {})[draft["draft_id"]] = self.headers.get("Authorization", "")
                 policy["draft"] = draft["draft_id"]
                 return (201, {"data": draft})
             if method == "PUT" and draft is not None:
@@ -271,6 +273,10 @@ def make_handler(deny: list[str], hold: list[str], governance: dict | None = Non
                 draft_id = (body or {}).get("draft_id")
                 if not draft_id or draft_id != policy["draft"]:
                     return (409, {"code": "ECONFLICT", "message": "draft_id is not this policy's draft"})
+                opener = state.get("openers", {}).get(draft_id)
+                if opener is not None and opener != self.headers.get("Authorization", ""):
+                    # Like Mezmo (lib/policy/draft/apply.js): anyone but the draft's opener is refused.
+                    return 409, {"code": "EHELD", "message": "this draft is held by another subject"}
                 if state["drafts"][draft_id].get("base_revision_id") != policy.get("revision_id"):
                     return 409, {"code": "ESTALE", "message": "the policy changed since this draft was opened"}
                 draft = state["drafts"].pop(draft_id)

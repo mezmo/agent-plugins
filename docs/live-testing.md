@@ -369,6 +369,9 @@ Codex CLI run the tool, guard or not. Restore the timeout afterwards.
    unset MEZMO_GOVERNANCE_ADMIN_KEY
    ```
 
+   The command writes the rules into a draft and stops. Accept the draft it
+   names in Mezmo to put the rules in force.
+
    Without rules, the fallthrough decides, and a call may wait for approval.
 
 3. `./mezmo-governance smoke --live <agent>` must say denied for the shell

@@ -267,11 +267,16 @@ daily work.
 API, so you can start without the policy dialog:
 
 ```bash
-export MEZMO_GOVERNANCE_ADMIN_KEY="<key with Governance policy rights>"
+export MEZMO_GOVERNANCE_ADMIN_KEY="<your own personal access token, with Governance policy rights>"
 ./mezmo-governance policy show
 ./mezmo-governance policy apply
 ./mezmo-governance policy apply --yes
 ```
+
+`policy apply --yes` writes the rules to a draft and stops: you accept it in
+Mezmo. Use your own personal access token: Mezmo lets only the person who
+opened a draft accept it, so a draft opened with a service account's key can't
+be accepted, and its rules never land.
 
 To try it first, start the mock and export its two lines, as in
 [Try it in two minutes](#try-it-in-two-minutes-without-a-mezmo-account), and set
@@ -300,16 +305,15 @@ tools, other agents and other agents' tools alone. Codex has no read-only tool (
 gets the deny rule only, and `smoke --live` sends it the shell call only. It leaves out
 each tool a rule already covers and prints every rule it keeps, with its
 `rule_id`. Without `--yes` it stops there. With `--yes` it opens a draft,
-writes your rules back unchanged plus the new ones, and accepts the draft. If
-the write fails or Mezmo refuses the accept, it deletes the draft and reads
-the policy back to report it. If the accept gets no answer, a 5xx, or a reply
-without the written rules, it reads the accepted revision, as `--rules` does
-below. If the policy already has
-an open draft, it changes nothing: finish or delete that draft in Mezmo first.
+writes your rules back unchanged plus the new ones, checks the draft holds
+them, and stops. It never publishes: accept the draft in Mezmo to put the
+rules in force. If the write fails, it deletes the draft and reads the policy
+back to report it. If the policy already has an open draft, it changes
+nothing: finish or delete that draft in Mezmo first.
 
 #### Apply a rules file
 
-The shell deny above blocks a coding agent's own work. To publish rules you
+The shell deny above blocks a coding agent's own work. To draft rules you
 wrote or edited instead, put them in a file and apply it with your admin key:
 
 ```json
@@ -351,40 +355,29 @@ shows as its length only. The plan refuses when:
   `--channel <hook_id or channel_id>` picks one from the account's channels, and
   `--no-channel` clears every selected channel and holds calls with no notice.
   Approval notices show each held call's arguments in the channel.
+- the agent has no policy, as on a fresh trial: apply never creates or
+  assigns one, so an admin assigns one in Mezmo first;
 - the apply command's URL, file path, revision or a flag value holds text
   shaped like a Mezmo key, or a control character: no line shows it, so
   the command cannot be printed; rename the file or change that value.
 
 The plan ends with the command to apply it, with `--url` set to the API it
-read and `--yes --expect-revision <revision>@<plan digest>`; for an agent
-with no policy the revision is `none:<agent_id>`. The digest covers the
-whole plan: the revision, the file, the target agent, the rules, default
-action, description, approval channels, drops, and for an agent with no
-policy whether apply creates one or assigns an earlier run's. Apply
-refuses before any
-write, and before it reports a policy already in place, when the policy
-has moved to another revision, or the plan differs from the one
-previewed, as with another `--channel`, `--no-channel` or `--drop`.
-To check a policy holds the file, preview it again. An agent with no
-policy, as on a fresh trial, gets a new policy named
-`<file name> apply <id>` with the file's rules, then is assigned it.
-If that stops halfway, preview again: the plan finds the unassigned
-policy by its name, `<file name> apply <8 hex digits>`, its content and
-no approver role, and its command assigns it. An agent with a policy gets
-the file through a draft opened on the planned revision; a rule the policy
-already has keeps its `rule_id`, so applying the same file twice changes
-nothing. If a write gets no answer or a 5xx, such as a gateway's 502, apply
-reads back what it wrote: the accepted revision tells whether the accept
-landed; when that revision cannot be read, apply says the result is
-unknown and leaves the draft for you to check; the agent tells whether
-the assign landed. A reply is no proof of content: an accept whose reply
-does not show the reviewed rules, default, name, description and
-channels at the draft's revision is read back the same way, and a new
-policy whose reply does not show them is read back before the assign. A
-policy that holds other content stops apply; a new one stays unassigned.
-Mezmo has no call that tells a key's own rights, so a key that may create
-policies but not update agents leaves the new policy unassigned: rerun with a
-key that may, and it reuses that policy.
+read and `--yes --expect-revision <revision>@<plan digest>`. The digest
+covers the whole plan: the revision, the file, the target agent, the rules,
+default action, description, approval channels and drops. Apply refuses
+before any write, and before it reports a policy already in place, when the
+policy has moved to another revision, or the plan differs from the one
+previewed, as with another `--channel`, `--no-channel` or `--drop`. To
+check a policy holds the file, preview it again.
+
+Apply writes the file into a draft opened on the planned revision, checks
+the draft holds it, and stops: accept the draft in Mezmo to publish it. A
+rule the policy already has keeps its `rule_id`, so applying the same file
+twice changes nothing. A write reply that does not show the reviewed
+rules, default, name, description and channels is read back, and a draft
+that holds other content is deleted. Apply never publishes, creates or
+assigns a policy: an agent can hold the key, and it must not change the
+policy that governs it.
 
 `policy` reads the key from `MEZMO_GOVERNANCE_ADMIN_KEY`, or asks for it in a
 terminal, and never prints it. It never uses `MEZMO_GOVERNANCE_TOKEN`: every
