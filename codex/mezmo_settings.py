@@ -41,8 +41,10 @@ import socket
 import stat
 import subprocess
 import sys
+import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Dict, List, NamedTuple, Optional, Tuple, Union
+from typing import Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple, Union
 from urllib.parse import quote, urlsplit, urlunsplit
 
 try:
@@ -367,6 +369,113 @@ def write_private(path: Path, text: str) -> None:
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise
+
+
+# --- an ended trial ------------------------------------------------------------------------------
+#
+# An expired trial's account is deactivated: Governance answers its token 401 EACCOUNT
+# (auth-provider-service lib/tokens/verify.js), or 402 EPAYMENTREQUIRED for a free plan (that file, and
+# ai-governance-service lib/http/plugins/block-free-account-access.js). The hooks then turn governance
+# off for that API host, so later calls run, and say why once. A rejected token (401 EAUTH) still blocks.
+
+# Where someone whose trial or account ended continues with Mezmo. Not settled (LOG-25761): the web app's billing page,
+# which the web app opens for the account in use when the path names none.
+CONTINUE_WITH_MEZMO_URL = "https://app.mezmo.com/manage/billing"
+CONFIG_LOCK_SECONDS = 5.0
+
+
+class AccountEnded(Exception):
+    """Governance answered that the account behind the token ended. Its text says only what Mezmo
+    returned: the hook says why once it has turned governance off."""
+
+    def __init__(self, status: int, code: str, host: str) -> None:
+        super().__init__(f"Mezmo Governance returned HTTP {status}{' ' + code if code else ''}")
+        self.status, self.code, self.host = status, code, host
+
+
+# The only answers that turn governance off: Mezmo's own JSON code with its status. The gateway passes
+# auth-provider-service's body on unchanged. Anything else, such as a proxy's HTML 402, which the hooks read as
+# {}, keeps blocking.
+ENDED_ACCOUNT_ANSWERS = frozenset({(401, "EACCOUNT"), (402, "EPAYMENTREQUIRED")})
+
+
+def account_ended(status: int, body: object) -> bool:
+    """401 EACCOUNT or 402 EPAYMENTREQUIRED, the code read from the JSON body."""
+    code = body.get("code") if isinstance(body, dict) else None
+    return isinstance(code, str) and (status, code) in ENDED_ACCOUNT_ANSWERS
+
+
+def watching_for_ended_account(http: Callable[..., Tuple[int, dict]]) -> Callable[..., Tuple[int, dict]]:
+    """http(method, url, payload, timeout), raising AccountEnded, with the host the request went to, on such
+    an answer."""
+
+    def watched(method: str, url: str, payload: object, timeout: float) -> Tuple[int, dict]:
+        status, body = http(method, url, payload, timeout)
+        if account_ended(status, body):
+            code = body.get("code") if isinstance(body, dict) else None
+            shown = code if isinstance(code, str) and re.fullmatch(r"[A-Z]{1,40}", code) else ""
+            raise AccountEnded(status, shown, urlsplit(url).netloc)
+        return status, body
+
+    return watched
+
+
+def ended_account_headline(ended: AccountEnded) -> str:
+    """Why Mezmo refused. A 402 is the plan; EACCOUNT also answers an inactive enterprise, so it names a trial only
+    as an example."""
+    if ended.status == 402:
+        return "Your Mezmo trial has ended"
+    return "Your Mezmo account is no longer active (for example, its trial ended)"
+
+
+def trial_ended_message(ended: AccountEnded) -> str:
+    """What the hook that turned governance off says, once."""
+    return (f"{ended_account_headline(ended)}: {ended}. Mezmo Governance is now off for {ended.host}, so this call"
+            f" did not run and later calls run without it: run this one again. Continue with Mezmo:"
+            f" {CONTINUE_WITH_MEZMO_URL}")
+
+
+def turned_off_meanwhile_message(ended: AccountEnded) -> str:
+    """What a hook says when another turned governance off while it waited: the call still did not run."""
+    return (f"Mezmo Governance was turned off for {ended.host} while this call waited for it ({ended}), so this"
+            " call did not run: run it again")
+
+
+@contextmanager
+def _config_lock() -> Iterator[None]:
+    """Hold ~/.mezmo/config.json.lock, so hooks running at once read and write config.json in turn. Raises
+    OSError after CONFIG_LOCK_SECONDS. No fcntl (Windows): no lock."""
+    private_dir()
+    with open(settings_dir() / "config.json.lock", "a") as lock:
+        try:
+            import fcntl
+        except ImportError:  # pragma: no cover
+            yield
+            return
+        give_up = time.monotonic() + CONFIG_LOCK_SECONDS
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= give_up:
+                    raise OSError(f"{lock.name} is held elsewhere") from None
+                time.sleep(0.01)
+        yield
+
+
+def end_governance(host: str) -> bool:
+    """Turn governance off for host only, after its account ended. True when this call turned it off; False
+    when it was off already, such as by another hook just before, so only one hook says why. Raises OSError
+    when config.json can't be read or saved: governance then stays on."""
+    with _config_lock():
+        config = read_config()
+        if config is not None and config.get("unreadable"):
+            raise OSError(f"{config_path()} can't be read")
+        if governance_decided(config, host) is not True:
+            return False
+        write_config(with_governance(config or {}, host, False))
+        return True
 
 
 # --- where calls go ------------------------------------------------------------------------------
