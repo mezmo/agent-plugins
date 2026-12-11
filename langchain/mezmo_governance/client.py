@@ -214,6 +214,8 @@ def approval_payload(
         "tool_name": name,
         "arguments": dict(arguments),
     }
+    # The agent's own reason, shown to approvers. A blank one sends none.
+    intent = intent.strip() if isinstance(intent, str) else None
     if intent:
         item["tool_call_intent"] = intent[:MAX_INTENT_CHARACTERS]
     return {
