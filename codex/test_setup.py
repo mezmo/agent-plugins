@@ -8,10 +8,12 @@ are temp folders, and every security / secret-tool command is a stand-in that re
 from __future__ import annotations
 
 import ast
+import contextlib
 import inspect
 import json
 import os
 import re
+import socket
 import stat
 import subprocess
 import sys
@@ -164,6 +166,54 @@ class LedgerCheckTests(unittest.TestCase):
                 self.assertNotIn(KEY, str(raised.exception))
                 if answer[0] == 401:
                     self.assertIn("User Preferences > Access Tokens", str(raised.exception))
+
+
+class CutOffReplyTests(unittest.TestCase):
+    """sd:12958: http() turns a reply cut short into a SetupError that never quotes the server's bytes."""
+
+    def answer_with(self, reply: bytes) -> str:
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        self.addCleanup(listener.close)
+
+        def answer() -> None:
+            connection, _ = listener.accept()
+            with connection:
+                connection.recv(65536)
+                connection.sendall(reply)
+                # Close only the sending side, so the client reads the reply, not a reset.
+                connection.shutdown(socket.SHUT_WR)
+                connection.settimeout(2.0)
+                with contextlib.suppress(OSError):
+                    connection.recv(65536)
+
+        threading.Thread(target=answer, daemon=True).start()
+        return f"http://127.0.0.1:{listener.getsockname()[1]}/v1/audit/events"
+
+    def test_a_cut_off_reply_is_a_setup_error_named_by_its_type(self) -> None:
+        replies = {
+            "BadStatusLine": b"server-line-example\r\n\r\n",
+            "IncompleteRead": b"HTTP/1.1 202 Accepted\r\nContent-Length: 100\r\n\r\nserver-body-example",
+        }
+        for name, reply in replies.items():
+            with self.subTest(name=name), patch.dict(os.environ, {"NO_PROXY": "*"}):
+                url = self.answer_with(reply)
+                with self.assertRaises(mezmo_setup.SetupError) as raised:
+                    mezmo_setup.http("POST", url, KEY, b"[]")
+                self.assertIn(name, str(raised.exception))
+                self.assertNotIn("example", str(raised.exception))
+                self.assertNotIn(KEY, str(raised.exception))
+
+
+class UrlTests(unittest.TestCase):
+    def test_a_url_that_cannot_be_read_is_a_setup_error(self) -> None:
+        # sd:12822: urlparse raises ValueError on an unclosed IPv6 bracket, and .port on a bad port.
+        for url in ("https://[::1/x", "https://api.example.test:99999/x", "https://h:abc/x"):
+            with self.subTest(url=url):
+                self.assertEqual(mezmo_setup.shown_url(url), "(a URL that cannot be read)")
+                with self.assertRaisesRegex(mezmo_setup.SetupError, "cannot be read as a URL"):
+                    mezmo_setup.check_url(url)
 
 
 class SetupTests(SettingsCase):
