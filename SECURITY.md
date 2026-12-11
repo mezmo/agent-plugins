@@ -18,10 +18,16 @@ Known limits, not vulnerabilities:
   `|| exit 2` guard that the example configs carry.
 - The Claude Code plugin governs only Bash and MCP tool calls; Read, Edit,
   Write and the other built-in tools run without a check, though its ledger
-  still records them. It lets every call run until it has a key. Set
-  `MEZMO_GOVERNANCE_REQUIRED=1` to make it deny instead. A crash or timeout
-  blocks the call only on Claude Code 2.1.295 and later; Zed's cached adapter
-  can bundle an older CLI.
+  still records them. A crash or timeout blocks the call only on Claude Code
+  2.1.295 and later; Zed's cached adapter can bundle an older CLI.
+- The Claude Code and Codex plugins run every call ungoverned in two
+  cases, and have no setting that denies instead. An install with no
+  governance setup (`/mezmo:setup governance`, `./mezmo-governance setup
+  codex`) governs nothing and sends nothing to Governance. After a trial
+  ends, Mezmo answers HTTP 402 `EPAYMENTREQUIRED` or HTTP 401 `EACCOUNT`:
+  the plugin denies that one call, turns governance off for that
+  environment and lets later calls run, until setup turns it on again. A
+  rejected token (HTTP 401 `EAUTH`) still blocks.
 - Codex fires no hook for hosted tools such as `WebSearch`. It skips a hook
   that is new, changed or not yet trusted without a warning, headless
   `codex exec` included. An update of the native Codex plugin counts as a
@@ -40,8 +46,15 @@ Known limits, not vulnerabilities:
   without a hook, so the Goose hook denies every Code Mode script and every
   `delegate` call.
 - The OpenAI Agents SDK does not gate hosted tools.
-- The token sits in the agent's environment or settings, so a governed agent
-  that can read them can call Mezmo with it. Give the agent's service account
+- Strands governs a call only inside its execution wrapper
+  ([strands/README.md](strands/README.md)). Register the plugin as the last
+  wrapper: a later one can replace the tool or its input. A tool called
+  outside Strands is not governed. Governance is off unless you pass
+  `governance=True`.
+- The token sits in the agent's environment or settings, or, for the Claude
+  Code and Codex plugins, in the system key store or a file under
+  `~/.mezmo/keys`, so a governed agent that can read it can call Mezmo with
+  it. Give the agent's service account
   no write access to policies or agents, and keep `MEZMO_GOVERNANCE_ADMIN_KEY`,
   which `./mezmo-governance policy` uses, out of the agents' environment.
 
@@ -57,25 +70,29 @@ has the details and these exceptions:
   gives one ([which plugins](docs/protocol.md#optional-item-field)). Approvers
   see it next to the call's arguments. The model writes it, so a misled agent
   can describe a harmful call as harmless: judge the call by its arguments.
-- Claude Code's and Codex's ledger, which is on whenever the plugin has a
-  key, with governance on or off. Turn it off with Claude Code's
-  `ledger_enabled` plugin option, or with
-  `./mezmo-governance setup codex --no-ledger`. Either switch wins over
-  `MEZMO_LEDGER_URL`, and neither plugin sends without a key. Each ledger
-  sends Mezmo's ledger service a record when each tool call is requested
-  and one when it ends, and keeps records it couldn't send in a local retry
-  file. Claude Code records every tool call but the desktop app's own
-  `ccd_*` servers: Bash and MCP calls with their arguments and result, and
-  the other built-in tools with only their file path, search path, URL
-  host, description or subagent type and whether they worked. Codex
-  records every tool it runs a hook for (matcher `.*`), such as
-  `apply_patch` and `update_plan`, with its arguments and result. In an investigation, both also send what the
-  agent writes between calls. Without `MEZMO_LEDGER_KEY`, the governance
-  token is sent to `MEZMO_LEDGER_URL`, whatever host that is. See
-  [claude-code/README.md](claude-code/README.md#ledger) and
+- Claude Code's and Codex's ledger, which is on whenever setup has saved
+  a personal access token, with governance on or off. Turn it off with
+  `/mezmo:setup ledger` in Claude Code, or `./mezmo-governance setup codex
+  --no-ledger`. Each ledger sends Mezmo's ledger service a record when each
+  tool call is requested and one when it ends, at `/v1/audit/events` on the
+  Mezmo API next to the plugin's MCP URL, with the personal access token
+  saved for that host. A call that could not be sent waits in
+  `~/.mezmo/ledger-spool.jsonl`. Claude Code records every tool call but
+  the desktop app's own `ccd_*` servers: Bash and MCP calls with their
+  arguments and result, and the other built-in tools with only their file
+  path, search path, URL host, description or subagent type and whether
+  they worked. Codex records every tool it runs a hook for (matcher `.*`),
+  such as `apply_patch` and `update_plan`, with its arguments and result.
+  In an investigation, both also send what the agent writes between calls.
+  See [claude-code/README.md](claude-code/README.md#ledger) and
   [codex/README.md](codex/README.md#ledger).
 - Claude Code's opt-in telemetry and once-per-session ingestion key check.
 - The LangChain middleware's OpenTelemetry span.
+- Strands' ledger, when you enable it: tool identity, timestamps, the
+  linked policy decision and outcomes, not inputs or output. Its
+  `sync_catalog` sends the names, descriptions and input schemas of your MCP
+  tools to `/v3/governance/catalog`, not call arguments. Its governance
+  check sends each call's arguments, as the other plugins do.
 
 ## Reporting a vulnerability
 
