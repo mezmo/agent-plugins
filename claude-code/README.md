@@ -23,7 +23,7 @@ sends nothing to Anthropic or to anyone else.
 | --- | --- | --- | --- |
 | [Mezmo MCP](#mezmo-mcp) | Setup saves a personal access token | `https://mcp.mezmo.com/mcp` | The calls Claude makes to the `mezmo` server's tools, with their arguments, and your personal access token |
 | [Ledger](#ledger) | Setup saves a personal access token. `/mezmo:setup ledger` turns it off | `https://api.mezmo.com/v1/audit/events` | A record when each tool call starts and one when it ends: the session id, the tool's name, and whether it ran. For Bash and MCP calls, their arguments, exit status and duration, and their output only for the tools you list (by default, the `mezmo` server's). For other tools, such as Read or WebFetch, only the file path, search path, URL host, description or subagent type, never file contents, patterns, prompts or results. Arguments and output are cut at 4,096 characters and are not redacted. In an [investigation](#investigations), also what Claude writes between its calls, up to 2,000 characters each |
-| [Governance](#governance) | You turn it on with `/mezmo:setup governance` | `https://api.mezmo.com/governance/workflow/authorize` | Each Bash command, split into its parts, and each MCP tool call with its arguments, before it runs, and the governance service token |
+| [Governance](#governance) | You turn it on with `/mezmo:setup governance` | `https://api.mezmo.com/governance/workflow/authorize` | Each Bash command, split into its parts, and each MCP tool call with its arguments, before it runs, and the personal access token (an older setup's governance service token until it moves) |
 | [Telemetry](#telemetry) | You turn it on with `/mezmo:setup telemetry` | `https://logs.mezmo.com/otel` | Claude Code's own OpenTelemetry metrics, events and traces, sent by Claude Code from the settings setup writes. Prompt text, response text and tool details only if you opt in. Once per session the status display checks the ingestion key with an empty request |
 | Setup and `/mezmo:test` | You run them | The Mezmo API | Checks that record nothing: an empty batch to the ledger, and a status read of a made-up governance decision |
 
@@ -45,13 +45,23 @@ What Mezmo does with this data is covered by the
    /plugin install mezmo@mezmo
    ```
 
-   Installing asks for nothing. Until you run setup, the plugin records nothing and blocks nothing,
-   and says so at the start of each session.
-2. **Create a personal access token** in Mezmo under **User Preferences > Access Tokens**.
-3. **Run `/mezmo:setup`.** It is the only setup: it checks the token with Mezmo and saves it, turns
-   the [ledger](#ledger) on, connects [Mezmo MCP](#mezmo-mcp), and asks whether to turn on
-   [governance](#governance) and [telemetry](#telemetry). Then run `/reload-plugins`, or start a
-   new session.
+   `/plugin install mezmo@mezmo` installs at user scope, for every project, without asking: that's
+   [Claude Code's own behavior](https://code.claude.com/docs/en/plugins/install.md) since 2.1.339,
+   and the right scope for this plugin. Which Mezmo
+   environment and account a project uses is set by `/mezmo:setup`, not by the install scope. Until
+   you run setup, the plugin records nothing and blocks nothing, and says so at the start of each
+   session.
+2. **Create a personal access token** in Mezmo under **User Preferences > Access Tokens**, and copy
+   it. The ledger, Mezmo MCP and governance all use this one token.
+3. **Run `/mezmo:setup`.** It is the only setup: it reads the token from the clipboard, checks it
+   with Mezmo and saves it, turns the [ledger](#ledger) on, connects [Mezmo MCP](#mezmo-mcp), and
+   asks whether to turn on [governance](#governance) and [telemetry](#telemetry). Then run
+   `/reload-plugins`, or start a new session.
+
+   For a project in another Mezmo environment or account than the rest, run `/mezmo:setup --here`
+   in it instead: the environment and account then apply to that project only. See
+   [Another environment, everywhere or in one directory](#another-environment-everywhere-or-in-one-directory)
+   and [Several accounts in one environment](#several-accounts-in-one-environment).
 4. **Check it**: `/mezmo:test`. It shows the Mezmo environment in use, the ledger's last send, such
    as `Ledger: last send 16:14:40 UTC to api.mezmo.com, HTTP 202, 2 events`, whether the
    `mezmo` MCP server connects, and this session's id (from `CLAUDE_CODE_SESSION_ID`), which
@@ -167,18 +177,29 @@ tokens from inside Claude Code.
 
 ## Passing a token safely
 
-Setup takes each token from a private file, so no token is ever in a Bash command, which the ledger
-records. `python3 scripts/mezmo_common.py create-key-file` creates an empty file (0600) in a private
-directory (0700). Setup asks which way you want: fill it yourself (recommended, for example
-`! pbpaste > "<path>"` on macOS), or paste the token in the chat for Claude's Write tool. A
-pasted token stays in the conversation's transcript, so setup warns first. Then pass its path with
-`--key-file "<path>" --delete-key-file`. Never fill it with a Bash command containing the token.
-Use a fresh file for each command.
+No token is ever in a Bash command, which the ledger records, or in the chat. During
+`/mezmo:setup`, copy the token in Mezmo and tell Claude it's copied: setup reads it from the
+clipboard with pbpaste, wl-paste, xclip, xsel or PowerShell, prints only its first and last four
+characters, and refuses anything that isn't a single token.
 
-The scripts reject symlinks, hard links, shared permissions and files owned by another user.
-Key files need macOS or Linux; on Windows the helper stops before a file is created.
-The delete flag removes the file on success or failure. After an interruption or an
-argument-parsing failure, use `python3 scripts/mezmo_common.py delete-key-file "<path>"`.
+Without a clipboard, such as over SSH, put the token in a private file. During `/mezmo:setup`,
+Claude creates an empty one in a new private folder and tells you its path: open it in an editor,
+paste only the token, save, and tell Claude. Setup reads it from there and deletes it afterwards, on
+success or failure. To save a token from a terminal instead, outside Claude Code, run the plugin's
+scripts from the project's folder (the version folder is the plugin's installed version):
+
+```bash
+cd ~/.claude/plugins/cache/mezmo/mezmo/<version>/scripts
+python3 mezmo_common.py create-key-file     # prints the path of an empty private file
+# open that file in an editor, paste only the token, save; then, from the project's folder:
+python3 ~/.claude/plugins/cache/mezmo/mezmo/<version>/scripts/mezmo_setup.py \
+  save-key --kind pat --key-file <path> --delete-key-file [--here]
+```
+
+The file must be yours and
+readable only by you, in a folder only you can write to, such as your home folder. The scripts
+reject symlinks, hard links, shared permissions and files owned by another user. Key files need
+macOS or Linux.
 
 Setup saves each token for its Mezmo environment's API host: in the macOS Keychain (service
 `mezmo`, account `<api host> pat` or `<api host> governance`), the Linux keyring through

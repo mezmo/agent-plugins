@@ -467,8 +467,9 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Mapping[str, st
     path = args.settings_file or mc.default_settings_path(environ)
     try:
         if args.command == "managed":
-            if args.key_file and not args.output:
-                raise ValueError("--output is required with --key-file; do not print managed credentials.")
+            if (args.key_file or args.from_clipboard) and not args.output:
+                raise ValueError("--output is required with --key-file or --from-clipboard; do not print managed "
+                                 "credentials.")
             opts = _options_from_args(args, environ)
             if not args.output:
                 sys.stdout.write(json.dumps(managed_document(opts), indent=2) + "\n")
