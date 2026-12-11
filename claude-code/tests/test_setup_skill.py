@@ -60,6 +60,15 @@ class InvestigateSkillTests(unittest.TestCase):
                 self.assertIn("Take any time you write from the investigation's entries", text)
                 self.assertIn("never from memory, or leave times out", text)
 
+    def test_both_investigate_skills_hand_cause_finding_to_the_mcp_skill(self) -> None:
+        # The MCP serves investigate-error-spike; both names say "investigate".
+        for path in (INVESTIGATE, ROOT.parent / "codex" / "skills" / "mezmo-investigate" / "SKILL.md"):
+            with self.subTest(path=path.parent.name):
+                raw = path.read_text(encoding="utf-8")
+                description = raw.split("\ndescription: ", 1)[1].split("\n", 1)[0]
+                self.assertIn("Not for finding why errors spiked", description)
+                self.assertIn("`investigate-error-spike`", " ".join(raw.split()))
+
 
 
 
