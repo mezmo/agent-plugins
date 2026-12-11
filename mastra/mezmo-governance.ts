@@ -99,7 +99,14 @@ function deny(message: string): BeforeHookResult {
   return { proceed: false, output: message };
 }
 
-export function createMezmoGovernanceHooks(options: { fetchImpl?: FetchLike } = {}) {
+export type MezmoGovernanceOptions = {
+  fetchImpl?: FetchLike;
+  // Opt-in: returns why the model made this call, which Mezmo shows approvers as
+  // items[].tool_call_intent. One that throws skips the call.
+  intentProvider?: (hook: HookContext) => string | null | undefined;
+};
+
+export function createMezmoGovernanceHooks(options: MezmoGovernanceOptions = {}) {
   const ids = fallbackIds();
   return {
     async beforeToolCall(hook: HookContext): Promise<BeforeHookResult | undefined> {
@@ -110,6 +117,7 @@ export function createMezmoGovernanceHooks(options: { fetchImpl?: FetchLike } = 
           toolName: hook.toolName,
           arguments: argumentsObject(hook.input ?? {}),
           eventName: "beforeToolCall",
+          intent: options.intentProvider?.(hook),
         });
         const decision = await authorize(payload, { fetchImpl: options.fetchImpl });
         if (decision.approved) {
