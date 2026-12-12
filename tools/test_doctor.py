@@ -767,6 +767,24 @@ class MezmoTests(DoctorTestCase):
         self.assertIsNone(agent[0]["agent"])
         self.assertIn("<redacted>", agent[0]["detail"])
 
+    def test_a_key_in_a_nested_reply_value_never_appears(self) -> None:
+        # Report.failure redacts a body's top-level strings only: a nested value must never reach a line.
+        def echo(request: dict) -> tuple:
+            return 403, {"code": {"auth": request["auth"]}, "message": [request["auth"]],
+                         "details": {"header": {"auth": request["auth"]}}}
+
+        # POST first: once the token check (GET) fails, the doctor sends no test call.
+        for method, subject in (("POST", "Mezmo agent"), ("GET", "Mezmo token")):
+            self.stub.answers[(method, True)] = echo
+            for flags in ((), ("--json",)):
+                with self.subTest(method=method, flags=flags):
+                    result = self.doctor("--probe", *flags)  # doctor() asserts the canary is absent
+                    self.assertNotIn(CANARY, result.stdout + result.stderr)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("HTTP 403", result.stdout)
+                    if not flags:
+                        self.assertIn("HTTP 403", self.assertStatus(result, subject, "FAIL"))
+
     def test_json_output_has_the_same_checks_as_the_text(self) -> None:
         text = self.doctor()
         report = json.loads(self.doctor("--json").stdout)
