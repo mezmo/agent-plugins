@@ -20,6 +20,9 @@ class SetupSkillTests(unittest.TestCase):
         pat = self.text[self.text.index("## 4. "):self.text.index("## 5. ")]
         self.assertIn("**User Preferences > Access Tokens**", pat)
         self.assertIn("save-key --kind pat --from-clipboard", pat)
+        # LOG-25780: with no token, the signup link status prints comes first, then the token page.
+        self.assertIn("signup link", pat)
+        self.assertLess(pat.index("signup link"), pat.index("**User Preferences > Access Tokens**"))
         governance = self.text[self.text.index("## 5. "):self.text.index("## 6. ")]
         # Governance runs on the personal access token: no second token to ask for.
         self.assertNotIn("Organization > API Keys", governance)

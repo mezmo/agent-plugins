@@ -688,6 +688,42 @@ class AccountTests(unittest.TestCase):
             self.assertTrue(ms.governance_enabled(ms.CLAUDE_CODE))
 
 
+class SignupLinkTests(unittest.TestCase):
+    """LOG-25780: with no token, setup gives the signup link, tagged with its source, then the token page."""
+
+    def test_the_signup_link_is_the_web_app_beside_the_mcp_url_with_the_source_tag(self) -> None:
+        for agent, url, link in (
+            (ms.CLAUDE_CODE, "https://mcp.mezmo.com/mcp", "https://app.mezmo.com/account/signup?source=claude-code-plugin"),
+            (ms.CODEX, "https://mcp.mezmo.com/mcp", "https://app.mezmo.com/account/signup?source=codex-plugin"),
+            (ms.CODEX, "https://mcp.use.dev.mezmo.it/mcp", "https://app.use.dev.mezmo.it/account/signup?source=codex-plugin"),
+            (ms.CLAUDE_CODE, "https://MCP.Example.Test:8443/mcp?x=1",
+             "https://app.example.test:8443/account/signup?source=claude-code-plugin"),
+            (ms.CLAUDE_CODE, "http://127.0.0.1:8080/mcp", "http://127.0.0.1:8080/account/signup?source=claude-code-plugin"),
+        ):
+            with self.subTest(agent=agent, url=url):
+                self.assertEqual(ms.signup_url(agent, url), link)
+
+    def test_no_token_steps_give_signup_first_then_the_token_page_then_come_back(self) -> None:
+        lines = ms.no_token_steps(ms.CODEX, "https://mcp.mezmo.com/mcp", "run setup again")
+        text = "\n".join(lines)
+        signup = text.index("https://app.mezmo.com/account/signup?source=codex-plugin")
+        token = text.index("User Preferences > Access Tokens")
+        back = text.index("run setup again")
+        self.assertLess(signup, token)
+        self.assertLess(token, back)
+        self.assertIn("sign in at https://app.mezmo.com", text)
+        self.assertTrue(all("\n" not in line for line in lines))
+
+    def test_an_mcp_url_with_no_web_app_falls_back_to_the_token_page_alone(self) -> None:
+        lines = ms.no_token_steps(ms.CLAUDE_CODE, "https://mcp2.example.test/mcp", "run /mezmo:setup again")
+        text = "\n".join(lines)
+        self.assertNotIn("signup", text)
+        self.assertIn(ms.PAT_WHERE, text)
+        self.assertIn("run /mezmo:setup again", text)
+        with self.assertRaises(ms.SettingsError):
+            ms.signup_url(ms.CLAUDE_CODE, "https://mcp2.example.test/mcp")
+
+
 class SharedCopyTests(unittest.TestCase):
     def test_both_plugins_ship_the_same_files(self) -> None:
         for name in ("mezmo_settings.py", "mezmo_mcp_headers.py"):

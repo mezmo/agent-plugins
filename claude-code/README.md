@@ -53,6 +53,8 @@ What Mezmo does with this data is covered by the
    session.
 2. **Create a personal access token** in Mezmo under **User Preferences > Access Tokens**, and copy
    it. The ledger, Mezmo MCP and governance all use this one token.
+   With no Mezmo account, sign up first: run without a token, setup gives the signup link,
+   tagged `source=claude-code-plugin`, then this page.
 3. **Run `/mezmo:setup`.** It is the only setup: it reads the token from the clipboard, checks it
    with Mezmo and saves it, turns the [ledger](#ledger) on, connects [Mezmo MCP](#mezmo-mcp), and
    asks whether to turn on [governance](#governance) and [telemetry](#telemetry). Then run

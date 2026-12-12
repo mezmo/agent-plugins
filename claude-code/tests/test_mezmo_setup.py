@@ -700,6 +700,20 @@ class CheckAndStatusTests(SetupTestCase):
         self.assertEqual(code, 0)
         self.assertIn("MCP URL:    https://mcp.mezmo.com/mcp (default)", out)
         self.assertIn("Not set up: run /mezmo:setup.", out)
+        # LOG-25780: no token yet, so the signup link comes first, then the token page.
+        signup = out.index("https://app.mezmo.com/account/signup?source=claude-code-plugin")
+        self.assertLess(signup, out.index("User Preferences > Access Tokens"))
+
+    def test_status_with_no_token_gives_the_signup_link_then_the_token_page(self) -> None:
+        mezmo_env.write_settings(str(self.home), governance=False, ledger=True, pat=None, governance_key=None,
+                                 host="api.use.dev.mezmo.it")
+        os.environ["MEZMO_MCP_URL"] = DEV
+        code, out, _ = self.run_setup("status")
+        self.assertEqual(code, 0, out)
+        signup = out.index("https://app.use.dev.mezmo.it/account/signup?source=claude-code-plugin")
+        token = out.index("User Preferences > Access Tokens")
+        self.assertLess(signup, token)
+        self.assertLess(token, out.index("/mezmo:setup", token))
 
     def test_status_names_the_calling_session_for_the_ledger_read(self) -> None:
         # sd:12350: list_ledger_entries reads one session's calls; Claude Code gives Bash the id.
