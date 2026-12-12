@@ -2288,6 +2288,12 @@ class PolicyTests(CliTestCase):
         # MEZMO_EXPERIMENTAL=admin-policy-apply (MEZMOPM-24): apply publishes, as before LOG-25744, for a demo.
         self.cli("install", "claude-code")
         self.env["MEZMO_EXPERIMENTAL"] = "admin-policy-apply"
+        # The flag takes its key only from a private file, never from MEZMO_GOVERNANCE_ADMIN_KEY.
+        folder = self.tmp / "flag-key"
+        folder.mkdir(mode=0o700)
+        (folder / "admin").write_text(ADMIN + "\n")
+        (folder / "admin").chmod(0o600)
+        self.env["MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE"] = str(folder / "admin")
         before = self.mock_policy["revision_id"]
         result = self.policy("apply", "--yes")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

@@ -56,6 +56,7 @@ SMOKE_KEY = "smoke-test"
 CLI_SECONDS = 300
 POLICY_URL = "https://api.mezmo.com/v3/governance"
 ADMIN_KEY = "MEZMO_GOVERNANCE_ADMIN_KEY"
+EXPERIMENTAL_APPLY = "MEZMO_EXPERIMENTAL=admin-policy-apply"
 # setup codex's options, and whether each takes a value. The rest of the command line goes to mezmo_setup.py as it is.
 SETUP_OPTIONS = {
     "--status": False, "--remove": False, "--no-ledger": False, "--keep-key": False, "--replace-mcp": False,
@@ -1454,25 +1455,39 @@ def run(command: list, stdin: str, env: dict, script: Path, seconds: float = 30.
 KEY_BREAK = re.compile(r"[\s\x00-\x1f\x7f]")
 
 
+def publish_key(show: str) -> str:
+    """The key MEZMO_EXPERIMENTAL=admin-policy-apply publishes with: the private file's, else typed in a terminal."""
+    file_env = doctor.codex_settings.EXPERIMENTAL_KEY_FILE_ENV
+    need = f"{file_env} naming a file only you may read (chmod 600) that holds the admin key on one line"
+    try:
+        key = doctor.codex_settings.experimental_key_file() or ""
+    except ValueError as error:
+        raise Failure(f"{error}; nothing was sent", need=need, who=setup_output.WHO_YOU, next_step=show) from None
+    if not key and sys.stdin.isatty():
+        key = getpass.getpass(f"admin key for {EXPERIMENTAL_APPLY} (a Mezmo key that may write policies;"
+                              " not shown): ").strip()
+    if not key:
+        raise Failure(
+            f"{EXPERIMENTAL_APPLY} needs the admin key from {file_env} or typed in a terminal; it never reads"
+            f" {ADMIN_KEY}, which a governed agent's shell may inherit. Nothing was sent",
+            need=need,
+            who=setup_output.WHO_YOU,
+            next_step=show,
+        )
+    return key
+
+
 def admin_key(show: str = "./mezmo-governance policy show", publish: bool = False) -> str:
     """The admin key; with none, the stop's next step reads it, then runs SHOW, the policy show for the --url given.
-    With PUBLISH (MEZMO_EXPERIMENTAL=admin-policy-apply), a 0600 file MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE names
-    comes first."""
-    key = ""
+    With PUBLISH (MEZMO_EXPERIMENTAL=admin-policy-apply) the key comes only from the 0600 file
+    MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE names, or a prompt in a terminal: never from MEZMO_GOVERNANCE_ADMIN_KEY,
+    which a governed agent's shell may inherit."""
     if publish:
-        try:
-            key = doctor.codex_settings.experimental_key_file() or ""
-        except ValueError as error:
-            raise Failure(
-                f"{error}; nothing was sent",
-                need=f"{doctor.codex_settings.EXPERIMENTAL_KEY_FILE_ENV} naming a file only you may read (chmod 600)"
-                     " that holds the admin key on one line",
-                who=setup_output.WHO_YOU,
-                next_step=show,
-            ) from None
-    key = key or (os.environ.get(ADMIN_KEY) or "").strip()
-    if not key and sys.stdin.isatty():
-        key = getpass.getpass(f"{ADMIN_KEY} (a Mezmo key that may write policies; not shown): ").strip()
+        key = publish_key(show)
+    else:
+        key = (os.environ.get(ADMIN_KEY) or "").strip()
+        if not key and sys.stdin.isatty():
+            key = getpass.getpass(f"{ADMIN_KEY} (a Mezmo key that may write policies; not shown): ").strip()
     # A reply may echo the key: every stop masks it from here on.
     setup_output.keep_secret(key)
     # urllib would refuse a line break with a ValueError quoting the header, key and all, and send a

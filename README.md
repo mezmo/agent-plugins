@@ -404,9 +404,10 @@ refused before any request. Each step a flag unlocks prints
 Both use an admin key that may write policies and agents. They read it from
 the file `MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE` names, which only you may read
 (`chmod 600`); a file group or others may read is refused before any
-request. With no file, setup asks for the key and `policy` reads
-`MEZMO_GOVERNANCE_ADMIN_KEY` or asks, as above. The key is never saved or
-printed. Without its flag, the file is never read.
+request. With no file, both ask for the key in a terminal; a flag never
+reads `MEZMO_GOVERNANCE_ADMIN_KEY`, which a governed agent's shell may
+inherit. The key is never saved or printed. Without its flag, the file is
+never read.
 
 The allow-all policy allows every call, so the agent runs ungoverned until
 an admin changes it. `admin-policy-apply` lets the key's holder publish
