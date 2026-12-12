@@ -41,7 +41,7 @@ import json
 import re
 import secrets
 import sys
-import time
+import threading
 import urllib.parse
 import webbrowser
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
@@ -63,6 +63,8 @@ MAX_DAYS = 365
 # The service refuses an expiry under a day from when it gets the request: keep a margin.
 EXPIRY_MARGIN = datetime.timedelta(minutes=5)
 SIGN_IN_SECONDS = 300.0
+# How long the callback server waits on one connection's request before it drops it.
+READ_SECONDS = 10.0
 TIMEOUT = 20.0
 
 Transport = Callable[..., Tuple[int, str]]
@@ -307,12 +309,17 @@ PAGE = ("<!doctype html><meta charset=utf-8><title>Mezmo sign-in</title>"
 
 
 class Callback:
-    """A one-shot HTTP server on 127.0.0.1 that waits for the browser to bring back the code."""
+    """A one-shot HTTP server on 127.0.0.1 that waits for the browser to bring back the code.
+
+    Each connection gets its own thread and READ_SECONDS to send its request, so a connection that
+    sends nothing, or half a request, neither keeps the browser's callback out nor outlasts the wait."""
 
     def __init__(self) -> None:
         owner = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
+            timeout = READ_SECONDS
+
             def do_GET(self) -> None:  # noqa: N802
                 owner._handle(self)
 
@@ -322,7 +329,10 @@ class Callback:
 
         self.state = ""
         self.result: Optional[Tuple[str, str]] = None
-        self.server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self._lock = threading.Lock()
+        self._done = threading.Event()
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
         self.redirect_uri = f"http://127.0.0.1:{self.server.server_address[1]}{CALLBACK_PATH}"
 
     def __enter__(self) -> "Callback":
@@ -352,26 +362,45 @@ class Callback:
             self._reply(request, 400, "Not this sign-in", "Start the sign-in again from Claude Code.")
             return
         if query.get("error"):
-            self.result = ("error", "".join(c for c in query["error"] if c.isprintable())[:100])
-            self._reply(request, 200, "Sign-in cancelled", "Nothing was set up. You can close this tab.")
+            self._finish(request, ("error", "".join(c for c in query["error"] if c.isprintable())[:100]),
+                         "Sign-in cancelled", "Nothing was set up. You can close this tab.")
             return
         if query.get("code"):
-            self.result = ("code", query["code"])
-            self._reply(request, 200, "Signed in", "Return to Claude Code; you can close this tab.")
+            self._finish(request, ("code", query["code"]),
+                         "Signed in", "Return to Claude Code; you can close this tab.")
             return
         self._reply(request, 400, "No code", "Mezmo sent no code back. Start the sign-in again.")
+
+    def _finish(self, request: http.server.BaseHTTPRequestHandler, result: Tuple[str, str],
+                title: str, text: str) -> None:
+        """Keep the first answer; wake wait() once the page is sent, or failed to send."""
+        with self._lock:
+            first = self.result is None
+            if first:
+                self.result = result
+        if not first:
+            self._reply(request, 409, "Already answered", "This sign-in has its answer. You can close this tab.")
+            return
+        try:
+            self._reply(request, 200, title, text)
+        finally:
+            self._done.set()
 
     def wait(self, state: str, seconds: float) -> str:
         """The authorization code, once the browser brings it back with state. Raises SignInError."""
         self.state = state
-        deadline = time.monotonic() + seconds
-        while self.result is None:
-            left = deadline - time.monotonic()
-            if left <= 0:
-                raise SignInError(f"The sign-in didn't finish within {int(seconds)} seconds. Nothing was saved.")
-            self.server.timeout = left
-            self.server.handle_request()
-        kind, value = self.result
+        serving = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+        serving.start()
+        try:
+            self._done.wait(seconds)
+        finally:
+            self.server.shutdown()
+            serving.join()
+        with self._lock:
+            result = self.result
+        if result is None:
+            raise SignInError(f"The sign-in didn't finish within {int(seconds)} seconds. Nothing was saved.")
+        kind, value = result
         if kind == "error":
             raise SignInError(f"The sign-in was not approved ({value}). Nothing was saved.")
         return value

@@ -11,9 +11,11 @@ import io
 import json
 import os
 import pathlib
+import socket
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.parse
@@ -810,6 +812,85 @@ class MezmoReplyShapeTests(SignInTestCase):
                     keys = [json.loads(line)["key_id"] for line in spool.read_text().splitlines()]
                     self.assertEqual(keys, [ledger.key_fingerprint(self.OLD)])
                     self.assertNotIn("saved ledger event", self.out)
+
+
+class CallbackTests(unittest.TestCase):
+    """A loopback connection that sends nothing, or half a request, neither keeps the browser's callback
+    out nor holds the sign-in past its limit."""
+
+    def setUp(self) -> None:
+        import mezmo_signin
+        self.signin = mezmo_signin
+
+    def callback(self):  # type: ignore[no-untyped-def]
+        callback = self.signin.Callback()
+        self.addCleanup(callback.__exit__)
+        return callback
+
+    def connect(self, callback, data=b""):  # type: ignore[no-untyped-def]
+        sock = socket.create_connection(("127.0.0.1", callback.server.server_address[1]), timeout=3)
+        self.addCleanup(sock.close)
+        if data:
+            sock.sendall(data)
+        return sock
+
+    def wait(self, callback, seconds):  # type: ignore[no-untyped-def]
+        outcome = {}
+
+        def run() -> None:
+            try:
+                outcome["code"] = callback.wait("state-1", seconds)
+            except self.signin.SignInError as error:
+                outcome["error"] = str(error)
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        return thread, outcome
+
+    def visit(self, callback):  # type: ignore[no-untyped-def]
+        target = callback.redirect_uri + "?" + urllib.parse.urlencode({"code": "code-1", "state": "state-1"})
+        replies = []
+
+        def run() -> None:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(target, timeout=10) as reply:
+                replies.append(reply.status)
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        return thread, replies
+
+    def test_an_idle_connection_does_not_keep_the_callback_out(self) -> None:
+        for first in (b"", b"GET /callback?sta"):
+            with self.subTest(first=first):
+                callback = self.callback()
+                started = time.monotonic()
+                waiting, outcome = self.wait(callback, 30.0)
+                self.connect(callback, first)
+                visiting, replies = self.visit(callback)
+                waiting.join(5)
+                self.assertFalse(waiting.is_alive(), "wait() still blocked behind the idle connection")
+                self.assertEqual(outcome, {"code": "code-1"})
+                self.assertLess(time.monotonic() - started, 5)
+                visiting.join(5)
+                self.assertEqual(replies, [200])
+
+    def test_a_wait_whose_only_connection_idles_ends_at_its_limit(self) -> None:
+        for first in (b"", b"GET /callback?sta"):
+            with self.subTest(first=first):
+                callback = self.callback()
+                waiting, outcome = self.wait(callback, 1.0)
+                self.connect(callback, first)
+                waiting.join(5)
+                self.assertFalse(waiting.is_alive(), "wait() ran past its limit")
+                self.assertIn("didn't finish within 1 seconds", outcome.get("error", ""))
+
+    def test_the_server_drops_a_connection_that_stops_sending(self) -> None:
+        with patch.object(self.signin, "READ_SECONDS", 0.5, create=True):
+            callback = self.callback()
+        self.wait(callback, 10.0)
+        sock = self.connect(callback, b"GET /callback?sta")
+        self.assertEqual(sock.recv(1024), b"")
 
 
 if __name__ == "__main__":
