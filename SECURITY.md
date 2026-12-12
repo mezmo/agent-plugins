@@ -51,7 +51,12 @@ Each tool call sends Mezmo the tool name and its full arguments, plus the
 session and tool call ids. [What leaves your machine](README.md#what-leaves-your-machine)
 has the details and these exceptions:
 
-- Antigravity's `toolAction` and `toolSummary` notes.
+- Antigravity's `toolAction` and `toolSummary` notes. The first that is set
+  also goes as `tool_call_intent`, for MCP calls too.
+- `tool_call_intent`, the model's own reason for a call, sent where the agent
+  gives one ([which plugins](docs/protocol.md#optional-item-field)). Approvers
+  see it next to the call's arguments. The model writes it, so a misled agent
+  can describe a harmful call as harmless: judge the call by its arguments.
 - Claude Code's and Codex's ledger, which is on whenever the plugin has a
   key, with governance on or off. Turn it off with Claude Code's
   `ledger_enabled` plugin option, or with
@@ -70,8 +75,7 @@ has the details and these exceptions:
   [claude-code/README.md](claude-code/README.md#ledger) and
   [codex/README.md](codex/README.md#ledger).
 - Claude Code's opt-in telemetry and once-per-session ingestion key check.
-- The LangChain middleware's OpenTelemetry span and optional
-  `tool_call_intent`.
+- The LangChain middleware's OpenTelemetry span.
 
 ## Reporting a vulnerability
 

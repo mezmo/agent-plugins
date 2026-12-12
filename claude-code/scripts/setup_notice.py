@@ -7,7 +7,7 @@ installed before the session at its start. It names:
 - no setup yet: run /mezmo:setup;
 - an MCP URL with no Mezmo API to derive, or no personal access token saved for its API host (a
   directory pointed at another environment needs that environment's token);
-- governance turned on with no service token saved for that host, which blocks every Bash and MCP call;
+- governance turned on with no token saved for that host, which blocks every Bash and MCP call;
 - a `mezmo` server an earlier setup added to Claude Code's user or local config: it duplicates the
   plugin's tools, and how to remove it.
 
@@ -23,6 +23,7 @@ import hashlib
 import io
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -49,9 +50,8 @@ NO_PAT = (
     "Run /mezmo:setup and paste one in: " + mezmo_settings.PAT_WHERE + "."
 )
 NO_GOVERNANCE_KEY = (
-    "Mezmo Governance is on, but no governance service token is saved for {host}, so every Bash and MCP "
-    "call is blocked, /mezmo:setup included. Type /mezmo:governance-off, then run /mezmo:setup governance "
-    "and paste one in (" + mezmo_settings.GOVERNANCE_WHERE + ")."
+    "Mezmo Governance is on, but {reason}, so every Bash and MCP call is blocked, /mezmo:setup included. "
+    "Type /mezmo:governance-off, then run /mezmo:setup governance."
 )
 OLD_SERVER = (
     "Claude Code has a mezmo MCP server an earlier Mezmo setup added, and the plugin now brings its own, so "
@@ -106,6 +106,19 @@ def managed_dir() -> Path:
     return Path("/etc/claude-code")
 
 
+def project_dir(cwd: str) -> Path:
+    """The folder whose .claude/ Claude Code reads for a session started in cwd: the git top level, else cwd."""
+    try:
+        # Under the hook's own 5s, and only cwd decides: no GIT_DIR or GIT_WORK_TREE from the environment.
+        env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+        result = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                                timeout=2, check=False, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return Path(cwd)
+    top = result.stdout.strip()
+    return Path(top) if result.returncode == 0 and top else Path(cwd)
+
+
 def settings_files(cwd: str, environ: Mapping[str, str]) -> list:
     """Claude Code's settings files that can set an `env`, highest precedence first."""
     folder = (environ.get("CLAUDE_CONFIG_DIR") or "").strip()
@@ -115,16 +128,16 @@ def settings_files(cwd: str, environ: Mapping[str, str]) -> list:
     drop_ins = managed / "managed-settings.d"
     later = sorted((path for path in drop_ins.glob("*.json") if not path.name.startswith(".")), reverse=True) \
         if drop_ins.is_dir() else []
-    project = Path(cwd) / ".claude"
+    project = project_dir(cwd) / ".claude"
     return [*later, managed / "managed-settings.json", project / "settings.local.json", project / "settings.json",
             user / "settings.json"]
 
 
-def mcp_url_source(cwd: str, environ: Mapping[str, str]) -> str:
-    """The settings file whose env sets MEZMO_MCP_URL, else "the environment"."""
+def mcp_url_source(cwd: str, environ: Mapping[str, str], name: str = mezmo_settings.MCP_URL_ENV) -> str:
+    """The settings file whose env sets NAME (by default MEZMO_MCP_URL), else "the environment"."""
     for path in settings_files(cwd, environ):
         env = _json(path).get("env")
-        if isinstance(env, dict) and str(env.get(mezmo_settings.MCP_URL_ENV) or "").strip():
+        if isinstance(env, dict) and str(env.get(name) or "").strip():
             return str(path)
     return "the environment"
 
@@ -157,17 +170,37 @@ def _notice(*, cwd: str, environ: Mapping[str, str]) -> Optional[str]:
     custom = bool((environ.get(mezmo_settings.MCP_URL_ENV) or "").strip())
     source = mcp_url_source(cwd, environ) if custom else "default"
     try:
-        host = mezmo_settings.api_host(url)
+        account = mezmo_settings.check_account(environ.get(mezmo_settings.ACCOUNT_ENV))
+    except mezmo_settings.SettingsError as error:
+        blocked = " Governance is on elsewhere, so every Bash and MCP call is blocked here." if (
+            mezmo_settings.governance_on_for(None)) else ""
+        where = mcp_url_source(cwd, environ, mezmo_settings.ACCOUNT_ENV).replace("the environment",
+                                                                                "your shell environment")
+        return (f"Mezmo is off in this session: MEZMO_ACCOUNT {error}.{blocked} Fix it in {where}, then start a "
+                "new session.")
+    try:
+        host = mezmo_settings.key_scope(mezmo_settings.api_host(url), account)
     except mezmo_settings.SettingsError as error:
         template = BAD_URL_GOVERNED if mezmo_settings.governance_on_for(None) else BAD_URL
         return template.format(error=error, source=source)
-    lines = [ENVIRONMENT.format(host=host, source=source)] if custom else []
+    label = mezmo_settings.scope_label(host)
+    lines = ([ENVIRONMENT.format(host=label, source=source)] if custom
+             else [f"Mezmo: this session uses {label}."] if account else [])
+    config = mezmo_settings.read_config()
+    if not account and mezmo_settings.has_accounts(config, host) \
+            and mezmo_settings.saved_key(mezmo_settings.PAT, host).value:
+        own = mezmo_settings.token_account(config, host)
+        whose = f", account {own[0]}" + (f" ({own[1]})" if own[1] else "") if own else ""
+        lines.append(f"This directory names no Mezmo account, so it uses the token saved for {label}{whose}. "
+                     "/mezmo:setup --here gives it its own.")
     if (mezmo_settings.read_config() or {}).get("unreadable"):
         return " ".join(lines + [UNREADABLE.format(path=mezmo_settings.config_path())])
-    if mezmo_settings.governance_on_for(host) and not mezmo_settings.saved_key(mezmo_settings.GOVERNANCE, host).value:
-        lines.append(NO_GOVERNANCE_KEY.format(host=host))
-    if not mezmo_settings.saved_key(mezmo_settings.PAT, host).value:
-        lines.append(NO_PAT.format(host=host))
+    chosen = mezmo_settings.governance_key(host) if mezmo_settings.governance_on_for(host) else None
+    if chosen is not None and chosen.problem:
+        lines.append(NO_GOVERNANCE_KEY.format(reason=chosen.problem))
+    if not mezmo_settings.saved_key(mezmo_settings.PAT, host).value and not (
+            chosen is not None and chosen.problem and chosen.kind == mezmo_settings.PAT):
+        lines.append(NO_PAT.format(host=label))
     scope = old_server_scope(cwd=cwd, environ=environ)
     if scope:
         lines.append(OLD_SERVER.format(scope=scope))

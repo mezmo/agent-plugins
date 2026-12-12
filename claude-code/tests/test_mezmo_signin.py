@@ -5,6 +5,7 @@ Mezmo and the browser are fakes. The browser fake calls the loopback callback fo
 
 import contextlib
 import datetime
+import hashlib
 import http.client
 import io
 import json
@@ -34,6 +35,11 @@ MINTED = "sta_" + "a1" * 20
 OAUTH = "sto_" + "b2" * 20
 REFRESH = "str_" + "c3" * 20
 SECRETS = (MINTED, OAUTH, REFRESH)
+
+
+def account_id(name):  # type: ignore[no-untyped-def]
+    """The 24-hex account_id Mezmo lists for the account with short id NAME."""
+    return hashlib.sha256(name.encode()).hexdigest()[:24]
 
 
 class FakeMezmo:
@@ -74,8 +80,14 @@ class FakeMezmo:
             answer = self.ledger.pop(0) if len(self.ledger) > 1 else self.ledger[0]
         elif (method, url) == ("GET", API + "/v3/auth/token") and (method, url) not in self.answers:
             account = self.accounts.get(dict(headers).get("Authorization", "").partition(" ")[2])
-            answer = (200, json.dumps({"data": [{"token_id": "t", "account_id": account}]})) if account else \
-                (401, '{"error": "Unauthorized"}')
+            answer = (200, json.dumps({"data": [{"token_id": "t", "account_id": account_id(account)}]})) \
+                if account else (401, '{"error": "Unauthorized"}')
+        elif method == "GET" and url.startswith(API + "/v3/auth/account/") and (method, url) not in self.answers:
+            # The account a token's account_id names, by its short id.
+            names = {account_id(name): name for name in self.accounts.values()}
+            name = names.get(url.rsplit("/", 1)[1])
+            answer = (200, json.dumps({"data": {"account": name, "company": ""}})) if name else \
+                (404, '{"error": "Not Found"}')
         elif (method, url) not in self.answers:
             raise AssertionError(f"unexpected call {method} {url}")
         else:
@@ -189,7 +201,6 @@ class SignInTests(SignInTestCase):
         self.assertEqual(exchange["code"], ["code-1"])
         self.assertEqual(exchange["client_id"], ["client-1"])
         import base64
-        import hashlib
         challenge = base64.urlsafe_b64encode(hashlib.sha256(exchange["code_verifier"][0].encode()).digest())
         self.assertEqual(query["code_challenge"], [challenge.decode().rstrip("=")])
 
@@ -293,6 +304,24 @@ class SignInTests(SignInTestCase):
             code = setup.main(["save-key", "--kind", kind, "--sign-in"], send=self.mezmo, cwd=self.cwd)
         self.err = err.getvalue()
         return code
+
+    def test_sign_in_here_saves_for_the_token_s_account_and_names_it(self) -> None:
+        # --here works as with a copied token: the token's own account, named in this project's settings.
+        self.assertEqual(self.sign_in("--here", mezmo=FakeMezmo(accounts={MINTED: "acct-a"})), 0, self.err)
+        ms._cached_key.cache_clear()
+        self.assertEqual(ms.read_key(ms.KEY_FILE, ms.PAT, HOST + "#acct-a"), MINTED)
+        self.assertIsNone(self.saved(), "saved for the account, not for the environment alone")
+        local = json.loads((self.cwd / ".claude" / "settings.local.json").read_text())["env"]
+        self.assertEqual(local, {"MEZMO_ACCOUNT": "acct-a", "MEZMO_MCP_URL": MCP_URL})
+        self.assert_no_secret_shown()
+
+    def test_sign_in_here_without_the_token_s_account_deletes_it(self) -> None:
+        # The account can't be named without Mezmo's answer: nothing is saved, and the new token goes again.
+        self.assertEqual(self.sign_in("--here"), 1)
+        self.assertIsNone(self.saved())
+        self.assertFalse((self.cwd / ".claude" / "settings.local.json").exists())
+        self.assertEqual(len(self.mezmo.called("DELETE", API + "/v3/auth/token/token-1")), 1)
+        self.assert_no_secret_shown()
 
     def test_a_key_file_and_sign_in_are_not_both_taken(self) -> None:
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):

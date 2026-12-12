@@ -280,7 +280,7 @@ class Report:
         it, as those judge what the smoke ran, and when any line of its agent failed, stopping
         or not: the smoke runs the script by hand, so it passes while the agent never runs the
         hook, as with disableAllHooks, a disabled plugin or a managed switch, and the full report
-        fails there; so does a settings FAIL that names its agent as a reader of an unset shell
+        fails there; so does a settings FAIL that names its agent as a reader of an unset or refused shell
         variable, whose hook gets no key while the smoke gave it one. The smoke group fails the same
         way for any agent it smoked. A warn there gives a warn. A skip the check gave as its own
         result stays a skip, and a check that ran nothing else is a skip, so a typo still shows.
@@ -421,7 +421,14 @@ def claude_settings() -> list:
     """
     managed = claude_managed_dir()
     drop_ins = managed / "managed-settings.d"
-    project = Path.cwd() / ".claude"
+    # Claude Code reads the project's .claude/ at the git top level, else in this folder.
+    try:
+        result = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=5,
+                                check=False, env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
+        top = result.stdout.strip() if result.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        top = ""
+    project = (Path(top) if top else Path.cwd()) / ".claude"
     # Claude Code merges managed-settings.json first, then the drop-ins A to Z, skipping hidden ones; a later file wins.
     later = sorted((p for p in drop_ins.glob("*.json") if not p.name.startswith(".")), reverse=True) if drop_ins.is_dir() else []
     paths = [(path, True) for path in later] + [(managed / "managed-settings.json", True)]
@@ -680,6 +687,10 @@ def check_settings(report: Report, agents: tuple = ()) -> bool:
             problem = url_problem(value)
             if problem:
                 report.line("FAIL", name, f"{shown_url(value)} {problem}", f"use {DEFAULT_URL}")
+                if readers:
+                    # Their smokes point the hook at a URL of their own, not this one: void such a pass too.
+                    report.unkeyed = readers
+                    report.unkeyed_ids.append(check_id(report.group, name))
                 ready = False
             else:
                 local = " (local mock)" if local_url(value) else ""
@@ -875,7 +886,7 @@ class MezmoSetup(NamedTuple):
     governance_key: bool
 
 
-def mezmo_setup_state(report: Report, agent: str, mcp: Any, fix: str) -> MezmoSetup:
+def mezmo_setup_state(report: Report, agent: str, mcp: Any, fix: str, account: Optional[str] = None) -> MezmoSetup:
     """Report the MCP URL in effect, the API host it gives, what is on and which keys are saved, for either plugin.
 
     mcp is the plugin's mezmo_settings.Setting. Only a key the hooks would send is read, and it is redacted.
@@ -885,19 +896,25 @@ def mezmo_setup_state(report: Report, agent: str, mcp: Any, fix: str) -> MezmoSe
     with contextlib.redirect_stderr(io.StringIO()):
         config = codex_settings.read_config()
         try:
-            known: Optional[str] = codex_settings.api_host(mcp.value or "")
+            known: Optional[str] = codex_settings.key_scope(codex_settings.api_host(mcp.value or ""), codex_settings.check_account(account))
         except codex_settings.SettingsError:
             known = None
         # Per environment; an unknown one counts as on when governance is on anywhere, as in the hooks.
         governance = codex_settings.governance_on_for(known)
     try:
         api = codex_settings.api_base(mcp.value or "")
-        host = codex_settings.api_host(mcp.value or "")
+        # Keys are saved under the host and, in Claude Code, the account the directory names.
+        host = codex_settings.key_scope(codex_settings.api_host(mcp.value or ""), codex_settings.check_account(account))
     except codex_settings.SettingsError as error:
         blocked = ", so every call is blocked" if governance else ""
-        report.line("FAIL" if governance else "warn", f"{agent} Mezmo", f"MCP URL {shown_url(mcp.value or '')} ({source}): {error}{blocked}", fix)
+        try:
+            codex_settings.check_account(account)
+            what = f"MCP URL {shown_url(mcp.value or '')} ({source})"
+        except codex_settings.SettingsError:
+            what = "MEZMO_ACCOUNT"
+        report.line("FAIL" if governance else "warn", f"{agent} Mezmo", f"{what}: {error}{blocked}", fix)
         return MezmoSetup(config is not None, None, None, False, governance, False, False)
-    report.line("info", f"{agent} Mezmo", f"MCP URL {shown_url(mcp.value or '')} ({source}), so the Mezmo API is {host}")
+    report.line("info", f"{agent} Mezmo", f"MCP URL {shown_url(mcp.value or '')} ({source}), so the Mezmo API is {codex_settings.scope_label(host)}")
     if config is None:
         report.line("warn", f"{agent} Mezmo", f"not set up: there is no {shown(codex_settings.config_path())}, so the ledger, Mezmo MCP and governance are off", fix)
         return MezmoSetup(False, api, host, False, False, False, False)
@@ -916,7 +933,7 @@ def mezmo_setup_state(report: Report, agent: str, mcp: Any, fix: str) -> MezmoSe
         if key.value:
             # Whole, bare, in pieces and in each encoded form, as every other key the doctor holds.
             report.secret(key.value)
-            report.line("info", f"{agent} {KEY_NAMES[kind]}", f"saved for {host} in {store_shown(key.source, kind, host)} (not shown)")
+            report.line("info", f"{agent} {KEY_NAMES[kind]}", f"saved for {codex_settings.scope_label(host)} in {store_shown(key.source, kind, host)} (not shown)")
         else:
             report.line("info", f"{agent} {KEY_NAMES[kind]}", codex_settings.missing_key_reason(kind, host))
     if ledger:
@@ -927,14 +944,30 @@ def mezmo_setup_state(report: Report, agent: str, mcp: Any, fix: str) -> MezmoSe
                     "whatever those tools print is stored in the ledger, on your responsibility" if widened else "")
     if not governance:
         report.line("info", f"{agent} governance", "off (the default), so the hooks let every call run without asking Mezmo")
-    elif saved[codex_settings.GOVERNANCE]:
-        report.line("ok", f"{agent} governance", f"on, with a service token saved for {host}")
     else:
-        report.line(
-            "FAIL", f"{agent} governance", f"on, but {codex_settings.missing_key_reason(codex_settings.GOVERNANCE, host)}, so the hooks block every call",
-            f"{fix}, or turn governance off there",
-        )
+        with contextlib.redirect_stderr(io.StringIO()):
+            chosen = codex_settings.governance_key(host)
+        if chosen.problem:
+            report.line(
+                "FAIL", f"{agent} governance", f"on, but {chosen.problem}, so the hooks block every call",
+                f"{fix}, or turn governance off there",
+            )
+        elif chosen.kind == codex_settings.GOVERNANCE:
+            report.line("ok", f"{agent} governance", f"on, with a service token saved for {codex_settings.scope_label(host)}")
+        else:
+            report.line("ok", f"{agent} governance", f"on, with the personal access token saved for {codex_settings.scope_label(host)}")
     return MezmoSetup(True, api, host, ledger, governance, saved[codex_settings.PAT], saved[codex_settings.GOVERNANCE])
+
+
+def claude_account(sources: list) -> Optional[str]:
+    """MEZMO_ACCOUNT as Claude Code hands it to the plugin: from the env of its settings files, highest first (an
+    empty value there names none and hides a lower one), else this shell. Unchecked: the setup state checks it."""
+    name = codex_settings.ACCOUNT_ENV
+    for source in sources:
+        env = as_dict(source.data.get("env"))
+        if name in env:
+            return str(env.get(name) or "")
+    return os.environ.get(name)
 
 
 def claude_mcp_url(sources: list) -> Any:
@@ -988,7 +1021,7 @@ def claude_ledger(report: Report, state: MezmoSetup) -> bool:
         report.line("ok", "Claude Code ledger", "off: /mezmo:setup turned it off")
         return False
     if not state.pat:
-        report.line("warn", "Claude Code ledger", f"on, but no personal access token is saved for {state.host}, so nothing is recorded", fix)
+        report.line("warn", "Claude Code ledger", f"on, but no personal access token is saved for {codex_settings.scope_label(state.host or '')}, so nothing is recorded", fix)
         return False
     key = codex_settings.saved_key(codex_settings.PAT, state.host or "").value or ""
     check_ledger_batch(report, "Claude Code ledger", state.api + LEDGER_PATH, key, fix)
@@ -1144,7 +1177,8 @@ def check_claude_code(report: Report, version: Optional[tuple]) -> Optional[list
         # Mezmo only while /mezmo:setup has governance on.
         current = enabled and any(script.name == CLAUDE_HOOK_FILE for script in scripts)
         if current and state is None:
-            state = mezmo_setup_state(report, "Claude Code", claude_mcp_url(sources), CLAUDE_SETUP_FIX)
+            state = mezmo_setup_state(report, "Claude Code", claude_mcp_url(sources), CLAUDE_SETUP_FIX,
+                              claude_account(sources))
         if not blocks or not current or (state is not None and state.governance):
             fail_closed(report, "Claude Code plugin", blocks, 'onFailure: "block"', "claude-code/hooks/hooks.json")
         else:
@@ -1169,7 +1203,8 @@ def check_claude_code(report: Report, version: Optional[tuple]) -> Optional[list
     if not plugins and not found:
         return None
     if enabled_plugins and state is None:
-        state = mezmo_setup_state(report, "Claude Code", claude_mcp_url(sources), CLAUDE_SETUP_FIX)
+        state = mezmo_setup_state(report, "Claude Code", claude_mcp_url(sources), CLAUDE_SETUP_FIX,
+                              claude_account(sources))
     if state is not None and claude_ledger(report, state):
         ledger_last_send(report, "Claude Code ledger last send", state_folder(CLAUDE_STATE_DIR), "Claude Code",
                          f"{CLAUDE_SETUP_FIX} with a current personal access token ({codex_settings.PAT_WHERE})")

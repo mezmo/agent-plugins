@@ -31,7 +31,7 @@ from io import StringIO
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
-from urllib.parse import urlparse
+from urllib.parse import quote, quote_plus, urlparse
 
 import mezmo_governance_hook as hook
 import mezmo_ledger_hook as ledger
@@ -247,7 +247,7 @@ class Recorder:
         self.requests: list[dict[str, Any]] = []
         self.status = status
         # How POST /governance/... is answered on the same host: None (not Governance), "deny" after
-        # self.delay seconds, or "pending" (GET says pending too).
+        # self.delay seconds, "pending" (GET says pending too), or "ended" (401 EACCOUNT).
         self.governance: str | None = None
         self.delay = 0.0
 
@@ -274,6 +274,8 @@ def serve(recorder: Recorder, test: unittest.TestCase) -> str:
                 time.sleep(recorder.delay)
                 if recorder.governance == "pending":
                     self.governance(207, {"approved": False})
+                elif recorder.governance == "ended":
+                    self.governance(401, {"code": "EACCOUNT", "status": 401, "message": "Unauthorized"})
                 else:
                     self.governance(200, {"approved": False, "reason": DENY_REASON})
                 return
@@ -1712,6 +1714,25 @@ class SettingsTests(LedgerTestCase):
                 self.assertEqual(headers.get("Accept"), "application/json")
                 self.assertEqual(recorder.requests[-1]["body"], [{"a": 1}])
 
+    def test_a_bad_status_line_is_kept_by_its_type_not_the_servers_text(self) -> None:
+        # sd:12865: BadStatusLine's text is the server's line; the error is kept in session state and shown.
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        self.addCleanup(listener.close)
+
+        def answer() -> None:
+            connection, _ = listener.accept()
+            with connection:
+                connection.recv(65536)
+                connection.sendall(b"server-line-example\r\n\r\n")
+
+        threading.Thread(target=answer, daemon=True).start()
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}/v1/audit/events"
+        with patch.dict(os.environ, {"NO_PROXY": "*"}), self.assertRaises(OSError) as raised:
+            ledger.post_ledger_events(events=[{"a": 1}], key="abc", timeout=2.0, url=url)
+        self.assertEqual(str(raised.exception), "BadStatusLine")
+
     def sent_authorization(self, name: str = "PostToolUse") -> str | None:
         """The Authorization header ledger.handle sends to a server defined here, or None when it sends nothing."""
         recorder = Recorder()
@@ -1876,6 +1897,26 @@ class LastSendTests(LedgerTestCase):
     def test_a_network_error_is_kept_without_the_key(self) -> None:
         self.run_hook(hook_input("PreToolUse"), self.fake(OSError(f"refused for {LEDGER_KEY}")))
         self.assertEqual((self.last()["status"], self.last()["error"]), (None, "refused for <key>"))
+
+    def test_a_network_error_holds_the_key_in_no_encoded_form(self) -> None:
+        # sd:12815: an error may quote the key URL- or JSON-encoded, or bare after a Token prefix.
+        bare = 'sts_ab/c+d"e\\f\u00e9 gh'
+        key = "Token " + bare
+        forms = {bare, quote(bare), quote(bare, safe=""), quote_plus(bare), json.dumps(bare)[1:-1],
+                 json.dumps(bare, ensure_ascii=False)[1:-1], key}
+        for form in sorted(forms):
+            with self.subTest(form=form):
+                sent = [(1, {"status": None, "error": f"refused for {form} at once"})]
+                error = ledger.last_send(config=ledger.LedgerConfig(key, "https://api.example.test/v1/audit/events"),
+                                         sends=sent)["error"]
+                self.assertEqual(error, "refused for <key> at once")
+
+    def test_a_blank_key_masks_no_text(self) -> None:
+        # A key of spaces only would otherwise replace each run of spaces in the error.
+        sent = [(1, {"status": None, "error": "refused at once"})]
+        error = ledger.last_send(config=ledger.LedgerConfig(" ", "https://api.example.test/v1/audit/events"),
+                                 sends=sent)["error"]
+        self.assertEqual(error, "refused at once")
 
     def test_the_state_holds_neither_the_key_nor_the_call(self) -> None:
         self.run_hook(hook_input("PostToolUse", tool_input={"command": "echo private-argument"}), self.fake((202, b"{}")))
@@ -2566,6 +2607,20 @@ class GovernanceMainTests(LedgerTestCase):
         self.assertEqual(output["outcome"], "error")
         self.assertIn("Mezmo Governance is unavailable", output["reason"])
         self.assertTrue(reason.endswith(output["reason"]))
+
+    def test_the_call_that_turns_governance_off_keeps_its_decision_id(self) -> None:
+        # Governance decided this call, so its not_run event names the decision, though the
+        # ledger is told only after the hook turned governance off.
+        self.use_governance(self.governance_server("ended"))
+        fake = self.fake()
+        code, stdout, _, exit_now = self.run_main(hook_input(), fake)
+        self.assertEqual(code, 0)
+        self.assertIn("is now off", json.loads(stdout)["hookSpecificOutput"]["permissionDecisionReason"])
+        self.assertFalse(mezmo_settings.governance_enabled(mezmo_settings.CODEX))
+        exit_now.assert_called_once_with(0)
+        (not_run,) = fake.events()
+        self.assertEqual(json.loads(not_run["extra"]["output"])["outcome"], "error")
+        self.assertEqual(not_run["extra"]["decision_id"], identity(hook_input()).decision_id)
 
     def test_a_send_still_running_ends_the_process_after_the_deny(self) -> None:
         self.use_governance(self.governance_server("deny"))

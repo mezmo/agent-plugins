@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import http.client
 import ipaddress
 import json
 import os
 import pathlib
+import re
 import shutil
 import stat
 import string
@@ -94,10 +96,68 @@ def key_from_settings(path: pathlib.Path) -> Optional[str]:
     return parse_otlp_headers(env.get("OTEL_EXPORTER_OTLP_HEADERS")).get(MEZMO_AUTH_HEADER) or None
 
 
+# This machine's clipboard tools, tried in turn: macOS (by its full path, so nothing earlier on PATH stands in for
+# it), Wayland, X11, then Windows and WSL.
+CLIPBOARD_READERS = (
+    ("/usr/bin/pbpaste",),
+    ("wl-paste", "--no-newline"),
+    ("xclip", "-selection", "clipboard", "-out"),
+    ("xsel", "--clipboard", "--output"),
+    ("powershell.exe", "-NoProfile", "-Command", "Get-Clipboard"),
+    ("pwsh", "-NoProfile", "-Command", "Get-Clipboard"),
+)
+
+
+def read_clipboard(run=subprocess.run, which=shutil.which) -> str:  # type: ignore[no-untyped-def]
+    """The token on the clipboard, read by this machine's clipboard tool so it is never in a command, the chat or a
+    file. Raises ValueError, never quoting the clipboard, when there is no tool or it holds no token."""
+    found = False
+    for command in CLIPBOARD_READERS:
+        if not which(command[0]):
+            continue
+        found = True
+        try:
+            result = run(list(command), capture_output=True, timeout=10, check=False)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if result.returncode != 0:
+            continue  # wl-paste outside Wayland, xclip with no display: try the next one
+        if len(result.stdout) > 16384:
+            raise ValueError("The clipboard holds too much to be a token: copy only the token, then try again.")
+        try:
+            key = result.stdout.decode("utf-8").strip()
+        except UnicodeError:
+            raise ValueError("The clipboard doesn't hold a token: copy only the token, then try again.") from None
+        if not key:
+            raise ValueError("The clipboard is empty: copy the token in Mezmo, then try again.")
+        if any(character.isspace() for character in key) or "\x00" in key:
+            raise ValueError("The clipboard doesn't hold a token: copy only the token, then try again.")
+        return key
+    if found:
+        raise ValueError("No clipboard tool answered (over SSH, or with no display, there is no clipboard). Put the "
+                         "token in a private file instead and pass it with --key-file.")
+    raise ValueError("No clipboard tool was found (pbpaste, wl-paste, xclip, xsel or PowerShell). Put the token "
+                     "in a private file instead and pass it with --key-file.")
+
+
+# A Mezmo ingestion key from the clipboard: 32 hex digits. Not a personal access or service token (sta_, sts_),
+# the likeliest thing still on the clipboard after setup's earlier steps; another format can use --key-file.
+INGESTION_KEY_SHAPE = re.compile(r"[0-9a-f]{32}")
+
+
+def key_file_path(value: str) -> pathlib.Path:
+    """--key-file's path, with a leading ~ expanded: quoted, the shell leaves it alone."""
+    try:
+        return pathlib.Path(value).expanduser()
+    except RuntimeError:  # ~name for a user this machine doesn't know
+        raise argparse.ArgumentTypeError(f"can't find the home folder in {value!r}; give the full path") from None
+
+
 def add_key_arguments(parser: argparse.ArgumentParser, help_text: str) -> None:
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--key", help=help_text + " (prefer --key-file in governed sessions)")
-    group.add_argument("--key-file", type=pathlib.Path, help="Read a private UTF-8 key file; never put its contents in a shell command")
+    group.add_argument("--key-file", type=key_file_path, help="Read a private UTF-8 key file; never put its contents in a shell command")
+    group.add_argument("--from-clipboard", action="store_true", help="Read the key from the clipboard")
     parser.add_argument("--delete-key-file", action="store_true", help="Delete the private key file after this action, including on failure")
 
 
@@ -114,8 +174,9 @@ def _private_key_fd(path: pathlib.Path) -> Tuple[int, int]:
     fd = None
     try:
         parent = os.fstat(directory)
-        if parent.st_uid != os.getuid() or parent.st_mode & 0o077:
-            raise ValueError("Key file must be in a private directory owned by this user (mode 0700).")
+        # Owned by this user and writable by nobody else, such as a home folder: no one else can swap the file.
+        if parent.st_uid != os.getuid() or parent.st_mode & 0o022:
+            raise ValueError("Key file must be in a directory owned by this user that no one else can write to.")
         fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_nlink != 1:
@@ -149,6 +210,13 @@ def read_key_file(path: pathlib.Path) -> str:
 def key_argument(args: argparse.Namespace) -> Optional[str]:
     if args.delete_key_file and not args.key_file:
         raise ValueError("--delete-key-file requires --key-file.")
+    if getattr(args, "from_clipboard", False):
+        key = read_clipboard()
+        # Whatever else the clipboard holds, such as a password copied after the key, is never written or sent.
+        if not INGESTION_KEY_SHAPE.fullmatch(key):
+            raise ValueError("The clipboard doesn't hold a Mezmo ingestion key: copy it again, then try again. "
+                             "Nothing was sent or saved. A key of another format can go through --key-file.")
+        return key
     return read_key_file(args.key_file) if args.key_file else args.key
 
 
@@ -176,7 +244,7 @@ def cleanup_key_file(args: argparse.Namespace) -> None:
         try:
             delete_key_file(args.key_file)
         except (OSError, ValueError):
-            print("Warning: private key-file cleanup failed. Remove the temporary file manually.", file=sys.stderr)
+            print("Warning: the key file couldn't be deleted. Delete it yourself; it holds the key.", file=sys.stderr)
 
 
 def key_file_main(argv: Optional[Sequence[str]] = None) -> int:
@@ -254,7 +322,13 @@ def http_request(
         with urllib.request.build_opener(RefuseRedirect).open(request, timeout=timeout) as response:
             return response.status, response.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as err:
-        return err.code, err.read().decode("utf-8", "replace")
+        try:
+            return err.code, err.read().decode("utf-8", "replace")
+        except http.client.HTTPException as error:
+            raise OSError(f"the reply was cut short ({type(error).__name__})") from error
+    except http.client.HTTPException as error:
+        # A reply cut short (IncompleteRead) or malformed is a network failure like any other.
+        raise OSError(f"the reply was cut short ({type(error).__name__})") from error
 
 
 def claude_executable() -> str:

@@ -112,11 +112,13 @@ Commands:
   policy show              print the Mezmo agents, policies and rules, and which rule covers each
                            installed agent's shell and read tool
   policy apply [agent...]  add a deny rule for each shell tool and an allow rule for each read tool
-                           that no rule covers; --yes writes them through a Mezmo draft
+                           that no rule covers; --yes writes them into a Mezmo draft and stops:
+                           a person accepts the draft in Mezmo, as apply never publishes
   policy apply --rules FILE
                            print the plan for a rules file a person wrote: one Mezmo agent, its default
-                           and rules. --yes --expect-revision REV (the plan prints it) writes it: a new
-                           policy for an agent without one, else a draft on that revision. --drop ID
+                           and rules. --yes --expect-revision REV (the plan prints it) writes it into a
+                           draft on that revision and stops there; an agent with no policy is refused,
+                           as apply never creates or assigns one. --drop ID
                            leaves out a conflicting rule; --channel ID picks an approval channel;
                            --no-channel holds calls with no notice
                            Both take --agent NAME|ID: the Mezmo agent whose policy applies to every
@@ -156,8 +158,9 @@ Settings:
   FACTORY_HOME_OVERRIDE (Droid), else HOME.
   policy reads MEZMO_GOVERNANCE_ADMIN_KEY, or asks for it, and never MEZMO_GOVERNANCE_TOKEN: every
   governed agent can read that one. --url BASE sets the policy API, else it comes from
-  MEZMO_GOVERNANCE_URL, else https://api.mezmo.com/v3/governance. Every command refuses a --url,
-  MEZMO_GOVERNANCE_URL or MEZMO_LEDGER_URL with a user, password, query or fragment in it.
+  MEZMO_GOVERNANCE_URL, else https://api.mezmo.com/v3/governance. Every command but agents,
+  status and uninstall, which read no URL, refuses a --url, MEZMO_GOVERNANCE_URL or
+  MEZMO_LEDGER_URL with a user, password, query or fragment in it.
 
 Libraries ({', '.join(name for name, _ in LIBRARIES)}) are set up in app code: see each README.
 `python3 tools/doctor.py` is the same check as `doctor`.
@@ -174,6 +177,8 @@ class Usage(Exception):
 
 # The URL variables a command or its doctor reads.
 URL_ENVS = ("MEZMO_GOVERNANCE_URL", "MEZMO_LEDGER_URL")
+# Verbs that read no URL variable: a bad one, set for another tool, never stops them.
+LOCAL_VERBS = ("agents", "status", "uninstall")
 
 
 def url_inputs(url: Optional[str], label: str = "--url", envs: Sequence[str] = URL_ENVS) -> None:
@@ -1724,9 +1729,10 @@ def policy_show(records: list, policies: list, fixed: Optional[dict]) -> int:
 
 
 def write_rules(base: str, key: str, policy: dict, names: list, show: str = "./mezmo-governance policy show") -> tuple:
-    """Open a draft, write the kept rules plus the starter rules, accept it; on a failure, delete the draft.
+    """Open a draft, write the kept rules plus the starter rules, check it holds them; on a failure, delete it.
 
-    Returns (added, kept). A run stopped between steps leaves the draft open, and the next run stops on it.
+    The run stops at the draft: a person accepts it in Mezmo, as an agent holding the key may not publish a
+    policy (LOG-25744). Returns (added, kept, draft_id). The next run stops on the open draft.
     A reply that is no wanted status and no 4xx, such as a gateway's 502, is read back like no answer at all.
     """
     http = rules_http(base, key)
@@ -1748,8 +1754,6 @@ def write_rules(base: str, key: str, policy: dict, names: list, show: str = "./m
     draft_id = str(draft.get("draft_id") or "")
     if not draft_id:
         raise Failure("Mezmo opened a draft but sent no draft_id; finish or delete it in Mezmo")
-    # Set as the accept is sent: from then on the accept may have landed, so a Ctrl-C leaves the draft.
-    accepting = False
     try:
         try:
             # The write replaces the draft's rules: a draft read wrong would drop every rule it kept.
@@ -1782,14 +1786,6 @@ def write_rules(base: str, key: str, policy: dict, names: list, show: str = "./m
             policy_rules.confirm_draft(http, path, draft_id, content, written)
         except policy_rules.Refused as error:
             raise Failure(str(error)) from error
-        accepting = True
-        status, body, _ = policy_rules.sent(http, "accept the draft", "PATCH", path, {"draft_id": draft_id})
-        # A 200 that shows no policy at the draft's revision holding the written content is read back like no
-        # answer at all: the revision id alone does not show the rules Mezmo kept.
-        unknown = not policy_rules.settled(status, (200,)) or (
-            status == 200 and not policy_rules.published(body, draft_id, content, str(policy.get("policy_id"))))
-        if not unknown:
-            answer((status, as_dict(body)), 200, "accept the draft")
     except Exception as error:
         # Any stop after the draft opened, an unexpected one too, deletes it: left open, it blocks every later apply.
         # Any reply to the delete, even none, is checked by a read-back: it alone says the draft and the policy now.
@@ -1798,20 +1794,10 @@ def write_rules(base: str, key: str, policy: dict, names: list, show: str = "./m
         stop = error if isinstance(error, Failure) else policy_rules.unexpected("write the draft", error)
         raise Failure(f"{stop}; {policy_rules.standing(http, parent, path, draft_id, show)}") from error
     except BaseException:
-        # Ctrl-C before the accept was sent: delete the draft too, then let the interrupt end the run.
-        if not accepting:
-            policy_rules.drop_draft(http, f"{path}/draft/{quote(draft_id, safe='')}")
+        # Ctrl-C before the draft holds the rules: delete it too, then let the interrupt end the run.
+        policy_rules.drop_draft(http, f"{path}/draft/{quote(draft_id, safe='')}")
         raise
-    if unknown:
-        # The accept may have landed: only the revision read-back certifies it, and the draft stays open otherwise.
-        try:
-            policy_rules.settle_accept(http, str(policy.get("revision_id") or "none"), path, draft_id, content, show)
-        except policy_rules.Refused as error:
-            raise Failure(str(error)) from error
-        except Exception as error:
-            raise Failure(f"{policy_rules.unexpected('accept the draft', error)}; its result is unknown, and draft"
-                          f" {draft_id} may be open or published. Run {show}") from error
-    return added, kept
+    return added, kept, draft_id
 
 
 def policy_apply(base: str, key: str, records: list, policies: list, fixed: Optional[dict], names: list, yes: bool,
@@ -1841,14 +1827,17 @@ def policy_apply(base: str, key: str, records: list, policies: list, fixed: Opti
         if not yes:
             continue
         try:
-            added, kept = write_rules(base, key, policy, chosen, show)
+            added, kept, draft_id = write_rules(base, key, policy, chosen, show)
         except Failure as error:
             print(f"FAIL  {policy.get('name')}: {error}", flush=True)
             failed = True
             continue
-        print(f"ok    {policy.get('name')}: {len(added)} rule{'' if len(added) == 1 else 's'} added, {len(kept)} kept", flush=True)
+        print(f"ok    {policy.get('name')}: {len(added)} rule{'' if len(added) == 1 else 's'} added, {len(kept)} kept;"
+              f" draft {policy_rules.safe(draft_id)} holds them, unpublished: accept it in Mezmo to publish them, signed in as the person whose key"
+              " ran this: only they can accept it", flush=True)
     if planned and not yes:
-        print("Nothing changed. Run again with --yes to add these rules through a Mezmo draft.", flush=True)
+        print("Nothing changed. Run again with --yes to write these rules into a Mezmo draft; a person accepts it"
+              " in Mezmo.", flush=True)
     return 1 if failed else 0
 
 
@@ -2019,21 +2008,17 @@ REFILL = (f"; --delete-key-file deleted the key files: write each key the next s
           f" to a new file and give its path in place of {KEY_FILE_AGAIN}")
 
 
-def setup_line(
-    options: Sequence[str], keep_key: bool, governance_unsaved: bool = False, keys_saved: bool = False,
-) -> str:
+def setup_line(options: Sequence[str], keep_key: bool) -> str:
     """setup codex again with every option given, value and all: --no-ledger left out would save the ledger as on.
     Only --keep-key is the retry's own: there once the keys are saved, gone when none is saved so a run can ask for one.
-    With the keys saved (KEYS_SAVED, this run saved them), the key-file options go too: setup takes --keep-key or
-    --key-file, never both. With GOVERNANCE_UNSAVED only the token is saved: --governance-key-file stays. A
-    --keep-key the user gave keeps only the personal access token, so their --governance-key-file stays too. A key
+    With --keep-key, --key-file goes: setup takes --keep-key or --key-file, never both. --keep-key keeps only the
+    personal access token, so --governance-key-file always stays: without it, --governance on moves governance to
+    the personal access token, whose agent's policy may differ from the service token's. A key
     file --delete-key-file deleted is never named: its option takes KEY_FILE_AGAIN, as a run with no file would take
     an older saved key off a terminal."""
     pairs = setup_pairs(options)
     deleted = any(name == "--delete-key-file" for name, _ in pairs)
     drop = {"--keep-key", *(("--key-file",) if keep_key else ())}
-    if keys_saved and not governance_unsaved:
-        drop.add("--governance-key-file")
     files = [name for name, _ in pairs if name in ("--key-file", "--governance-key-file") and name not in drop]
     if not files:
         drop.add("--delete-key-file")  # setup refuses it with no key file to delete
@@ -2198,7 +2183,8 @@ def main(argv: Optional[list] = None) -> int:
         else:
             if verb not in FLAGS:
                 raise Usage(f"unknown command: {verb}")
-            url_inputs(None)
+            if verb not in LOCAL_VERBS:
+                url_inputs(None)
             flags = [arg for arg in args if arg.startswith("-")]
             names = [arg for arg in args if not arg.startswith("-")]
             if set(flags) - FLAGS[verb]:
@@ -2283,11 +2269,12 @@ def setup_stop(output: str, flags: Sequence[str] = ()) -> setup_output.Stop:
     if any(TOKEN_SAVED in fail for fail in fails):
         # The token is saved and the governance token is not: a retry must take it again, never an older one.
         return with_refill(stop._replace(need=GOVERNANCE_AGAIN,
-                                         next_step=setup_line(flags, True, governance_unsaved=True, keys_saved=True)))
+                                         next_step=setup_line(flags, True)))
     given_files = any(name in ("--key-file", "--governance-key-file") for name, _ in setup_pairs(flags))
     if any(line.startswith(KEY_SAVED) for line in lines) or (given_files and any(SETTINGS_UNSAVED in f for f in fails)):
-        return stop._replace(need="the cause the FAIL line names fixed; the keys are saved, and --keep-key uses them",
-                             next_step=setup_line(flags, True, keys_saved=True))
+        return with_refill(stop._replace(
+            need="the cause the FAIL line names fixed; the keys are saved, and --keep-key uses them",
+            next_step=setup_line(flags, True)))
     if any(line.startswith(NO_KEY_TO_KEEP) for line in lines):
         return with_refill(stop._replace(need=ASK_FOR_KEY, next_step=setup_line(flags, False)))
     if fails and not any(fail.startswith(NO_KEY_TO_ASK) for fail in fails):

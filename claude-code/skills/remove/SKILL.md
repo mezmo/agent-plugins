@@ -24,8 +24,8 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" remove
 This deletes `~/.mezmo/config.json`, so the ledger, Mezmo MCP and governance are all off, here and in
 the Codex plugin, which shares that file. It deletes the tokens saved for the current environment, and
 removes `MEZMO_MCP_URL` from the user's settings.
-Tokens saved for other environments stay: running `/mezmo:remove` in a directory pointed at one
-deletes that environment's tokens too.
+Tokens saved for other environments and accounts stay: running `/mezmo:remove` in a directory
+pointed at one (or naming the account) deletes those tokens too.
 
 ## Only this directory's environment
 

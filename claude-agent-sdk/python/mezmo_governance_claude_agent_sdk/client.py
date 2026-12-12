@@ -214,6 +214,8 @@ def approval_payload(
         "tool_name": name,
         "arguments": dict(arguments),
     }
+    # The agent's own reason, shown to approvers. A blank one sends none.
+    intent = intent.strip() if isinstance(intent, str) else None
     if intent:
         item["tool_call_intent"] = intent[:MAX_INTENT_CHARACTERS]
     return {
@@ -224,6 +226,18 @@ def approval_payload(
         "origin": origin,
         "items": [item],
     }
+
+
+def without_key(value: Any, authorization: str) -> Any:
+    """`value` with the key replaced wherever a reply echoes it, so no message shows it."""
+    key = authorization.split(" ", 1)[-1].strip()
+    if isinstance(value, str):
+        return value.replace(key, "<redacted>") if key else value
+    if isinstance(value, dict):
+        return {name: without_key(item, authorization) for name, item in value.items()}
+    if isinstance(value, list):
+        return [without_key(item, authorization) for item in value]
+    return value
 
 
 async def httpx_json(
@@ -277,7 +291,7 @@ async def httpx_json(
         raise GovernanceError(f"Mezmo Governance is unavailable: {redacted(error)}") from error
     if not isinstance(body, dict):
         raise GovernanceError("Mezmo Governance returned a non-object response")
-    return status, body
+    return status, without_key(body, authorization)
 
 
 MAX_ERROR_DETAIL_CHARACTERS = 200

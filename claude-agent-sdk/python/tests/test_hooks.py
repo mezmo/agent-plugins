@@ -211,6 +211,38 @@ class PreToolUseTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("boom", reason(output))
 
 
+class IntentTests(unittest.TestCase):
+    """A Bash command's description goes to Mezmo as tool_call_intent, for approvers to read."""
+
+    def items(self, tool_name: str = "Bash", **tool_input: Any) -> list[dict[str, Any]]:
+        event = {"session_id": "s", "tool_name": tool_name, "tool_input": tool_input}
+        return hook_payload(event, "t")["items"]
+
+    def test_every_part_of_a_split_command_gets_the_intent(self) -> None:
+        items = self.items(command="cd /repo && rm -rf build", description="Clear the build")
+        self.assertEqual([item["tool_call_intent"] for item in items], ["Clear the build"] * 2)
+        self.assertEqual(items[0]["arguments"]["description"], "Clear the build")
+
+    def test_a_command_sent_whole_still_gets_the_intent(self) -> None:
+        command = " && ".join(["true"] * 51)
+        (item,) = self.items(command=command, description="Many steps")
+        self.assertEqual(item["tool_call_intent"], "Many steps")
+
+    def test_no_usable_description_sends_no_intent(self) -> None:
+        for extra in ({}, {"description": ""}, {"description": "   "}, {"description": 42}):
+            with self.subTest(extra=extra):
+                for item in self.items(command="ls && pwd", **extra):
+                    self.assertNotIn("tool_call_intent", item)
+
+    def test_the_intent_is_cut_to_mezmos_limit(self) -> None:
+        (item,) = self.items(command="ls", description="x" * 3000)
+        self.assertEqual(item["tool_call_intent"], "x" * 2048)
+
+    def test_other_tools_send_no_intent_even_with_a_description(self) -> None:
+        (item,) = self.items("mcp__shell__Bash", command="ls", description="List files")
+        self.assertNotIn("tool_call_intent", item)
+
+
 class ShellCommandPartsTests(unittest.TestCase):
     def input(self, tool_name: str = "Bash", **tool_input: Any) -> dict[str, Any]:
         tool_input = tool_input or {"command": "cd /repo && rm -rf build", "description": "Clean"}
@@ -232,6 +264,7 @@ class ShellCommandPartsTests(unittest.TestCase):
                         "program": "cd",
                         "arg_1": "/repo",
                     },
+                    "tool_call_intent": "Clean",
                 },
                 {
                     "id": 1,
@@ -245,6 +278,7 @@ class ShellCommandPartsTests(unittest.TestCase):
                         "flag_f": True,
                     },
                     "dependencies": [0],
+                    "tool_call_intent": "Clean",
                 },
             ],
         )

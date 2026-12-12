@@ -286,6 +286,23 @@ test("a Bash call never sends the parser's field names from its input", () =>
     }
   }));
 
+test("a Bash description goes as the intent of every part", () =>
+  withEnv(ENV, async () => {
+    const body = await itemsSent({ tool_input: { command: COMPOUND, description: "Clear the build" } });
+    assert.deepEqual(body.items.map((item: any) => item.tool_call_intent), ["Clear the build", "Clear the build"]);
+    assert.equal(body.items[0].arguments.description, "Clear the build");
+  }));
+
+test("no usable description, or another tool, sends no intent", () =>
+  withEnv(ENV, async () => {
+    for (const description of [undefined, "", "   ", 42]) {
+      const body = await itemsSent({ tool_input: { command: COMPOUND, description } });
+      assert.ok(body.items.every((item: any) => !("tool_call_intent" in item)), String(description));
+    }
+    const other = await itemsSent({ tool_name: "Task", tool_input: { description: "Explore the repo" } });
+    assert.equal("tool_call_intent" in other.items[0], false);
+  }));
+
 test("other tools go whole, whatever their input", () =>
   withEnv(ENV, async () => {
     const body = await itemsSent({ tool_name: "Task", tool_input: { command: COMPOUND, program: "ls" } });

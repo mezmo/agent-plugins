@@ -13,15 +13,18 @@ plugins repo, with these changes:
 - When auto mode's classifier blocks one of these calls (PermissionDenied), the hook counts it
   and logs it locally. Mezmo isn't asked: the call already didn't run.
 - Off until /mezmo:setup turns it on: the hook then allows every call and records nothing.
-  Once on, it fails closed, as the adapter does: an unusable MCP URL or no saved governance
-  service token blocks every call.
+  Once on, it fails closed, as the adapter does: an unusable MCP URL or no saved key blocks
+  every call.
 - mezmo_settings.py decides where to ask and with which key: the API host derived from the MCP
-  URL, and the governance service token saved for that host.
+  URL, and the key saved for that host (an older setup's governance service token, else the
+  personal access token).
 - The service answers HTTP 207 while a person decides, with {approved, reason} on both the
   POST and the status GET. 207 means pending, whatever `approved` says. The adapter's
   {status: ...} poll body is still accepted.
 - Deny messages carry the service's error code and message on a 4xx, one line each, plus a fixed
   local hint.
+- An ended trial (401 EACCOUNT or 402 EPAYMENTREQUIRED) turns governance off for that environment: the call that got
+  the answer is denied with why, once, and later calls run. A rejected token (401 EAUTH) still blocks.
 - Each session's counts, pending decisions and last result, never the tool's arguments, go to
   ~/.mezmo/governance/sessions/<session id>.json, for the status mod and /mezmo:test.
 - Ledger: `ledger_hook.py`, registered beside this hook, records each call. This hook only
@@ -83,19 +86,21 @@ ARGUMENT_NAME_MAX = 64
 
 ERROR_HINTS = {
     401: (
-        "Mezmo rejected the governance service token. Every Bash and MCP call is blocked, /mezmo:setup included: "
-        "type /mezmo:governance-off, then run /mezmo:setup governance with a current one: "
-        + mezmo_settings.GOVERNANCE_WHERE
+        "Mezmo rejected the token governance sends. Every Bash and MCP call is blocked, /mezmo:setup included: "
+        "type /mezmo:governance-off, then run /mezmo:setup governance with a current personal access token, which "
+        "moves governance to it: " + mezmo_settings.PAT_WHERE
     ),
     403: (
-        "Mezmo refused the governance service token: its service account may lack Governance permissions. "
-        "Check it in Mezmo, or type /mezmo:governance-off, then run /mezmo:setup governance with another: "
-        + mezmo_settings.GOVERNANCE_WHERE
+        "Mezmo refused the token governance sends: it may lack Governance permissions. "
+        "Check it in Mezmo, or type /mezmo:governance-off, then run /mezmo:setup governance with another personal "
+        "access token, which moves governance to it: " + mezmo_settings.PAT_WHERE
     ),
-    402: "the Mezmo plan doesn't include governance",
-    "ENOAGENT": "no agent is registered for this service token",
-    "EAGENTINACTIVE": "the agent for this service token is inactive",
-    "EPOLICYUNASSIGNED": "the agent for this service token has no policy",
+    "ENOAGENT": (
+        "no agent is registered for this token. Every Bash and MCP call is blocked, /mezmo:setup included: type "
+        "/mezmo:governance-off, then run /mezmo:setup governance, which registers one"
+    ),
+    "EAGENTINACTIVE": "the agent for this token is deactivated; it needs a new personal access token",
+    "EPOLICYUNASSIGNED": "no policy applies to this token's agent; an admin must set a default policy",
 }
 
 HttpJson = Callable[[str, str, Optional[Mapping[str, Any]], float], Tuple[int, Dict[str, Any]]]
@@ -151,18 +156,27 @@ def load_config() -> Optional[Config]:
     """The governance settings, or None when governance is off.
 
     On, it raises HookContractError when they can't be used: an MCP URL with no Mezmo API, or no
-    governance service token saved for that API's host. The PreToolUse hook then blocks the call.
+    key saved for that API's host (an older setup's governance service token, else the personal
+    access token). The PreToolUse hook then blocks the call.
     """
     if not enabled():
         return None
     try:
+        mezmo_settings.account_name(mezmo_settings.CLAUDE_CODE)
+    except mezmo_settings.SettingsError as error:
+        # /mezmo:governance-off refuses it too, so turning off every account's checks is never the way out.
+        raise HookContractError(
+            f"Mezmo Governance is on, but MEZMO_ACCOUNT {error}. Every Bash and MCP call is blocked: fix it in the "
+            "Claude Code settings file or shell that sets it (editing files isn't blocked), then start a new session"
+        ) from error
+    try:
         url = mezmo_settings.governance_url(mezmo_settings.CLAUDE_CODE)
-        host = urlparse(url).netloc
-        key = mezmo_settings.saved_key(mezmo_settings.GOVERNANCE, host).value
+        host = mezmo_settings.key_scope(urlparse(url).netloc, mezmo_settings.account_name(mezmo_settings.CLAUDE_CODE))
+        chosen = mezmo_settings.governance_key(host)
     except mezmo_settings.SettingsError as error:
         raise HookContractError(f"Mezmo Governance is on, but {error}") from error
-    if key is None:
-        reason = mezmo_settings.missing_key_reason(mezmo_settings.GOVERNANCE, host)
+    if chosen.problem or not chosen.key.value:
+        reason = chosen.problem
         if (mezmo_settings.read_config() or {}).get("unreadable"):
             # /mezmo:governance-off refuses an unreadable config.json too: only fixing the file helps.
             raise HookContractError(f"Mezmo Governance is on, but {reason}. Every Bash and MCP call is blocked until then")
@@ -170,7 +184,7 @@ def load_config() -> Optional[Config]:
             f"Mezmo Governance is on, but {reason}. Every Bash and MCP call is blocked, /mezmo:setup included: type "
             "/mezmo:governance-off, then run /mezmo:setup governance"
         )
-    return Config(url, key)
+    return Config(url, chosen.key.value)
 
 
 def required_config() -> Config:
@@ -741,6 +755,38 @@ def bash_items(
     return items
 
 
+# Mezmo answers HTTP 400 to a longer tool_call_intent.
+MAX_INTENT_CHARACTERS = 2048
+
+
+def add_intent(items: List[Dict[str, Any]], intent: Any) -> List[Dict[str, Any]]:
+    """Give every item the agent's stated reason for the call, cut to Mezmo's limit.
+
+    The parts of a split command share one reason, so each gets it. The agent writes the reason
+    itself and nothing checks it against the call. A missing, blank or non-string one sends none.
+    """
+    if isinstance(intent, str) and intent.strip():
+        for item in items:
+            item["tool_call_intent"] = intent.strip()[:MAX_INTENT_CHARACTERS]
+    return items
+
+
+# The tools whose input holds the model's own reason for the call, each with the fields that
+# may hold it, best first. Claude writes a description for every Bash command.
+INTENT_FIELDS = {"Bash": ("description",)}
+
+
+def stated_intent(tool_call: NormalizedToolCall) -> Optional[str]:
+    """The agent's stated reason for a call to its own tool: the first INTENT_FIELDS field it filled."""
+    if tool_call.namespace != AGENT:
+        return None
+    for field in INTENT_FIELDS.get(tool_call.name, ()):
+        value = tool_call.arguments.get(field)
+        if isinstance(value, str) and value.strip():
+            return value
+    return None
+
+
 def approval_payload(event: Mapping[str, Any]) -> Dict[str, Any]:
     tool_call = normalize_tool_call(event)
     identity = call_identity(event)
@@ -753,6 +799,7 @@ def approval_payload(event: Mapping[str, Any]) -> Dict[str, Any]:
             "arguments": drop_part_fields(tool_call.arguments) if is_bash else tool_call.arguments,
         }
     ]
+    add_intent(items, stated_intent(tool_call))
     return {
         "version": 1,
         "decision_id": identity.decision_id,
@@ -791,6 +838,18 @@ def refuse_exposed_token(url: str, authorization: str) -> None:
         raise HookContractError("the Mezmo Governance token holds a character an HTTP header cannot carry")
 
 
+def without_key(value: Any, authorization: str) -> Any:
+    """`value` with the key replaced wherever a reply echoes it, so no message shows it."""
+    key = authorization.split(" ", 1)[-1].strip()
+    if isinstance(value, str):
+        return value.replace(key, "<redacted>") if key else value
+    if isinstance(value, dict):
+        return {name: without_key(item, authorization) for name, item in value.items()}
+    if isinstance(value, list):
+        return [without_key(item, authorization) for item in value]
+    return value
+
+
 def http_json(method: str, url: str, payload: Optional[Mapping[str, Any]], timeout: float) -> Tuple[int, Dict[str, Any]]:
     body = None if payload is None else json.dumps(payload, separators=(",", ":")).encode()
     authorization = authorization_header(key=required_config().access_key)
@@ -801,13 +860,13 @@ def http_json(method: str, url: str, payload: Optional[Mapping[str, Any]], timeo
     request = Request(url, data=body, headers=headers, method=method)
     try:
         with build_opener(RefuseRedirect).open(request, timeout=timeout) as response:
-            return response.status, parse_object(response.read())
+            return response.status, without_key(parse_object(response.read()), authorization)
     except HTTPError as error:
         try:
             parsed = parse_object(error.read())
         except HookContractError:
             parsed = {}
-        return error.code, parsed
+        return error.code, without_key(parsed, authorization)
     except TimeoutError:
         raise
     except URLError as error:
@@ -1243,6 +1302,27 @@ def governed(event: Mapping[str, Any]) -> bool:
     return name in GOVERNED_BUILT_IN_TOOLS
 
 
+def ended_account_reason(ended: mezmo_settings.AccountEnded) -> str:
+    """Turn governance off for the host that answered, for this directory's account only, and say why once. The
+    call itself never runs."""
+    try:
+        account = mezmo_settings.account_name(mezmo_settings.CLAUDE_CODE)
+        turned_off = mezmo_settings.end_governance(mezmo_settings.key_scope(ended.host, account))
+    except Exception as error:
+        return (
+            f"Mezmo Governance could not authorize this exact tool call, so Claude Code blocked it: {ended}."
+            f" {mezmo_settings.ended_account_headline(ended)} ({mezmo_settings.CONTINUE_WITH_MEZMO_URL}), but"
+            f" governance could not be turned off for {ended.host}: {error}. Every Bash and MCP"
+            " call stays blocked: type /mezmo:governance-off"
+        )
+    if not turned_off:
+        return mezmo_settings.turned_off_meanwhile_message(ended)
+    return (
+        mezmo_settings.trial_ended_message(ended)
+        + ". Once the account is active again, run /mezmo:setup governance to turn governance back on"
+    )
+
+
 def handle_event(
     event: Mapping[str, Any],
     http: HttpJson = http_json,
@@ -1257,7 +1337,9 @@ def handle_event(
         if not configured:
             return None
         try:
-            return handle_pre_tool_use(event, http, clock, sleep)
+            return handle_pre_tool_use(event, mezmo_settings.watching_for_ended_account(http), clock, sleep)
+        except mezmo_settings.AccountEnded as ended:
+            return deny_output(ended_account_reason(ended))
         except Exception as error:
             return deny_output(f"Mezmo Governance could not authorize this exact tool call, so Claude Code blocked it: {error}")
     if event_name in {"PostToolUse", "PostToolUseFailure"}:

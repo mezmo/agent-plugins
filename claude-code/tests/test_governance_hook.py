@@ -290,8 +290,8 @@ class ServiceProtocolTests(unittest.TestCase):
     def test_rejected_key(self) -> None:
         body = {"status": 401, "code": "EAUTH", "message": "Unauthorized"}
         output = hook.handle_event(hook_event("PreToolUse"), http=FakeHttp([(401, body)]))
-        self.assertIn("service token", reason_of(output))
-        self.assertIn("Organization > API Keys", reason_of(output))
+        self.assertIn("personal access token", reason_of(output))
+        self.assertIn("User Preferences > Access Tokens", reason_of(output))
         self.assertIn("/mezmo:setup governance", reason_of(output))
 
     def test_argument_name_the_service_rejects(self) -> None:
@@ -357,6 +357,151 @@ class ServiceProtocolTests(unittest.TestCase):
             self.assertEqual(hook.authorization_header(key=hook.required_config().access_key), "Bearer sts_test")
 
 
+EACCOUNT = {"code": "EACCOUNT", "status": 401, "message": "Unauthorized"}
+EPAYMENTREQUIRED = {"code": "EPAYMENTREQUIRED", "status": 402, "message": "Payment Required"}
+TRIAL = "Your Mezmo trial has ended"
+INACTIVE = "Your Mezmo account is no longer active (for example, its trial ended)"
+
+
+class EndedAccountTests(unittest.TestCase):
+    """LOG-25781: an ended trial turns governance off for its environment and says so, once."""
+
+    def setUp(self) -> None:
+        self.fresh_home()
+
+    def fresh_home(self) -> None:
+        """Governance on for api.example.test and for dev; a token saved for api.example.test."""
+        self.home = mezmo_env.make_home(governance=True, ledger=False)
+        (pathlib.Path(self.home) / ".mezmo" / "config.json").write_text(json.dumps(
+            {"governance": {"api.example.test": True, "api.use.dev.mezmo.it": True}, "ledger": False,
+             "key_store": "file"}))
+        env = patch.dict(os.environ, environment(self.home, **ENV), clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+
+    def run_pre(self, *answers: Response) -> Tuple[Optional[Dict[str, Any]], FakeHttp]:
+        clock = FakeClock()
+        http = FakeHttp(list(answers))
+        return hook.handle_event(hook_event("PreToolUse"), http=http, clock=clock, sleep=clock.sleep), http
+
+    def governance(self) -> Dict[str, bool]:
+        return json.loads((pathlib.Path(self.home) / ".mezmo" / "config.json").read_text())["governance"]
+
+    def test_an_ended_account_turns_governance_off_and_says_so_once(self) -> None:
+        for answers in ([(402, EPAYMENTREQUIRED)], [(401, EACCOUNT)],
+                        [(207, {"approved": False}), (401, EACCOUNT)]):
+            with self.subTest(answers=answers):
+                self.fresh_home()
+                output, _ = self.run_pre(*answers)
+                self.assertEqual(decision_of(output), "deny")
+                reason = reason_of(output)
+                # EACCOUNT also answers an inactive enterprise: it must not claim a trial for certain.
+                inactive = answers[-1][0] == 401
+                self.assertIn(INACTIVE if inactive else TRIAL, reason)
+                self.assertNotIn(TRIAL if inactive else INACTIVE, reason)
+                self.assertIn(mezmo_settings.CONTINUE_WITH_MEZMO_URL, reason)
+                self.assertIn("off for api.example.test", reason)
+                self.assertIn("/mezmo:setup governance", reason)
+                self.assertEqual(self.governance(), {"api.example.test": False, "api.use.dev.mezmo.it": True})
+                later, http = self.run_pre()
+                self.assertIsNone(later)
+                self.assertEqual(http.calls, [])
+
+    def test_a_rejected_key_still_blocks(self) -> None:
+        for _ in range(2):
+            output, http = self.run_pre((401, {"code": "EAUTH", "status": 401, "message": "Unauthorized"}))
+            self.assertEqual(decision_of(output), "deny")
+            self.assertNotIn("trial", reason_of(output))
+            self.assertIn("rejected the token governance sends", reason_of(output))
+            self.assertEqual(len(http.calls), 1)
+        self.assertEqual(self.governance(), {"api.example.test": True, "api.use.dev.mezmo.it": True})
+
+    def test_other_failures_never_say_the_trial_ended(self) -> None:
+        for answer in (hook.HookContractError("Mezmo Governance is unavailable: <urlopen error refused>"),
+                       (500, {"code": "EACCOUNT"}), (403, {"code": "EACCOUNT"}), (401, {})):
+            with self.subTest(answer=answer):
+                output, _ = self.run_pre(answer)
+                self.assertEqual(decision_of(output), "deny")
+                self.assertNotIn("trial", reason_of(output))
+                self.assertEqual(self.governance()["api.example.test"], True)
+
+    def test_a_402_or_401_without_mezmo_code_keeps_blocking(self) -> None:
+        # Over real HTTP: http_json reads a body it can't parse, such as a proxy's HTML page, as {}.
+        for status, body in ((402, b"<html>Payment Required</html>"), (402, b""), (402, b'{"code": "EOTHER"}'),
+                             (401, b"{}"), (401, b'{"message": "Unauthorized"}')):
+            class Raw(BaseHTTPRequestHandler):
+                def do_POST(self) -> None:
+                    self.send_response(status)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def log_message(self, *args: Any) -> None:
+                    pass
+
+            server = ThreadingHTTPServer(("127.0.0.1", 0), Raw)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            host = f"127.0.0.1:{server.server_port}"
+            mezmo_env.save_key(self.home, mezmo_settings.GOVERNANCE, "sts_test", host=host)
+            (pathlib.Path(self.home) / ".mezmo" / "config.json").write_text(
+                json.dumps({"governance": {host: True}, "ledger": False, "key_store": "file"}))
+            try:
+                with self.subTest(status=status, body=body), \
+                        patch.dict(os.environ, {"MEZMO_MCP_URL": f"http://{host}/mcp"}):
+                    output = hook.handle_event(hook_event("PreToolUse"))
+                    self.assertEqual(decision_of(output), "deny")
+                    self.assertIn(f"HTTP {status}", reason_of(output))
+                    self.assertNotIn("trial", reason_of(output))
+                    self.assertNotIn("no longer active", reason_of(output))
+                    self.assertEqual(self.governance(), {host: True})
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    def test_a_failed_write_keeps_blocking_and_says_how_to_turn_it_off(self) -> None:
+        with patch.object(mezmo_settings, "write_config", side_effect=OSError("disk full")):
+            output, _ = self.run_pre((402, EPAYMENTREQUIRED))
+        reason = reason_of(output)
+        self.assertEqual(decision_of(output), "deny")
+        self.assertIn("could not be turned off for api.example.test: disk full", reason)
+        self.assertIn("/mezmo:governance-off", reason)
+        self.assertEqual(self.governance()["api.example.test"], True)
+        with patch.object(mezmo_settings, "write_config", side_effect=OSError("disk full")):
+            output, _ = self.run_pre((401, EACCOUNT))
+        self.assertIn(INACTIVE, reason_of(output))
+        self.assertNotIn(TRIAL, reason_of(output))
+        # The next call asks again, and turns it off once the write works.
+        output, _ = self.run_pre((402, EPAYMENTREQUIRED))
+        self.assertIn(TRIAL, reason_of(output))
+        self.assertEqual(self.governance()["api.example.test"], False)
+
+    def test_a_crash_after_the_write_still_blocks_and_later_calls_run(self) -> None:
+        # The hook dies between saving the switch and printing why: main() denies, and the next call finds
+        # governance off.
+        real = hook.handle_event
+        answered = FakeHttp([(402, EPAYMENTREQUIRED)])
+        with patch.object(mezmo_settings, "trial_ended_message", side_effect=RuntimeError("killed")), \
+                patch.object(hook, "handle_event", lambda event: real(event, http=answered)), \
+                patch.object(sys, "stdin", StringIO(json.dumps(hook_event("PreToolUse")))), \
+                patch.object(sys, "stdout", StringIO()) as out, patch.object(sys, "stderr", StringIO()):
+            self.assertEqual(hook.main(), 2)
+        self.assertEqual(decision_of(json.loads(out.getvalue())), "deny")
+        self.assertEqual(self.governance()["api.example.test"], False)
+        later, http = self.run_pre()
+        self.assertIsNone(later)
+        self.assertEqual(http.calls, [])
+
+    def test_another_hook_turned_it_off_first(self) -> None:
+        def other_hook_first(method: str, url: str, payload: Any, timeout: float) -> Tuple[int, Dict[str, Any]]:
+            self.assertTrue(mezmo_settings.end_governance("api.example.test"))
+            return 402, EPAYMENTREQUIRED
+
+        output = hook.handle_event(hook_event("PreToolUse"), http=other_hook_first)
+        self.assertEqual(decision_of(output), "deny")
+        self.assertNotIn("trial", reason_of(output))
+        self.assertIn("turned off for api.example.test while this call waited", reason_of(output))
+
+
 class ConfigurationTests(unittest.TestCase):
     """Governance is off until setup turns it on, then fails closed. Its URL and key follow the MCP URL."""
 
@@ -384,13 +529,24 @@ class ConfigurationTests(unittest.TestCase):
                 hook.handle_event(hook_event("PostToolUse"))
             self.assertFalse(log_path.exists())
 
-    def test_on_without_a_service_token_denies_and_says_where_to_make_one(self) -> None:
-        output, http = self.run_hook(mezmo_env.make_home(governance=True, governance_key=None))
+    def test_on_without_a_key_denies_and_says_where_to_make_one(self) -> None:
+        output, http = self.run_hook(mezmo_env.make_home(governance=True, pat=None, governance_key=None))
         self.assertEqual(decision_of(output), "deny")
-        self.assertIn("no governance service token is saved for api.example.test", reason_of(output))
-        self.assertIn("Organization > API Keys", reason_of(output))
+        self.assertIn("no personal access token is saved for api.example.test", reason_of(output))
+        self.assertIn("User Preferences > Access Tokens", reason_of(output))
         self.assertIn("/mezmo:setup governance", reason_of(output))
         self.assertEqual(http.calls, [])
+
+    def test_on_with_only_the_personal_access_token_sends_it(self) -> None:
+        home = mezmo_env.make_home(governance=True, pat="sta_one_key", governance_key=None)
+        with patch.dict(os.environ, environment(home), clear=True):
+            mezmo_settings._cached_key.cache_clear()
+            self.assertEqual(hook.load_config().access_key, "sta_one_key")
+        # An older setup's service token wins while it is saved.
+        home = mezmo_env.make_home(governance=True, pat="sta_one_key", governance_key="sts_older")
+        with patch.dict(os.environ, environment(home), clear=True):
+            mezmo_settings._cached_key.cache_clear()
+            self.assertEqual(hook.load_config().access_key, "sts_older")
 
     def test_on_with_an_unreadable_config_denies(self) -> None:
         home = mezmo_env.make_home(governance=True)
@@ -415,7 +571,7 @@ class ConfigurationTests(unittest.TestCase):
         http = FakeHttp([(403, {"code": "EFORBIDDEN", "message": "Forbidden"})])
         with patch.dict(os.environ, environment(HOME), clear=True):
             output = hook.handle_event(hook_event("PreToolUse"), http=http)
-        self.assertIn("Organization > API Keys", reason_of(output))
+        self.assertIn("User Preferences > Access Tokens", reason_of(output))
 
     def test_the_authorize_url_follows_the_mcp_url(self) -> None:
         home = mezmo_env.make_home(governance=True, host="api.use.dev.mezmo.it")
@@ -458,6 +614,14 @@ class ConfigurationTests(unittest.TestCase):
         with patch.dict(os.environ, environment(HOME, **old), clear=True):
             config = hook.load_config()
         self.assertEqual((config.url, config.access_key), (AUTHORIZE_URL, "sts_test"))
+
+    def test_a_bad_account_name_says_where_the_way_out_is(self) -> None:
+        # /mezmo:governance-off refuses it, so the block has to say what to fix, as typed.
+        with patch.dict(os.environ, environment(HOME, MEZMO_ACCOUNT="Stage Logs"), clear=True):
+            with self.assertRaises(hook.HookContractError) as raised:
+                hook.load_config()
+        self.assertIn("MEZMO_ACCOUNT 'Stage Logs' isn't a Mezmo account name", str(raised.exception))
+        self.assertIn("then start a new session", str(raised.exception))
 
 
 class SessionStateTests(unittest.TestCase):
@@ -1063,6 +1227,49 @@ class BashPartsTests(unittest.TestCase):
         payload = hook.approval_payload(bash_event("ls && pwd"))
         self.assertEqual(payload["decision_id"], hook.call_identity(bash_event("ls && pwd")).decision_id)
         self.assertNotEqual(payload["decision_id"], hook.approval_payload(bash_event("ls && pwd -P"))["decision_id"])
+
+
+@patch.dict(os.environ, environment(**ENV), clear=True)
+class IntentTests(unittest.TestCase):
+    """A Bash command's description goes to Mezmo as tool_call_intent, for approvers to read."""
+
+    def items(self, event: Dict[str, Any]) -> List[Dict[str, Any]]:
+        return hook.approval_payload(event)["items"]
+
+    def test_a_bash_description_is_the_intent_and_stays_an_argument(self) -> None:
+        (item,) = self.items(bash_event("git status --short", description="Show changes"))
+        self.assertEqual(item["tool_call_intent"], "Show changes")
+        self.assertEqual(item["arguments"]["description"], "Show changes")
+
+    def test_every_part_of_a_split_command_gets_the_intent(self) -> None:
+        items = self.items(bash_event("make build && make test", description="Build and test"))
+        self.assertEqual([item["tool_call_intent"] for item in items], ["Build and test", "Build and test"])
+
+    def test_a_command_sent_whole_still_gets_the_intent(self) -> None:
+        # More parts than the parser splits, so the command goes as one item.
+        command = " && ".join(["true"] * (hook.MAX_BASH_PARTS + 1))
+        (item,) = self.items(bash_event(command, description="Many steps"))
+        self.assertEqual(item["tool_call_intent"], "Many steps")
+
+    def test_no_usable_description_sends_no_intent(self) -> None:
+        for description in (None, "", "   ", 42, ["Show changes"]):
+            with self.subTest(description=description):
+                tool_input = {} if description is None else {"description": description}
+                for item in self.items(bash_event("ls && pwd", **tool_input)):
+                    self.assertNotIn("tool_call_intent", item)
+
+    def test_the_intent_is_trimmed_and_cut_to_mezmos_limit(self) -> None:
+        (item,) = self.items(bash_event("ls", description="  " + "x" * 3000 + "  "))
+        self.assertEqual(item["tool_call_intent"], "x" * hook.MAX_INTENT_CHARACTERS)
+        self.assertEqual(hook.MAX_INTENT_CHARACTERS, 2048)
+
+    def test_other_tools_send_no_intent_even_with_a_description(self) -> None:
+        for tool_name in ("mcp__terminal__run", "mcp__shell__Bash", "Task"):
+            with self.subTest(tool_name=tool_name):
+                event = {**hook_event("PreToolUse"), "tool_name": tool_name,
+                         "tool_input": {"command": "ls", "description": "List files"}}
+                (item,) = self.items(event)
+                self.assertNotIn("tool_call_intent", item)
 
 
 def blocked_event(tool_name: str = "Bash") -> Dict[str, Any]:

@@ -6,7 +6,10 @@ decision. It is not a policy engine and has no authentication. It also
 answers the policy calls `./mezmo-governance policy` makes, from the agents,
 policies, revisions and approval channels it keeps in memory. Like Mezmo, it
 answers an authorize call with 403 ENOAGENT when that state has no agent, and
-403 EPOLICYUNASSIGNED when its agent has no policy.
+403 EPOLICYUNASSIGNED when its agent has no policy. For plugin setup it answers
+the token list (`GET /v3/auth/token`) and agent registration
+(`POST /v3/governance/agent`), which puts a personal access token's agent on
+its first policy, the stand-in for the account's default.
 
     python3 tools/mock_governance.py --deny Bash --deny 'mcp__*'
     export MEZMO_GOVERNANCE_URL=http://127.0.0.1:8787/governance/workflow/authorize
@@ -29,6 +32,9 @@ from urllib.parse import parse_qs, urlparse
 
 PATH = "/governance/workflow/authorize"
 LEDGER_PATH = "/v1/audit/events"
+TOKENS_PATH = "/v3/auth/token"
+# The user the mock's personal access tokens belong to, for setup's agent registration.
+USER_ID = "64f1c2e5a1b2c3d4e5f6a7b8"
 API = "/v3/governance"
 RULE_FIELDS = {"rule_id", "name", "tool", "namespace", "args", "recourse", "code", "error_message"}
 BODY_FIELDS = {"name", "description", "default_action", "approver_role_id", "hitl_approval_channels", "rules"}
@@ -223,6 +229,8 @@ def make_handler(deny: list[str], hold: list[str], governance: dict | None = Non
                 return 200, {"meta": {"page": {"next": None}}, "data": state["channels"]}
             if parts[0] == "agent" and len(parts) == 2:
                 return self.agent(method, parts[1], body)
+            if (method, parts) == ("POST", ["agent"]):
+                return self.register(body)
             if (method, parts) == ("POST", ["policy"]):
                 return self.create(body)
             policy = next((item for item in state["policies"] if parts[0] == "policy" and parts[1:2] == [item["policy_id"]]), None)
@@ -246,6 +254,8 @@ def make_handler(deny: list[str], hold: list[str], governance: dict | None = Non
                 draft = {"draft_id": object_id(), "policy_id": policy["policy_id"], "base_revision_id": policy.get("revision_id"),
                          **json.loads(json.dumps({key: policy[key] for key in DRAFT_FIELDS}))}
                 state["drafts"][draft["draft_id"]] = draft
+                # Like Mezmo: the subject that opened a draft holds it, and only it can accept it.
+                state.setdefault("openers", {})[draft["draft_id"]] = self.headers.get("Authorization", "")
                 policy["draft"] = draft["draft_id"]
                 return (201, {"data": draft})
             if method == "PUT" and draft is not None:
@@ -263,6 +273,10 @@ def make_handler(deny: list[str], hold: list[str], governance: dict | None = Non
                 draft_id = (body or {}).get("draft_id")
                 if not draft_id or draft_id != policy["draft"]:
                     return (409, {"code": "ECONFLICT", "message": "draft_id is not this policy's draft"})
+                opener = state.get("openers", {}).get(draft_id)
+                if opener is not None and opener != self.headers.get("Authorization", ""):
+                    # Like Mezmo (lib/policy/draft/apply.js): anyone but the draft's opener is refused.
+                    return 409, {"code": "EHELD", "message": "this draft is held by another subject"}
                 if state["drafts"][draft_id].get("base_revision_id") != policy.get("revision_id"):
                     return 409, {"code": "ESTALE", "message": "the policy changed since this draft was opened"}
                 draft = state["drafts"].pop(draft_id)
@@ -293,6 +307,20 @@ def make_handler(deny: list[str], hold: list[str], governance: dict | None = Non
             # and one it sends as null is cleared.
             found.update(body)
             return 200, {"data": found}
+
+        def register(self, body: object) -> tuple:
+            """Setup's registration of a personal access token's agent. Like Mezmo: no policy_id means the account's
+            default policy, here the mock's first; a second agent with the same instance_id is a 409."""
+            if not isinstance(body, dict) or not body.get("name") or not body.get("instance_id"):
+                return 400, {"code": "EINVAL", "message": "name and instance_id are required"}
+            if any(item.get("instance_id") == body["instance_id"] and item.get("status", "active") == "active"
+                   for item in state["agents"]):
+                return 409, {"code": "ECONFLICT", "message": "Resource with matching criteria already exists"}
+            policy_id = body.get("policy_id") or (state["policies"][0]["policy_id"] if state["policies"] else None)
+            agent = {"agent_id": object_id(), "name": body["name"], "instance_id": body["instance_id"],
+                     "user_id": body.get("user_id"), "policy_id": policy_id, "status": "active"}
+            state["agents"].append(agent)
+            return 201, {"data": agent}
 
         def create(self, body: object) -> tuple:
             rules = body.get("rules", []) if isinstance(body, dict) else []
@@ -374,6 +402,11 @@ def make_handler(deny: list[str], hold: list[str], governance: dict | None = Non
             url = urlparse(self.path)
             if url.path.startswith(API + "/"):
                 return self.policy_api("GET")
+            if url.path == TOKENS_PATH:
+                # The caller's own tokens, so setup can name the user its agent answers for.
+                if not self.authorized():
+                    return
+                return self.reply(200, {"data": [{"user_id": USER_ID}]})
             if url.path != PATH:
                 return self.reply(404, {})
             if not self.authorized():

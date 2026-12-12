@@ -6,6 +6,7 @@ import os
 import pathlib
 import shlex
 import sys
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -17,6 +18,7 @@ import mezmo_check as check
 import mezmo_common as mc
 import mezmo_settings as ms
 import mezmo_setup as setup
+import setup_notice
 from test_mezmo_check import FakeTransport
 
 
@@ -30,6 +32,11 @@ class FakeSend:
         self.calls.append({"method": method, "url": url, "headers": dict(headers)})
         if self.error:
             raise self.error
+        # Mezmo's auth API, asked which account a personal access token is.
+        if method == "GET" and url.endswith("/v3/auth/token"):
+            return 200, '{"data": [{"account_id": "0123456789abcdef01234567"}]}'
+        if method == "GET" and "/v3/auth/account/" in url:
+            return 200, '{"data": {"account": "a1", "company": "A1 Co"}}'
         return self.status, self.body
 
 KEY = "synthetic-only-token-0123456789"
@@ -89,7 +96,8 @@ class KeyFileTests(unittest.TestCase):
         self.assertTrue(self.path.exists())
 
     def test_rejects_shared_file_and_directory(self):
-        for target, mode in [(self.path, 0o644), (self.root, 0o755)]:
+        # A folder others can write, where they could swap the file; or a file others can read.
+        for target, mode in [(self.path, 0o644), (self.root, 0o775), (self.root, 0o757)]:
             with self.subTest(target=target):
                 original = target.stat().st_mode & 0o777
                 target.chmod(mode)
@@ -98,6 +106,102 @@ class KeyFileTests(unittest.TestCase):
                         mc.read_key_file(self.path)
                 finally:
                     target.chmod(original)
+
+    def test_takes_a_private_file_in_a_folder_only_this_user_writes_such_as_home(self):
+        original = self.root.stat().st_mode & 0o777
+        self.root.chmod(0o755)
+        try:
+            self.assertTrue(mc.read_key_file(self.path))
+        finally:
+            self.root.chmod(original)
+
+    def test_reads_the_token_from_the_first_clipboard_tool_that_answers(self):
+        calls = []
+
+        def run(command, **kwargs):  # type: ignore[no-untyped-def]
+            calls.append(command[0])
+            # wl-paste fails outside Wayland; xclip answers.
+            return subprocess.CompletedProcess(command, 1 if command[0] == "wl-paste" else 0, b"sta_token\n", b"")
+
+        which = lambda name: f"/usr/bin/{name}" if name in ("wl-paste", "xclip") else None  # noqa: E731
+        self.assertEqual(mc.read_clipboard(run=run, which=which), "sta_token")
+        self.assertEqual(calls, ["wl-paste", "xclip"])
+
+    def test_a_tool_that_hangs_or_fails_is_passed_over_and_said_so(self):
+        def run(command, **kwargs):  # type: ignore[no-untyped-def]
+            raise subprocess.TimeoutExpired(command, 10)
+
+        with self.assertRaises(ValueError) as raised:
+            mc.read_clipboard(run=run, which=lambda name: name)
+        self.assertIn("No clipboard tool answered", str(raised.exception))
+
+    def test_managed_from_the_clipboard_never_prints_the_key(self):
+        import claude_code_otel
+        with patch.object(mc, "read_clipboard", return_value=KEY):
+            code, out, err = self.capture(lambda: claude_code_otel.main(["managed", "--from-clipboard"]))
+        self.assertNotEqual(code, 0)
+        self.assertIn("--output is required", out + err)
+        self.assertNotIn(KEY, out + err)
+
+    def test_a_quoted_home_path_is_expanded(self):
+        with patch.dict(os.environ, {"HOME": str(self.root)}):
+            self.assertEqual(mc.key_file_path("~/key"), self.path)
+            self.assertEqual(setup._parser().parse_args(
+                ["save-key", "--kind", "pat", "--key-file", "~/key"]).key_file, self.path)
+
+    def test_an_unknown_users_home_is_a_message_not_a_traceback(self):
+        import argparse
+        with self.assertRaises(argparse.ArgumentTypeError):
+            mc.key_file_path("~no-such-user-19b0c90f/key")
+
+    def test_macos_reads_its_own_pbpaste_never_one_earlier_on_path(self):
+        self.assertEqual(mc.CLIPBOARD_READERS[0], ("/usr/bin/pbpaste",))
+        self.assertNotIn(("pbpaste",), mc.CLIPBOARD_READERS)
+
+    def test_a_clipboard_without_a_token_is_refused_without_quoting_it(self):
+        which = lambda name: name if name == "/usr/bin/pbpaste" else None  # noqa: E731
+        for held, said in ((b"", "is empty"), (b"! pbpaste > /tmp/key", "doesn't hold a token"),
+                           (b"sta_a\nsta_b", "doesn't hold a token"), (b"x" * 20000, "too much"),
+                           (b"\xff\xfe", "doesn't hold a token")):
+            with self.subTest(held=held[:20]):
+                run = lambda command, **kwargs: subprocess.CompletedProcess(command, 0, held, b"")  # noqa: E731
+                with self.assertRaises(ValueError) as raised:
+                    mc.read_clipboard(run=run, which=which)
+                self.assertIn(said, str(raised.exception))
+                self.assertNotIn("pbpaste >", str(raised.exception))
+        with self.assertRaises(ValueError) as raised:
+            mc.read_clipboard(run=run, which=lambda name: None)
+        self.assertIn("No clipboard tool was found", str(raised.exception))
+
+    def test_save_key_takes_the_token_from_the_clipboard(self):
+        home = self.root / "home"
+        home.mkdir()
+        token = "sts_" + "0123456789abcdef" * 2 + "01234567"
+        # No managed settings of this machine's: only the test's own files count.
+        with patch.dict(os.environ, {"HOME": str(home), "CLAUDE_CONFIG_DIR": str(home / ".claude"), "MEZMO_ACCOUNT": ""}), \
+                patch.object(ms, "best_store", return_value=ms.KEY_FILE), patch.object(mc, "read_clipboard", return_value=token), \
+                patch.object(setup_notice, "managed_dir", lambda: home / "managed"):
+            code, out, err = self.capture(lambda: setup.main(
+                ["save-key", "--kind", ms.GOVERNANCE, "--from-clipboard", "--mcp-url", "https://mcp.example.test/mcp"],
+                send=FakeSend(404, "{}"), cwd=home))
+            saved = ms.saved_key(ms.GOVERNANCE, "api.example.test").value
+        self.assertEqual(code, 0, err)
+        self.assertEqual(saved, token)
+        self.assertNotIn(token, out + err)
+
+    def test_the_telemetry_scripts_take_the_key_from_the_clipboard(self):
+        import argparse
+        parser = argparse.ArgumentParser()
+        mc.add_key_arguments(parser, "key")
+        ingestion = "0123456789abcdef" * 2
+        with patch.object(mc, "read_clipboard", return_value=ingestion):
+            self.assertEqual(mc.key_argument(parser.parse_args(["--from-clipboard"])), ingestion)
+        # Anything else is refused before it's written or sent, and never quoted.
+        for held in ("hunter2-my-password", "0123456789abcdef", "sta_" + "a" * 40, "sts_" + "a" * 40):
+            with self.subTest(held=held[:8]), patch.object(mc, "read_clipboard", return_value=held):
+                with self.assertRaises(ValueError) as raised:
+                    mc.key_argument(parser.parse_args(["--from-clipboard"]))
+                self.assertNotIn(held, str(raised.exception))
 
     def test_rejects_wrong_owner(self):
         with patch.object(mc.os, "getuid", return_value=os.getuid() + 1):
@@ -137,8 +241,10 @@ class KeyFileTests(unittest.TestCase):
     def save(self, kind, send, mcp_url="https://mcp.example.test/mcp"):
         home = self.root / "home"
         home.mkdir(exist_ok=True)
-        with patch.dict(os.environ, {"HOME": str(home)}), patch.object(ms, "best_store", return_value=ms.KEY_FILE):
-            result = self.capture(lambda: setup.main(["save-key", "--kind", kind, *self.args(), "--mcp-url", mcp_url], send=send))
+        with patch.dict(os.environ, {"HOME": str(home), "CLAUDE_CONFIG_DIR": str(home / ".claude"), "MEZMO_ACCOUNT": ""}), \
+                patch.object(ms, "best_store", return_value=ms.KEY_FILE):
+            result = self.capture(lambda: setup.main(["save-key", "--kind", kind, *self.args(), "--mcp-url", mcp_url],
+                                                     send=send, cwd=home))
             saved = ms.saved_key(kind, ms.api_host(mcp_url)).value
         return result, saved
 
@@ -213,7 +319,7 @@ class KeyFileTests(unittest.TestCase):
             [*self.args(), "--signals", "traces"], environ={}, send=FakeTransport()))
         self.assertEqual(code, 2)
         self.assertTrue(self.path.exists())
-        self.assertIn("cleanup failed", err)
+        self.assertIn("couldn't be deleted", err)
 
     def test_network_failure_cleans_the_private_file(self):
         (code, out, err), saved = self.save(ms.PAT, FakeSend(error=OSError("offline")))

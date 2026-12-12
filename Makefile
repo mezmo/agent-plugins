@@ -1,9 +1,9 @@
-.PHONY: test test-codex test-claude-code test-claude-code-mod test-cursor test-gemini-cli test-copilot test-goose test-droid test-windsurf test-antigravity test-pi test-opencode test-langchain test-openai-agents test-mastra test-claude-agent-sdk test-tools
+.PHONY: test test-codex test-claude-code test-claude-code-mod test-cursor test-gemini-cli test-copilot test-goose test-droid test-windsurf test-antigravity test-pi test-opencode test-langchain test-openai-agents test-strands test-mastra test-claude-agent-sdk test-tools
 
 PYTHON ?= python3
 NODE ?= node
 
-test: test-codex test-claude-code test-cursor test-gemini-cli test-copilot test-goose test-droid test-windsurf test-antigravity test-pi test-opencode test-langchain test-openai-agents test-mastra test-claude-agent-sdk test-tools
+test: test-codex test-claude-code test-cursor test-gemini-cli test-copilot test-goose test-droid test-windsurf test-antigravity test-pi test-opencode test-langchain test-openai-agents test-strands test-mastra test-claude-agent-sdk test-tools
 
 test-codex:
 	cd codex && $(PYTHON) -m unittest test_hook.py test_ledger.py test_ledger_investigation.py test_setup.py -v
@@ -47,6 +47,9 @@ test-langchain:
 
 test-openai-agents:
 	cd openai-agents && PYTHONPATH=. $(if $(wildcard openai-agents/.venv/bin/python),$(CURDIR)/openai-agents/.venv/bin/python,$(PYTHON)) -m unittest discover -s tests -p 'test_*.py' -v
+
+test-strands:
+	cd strands && PYTHONPATH=. $(if $(wildcard strands/.venv/bin/python),$(CURDIR)/strands/.venv/bin/python,$(PYTHON)) -m unittest discover -s tests -p 'test_*.py' -v
 
 test-mastra:
 	cd mastra && $(NODE) --test test/*.test.ts

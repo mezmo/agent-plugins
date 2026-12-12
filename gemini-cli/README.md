@@ -214,6 +214,11 @@ Gemini CLI sends no tool call id. Each run uses a fresh `run-<uuid>`, so
 `request_id` is `gemini_cli:<session_id>:run-<uuid>#<digest>`. A repeated
 identical call gets its own decision. Post-tool records have `decision_id: null`.
 
+A `run_shell_command` call's optional `description` also goes on every item as
+`tool_call_intent`, cut to 2,048 characters, which Mezmo shows approvers as the
+call's reason. The model writes it, so it is a claim, not proof
+([optional item field](../docs/protocol.md#optional-item-field)).
+
 `AfterTool` events only append the local JSONL audit log. A `tool_response`
 with an `error` field is recorded as `failed`. The audit log keeps up to 2000 characters of each tool result, which can hold
 secrets; the hook creates it readable by you alone (file 0600, folder 0700).

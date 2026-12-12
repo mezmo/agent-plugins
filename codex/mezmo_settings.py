@@ -17,7 +17,8 @@ Governance is on or off per Mezmo API host, like the keys: "*" covers every host
 "governance": true means on for every host. keep_output_for names the tools
 whose output the ledger records: an MCP server's name, or a tool name with shell wildcards. Every other
 call is recorded without its output, which is whatever the system returned and can hold anything. Keys are saved per API host and kind (the personal
-access token, `pat`, and the governance service token, `governance`) in the macOS Keychain, the
+access token, `pat`, and an older setup's governance service token, `governance`, which governance
+sends in place of the personal access token while it is saved) in the macOS Keychain, the
 Linux keyring (secret-tool), or ~/.mezmo/keys/ (0600). A key is only looked up for the host the call
 goes to, so a key saved for one environment can't be sent to another.
 
@@ -29,17 +30,22 @@ from __future__ import annotations
 
 import fnmatch
 import functools
+import getpass
 import ipaddress
 import json
 import os
 import re
+import shlex
 import shutil
+import socket
 import stat
 import subprocess
 import sys
+import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Dict, List, NamedTuple, Optional, Tuple
-from urllib.parse import urlsplit, urlunsplit
+from typing import Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple, Union
+from urllib.parse import quote, urlsplit, urlunsplit
 
 try:
     import tomllib  # Python 3.11+
@@ -49,6 +55,10 @@ except ImportError:  # pragma: no cover
 # The one place production is named.
 PRODUCTION_MCP_URL = "https://mcp.mezmo.com/mcp"
 MCP_URL_ENV = "MEZMO_MCP_URL"
+# Claude Code only: the Mezmo account a directory works in, when one environment holds several. Its tokens are
+# saved under "<host>#<account>", so a directory naming one never gets another account's, or the host's own.
+ACCOUNT_ENV = "MEZMO_ACCOUNT"
+ACCOUNT_NAME = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
 GOVERNANCE_PATH = "/governance/workflow/authorize"
 LEDGER_PATH = "/v1/audit/events"
 
@@ -190,9 +200,11 @@ def ledger_enabled() -> bool:
 
 
 def governance_host(host: str) -> str:
-    """The key a host's governance switch is saved under: lowercase, without https's default port."""
-    host = host.strip().lower()
-    return host[:-len(":443")] if host.endswith(":443") else host
+    """The key a host's governance switch is saved under: lowercase, without https's default port. A key scope
+    keeps its account ("<host>#<account>")."""
+    host, mark, account = host.strip().lower().partition("#")
+    host = host[:-len(":443")] if host.endswith(":443") else host
+    return host + mark + account
 
 
 def governance_hosts(config: Optional[dict]) -> Dict[str, bool]:
@@ -207,15 +219,17 @@ def governance_hosts(config: Optional[dict]) -> Dict[str, bool]:
 
 
 def governance_decided(config: Optional[dict], host: str) -> Optional[bool]:
-    """This host's own switch, else "*", else None: not decided."""
+    """This host's own switch, else "*", else None: not decided. An account has its own switch, like its tokens: its
+    governance token belongs to its service account, so turning governance on for one never blocks another."""
     hosts = governance_hosts(config)
     return hosts.get(governance_host(host), hosts.get("*"))
 
 
 def governance_on_for(host: Optional[str]) -> bool:
     """Whether governance is on for this API host: its own switch, else "*", else off, so turning it on for one
-    environment changes no other. Fails closed: an unreadable config.json is on, and so is an MCP URL with no
-    Mezmo API (host None) while governance is on for any host, since it can't name its environment."""
+    environment or account changes no other. Fails closed: an unreadable config.json is
+    on, and so is an MCP URL with no Mezmo API (host None) while governance is on for any host, since it can't
+    name its environment."""
     config = read_config()
     if config is None:
         return False
@@ -226,10 +240,42 @@ def governance_on_for(host: Optional[str]) -> bool:
     return governance_decided(config, host) is True
 
 
+def check_account(name: Optional[str]) -> Optional[str]:
+    """NAME as an account name (lowercase), or None for none. Raises SettingsError for one that can't be one."""
+    given = (name or "").strip()
+    name = given.lower()
+    if not name:
+        return None
+    if not ACCOUNT_NAME.match(name):
+        raise SettingsError(f"{given!r} isn't a Mezmo account name: use letters, digits, '.', '_' or '-', at most 64")
+    return name
+
+
+def account_name(client: str) -> Optional[str]:
+    """The account this client's directory names (MEZMO_ACCOUNT, Claude Code only), or None."""
+    return check_account(os.environ.get(ACCOUNT_ENV)) if client == CLAUDE_CODE else None
+
+
+def key_scope(host: str, account: Optional[str] = None) -> str:
+    """What keys and governance switches are saved under: the API host, and the account when one is named."""
+    return f"{host}#{account}" if account else host
+
+
+def scope_label(scope: str) -> str:
+    """A key scope for people: "api.mezmo.com, account int"."""
+    host, _, account = scope.partition("#")
+    return f"{host}, account {account}" if account else host
+
+
+def client_scope(client: str) -> str:
+    """The key scope this client's calls use. Raises SettingsError for a bad MCP URL or account name."""
+    return key_scope(api_host(mcp_url(client).value or ""), account_name(client))
+
+
 def client_api_host(client: str) -> Optional[str]:
-    """The API host this client's MCP URL leads to, or None when it can't be read or has no API."""
+    """The key scope (API host, and account) this client's MCP URL leads to, or None when it can't be read."""
     try:
-        return api_host(mcp_url(client).value or "")
+        return client_scope(client)
     except SettingsError:
         return None
 
@@ -252,8 +298,46 @@ def with_governance(config: dict, host: Optional[str], on: bool) -> dict:
 def governance_elsewhere(config: Optional[dict], host: str) -> List[str]:
     """The other hosts governance is on for, for status."""
     hosts = governance_hosts(config)
-    names = sorted(name for name, on in hosts.items() if on and name not in (governance_host(host), "*"))
+    own = (governance_host(host), "*")
+    names = sorted(scope_label(name) for name, on in hosts.items() if on and name not in own)
     return (["every environment not named (an older setup's switch)"] if hosts.get("*") else []) + names
+
+
+def token_account(config: Optional[dict], scope: str) -> Optional[Tuple[str, str]]:
+    """(account id, company) of the personal access token saved for this scope, as setup recorded it, else None."""
+    accounts = (config or {}).get("accounts")
+    found = accounts.get(governance_host(scope)) if isinstance(accounts, dict) else None
+    if not isinstance(found, dict) or not isinstance(found.get("account"), str):
+        return None
+    return found["account"], str(found.get("company") or "")
+
+
+def has_accounts(config: Optional[dict], host: str) -> bool:
+    """Whether a token is saved for a named account on this API host."""
+    accounts = (config or {}).get("accounts")
+    prefix = governance_host(host) + "#"
+    return isinstance(accounts, dict) and any(str(scope).startswith(prefix) for scope in accounts)
+
+
+# config.json's list of hosts whose governance setup moved to the personal access token. An older setup's service
+# token stays saved for them, so a plugin not yet updated, whose hooks read only that token, keeps working.
+ON_PAT = "governance_on_personal_access_token"
+
+
+def governance_on_pat(config: Optional[dict], host: str) -> bool:
+    """Whether setup moved host's governance to the personal access token."""
+    hosts = (config or {}).get(ON_PAT)
+    return isinstance(hosts, list) and governance_host(host) in {governance_host(str(name)) for name in hosts}
+
+
+def with_governance_on_pat(config: dict, host: str, on_pat: bool = True) -> dict:
+    """config with host's governance on the personal access token, or, with on_pat False, on a service token again."""
+    hosts = [name for name in (config.get(ON_PAT) if isinstance(config.get(ON_PAT), list) else [])
+             if isinstance(name, str) and governance_host(name) != governance_host(host)]
+    hosts += [governance_host(host)] if on_pat else []
+    if not hosts:
+        return {name: value for name, value in config.items() if name != ON_PAT}
+    return {**config, ON_PAT: sorted(hosts)}
 
 
 def with_governance_decided(config: dict, host: str) -> dict:
@@ -285,6 +369,113 @@ def write_private(path: Path, text: str) -> None:
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise
+
+
+# --- an ended trial ------------------------------------------------------------------------------
+#
+# An expired trial's account is deactivated: Governance answers its token 401 EACCOUNT
+# (auth-provider-service lib/tokens/verify.js), or 402 EPAYMENTREQUIRED for a free plan (that file, and
+# ai-governance-service lib/http/plugins/block-free-account-access.js). The hooks then turn governance
+# off for that API host, so later calls run, and say why once. A rejected token (401 EAUTH) still blocks.
+
+# Where someone whose trial or account ended continues with Mezmo. Not settled (LOG-25761): the web app's billing page,
+# which the web app opens for the account in use when the path names none.
+CONTINUE_WITH_MEZMO_URL = "https://app.mezmo.com/manage/billing"
+CONFIG_LOCK_SECONDS = 5.0
+
+
+class AccountEnded(Exception):
+    """Governance answered that the account behind the token ended. Its text says only what Mezmo
+    returned: the hook says why once it has turned governance off."""
+
+    def __init__(self, status: int, code: str, host: str) -> None:
+        super().__init__(f"Mezmo Governance returned HTTP {status}{' ' + code if code else ''}")
+        self.status, self.code, self.host = status, code, host
+
+
+# The only answers that turn governance off: Mezmo's own JSON code with its status. The gateway passes
+# auth-provider-service's body on unchanged. Anything else, such as a proxy's HTML 402, which the hooks read as
+# {}, keeps blocking.
+ENDED_ACCOUNT_ANSWERS = frozenset({(401, "EACCOUNT"), (402, "EPAYMENTREQUIRED")})
+
+
+def account_ended(status: int, body: object) -> bool:
+    """401 EACCOUNT or 402 EPAYMENTREQUIRED, the code read from the JSON body."""
+    code = body.get("code") if isinstance(body, dict) else None
+    return isinstance(code, str) and (status, code) in ENDED_ACCOUNT_ANSWERS
+
+
+def watching_for_ended_account(http: Callable[..., Tuple[int, dict]]) -> Callable[..., Tuple[int, dict]]:
+    """http(method, url, payload, timeout), raising AccountEnded, with the host the request went to, on such
+    an answer."""
+
+    def watched(method: str, url: str, payload: object, timeout: float) -> Tuple[int, dict]:
+        status, body = http(method, url, payload, timeout)
+        if account_ended(status, body):
+            code = body.get("code") if isinstance(body, dict) else None
+            shown = code if isinstance(code, str) and re.fullmatch(r"[A-Z]{1,40}", code) else ""
+            raise AccountEnded(status, shown, urlsplit(url).netloc)
+        return status, body
+
+    return watched
+
+
+def ended_account_headline(ended: AccountEnded) -> str:
+    """Why Mezmo refused. A 402 is the plan; EACCOUNT also answers an inactive enterprise, so it names a trial only
+    as an example."""
+    if ended.status == 402:
+        return "Your Mezmo trial has ended"
+    return "Your Mezmo account is no longer active (for example, its trial ended)"
+
+
+def trial_ended_message(ended: AccountEnded) -> str:
+    """What the hook that turned governance off says, once."""
+    return (f"{ended_account_headline(ended)}: {ended}. Mezmo Governance is now off for {ended.host}, so this call"
+            f" did not run and later calls run without it: run this one again. Continue with Mezmo:"
+            f" {CONTINUE_WITH_MEZMO_URL}")
+
+
+def turned_off_meanwhile_message(ended: AccountEnded) -> str:
+    """What a hook says when another turned governance off while it waited: the call still did not run."""
+    return (f"Mezmo Governance was turned off for {ended.host} while this call waited for it ({ended}), so this"
+            " call did not run: run it again")
+
+
+@contextmanager
+def _config_lock() -> Iterator[None]:
+    """Hold ~/.mezmo/config.json.lock, so hooks running at once read and write config.json in turn. Raises
+    OSError after CONFIG_LOCK_SECONDS. No fcntl (Windows): no lock."""
+    private_dir()
+    with open(settings_dir() / "config.json.lock", "a") as lock:
+        try:
+            import fcntl
+        except ImportError:  # pragma: no cover
+            yield
+            return
+        give_up = time.monotonic() + CONFIG_LOCK_SECONDS
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= give_up:
+                    raise OSError(f"{lock.name} is held elsewhere") from None
+                time.sleep(0.01)
+        yield
+
+
+def end_governance(host: str) -> bool:
+    """Turn governance off for host only, after its account ended. True when this call turned it off; False
+    when it was off already, such as by another hook just before, so only one hook says why. Raises OSError
+    when config.json can't be read or saved: governance then stays on."""
+    with _config_lock():
+        config = read_config()
+        if config is not None and config.get("unreadable"):
+            raise OSError(f"{config_path()} can't be read")
+        if governance_decided(config, host) is not True:
+            return False
+        write_config(with_governance(config or {}, host, False))
+        return True
 
 
 # --- where calls go ------------------------------------------------------------------------------
@@ -535,17 +726,218 @@ def missing_key_reason(kind: str, host: str) -> str:
     if problem:
         return problem
     where = PAT_WHERE if kind == PAT else GOVERNANCE_WHERE
-    return f"no {'personal access token' if kind == PAT else 'governance service token'} is saved for {host} ({where})"
+    return (f"no {'personal access token' if kind == PAT else 'governance service token'} is saved for"
+            f" {scope_label(host)} ({where})")
 
 
 def key_for(kind: str, client: str) -> Setting:
-    """The key of this kind for the host this plugin's calls go to. Raises SettingsError for a bad MCP URL."""
-    return saved_key(kind, api_host(mcp_url(client).value or ""))
+    """The key of this kind for the host (and account) this plugin's calls go to. Raises SettingsError for a bad
+    MCP URL or account name."""
+    return saved_key(kind, client_scope(client))
+
+
+class GovernanceKey(NamedTuple):
+    kind: str  # GOVERNANCE or PAT: which saved key governance sends
+    key: Setting
+    problem: str  # why governance blocks every call for this host, or "" when the key can be sent
+
+
+def governance_key(host: str) -> GovernanceKey:
+    """The key governance sends for host: the one choice setup, status, the doctor and the hooks all make. A governance
+    service token an older setup saved wins while it is saved, so that setup keeps working; else the personal access
+    token, which setup registered an agent for. A saved service token that can't be read blocks with its reason,
+    rather than quietly giving way to the personal access token. Once setup moves governance to the personal
+    access token (governance_on_pat), that token is sent, whatever service token is saved."""
+    # Once setup moved governance to the personal access token, an older setup's service token, still saved for
+    # plugins not yet updated, is not sent.
+    if not governance_on_pat(read_config(), host):
+        saved = saved_key(GOVERNANCE, host)
+        if saved.value:
+            return GovernanceKey(GOVERNANCE, saved, "")
+        problem = service_token_problem(host)
+        if problem:
+            return GovernanceKey(GOVERNANCE, saved, problem)
+    pat = saved_key(PAT, host)
+    return GovernanceKey(PAT, pat, "" if pat.value else missing_key_reason(PAT, host))
+
+
+def service_token_problem(host: str) -> str:
+    """Why an older setup's governance service token for host can't be read, or "" when it can or none is saved."""
+    saved_key(GOVERNANCE, host)
+    if (GOVERNANCE, host, str(settings_dir())) in KEY_PROBLEMS:
+        return missing_key_reason(GOVERNANCE, host)
+    return ""
 
 
 def authorization(key: str) -> str:
     """The Authorization value for a Mezmo key: `Token <key>`, or the key itself when it names its scheme."""
     return key if key.lower().startswith(("token ", "bearer ")) else f"Token {key}"
+
+
+# --- the agent for the personal access token (setup only) ----------------------------------------
+
+AGENT_PATH = "/v3/governance/agent"
+TOKENS_PATH = "/v3/auth/token"
+OBJECT_ID = re.compile(r"[0-9a-fA-F]{24}")
+NO_DEFAULT_POLICY = (
+    "the account has no default policy for agents. An admin must set one in Mezmo"
+    " Governance, then run setup again"
+)
+
+# (method, URL, JSON body or None) -> (HTTP status, the JSON body as a dict, else {}). It sends the personal access
+# token, and raises what its transport raises when Mezmo can't be reached.
+JsonSend = Callable[[str, str, Optional[dict]], Tuple[int, dict]]
+
+
+class AgentCheck(NamedTuple):
+    ok: bool
+    # What happened, or what failed and who can fix it. Never holds a key.
+    detail: str
+
+
+def agent_identity() -> Tuple[str, str]:
+    """(name, instance_id) of the one agent the Claude Code and Codex plugins share on this machine, named from the
+    user and the machine, so setup in either plugin, or setup again, finds the same one."""
+    try:
+        user = getpass.getuser()
+    except (OSError, KeyError):
+        user = "user"
+    machine = socket.gethostname().split(".")[0] or "localhost"
+    return f"{user} on {machine}"[:128], f"mezmo-plugins:{user}@{machine}"[:256]
+
+
+def connect_agent(send: JsonSend, base: str, probe: dict) -> AgentCheck:
+    """Register the agent for the personal access token send uses, with no policy_id so the account's default policy
+    applies, then send probe, a made-up tool call, to authorize. ok only when Mezmo Governance answers it."""
+    name, instance_id = agent_identity()
+    user_id = _own_user_id(send, base)
+    if isinstance(user_id, AgentCheck):
+        return user_id
+    request = {"name": name, "instance_id": instance_id}
+    if user_id:
+        # The API needs it until LOG-25776; it can only ever be the caller's own.
+        request["user_id"] = user_id
+    status, body = send("POST", base + AGENT_PATH, request)
+    code = str(body.get("code") or "")
+    if code == "ENODEFAULTPOLICY":
+        return AgentCheck(False, NO_DEFAULT_POLICY)
+    if status not in (200, 201, 409):
+        return _refused("registering the agent", status, code, user_id)
+    registered = status != 409
+    result = probe_agent(send, base, probe, registered, instance_id)
+    if not result.ok:
+        return result
+    how = "registered the agent" if registered else "found the agent already registered"
+    return AgentCheck(True, f"Mezmo Governance {how} for this personal access token, {name!r}, and answered its test"
+                            " call")
+
+
+def probe_agent(send: JsonSend, base: str, probe: dict, registered: Optional[bool], instance_id: str = "") -> AgentCheck:
+    """Send probe, a made-up tool call, to authorize with the personal access token send uses. ok only when Mezmo
+    Governance answers it. registered: True when setup just made the agent, False when registration found it there
+    already, None for a check of an agent setup made earlier."""
+    status, body = send("POST", f"{base}{GOVERNANCE_PATH}?response_type=poll", probe)
+    if status == 207:
+        # Held for a person: nobody needs to decide a test call, so it is withdrawn. A failure here leaves it to expire.
+        try:
+            send("DELETE", f"{base}{GOVERNANCE_PATH}?decision_id={quote(str(probe['decision_id']))}", None)
+        except OSError:
+            pass
+    if status in (200, 207) and isinstance(body.get("approved"), bool):
+        return AgentCheck(True, "Mezmo Governance answered a test call with the personal access token")
+    code = str(body.get("code") or "")
+    if code == "EAGENTINACTIVE":
+        return AgentCheck(False, (
+            "the agent for this personal access token was deactivated in Mezmo Governance. A new token is needed:"
+            f" {PAT_WHERE}, then run setup again with it"))
+    if code == "ENODEFAULTPOLICY" or (code == "EPOLICYUNASSIGNED" and registered):
+        return AgentCheck(False, NO_DEFAULT_POLICY)
+    if code == "EPOLICYUNASSIGNED":
+        return AgentCheck(False, (
+            "the agent already registered for this personal access token has no policy, and no default policy"
+            " applies to it. An admin must assign it a policy, or set a default"
+            " policy, in Mezmo Governance, then run setup again"))
+    if code == "ENOAGENT" and registered is False:
+        return AgentCheck(False, (
+            f"another active agent already has the instance id {instance_id!r}. An admin"
+            " can deactivate it in Mezmo Governance, then run setup again"))
+    if code == "ENOAGENT" and registered:
+        return AgentCheck(False, "Mezmo registered the agent, but its test call doesn't find it yet: run setup again"
+                                 " in a minute")
+    if code == "ENOAGENT":
+        return AgentCheck(False, "no agent is registered for this personal access token: run setup for governance"
+                                 " again, which registers one")
+    return _refused("the test call", status, code, None, registering=False)
+
+
+def moved_to_pat_note(host: str) -> str:
+    """What setup says once it moved host's governance to the personal access token."""
+    note = (f"governance for {scope_label(host)} now uses the personal access token's agent. Mezmo applies the account's default"
+            " policy to it, which may differ from the older setup's agent's policy, or none: check its policy in Mezmo"
+            " Governance")
+    commands = service_token_removal(host)
+    if commands:
+        note += (". The older setup's governance service token stays saved, so a Mezmo plugin not yet updated keeps"
+                 " working; once the Claude Code and Codex plugins are both updated, remove it: " + "; ".join(commands))
+    return note
+
+
+def older_service_token(host: str) -> bool:
+    """Whether an older setup's governance service token is saved for host, readable or not."""
+    return bool(saved_key(GOVERNANCE, host).value or service_token_problem(host))
+
+
+def service_token_removal(host: str) -> List[str]:
+    """The commands that remove an older setup's governance service token for host, for a person to run; none when
+    none is saved."""
+    store = key_store()
+    commands = []
+    if store is not None and older_service_token(host):
+        if store == KEYCHAIN:
+            commands.append(shlex.join(keychain_command("delete-generic-password", GOVERNANCE, host)))
+        elif store == SECRET_TOOL:
+            commands.append(shlex.join(["secret-tool", "clear", *secret_tool_attributes(GOVERNANCE, host)]))
+    if os.path.lexists(key_path(GOVERNANCE, host)):
+        commands.append(shlex.join(["rm", str(key_path(GOVERNANCE, host))]))
+    return commands
+
+
+def _own_user_id(send: JsonSend, base: str) -> Union[str, None, AgentCheck]:
+    """The caller's user id, from the list of their own tokens; None when the token may not list them, and an
+    AgentCheck that says why for any other answer."""
+    status, body = send("GET", base + TOKENS_PATH, None)
+    if status in (403, 404):
+        return None
+    if status != 200:
+        return _refused("listing your tokens", status, str(body.get("code") or ""), "", registering=False)
+    data = body.get("data")
+    for token in data if isinstance(data, list) else []:
+        user_id = token.get("user_id") if isinstance(token, dict) else None
+        # fullmatch: "$" would also take a trailing newline.
+        if isinstance(user_id, str) and OBJECT_ID.fullmatch(user_id):
+            return user_id
+    return None
+
+
+def _refused(step: str, status: int, code: str, user_id: Optional[str], registering: bool = True) -> AgentCheck:
+    """Why step failed. The permission hints fit registration only: the other calls need none of them."""
+    detail = f"Mezmo Governance refused {step} (HTTP {status}{', ' + code if code else ''}). "
+    if status == 401:
+        return AgentCheck(False, detail + f"Mezmo rejected the personal access token: {PAT_WHERE}")
+    if status == 402:
+        return AgentCheck(False, detail + "The Mezmo plan doesn't include governance")
+    if not registering:
+        return AgentCheck(False, detail + (
+            "Run setup again; if it still fails, ask a Mezmo Governance admin, giving them the HTTP status above"))
+    if status == 403:
+        return AgentCheck(False, detail + (
+            "The personal access token lacks the agent:write or service_account:read permission: create one that has"
+            f" both ({PAT_WHERE}), or ask an admin for them"))
+    if status == 400 and user_id is None:
+        return AgentCheck(False, detail + (
+            "Mezmo needs your user id, which it lists only for a token with the access_token:read permission: create"
+            f" one that has it ({PAT_WHERE})"))
+    return AgentCheck(False, detail + "Run setup again; if it still fails, check the Mezmo API URL")
 
 
 # --- saving keys (setup only) --------------------------------------------------------------------

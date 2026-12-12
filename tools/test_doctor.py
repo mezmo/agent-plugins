@@ -36,7 +36,7 @@ ENOAGENT = {
 }
 Answer = Union[tuple, Callable[[dict], tuple]]
 # The shell settings a run never inherits: each one the doctor reads or redacts.
-SHELL_SETTINGS = ("MEZMO_GOVERNANCE_", "MEZMO_LEDGER_", "MEZMO_MCP_", "MEZMO_CODEX_", "MEZMO_SERVICE_KEY")
+SHELL_SETTINGS = ("MEZMO_GOVERNANCE_", "MEZMO_LEDGER_", "MEZMO_MCP_", "MEZMO_CODEX_", "MEZMO_SERVICE_KEY", "MEZMO_ACCOUNT")
 CONFIG_OVERRIDES = {
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
@@ -514,6 +514,23 @@ class HiddenPrerequisiteTests(DoctorTestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertStatus(result, "Copilot CLI smoke", "ok")
 
+    def test_a_smoke_id_fails_when_the_shell_gives_its_hook_a_bad_url(self) -> None:
+        # The smoke points the hook at a URL of its own; the hook the agent runs reads the shell's,
+        # which the settings FAIL refuses. A targeted smoke fails as the full report does.
+        self.agent("copilot", "GitHub Copilot CLI 1.0.95.")
+        self.copy_hook("copilot", ".copilot/hooks/mezmo_governance_hook.py")
+        good = json.loads((REPO / "copilot/hooks.example.json").read_text())["hooks"]["preToolUse"][0]
+        self.write(".copilot/hooks/mezmo-governance.json", {"version": 1, "hooks": {"preToolUse": [good]}})
+        bad = {"MEZMO_GOVERNANCE_URL": "http://governance.example.test/authorize"}
+        full = self.doctor(**bad)
+        self.assertStatus(full, "MEZMO_GOVERNANCE_URL", "FAIL")
+        self.assertStatus(full, "Copilot CLI smoke", "ok")
+        for check, subject in (("smoke.copilot-cli-smoke", "copilot-cli-smoke"), ("smoke", "smoke")):
+            with self.subTest(check=check):
+                result = self.doctor("--check", check, **bad)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("settings.mezmo-governance-url", self.assertStatus(result, subject, "FAIL"))
+
     def test_a_blocked_check_names_only_the_failures_that_stopped_it(self) -> None:
         # A bad timeout fails the settings but does not stop the Mezmo check; the missing URL does.
         result = self.doctor("--check", "mezmo", MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TIMEOUT_SECONDS="nan")
@@ -837,7 +854,10 @@ class ClaudeCodeTests(DoctorTestCase):
             (None, {}, "warn", "Claude Code Mezmo", "not set up"),
             ({}, {}, "info", "Claude Code governance", "off (the default)"),
             ({"governance": True}, {}, "ok", "Claude Code governance", f"on, with a service token saved for {self.stub.api_host}"),
-            ({"governance": True, "governance_key": None}, {}, "FAIL", "Claude Code governance", "the hooks block every call"),
+            ({"governance": True, "governance_key": None}, {}, "ok", "Claude Code governance",
+             f"on, with the personal access token saved for {self.stub.api_host}"),
+            ({"governance": True, "pat": None, "governance_key": None}, {}, "FAIL", "Claude Code governance",
+             "the hooks block every call"),
             # A key saved for another host is never sent to this one.
             ({"governance": True, "host": "api.example.test"}, {}, "FAIL", "Claude Code governance", "the hooks block every call"),
             ({"governance": True}, {"MEZMO_MCP_URL": "https://api.example.test/mcp"}, "FAIL", "Claude Code Mezmo", "must start with mcp."),
@@ -863,7 +883,7 @@ class ClaudeCodeTests(DoctorTestCase):
                 on = setup is not None and setup.get("governance") is True
                 self.assertEqual(closed[0].startswith("ok") and "fails closed" in closed[0], on, result.stdout)
                 if status == "FAIL" and subject == "Claude Code governance":
-                    self.assertIn("Organization > API Keys", line)
+                    self.assertIn("User Preferences > Access Tokens", line)
                 if env:
                     self.assertIn("MEZMO_MCP_URL under env in ~/.claude/settings.json", line)
                 self.assertNotIn(PAT, result.stdout)
@@ -1003,6 +1023,44 @@ class ClaudeCodeTests(DoctorTestCase):
                     self.assertEqual(ledger[0]["auth"], f"Token {PAT}")
                 else:
                     self.assertEqual(ledger, [])
+
+    def test_the_account_in_claude_settings_picks_its_own_token(self) -> None:
+        # MEZMO_ACCOUNT from the settings, as Claude Code hands it to the plugin: never the host's own token.
+        self.fake_claude()
+        self.install_plugin()
+        self.set_up_mezmo()
+        support_settings.save_key(self.home / ".mezmo", "pat", "sta_int_account", f"{self.stub.api_host}#int")
+        self.write(".claude/settings.json", {"enabledPlugins": {"mezmo@mezmo": True}, "env": {"MEZMO_ACCOUNT": "int"}})
+
+        result = self.doctor()
+
+        self.assertIn("account int", self.line(result, "Claude Code Mezmo"))
+        ledger = [request for request in self.stub.requests if request["path"] == "/v1/audit/events"]
+        self.assertEqual([request["auth"] for request in ledger], ["Token sta_int_account"])
+
+    def test_a_bad_account_name_is_reported_as_the_accounts(self) -> None:
+        self.fake_claude()
+        self.install_plugin()
+        self.set_up_mezmo()
+        self.write(".claude/settings.json", {"enabledPlugins": {"mezmo@mezmo": True}, "env": {"MEZMO_ACCOUNT": "Stage Logs"}})
+
+        line = self.line(self.doctor(), "Claude Code Mezmo")
+
+        self.assertIn("MEZMO_ACCOUNT: 'Stage Logs' isn't a Mezmo account name", line)
+        self.assertNotIn("MCP URL", line)
+
+    def test_a_subfolder_reads_the_projects_settings_at_the_git_top_level(self) -> None:
+        self.fake_claude()
+        self.install_plugin()
+        self.set_up_mezmo()
+        support_settings.save_key(self.home / ".mezmo", "pat", "sta_int_account", f"{self.stub.api_host}#int")
+        subprocess.run(["git", "init", "-q", str(self.project)], check=True)
+        (self.project / ".claude").mkdir(exist_ok=True)
+        (self.project / ".claude" / "settings.local.json").write_text(json.dumps({"env": {"MEZMO_ACCOUNT": "int"}}))
+        self.project = self.project / "sub"
+        self.project.mkdir()
+
+        self.assertIn("account int", self.line(self.doctor(), "Claude Code Mezmo"))
 
     def test_the_mcp_url_in_claude_settings_beats_the_shell(self) -> None:
         self.fake_claude()
@@ -1325,7 +1383,9 @@ class CodexTests(DoctorTestCase):
             (None, "warn", "Codex Mezmo", "not set up"),
             ({}, "info", "Codex governance", "off (the default)"),
             ({"governance": True}, "ok", "Codex governance", "on, with a service token saved"),
-            ({"governance": True, "governance_key": None}, "FAIL", "Codex governance", "the hooks block every call"),
+            ({"governance": True, "governance_key": None}, "ok", "Codex governance", "on, with the personal access token"),
+            ({"governance": True, "pat": None, "governance_key": None}, "FAIL", "Codex governance",
+             "the hooks block every call"),
         ]
         for setup, status, subject, words in cases:
             with self.subTest(setup=setup):
@@ -1342,8 +1402,20 @@ class CodexTests(DoctorTestCase):
                 if status == "warn":
                     self.assertIn("~/.mezmo/bin/mezmo-setup", line)
                 if status == "FAIL":
-                    self.assertIn("Organization > API Keys", line)
+                    self.assertIn("User Preferences > Access Tokens", line)
                 self.assertIn("(from ~/.codex/config.toml)", self.lines(result, "Codex Mezmo")[0])
+
+    def test_an_unreadable_service_token_fails_as_the_hooks_do(self) -> None:
+        # The hooks block every call while it is saved: the personal access token beside it is not sent instead.
+        self.install(extra=f'\n[mcp_servers.mezmo]\nurl = "{self.stub.mcp_url}"\n')
+        self.set_up_mezmo(governance=True)
+        (self.home / ".mezmo" / "keys" / f"{self.stub.api_host.replace(':', '_')}.governance").chmod(0o644)
+
+        result = self.doctor()
+
+        line = next(found for found in self.lines(result, "Codex governance") if found.startswith("FAIL "))
+        self.assertIn("chmod 600", line)
+        self.assertEqual(result.returncode, 1, result.stdout)
 
     def test_settings_saved_by_setup_pass_with_no_variables(self) -> None:
         # What setup codex saves: the MCP URL in config.toml, config.json, and the keys in 0600 files (the store with no OS service).

@@ -12,6 +12,8 @@ const DEFAULT_POLL_INTERVAL_SECONDS = 5;
 export const MIN_POLL_INTERVAL_SECONDS = 1;
 const MAX_RESULT_PREVIEW = 2000;
 const MAX_REQUEST_ID = 128;
+// Mezmo answers HTTP 400 to a longer tool_call_intent.
+export const MAX_INTENT = 2048;
 const NAMESPACE_URL = Buffer.from("6ba7b8119dad11d180b400c04fd430c8", "hex");
 
 export type Decision = { approved: boolean; reason: string | null };
@@ -765,12 +767,16 @@ export function approvalPayload(params: {
   // misread. Split or whole, the call never takes the parser's field names from its input.
   shellCommandField?: string;
   splitShellCommand?: boolean;
+  // The agent's stated reason for the call, which approvers see beside it. Every part of a split
+  // command gets it, cut to Mezmo's limit. The agent writes it and nothing checks it against the
+  // call. A blank one sends none.
+  intent?: string | null;
 }) {
   const identity = callIdentity(params.sessionId, params.toolCallId, params.toolName, params.arguments);
   const tool = splitToolName(params.toolName);
   const isShell = Boolean(params.shellCommandField) && tool.namespace === AGENT;
   const splits = isShell && params.splitShellCommand !== false;
-  const items = (splits ? bashItems(params.arguments, tool.name, params.shellCommandField) : null) ?? [
+  const items: Record<string, unknown>[] = (splits ? bashItems(params.arguments, tool.name, params.shellCommandField) : null) ?? [
     {
       id: 0,
       tool_namespace: tool.namespace,
@@ -778,6 +784,14 @@ export function approvalPayload(params: {
       arguments: isShell ? dropPartFields(params.arguments) : params.arguments,
     },
   ];
+  const intent = typeof params.intent === "string" ? params.intent.trim() : "";
+  if (intent) {
+    // By code point, as Mezmo counts, so a cut never splits a character in two.
+    const bounded = [...intent].slice(0, MAX_INTENT).join("");
+    for (const item of items) {
+      item.tool_call_intent = bounded;
+    }
+  }
   return {
     version: 1,
     decision_id: identity.decisionId,
@@ -807,6 +821,23 @@ async function parseObject(response: { status: number; text(): Promise<string> }
   throw new GovernanceError("Mezmo Governance returned a non-object response");
 }
 
+// `value` with the key replaced wherever a reply echoes it, so no message shows it.
+function withoutKey(value: unknown, authorization: string): unknown {
+  const key = authorization.split(" ").slice(1).join(" ").trim() || authorization.trim();
+  if (typeof value === "string") {
+    return key ? value.split(key).join("<redacted>") : value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => withoutKey(item, authorization));
+  }
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([name, item]) => [name, withoutKey(item, authorization)]),
+    );
+  }
+  return value;
+}
+
 export async function httpJson(
   method: string,
   url: string,
@@ -833,7 +864,8 @@ export async function httpJson(
       // to another URL.
       redirect: "manual",
     });
-    return { status: response.status, body: await parseObject(response) };
+    const body = withoutKey(await parseObject(response), headers.Authorization);
+    return { status: response.status, body: body as Record<string, unknown> };
   } catch (error) {
     if (controller.signal.aborted || (error instanceof Error && error.name === "AbortError")) {
       throw new TimeoutError("Mezmo Governance request timed out");

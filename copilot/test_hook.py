@@ -338,6 +338,53 @@ class CopilotGovernanceHookTests(unittest.TestCase):
         self.assertIn("disk full", stderr.getvalue())
 
 
+class IntentTests(unittest.TestCase):
+    """VS Code's goal for a terminal command, else its explanation, goes as tool_call_intent."""
+
+    def items(self, **tool_input: Any) -> list[dict[str, Any]]:
+        event = vscode_event()
+        event["tool_input"] = {"command": "cd /repo && rm -rf build", **tool_input}
+        return hook.approval_payload(event, "PreToolUse")["items"]
+
+    def test_the_goal_is_the_intent_on_every_part(self) -> None:
+        items = self.items(goal="Clear the build", explanation="Removes the build folder", mode="sync")
+        self.assertEqual([item["tool_call_intent"] for item in items], ["Clear the build"] * 2)
+
+    def test_the_explanation_is_used_without_a_goal(self) -> None:
+        # What VS Code 1.142.0 sent: an explanation and no goal.
+        (item,) = hook.approval_payload(vscode_event(), "PreToolUse")["items"]
+        self.assertEqual(item["tool_call_intent"], "Create a marker")
+        for goal in ("", "   ", 7):
+            with self.subTest(goal=goal):
+                items = self.items(goal=goal, explanation="Removes the build folder")
+                self.assertEqual({item["tool_call_intent"] for item in items}, {"Removes the build folder"})
+
+    def test_a_command_sent_whole_still_gets_the_intent(self) -> None:
+        with patch.object(hook.os, "name", "nt"):
+            (item,) = self.items(goal="Clear the build")
+        self.assertEqual(item["tool_call_intent"], "Clear the build")
+
+    def test_no_usable_reason_sends_no_intent(self) -> None:
+        for tool_input in ({}, {"goal": "", "explanation": "  "}, {"explanation": ["x"]}):
+            with self.subTest(tool_input=tool_input):
+                for item in self.items(**tool_input):
+                    self.assertNotIn("tool_call_intent", item)
+
+    def test_the_intent_is_cut_to_mezmos_limit(self) -> None:
+        items = self.items(goal="x" * 3000)
+        self.assertEqual({len(item["tool_call_intent"]) for item in items}, {2048})
+
+    def test_the_cli_bash_tool_sends_no_intent(self) -> None:
+        # The CLI documents no reason field, so even one named like VS Code's is not read.
+        for tool_name in ("bash", "Bash"):
+            with self.subTest(tool_name=tool_name):
+                event = hook_event("preToolUse")
+                event["toolName"] = tool_name
+                event["toolArgs"] = json.dumps({"command": "ls", "description": "List", "goal": "List"})
+                (item,) = hook.approval_payload(event, "preToolUse")["items"]
+                self.assertNotIn("tool_call_intent", item)
+
+
 class ShellCommandPartsTests(unittest.TestCase):
     COMMAND = "cd /repo && rm -rf build"
 

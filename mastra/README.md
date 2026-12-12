@@ -46,8 +46,9 @@ bundler resolves it.
 
 The variables in the [root README](../README.md#settings). There is no
 per-agent URL or key: the hooks read the environment.
-`createMezmoGovernanceHooks({ fetchImpl })` builds a fresh hook pair if you
-need to inject a custom fetch in tests. It takes only that option. Each audit
+`createMezmoGovernanceHooks({ fetchImpl, intentProvider })` builds a fresh
+hook pair: `fetchImpl` injects a custom fetch in tests, and `intentProvider` is
+described [below](#what-the-hooks-send). Each audit
 line keeps up to 2,000 characters of the tool's result; the log is created
 0600 in a 0700 folder.
 
@@ -150,6 +151,20 @@ approval UI. These hooks talk to Mezmo.
 
 Built-in tools use namespace `mastra`. Names of the form `mcp__<server>__<tool>`
 split into that server and tool.
+
+The hooks see the call but none of the model's text, so they send no reason for
+the call on their own. `intentProvider` is opt-in and off by default. It gets
+the hook's context (`toolName`, `input`, `context`) and returns a string, `null`
+or `undefined`. Its value goes on every item as `tool_call_intent`, cut at 2,048
+characters, and Mezmo shows it to approvers as the call's reason. If it throws,
+the tool is skipped like any other failure before a decision
+([optional item field](../docs/protocol.md#optional-item-field)).
+
+```ts
+const hooks = createMezmoGovernanceHooks({
+  intentProvider: (hook) => myReasons.get(hook.toolName),
+});
+```
 
 ### Tool names for policy
 

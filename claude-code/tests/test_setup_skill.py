@@ -19,11 +19,51 @@ class SetupSkillTests(unittest.TestCase):
     def test_each_token_says_where_to_make_it(self) -> None:
         pat = self.text[self.text.index("## 4. "):self.text.index("## 5. ")]
         self.assertIn("**User Preferences > Access Tokens**", pat)
-        self.assertIn("save-key --kind pat --key-file", pat)
+        self.assertIn("save-key --kind pat --from-clipboard", pat)
         governance = self.text[self.text.index("## 5. "):self.text.index("## 6. ")]
-        self.assertIn("**Organization > API Keys**", governance)
-        self.assertIn("save-key --kind governance --key-file", governance)
+        # Governance runs on the personal access token: no second token to ask for.
+        self.assertNotIn("Organization > API Keys", governance)
+        self.assertNotIn("save-key --kind governance", governance)
         self.assertIn("set --governance on", governance)
+        for fix in ("default policy", "deactivated", "agent:write", "service_account:read", "instance id"):
+            self.assertIn(fix, governance)
+        # Governance alone, on a new install, still saves the token it runs on before turning on.
+        before_on = governance[:governance.index("set --governance on")]
+        self.assertIn("even when the user chose only", before_on)
+        self.assertIn("save-key --kind pat", before_on)
+
+    def test_tokens_come_from_the_clipboard_and_no_command_is_offered_to_copy(self) -> None:
+        # Copying a command out of the chat would replace the token on the clipboard.
+        self.assertIn("Don't show them a command to run or copy", self.text)
+        self.assertNotIn("pbpaste >", self.text)
+        # The fallback makes a fresh private file, never one at a fixed path that could hold something already.
+        self.assertIn("create-key-file", self.text)
+        self.assertNotIn("install -m 600", self.text)
+
+    def test_a_token_pasted_in_the_chat_is_warned_about_once_and_goes_through_a_file(self) -> None:
+        self.assertIn("If the user pastes a token in the chat anyway, warn once", self.text)
+        self.assertIn("stays in this conversation's transcript", self.text)
+        self.assertIn("delete-key-file", self.text)
+
+    def test_an_inherited_account_gets_its_own_token_not_the_shared_one(self) -> None:
+        step = self.text[self.text.index("## 4. "):self.text.index("## 5. ")]
+        self.assertIn("except on the different-account path or with `--here`", step)
+        self.assertIn("one whose account comes from somewhere other than this project's", step)
+
+    def test_another_account_never_switches_the_ledger_for_every_project(self) -> None:
+        self.assertIn("on the different-account path leave it as it is", self.text)
+
+    def test_it_offers_another_account_for_this_project(self) -> None:
+        self.assertIn("**A different Mezmo account for this project**", self.text)
+        self.assertIn("as if the arguments had `--here`", self.text)
+        # Another account in the same environment needs no MCP URL.
+        self.assertIn("keep the MCP URL already in effect", self.text)
+        # ...but its commands still name it, so they follow this project's settings, not the session's.
+        self.assertIn("give `save-key` and `set` the MCP URL status shows as `--mcp-url`", self.text)
+
+    def test_it_says_what_each_part_needs(self) -> None:
+        self.assertIn("Mezmo MCP and governance all use one **personal access token**", self.text)
+        self.assertIn("leave `--from-clipboard` out of the `configure` command", self.text)
 
     def test_no_token_goes_in_a_command_line(self) -> None:
         self.assertNotIn("--key ", self.text.replace("--key-file", ""))
@@ -66,6 +106,18 @@ class InvestigateSkillTests(unittest.TestCase):
                 self.assertIn("Take any time you write from the investigation's entries", text)
                 self.assertIn("never from memory, or leave times out", text)
 
+    def test_both_investigate_skills_hand_cause_finding_to_the_mcp_skill(self) -> None:
+        # The MCP serves investigate-error-spike; both names say "investigate".
+        for path in (INVESTIGATE, ROOT.parent / "codex" / "skills" / "mezmo-investigate" / "SKILL.md"):
+            with self.subTest(path=path.parent.name):
+                raw = path.read_text(encoding="utf-8")
+                description = raw.split("\ndescription: ", 1)[1].split("\n", 1)[0]
+                # Join first: an error-spike incident must still route here.
+                self.assertIn("join here first, then find the cause", description)
+                # An unquoted ": " makes the YAML frontmatter invalid.
+                self.assertNotIn(": ", description)
+                self.assertIn("`investigate-error-spike`", " ".join(raw.split()))
+
 
 
 
@@ -100,7 +152,7 @@ class GovernanceOffTests(unittest.TestCase):
         import setup_notice
 
         messages = [governance_hook.ERROR_HINTS[401], governance_hook.ERROR_HINTS[403], setup_notice.NO_GOVERNANCE_KEY]
-        home = mezmo_env.make_home(governance=True, governance_key=None)
+        home = mezmo_env.make_home(governance=True, pat=None, governance_key=None)
         with mock.patch.dict(os.environ, mezmo_env.clean_environment(home), clear=True):
             mezmo_settings._cached_key.cache_clear()
             with self.assertRaises(governance_hook.HookContractError) as raised:

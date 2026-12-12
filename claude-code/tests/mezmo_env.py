@@ -25,6 +25,7 @@ LEDGER_URL = API_URL + mezmo_settings.LEDGER_PATH
 # it sends: dropped from the tests' environment.
 MACHINE_VARS = (
     "MEZMO_MCP_URL",
+    "MEZMO_ACCOUNT",
     "MEZMO_GOVERNANCE_URL",
     "MEZMO_GOVERNANCE_ACCESS_KEY",
     "MEZMO_GOVERNANCE_TOKEN",

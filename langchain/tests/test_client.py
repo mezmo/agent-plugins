@@ -136,6 +136,26 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(payload["items"][0]["tool_call_intent"], "say hi")
 
+    def test_a_blank_intent_is_not_sent(self) -> None:
+        for intent in ("", "   ", None):
+            with self.subTest(intent=intent):
+                payload = approval_payload(
+                    session_id="sess-1",
+                    tool_call_id="call-1",
+                    tool_name="echo",
+                    arguments={"text": "hi"},
+                    intent=intent,
+                )
+                self.assertNotIn("tool_call_intent", payload["items"][0])
+                padded = approval_payload(
+                    session_id="sess-1",
+                    tool_call_id="call-1",
+                    tool_name="echo",
+                    arguments={"text": "hi"},
+                    intent="  say hi  ",
+                )
+                self.assertEqual(padded["items"][0]["tool_call_intent"], "say hi")
+
     async def test_the_post_asks_for_a_poll_answer(self) -> None:
         # Without response_type=poll, Mezmo holds the POST open for a person.
         url = "https://api.example.test/governance/workflow/authorize"

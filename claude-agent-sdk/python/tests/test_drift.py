@@ -96,6 +96,15 @@ class DriftTests(unittest.TestCase):
                 self.assertIn(name, ours)
                 self.assertEqual(ours[name], theirs.get(name))
 
+    def test_intent_helper_matches_claude_codes(self) -> None:
+        if not CLAUDE_CODE_HOOK.is_file():
+            self.skipTest("the Claude Code adapter is not checked out next to this one")
+        ours = top_level_definitions(PACKAGE / "hooks.py")
+        theirs = top_level_definitions(CLAUDE_CODE_HOOK)
+        self.assertEqual(ours["add_intent"], theirs.get("add_intent"))
+        client = top_level_definitions(PACKAGE / "client.py")
+        self.assertEqual(client["MAX_INTENT_CHARACTERS"], theirs.get("MAX_INTENT_CHARACTERS"))
+
     def test_shell_command_parser_matches_claude_codes(self) -> None:
         if not CLAUDE_CODE_HOOK.is_file():
             self.skipTest("the Claude Code adapter is not checked out next to this one")

@@ -1,5 +1,6 @@
 """Tests for scripts/mezmo_settings.py and scripts/mezmo_mcp_headers.py, shared with the Codex plugin."""
 
+import io
 import json
 import os
 import pathlib
@@ -115,7 +116,7 @@ class McpUrlTests(unittest.TestCase):
 class ConfigAndKeyTests(unittest.TestCase):
     def setUp(self) -> None:
         self.home = tempfile.mkdtemp()
-        env = patch.dict(os.environ, {"HOME": self.home})
+        env = patch.dict(os.environ, {"HOME": self.home, "MEZMO_ACCOUNT": ""})
         env.start()
         self.addCleanup(env.stop)
         ms._cached_key.cache_clear()
@@ -313,6 +314,378 @@ class EveryRequestFollowsTheMcpUrlTests(unittest.TestCase):
             mezmo_setup.check()
         self.assertTrue(hosts)
         self.assertEqual(set(hosts), {"api.use.dev.mezmo.it"})
+
+
+USER_ID = "64f1c2e5a1b2c3d4e5f6a7b8"
+BASE = "https://api.example.test"
+PROBE = {"decision_id": "d-1", "items": []}
+
+
+class FakeMezmo:
+    """Mezmo's answers for connect_agent, by method and path; records each request."""
+
+    def __init__(self, **answers) -> None:  # type: ignore[no-untyped-def]
+        self.answers = {"tokens": (200, {"data": [{"user_id": USER_ID, "trailer": "a3f1"}]}),
+                        "register": (201, {"agent_id": "a-1"}), "authorize": (200, {"approved": True}),
+                        "cancel": (200, {"approved": False}), **answers}
+        self.calls: list = []
+
+    def __call__(self, method, url, payload):  # type: ignore[no-untyped-def]
+        self.calls.append((method, url, payload))
+        step = {("GET", ms.TOKENS_PATH): "tokens", ("POST", ms.AGENT_PATH): "register",
+                ("POST", ms.GOVERNANCE_PATH): "authorize", ("DELETE", ms.GOVERNANCE_PATH): "cancel"}
+        answer = self.answers[step[(method, url[len(BASE):].split("?")[0])]]
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    def steps(self) -> list:
+        return [(method, url[len(BASE):]) for method, url, _ in self.calls]
+
+
+class ConnectAgentTests(unittest.TestCase):
+    def connect(self, **answers):  # type: ignore[no-untyped-def]
+        mezmo = FakeMezmo(**answers)
+        with patch.object(ms, "agent_identity", return_value=("pat on box", "mezmo-plugins:pat@box")):
+            return ms.connect_agent(mezmo, BASE, PROBE), mezmo
+
+    def test_registers_for_the_caller_with_no_policy_then_runs_the_test_call(self) -> None:
+        result, mezmo = self.connect()
+        self.assertTrue(result.ok, result.detail)
+        self.assertIn("registered the agent", result.detail)
+        self.assertEqual(mezmo.steps(), [("GET", "/v3/auth/token"), ("POST", "/v3/governance/agent"),
+                                         ("POST", "/governance/workflow/authorize?response_type=poll")])
+        self.assertEqual(mezmo.calls[1][2], {"name": "pat on box", "instance_id": "mezmo-plugins:pat@box",
+                                             "user_id": USER_ID})
+        self.assertEqual(mezmo.calls[2][2], PROBE)
+
+    def test_a_409_whose_test_call_passes_reuses_the_agent(self) -> None:
+        # Setup again, or setup in the other plugin: the token already has its agent.
+        result, _ = self.connect(register=(409, {"code": "ECONFLICT"}))
+        self.assertTrue(result.ok, result.detail)
+        self.assertIn("already registered", result.detail)
+
+    def test_a_409_whose_test_call_finds_no_agent_means_the_instance_id_is_taken(self) -> None:
+        result, _ = self.connect(register=(409, {"code": "ECONFLICT"}), authorize=(403, {"code": "ENOAGENT"}))
+        self.assertFalse(result.ok)
+        self.assertIn("another active agent already has the instance id 'mezmo-plugins:pat@box'", result.detail)
+        self.assertIn("An admin can deactivate it", result.detail)
+
+    def test_an_existing_agent_with_no_policy_is_named_as_such_not_a_missing_default(self) -> None:
+        result, _ = self.connect(register=(409, {"code": "ECONFLICT"}), authorize=(403, {"code": "EPOLICYUNASSIGNED"}))
+        self.assertFalse(result.ok)
+        self.assertIn("the agent already registered for this personal access token has no policy", result.detail)
+        self.assertNotEqual(result.detail, ms.NO_DEFAULT_POLICY)
+        result, _ = self.connect(authorize=(403, {"code": "EPOLICYUNASSIGNED"}))
+        self.assertEqual(result.detail, ms.NO_DEFAULT_POLICY)
+
+    def test_a_new_agent_the_test_call_cant_find_yet_means_run_again(self) -> None:
+        result, _ = self.connect(authorize=(403, {"code": "ENOAGENT"}))
+        self.assertFalse(result.ok)
+        self.assertIn("run setup again in a minute", result.detail)
+        self.assertNotIn("instance id", result.detail)
+
+    def test_a_refused_test_call_gives_no_registration_permission_hints(self) -> None:
+        for status in (400, 403, 500):
+            with self.subTest(status=status):
+                result, _ = self.connect(authorize=(status, {"code": "EFORBIDDEN"}))
+                self.assertFalse(result.ok)
+                self.assertIn("refused the test call", result.detail)
+                for hint in ("agent:write", "service_account:read", "access_token:read"):
+                    self.assertNotIn(hint, result.detail)
+        result, _ = self.connect(register=(403, {"code": "EFORBIDDEN"}))
+        self.assertIn("agent:write", result.detail)
+
+    def test_a_deactivated_agent_needs_a_new_token(self) -> None:
+        for register in ((201, {}), (409, {"code": "ECONFLICT"})):
+            with self.subTest(register=register[0]):
+                result, _ = self.connect(register=register, authorize=(403, {"code": "EAGENTINACTIVE"}))
+                self.assertFalse(result.ok)
+                self.assertIn("was deactivated", result.detail)
+                self.assertIn("A new token is needed", result.detail)
+
+    def test_no_policy_on_the_test_call_means_no_default_policy(self) -> None:
+        # Today's API (ai-governance-service lib/policy/authorize.js): an agent with policy_id null is EPOLICYUNASSIGNED.
+        result, _ = self.connect(authorize=(403, {"code": "EPOLICYUNASSIGNED"}))
+        self.assertFalse(result.ok)
+        self.assertIn("no default policy", result.detail)
+        self.assertIn("An admin must set one", result.detail)
+        self.assertNotIn("stays off", result.detail)  # the caller says what state governance is in
+
+    def test_enodefaultpolicy_on_registration_stops_before_the_test_call(self) -> None:
+        result, mezmo = self.connect(register=(409, {"code": "ENODEFAULTPOLICY"}))
+        self.assertFalse(result.ok)
+        self.assertIn("An admin must set one", result.detail)
+        self.assertEqual(len(mezmo.calls), 2)
+
+    def test_a_token_without_the_permissions_names_them(self) -> None:
+        result, mezmo = self.connect(register=(403, {"code": "EACCESS"}))
+        self.assertFalse(result.ok)
+        self.assertIn("agent:write or service_account:read", result.detail)
+        self.assertEqual(len(mezmo.calls), 2)
+
+    def test_without_the_token_list_it_registers_with_no_user_id(self) -> None:
+        # After LOG-25776 the API takes no user_id; until then a 400 says which permission lists it.
+        result, mezmo = self.connect(tokens=(403, {"code": "EACCESS"}))
+        self.assertTrue(result.ok, result.detail)
+        self.assertNotIn("user_id", mezmo.calls[1][2])
+        result, _ = self.connect(tokens=(403, {}), register=(400, {"code": "EINVAL"}))
+        self.assertFalse(result.ok)
+        self.assertIn("access_token:read", result.detail)
+
+    def test_a_failed_token_list_is_unknown_not_a_missing_user_id(self) -> None:
+        for status in (401, 500):
+            with self.subTest(status=status):
+                result, mezmo = self.connect(tokens=(status, {}))
+                self.assertFalse(result.ok)
+                self.assertIn(f"HTTP {status}", result.detail)
+                self.assertEqual(len(mezmo.calls), 1)
+
+    def test_a_test_call_held_for_a_person_passes_and_is_withdrawn(self) -> None:
+        for cancel in ((200, {}), OSError("unreachable")):
+            with self.subTest(cancel=cancel):
+                result, mezmo = self.connect(authorize=(207, {"approved": False, "pending": True}), cancel=cancel)
+                self.assertTrue(result.ok, result.detail)
+                self.assertEqual(mezmo.steps()[-1], ("DELETE", "/governance/workflow/authorize?decision_id=d-1"))
+
+    def test_the_agent_is_named_from_the_user_and_the_machine(self) -> None:
+        with patch("getpass.getuser", return_value="pat"), patch("socket.gethostname", return_value="box.example.test"):
+            self.assertEqual(ms.agent_identity(), ("pat on box", "mezmo-plugins:pat@box"))
+
+
+class GovernanceKeyTests(unittest.TestCase):
+    def test_an_older_setups_service_token_wins_else_the_personal_access_token(self) -> None:
+        home = mezmo_env.make_home(pat="sta_one", governance_key="sts_old")
+        with patch.dict(os.environ, {"HOME": home}):
+            self.assertEqual(ms.governance_key(mezmo_env.API_HOST).key.value, "sts_old")
+            mezmo_env.save_key(home, ms.GOVERNANCE, None)
+            self.assertEqual(ms.governance_key(mezmo_env.API_HOST).key.value, "sta_one")
+            mezmo_env.save_key(home, ms.PAT, None)
+            self.assertIsNone(ms.governance_key(mezmo_env.API_HOST).key.value)
+
+    def test_a_service_token_that_cant_be_read_blocks_with_its_reason(self) -> None:
+        # Quietly sending the personal access token instead would hide an older setup's broken key.
+        home = mezmo_env.make_home(pat="sta_one", governance_key="sts_old")
+        (pathlib.Path(home) / ".mezmo" / "keys" / f"{mezmo_env.API_HOST}.governance").chmod(0o644)
+        with patch.dict(os.environ, {"HOME": home}), patch.object(sys, "stderr", io.StringIO()):
+            ms._cached_key.cache_clear()
+            self.assertIsNone(ms.governance_key(mezmo_env.API_HOST).key.value)
+            chosen = ms.governance_key(mezmo_env.API_HOST)
+            self.assertEqual(chosen.kind, ms.GOVERNANCE)
+            self.assertIn("chmod 600", chosen.problem)
+
+
+class EndedAccountTests(unittest.TestCase):
+    """LOG-25781: Governance's answer for an ended trial turns governance off for that host only, once."""
+
+    HOST = "api.example.test"
+
+    def setUp(self) -> None:
+        self.home = tempfile.mkdtemp()
+        env = patch.dict(os.environ, {"HOME": self.home})
+        env.start()
+        self.addCleanup(env.stop)
+        ms.write_config({"governance": {self.HOST: True, "api.use.dev.mezmo.it": True}, "ledger": True,
+                         "key_store": ms.KEY_FILE})
+
+    def test_only_eaccount_and_402_mean_the_account_ended(self) -> None:
+        # The bodies auth-provider-service and ai-governance-service send, which the gateway passes on.
+        for status, body, ended in (
+            (401, {"code": "EACCOUNT", "status": 401, "message": "Unauthorized"}, True),
+            (402, {"code": "EPAYMENTREQUIRED", "status": 402, "message": "Payment Required"}, True),
+            # Not Mezmo's answer: a proxy's HTML page or an empty body reaches the hooks as {}.
+            (402, {}, False),
+            (402, {"code": "EOTHER", "status": 402}, False),
+            (402, "<html>Payment Required</html>", False),
+            (402, {"code": ["EPAYMENTREQUIRED"]}, False),
+            (401, {"code": "EAUTH", "status": 401, "message": "Unauthorized"}, False),
+            (401, {"code": "EINVAL", "message": "Unauthorized"}, False),
+            (401, {}, False),
+            (403, {"code": "EACCOUNT"}, False),
+            (500, {"code": "EACCOUNT"}, False),
+            (200, {"approved": True}, False),
+        ):
+            with self.subTest(status=status, body=body):
+                self.assertIs(ms.account_ended(status, body), ended)
+
+    def test_a_watched_request_names_the_host_it_went_to(self) -> None:
+        answers = iter([(200, {"approved": True}), (401, {"code": "EACCOUNT", "message": "Unauthorized"})])
+        watched = ms.watching_for_ended_account(lambda method, url, payload, timeout: next(answers))
+        url = "https://api.example.test/governance/workflow/authorize"
+        self.assertEqual(watched("POST", url, {}, 1.0), (200, {"approved": True}))
+        with self.assertRaises(ms.AccountEnded) as caught:
+            watched("GET", url + "?decision_id=x", None, 1.0)
+        self.assertEqual((caught.exception.status, caught.exception.code, caught.exception.host),
+                         (401, "EACCOUNT", self.HOST))
+        self.assertNotIn("trial", str(caught.exception))
+
+    def test_turns_off_that_host_only(self) -> None:
+        self.assertTrue(ms.end_governance(self.HOST))
+        config = ms.read_config()
+        self.assertEqual(config["governance"], {self.HOST: False, "api.use.dev.mezmo.it": True})
+        self.assertEqual((config["ledger"], config["key_store"]), (True, ms.KEY_FILE))
+        self.assertFalse(ms.governance_on_for(self.HOST))
+        self.assertTrue(ms.governance_on_for("api.use.dev.mezmo.it"))
+
+    def test_an_older_switch_for_every_host_stays_on_for_the_others(self) -> None:
+        ms.write_config({"governance": True, "key_store": ms.KEY_FILE})
+        self.assertTrue(ms.end_governance(self.HOST))
+        self.assertEqual(ms.read_config()["governance"], {"*": True, self.HOST: False})
+        self.assertFalse(ms.governance_on_for(self.HOST))
+        self.assertTrue(ms.governance_on_for("api.other.test"))
+
+    def test_already_off_writes_nothing(self) -> None:
+        ms.end_governance(self.HOST)
+        before = ms.config_path().stat().st_mtime_ns
+        self.assertFalse(ms.end_governance(self.HOST))
+        self.assertEqual(ms.config_path().stat().st_mtime_ns, before)
+
+    def test_an_unreadable_config_is_left_as_it_is(self) -> None:
+        ms.config_path().write_text("{not json")
+        with open(os.devnull, "w") as quiet, patch.object(sys, "stderr", quiet), self.assertRaises(OSError):
+            ms.end_governance(self.HOST)
+        self.assertEqual(ms.config_path().read_text(), "{not json")
+
+    def test_a_failed_write_leaves_governance_on(self) -> None:
+        with patch.object(os, "replace", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            ms.end_governance(self.HOST)
+        self.assertTrue(ms.governance_on_for(self.HOST))
+        self.assertEqual([p.name for p in ms.settings_dir().iterdir() if p.name.endswith(".tmp")], [])
+
+    def test_a_lock_held_elsewhere_gives_up_and_changes_nothing(self) -> None:
+        import fcntl
+
+        with open(ms.settings_dir() / "config.json.lock", "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            with patch.object(ms, "CONFIG_LOCK_SECONDS", 0.05), self.assertRaises(OSError):
+                ms.end_governance(self.HOST)
+        self.assertTrue(ms.governance_on_for(self.HOST))
+
+    def test_hooks_at_the_same_time_turn_it_off_once(self) -> None:
+        code = (f"import sys; sys.path.insert(0, {str(SCRIPTS)!r}); import mezmo_settings as ms; "
+                f"print(ms.end_governance({self.HOST!r}))")
+        runs = [subprocess.Popen([sys.executable, "-c", code], env={**os.environ, "HOME": self.home},
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(6)]
+        results = [run.communicate(timeout=60) for run in runs]
+        self.assertEqual(sorted(out.strip() for out, _ in results), ["False"] * 5 + ["True"], results)
+        self.assertEqual(ms.read_config()["governance"], {self.HOST: False, "api.use.dev.mezmo.it": True})
+
+
+class AccountTests(unittest.TestCase):
+    """One Mezmo environment, several accounts: each directory names its account and gets only its own token."""
+
+    HOST = "api.use.int.logdna.net"
+    URL = "https://mcp.use.int.logdna.net/mcp"
+
+    def setUp(self) -> None:
+        self.home = mezmo_env.make_home(governance=False, ledger=True, pat=None, governance_key=None, host=self.HOST)
+        env = patch.dict(os.environ, mezmo_env.clean_environment(self.home, mcp_url=self.URL), clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+        ms._cached_key.cache_clear()
+        for account in ("dev", "stage", "int", "prod"):
+            mezmo_env.save_key(self.home, ms.PAT, f"sta_{account}", ms.key_scope(self.HOST, account))
+
+    def run_helper(self, **env: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, str(SCRIPTS / "mezmo_mcp_headers.py"), "claude-code"], capture_output=True, text=True,
+            timeout=30, env=mezmo_env.clean_environment(self.home, mcp_url=self.URL, **env),
+        )
+
+    def test_four_directories_on_one_url_each_get_their_own_accounts_token(self) -> None:
+        for account in ("dev", "stage", "int", "prod"):
+            with self.subTest(account=account):
+                with patch.dict(os.environ, {"MEZMO_ACCOUNT": account}):
+                    self.assertEqual(ms.key_for(ms.PAT, ms.CLAUDE_CODE).value, f"sta_{account}")
+                result = self.run_helper(MEZMO_ACCOUNT=account)
+                self.assertEqual(json.loads(result.stdout), {"Authorization": f"Token sta_{account}"})
+
+    def test_an_account_never_falls_back_to_the_hosts_token_or_another_accounts(self) -> None:
+        mezmo_env.save_key(self.home, ms.PAT, "sta_host", self.HOST)
+        with patch.dict(os.environ, {"MEZMO_ACCOUNT": "qa"}):
+            self.assertIsNone(ms.key_for(ms.PAT, ms.CLAUDE_CODE).value)
+        result = self.run_helper(MEZMO_ACCOUNT="qa")
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertIn(f"{self.HOST}, account qa", result.stderr)
+        # No account named: the host's own token, as before accounts.
+        self.assertEqual(json.loads(self.run_helper().stdout), {"Authorization": "Token sta_host"})
+
+    def test_a_bad_account_name_sends_nothing(self) -> None:
+        for name in ("has space", "a/b", "../x", "-dash", "x" * 65):
+            with self.subTest(name=name):
+                result = self.run_helper(MEZMO_ACCOUNT=name)
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                self.assertIn("isn't a Mezmo account name", result.stderr)
+
+    def test_the_ledger_and_governance_hooks_use_the_accounts_own_tokens(self) -> None:
+        import governance_hook
+        import ledger
+
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE, "governance": {f"{self.HOST}#prod": True}})
+        mezmo_env.save_key(self.home, ms.GOVERNANCE, "sts_prod", ms.key_scope(self.HOST, "prod"))
+        with patch.dict(os.environ, {"MEZMO_ACCOUNT": "prod"}):
+            ms._cached_key.cache_clear()
+            self.assertEqual(ledger.load_ledger_config().key, "sta_prod")
+            self.assertEqual(governance_hook.load_config().access_key, "sts_prod")
+        with patch.dict(os.environ, {"MEZMO_ACCOUNT": "dev"}):
+            self.assertEqual(ledger.load_ledger_config().key, "sta_dev")
+            self.assertIsNone(governance_hook.load_config())
+
+    def test_an_ended_account_turns_off_only_its_own_switch(self) -> None:
+        import governance_hook
+
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE,
+                         "governance": {f"{self.HOST}#prod": True, f"{self.HOST}#dev": True}})
+        with patch.dict(os.environ, {"MEZMO_ACCOUNT": "prod"}):
+            governance_hook.ended_account_reason(ms.AccountEnded(401, "EACCOUNT", self.HOST))
+            self.assertFalse(ms.governance_enabled(ms.CLAUDE_CODE))
+        with patch.dict(os.environ, {"MEZMO_ACCOUNT": "dev"}):
+            self.assertTrue(ms.governance_enabled(ms.CLAUDE_CODE))
+
+    def test_names_and_scopes(self) -> None:
+        self.assertEqual(ms.key_scope(self.HOST), self.HOST)
+        self.assertEqual(ms.key_scope(self.HOST, "int"), f"{self.HOST}#int")
+        self.assertEqual(ms.check_account(" INT "), "int")
+        self.assertIsNone(ms.check_account(""))
+        self.assertEqual(ms.scope_label(f"{self.HOST}#int"), f"{self.HOST}, account int")
+        self.assertEqual(ms.governance_host("API.mezmo.com:443#Int"), "api.mezmo.com#int")
+        self.assertEqual(ms.keychain_account(ms.PAT, f"{self.HOST}#int"), f"{self.HOST}#int pat")
+        # Codex names no account: its directories have no settings of their own.
+        with patch.dict(os.environ, {"MEZMO_ACCOUNT": "int"}):
+            self.assertIsNone(ms.account_name(ms.CODEX))
+
+    def test_governance_on_the_personal_access_token_sends_only_the_accounts_own(self) -> None:
+        # Governance runs on the personal access token: a directory naming an account sends that account's, never
+        # the host's own or another account's, and a move to the token is per account too.
+        import governance_hook
+
+        mezmo_env.save_key(self.home, ms.PAT, "sta_host", self.HOST)
+        config = {"ledger": True, "key_store": ms.KEY_FILE,
+                  "governance": {f"{self.HOST}#prod": True, f"{self.HOST}#qa": True}}
+        ms.write_config(ms.with_governance_on_pat(config, f"{self.HOST}#prod"))
+        self.assertTrue(ms.governance_on_pat(ms.read_config(), f"{self.HOST}#prod"))
+        self.assertFalse(ms.governance_on_pat(ms.read_config(), self.HOST))
+        with patch.dict(os.environ, {"MEZMO_ACCOUNT": "prod"}):
+            chosen = ms.governance_key(f"{self.HOST}#prod")
+            self.assertEqual((chosen.kind, chosen.key.value, chosen.problem), (ms.PAT, "sta_prod", ""))
+            self.assertEqual(governance_hook.load_config().access_key, "sta_prod")
+        with patch.dict(os.environ, {"MEZMO_ACCOUNT": "qa"}):
+            chosen = ms.governance_key(f"{self.HOST}#qa")
+            self.assertIsNone(chosen.key.value)
+            self.assertIn(f"{self.HOST}, account qa", chosen.problem)
+            with self.assertRaises(governance_hook.HookContractError) as raised:
+                governance_hook.load_config()
+            self.assertIn(f"{self.HOST}, account qa", str(raised.exception))
+            self.assertNotIn("sta_host", str(raised.exception))
+
+    def test_governance_is_per_account(self) -> None:
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE, "governance": {f"{self.HOST}#prod": True}})
+        for account, on in (("prod", True), ("dev", False), (None, False)):
+            with self.subTest(account=account), patch.dict(os.environ, {"MEZMO_ACCOUNT": account or ""}):
+                self.assertIs(ms.governance_enabled(ms.CLAUDE_CODE), on)
+        with patch.dict(os.environ, {"MEZMO_ACCOUNT": "bad name"}):
+            # A name that can't be one can't say which account: fail closed while governance is on anywhere.
+            self.assertTrue(ms.governance_enabled(ms.CLAUDE_CODE))
 
 
 class SharedCopyTests(unittest.TestCase):

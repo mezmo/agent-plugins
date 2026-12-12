@@ -42,7 +42,7 @@ from itertools import islice
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 from urllib.error import HTTPError
-from urllib.parse import urlparse
+from urllib.parse import quote, quote_plus, urlparse
 from urllib.request import Request, build_opener
 
 # Python puts a script's folder first on sys.path, except with PYTHONSAFEPATH set. The governance
@@ -121,7 +121,7 @@ MAX_REFERENCES = 20
 MEMORY_BRIEF_TOOL_NAME = "mezmo_memory_brief"
 # For application.version. A file install has no manifest beside the script, so this is a
 # constant, and test_ledger.py checks it against .codex-plugin/plugin.json.
-LEDGER_VERSION = "0.12.3"
+LEDGER_VERSION = "0.12.5"
 # The socket timeout of each request this hook makes, and the deadline its main thread waits for
 # its ledger threads from when they start. A socket timeout alone bounds neither DNS nor the whole
 # request, hence the threads. Read at call time, so a test can patch it.
@@ -314,7 +314,8 @@ def governance_configured() -> bool:
     if not mezmo_settings.governance_enabled(mezmo_settings.CODEX):
         return False
     try:
-        return mezmo_settings.key_for(mezmo_settings.GOVERNANCE, mezmo_settings.CODEX).value is not None
+        host = mezmo_settings.api_host(mezmo_settings.mcp_url(mezmo_settings.CODEX).value or "")
+        return not mezmo_settings.governance_key(host).problem
     except mezmo_settings.SettingsError:
         return False
 
@@ -1091,6 +1092,7 @@ def ledger_envelope(
 def ledger_event(
     *,
     config: LedgerConfig,
+    decided: bool = False,
     duration_ms: Optional[int] = None,
     exit_status: Optional[int] = None,
     hook_input: Mapping[str, Any],
@@ -1122,7 +1124,8 @@ def ledger_event(
     if kind == "started":
         extra["arguments"] = ledger_json(tool.arguments)
     extra["call_id"] = identity.decision_id
-    if governance_configured():
+    # `decided`: governance decided this call, then turned itself off before the ledger was told.
+    if decided or governance_configured():
         extra["decision_id"] = identity.decision_id
     if kind in ("failed", "ran") and duration_ms is not None:
         extra["duration_ms"] = duration_ms
@@ -1327,8 +1330,9 @@ def post_ledger_events(*, events: Sequence[Mapping[str, Any]], key: Optional[str
         except (HTTPException, OSError):
             return error.code, b""
     except HTTPException as error:
-        # A reply cut short is a network failure too.
-        raise OSError(str(error) or type(error).__name__) from error
+        # A reply cut short is a network failure too. Its text can quote the server's bytes, such as
+        # BadStatusLine's line, and this error is kept in session state: name it by its type only.
+        raise OSError(type(error).__name__) from error
 
 
 def _ledger_statuses(body: Any) -> Optional[Dict[int, str]]:
@@ -1479,6 +1483,20 @@ def recording_http(*, ledger_http: LedgerHttp, outcome: Dict[str, Any]) -> Ledge
     return send
 
 
+def without_key(text: str, key: str) -> str:
+    """TEXT with the key, and its bare form after a Token or Bearer prefix, replaced by <key>: each also
+    as an error may quote it, JSON-escaped or URL-encoded. The longest goes first, so a form inside
+    another goes with it. A blank key masks nothing."""
+    value = (key or "").strip()
+    bare = value.split(None, 1)[1].strip() if value.lower().startswith(("token ", "bearer ")) else value
+    forms = {form for item in (value, bare) if item for form in (
+        item, json.dumps(item)[1:-1], json.dumps(item, ensure_ascii=False)[1:-1],
+        quote(item), quote(item, safe=""), quote_plus(item))}
+    for form in sorted(forms, key=len, reverse=True):
+        text = text.replace(form, "<key>")
+    return text
+
+
 def last_send(*, config: LedgerConfig, sends: Sequence[Tuple[int, Mapping[str, Any]]]) -> Dict[str, Any]:
     """What the session state keeps of one run's sends, each (event count, its recording_http outcome).
 
@@ -1493,7 +1511,7 @@ def last_send(*, config: LedgerConfig, sends: Sequence[Tuple[int, Mapping[str, A
         error = f"no answer within {LEDGER_TIMEOUT_SECONDS:g} seconds"
     if error is not None:
         if config.key:
-            error = error.replace(config.key, "<key>")
+            error = without_key(error, config.key)
         error = _one_line(error)[:MAX_LEDGER_MESSAGE_CHARACTERS]
     return {
         "error": error,
@@ -1649,7 +1667,12 @@ def start_ledger_thread(*, work: Callable[[], None]) -> threading.Thread:
 
 
 def record_governance_refusal(
-    *, hook_input: Mapping[str, Any], ledger_http: Optional[LedgerHttp] = None, outcome: str, reason: Optional[str]
+    *,
+    decided: bool = False,
+    hook_input: Mapping[str, Any],
+    ledger_http: Optional[LedgerHttp] = None,
+    outcome: str,
+    reason: Optional[str],
 ) -> bool:
     """Send governance's refusal of this call as one `not_run` event. Never raises.
 
@@ -1669,7 +1692,9 @@ def record_governance_refusal(
         config = load_ledger_config()
         if config is None:
             return False
-        event = ledger_event(config=config, hook_input=hook_input, kind="not_run", outcome=outcome, reason=reason)
+        event = ledger_event(
+            config=config, decided=decided, hook_input=hook_input, kind="not_run", outcome=outcome, reason=reason
+        )
         if event is None:
             return False
         # Looked up per call, not bound at definition, so tests can stand in for it.
@@ -1695,7 +1720,9 @@ def record_governance_refusal(
     return thread is not None and thread.is_alive()
 
 
-def end_governance_refusal(*, hook_input: Mapping[str, Any], outcome: str, reason: Optional[str]) -> None:
+def end_governance_refusal(
+    *, decided: bool = False, hook_input: Mapping[str, Any], outcome: str, reason: Optional[str]
+) -> None:
     """Tell the ledger governance refused this call, then end the process with exit code 0.
 
     mezmo_governance_hook.py calls this once its deny is printed. Telling the ledger must not lose
@@ -1718,7 +1745,7 @@ def end_governance_refusal(*, hook_input: Mapping[str, Any], outcome: str, reaso
         # With no timer the ledger's time has no bound, so it is not told.
         return
     try:
-        record_governance_refusal(hook_input=hook_input, outcome=outcome, reason=reason)
+        record_governance_refusal(decided=decided, hook_input=hook_input, outcome=outcome, reason=reason)
     except BaseException:
         pass
     # The interpreter's exit would flush stderr again and turn a failure there into exit 120,
