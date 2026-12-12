@@ -268,8 +268,9 @@ def no_registration() -> str:
             f"{ms.PAT_WHERE}.")
 
 
-def register(endpoints: Endpoints, redirect_uri: str, send: Transport) -> str:
-    """Register a public client for the loopback redirect. Returns its client_id."""
+def register(endpoints: Endpoints, redirect_uri: str, send: Transport, hidden: Optional[Hidden] = None) -> str:
+    """Register a public client for the loopback redirect. Returns its client_id. A client secret or
+    registration access token Mezmo hands out anyway goes to hidden, though the sign-in never uses one."""
     body = {
         "client_name": CLIENT_NAME, "software_id": SOFTWARE_ID, "redirect_uris": [redirect_uri],
         "token_endpoint_auth_method": "none", "grant_types": ["authorization_code"],
@@ -283,7 +284,11 @@ def register(endpoints: Endpoints, redirect_uri: str, send: Transport) -> str:
         raise SignInError(no_registration())
     if status not in (200, 201):
         raise SignInError(f"Mezmo refused to register the sign-in (HTTP {status}): {_reason(answer)}")
-    client_id = _json(status, answer, "Client registration").get("client_id")
+    data = _json(status, answer, "Client registration")
+    if hidden is not None:
+        hidden.add(*(v for v in (data.get("client_secret"), data.get("registration_access_token"))
+                     if isinstance(v, str)))
+    client_id = data.get("client_id")
     if not isinstance(client_id, str) or not client_id:
         raise SignInError("Mezmo registered the sign-in but gave no client_id.")
     return client_id
@@ -333,6 +338,9 @@ class Callback:
         self._done = threading.Event()
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
+        # The default report of a handler's error quotes the exception, which can hold the request's code;
+        # wait() reports the sign-in's outcome.
+        self.server.handle_error = lambda *args: None  # type: ignore[method-assign]
         self.redirect_uri = f"http://127.0.0.1:{self.server.server_address[1]}{CALLBACK_PATH}"
 
     def __enter__(self) -> "Callback":
@@ -527,8 +535,10 @@ def sign_in(mcp_url: str, save: Callable[[str, str], Any], stored: Callable[[str
     base = ms.api_base(mcp_url)
     endpoints = discover(mcp_url, send)
     with Callback() as callback:
-        client_id = register(endpoints, callback.redirect_uri, send)
+        client_id = register(endpoints, callback.redirect_uri, send, hidden)
         verifier, challenge = pkce_pair()
+        # The exchange sends the verifier and the code; an error answer can echo either.
+        hidden.add(verifier)
         state = secrets.token_urlsafe(24)
         url = authorization_url(endpoints, client_id, callback.redirect_uri, state, challenge)
         print("Sign in to Mezmo in the browser. On the consent page, choose the account, then check only "
@@ -536,11 +546,14 @@ def sign_in(mcp_url: str, save: Callable[[str, str], Any], stored: Callable[[str
               "create tokens and read roles.")
         print("If no browser opens, open this URL in a browser on this machine:")
         print(url)
+        # The browser needs the state in the URL above; any later line blanks it.
+        hidden.add(state)
         try:
             (open_browser or webbrowser.open)(url)
         except Exception:  # noqa: BLE001 - any browser failure leaves the printed URL
             pass
         code = callback.wait(state, SIGN_IN_SECONDS if wait_seconds is None else wait_seconds)
+        hidden.add(code)
     grant = exchange(endpoints, client_id, code, callback.redirect_uri, verifier, send)
     hidden.add(grant.access, grant.refresh)
     minted: Optional[Minted] = None

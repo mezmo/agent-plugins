@@ -97,6 +97,9 @@ class FakeMezmo:
         if isinstance(answer, list):
             # One answer per call, the last one repeated.
             answer = answer.pop(0) if len(answer) > 1 else answer[0]
+        if callable(answer):
+            # An answer made from the request, such as one that echoes it.
+            answer = answer(method, url, headers, body)
         if isinstance(answer, Exception):
             raise answer
         return answer
@@ -544,6 +547,69 @@ class SignInFailurePathTests(SignInTestCase):
 
 
 
+CODE = "authorization-code-" + "5e" * 16
+CLIENT_SECRET = "client-secret-" + "7a" * 16
+REGISTRATION_TOKEN = "registration-access-" + "6f" * 16
+
+
+class SignInEchoTests(SignInTestCase):
+    """Every credential the sign-in holds (the code, PKCE verifier, state, a client secret or registration
+    access token Mezmo hands out, the OAuth and minted tokens) is blanked before a line can quote a Mezmo
+    error answer or a network error that echoes the request."""
+
+    REGISTER = ("POST", IDENTITY + "/register")
+    EXCHANGE = ("POST", IDENTITY + "/token")
+    ROLES = ("GET", API + "/v3/auth/role")
+    MINT = ("POST", API + "/v3/auth/token")
+
+    @staticmethod
+    def echo(status, shape, extra=()):  # type: ignore[no-untyped-def]
+        """An answer that quotes the request's body and Authorization header back, plus extra."""
+
+        def answer(method, url, headers, body=None):  # type: ignore[no-untyped-def]
+            text = " ".join([(body or b"").decode(), dict(headers).get("Authorization", ""), *extra])
+            if shape == "network":
+                raise OSError(f"connection reset after {text}")
+            if shape == "json":
+                return status, json.dumps({"error": "invalid_request", "error_description": text})
+            return status, text
+
+        return answer
+
+    def in_hand(self):  # type: ignore[no-untyped-def]
+        """The credentials this sign-in held by the time it stopped."""
+        values = list(SECRETS)
+        if self.browser.opened:
+            values += [CODE, urllib.parse.parse_qs(urllib.parse.urlsplit(self.browser.opened[0]).query)["state"][0]]
+        for form in self.mezmo.form(IDENTITY + "/token"):
+            values += form["code_verifier"]
+        return values
+
+    def test_no_credential_shows_when_an_answer_echoes_the_request(self) -> None:
+        registered = (201, json.dumps({"client_id": "client-1", "client_secret": CLIENT_SECRET,
+                                       "registration_access_token": REGISTRATION_TOKEN}))
+        issued = (CLIENT_SECRET, REGISTRATION_TOKEN)
+        cases = [(self.REGISTER, 400, ())] + [(call, 400, issued) for call in (self.EXCHANGE, self.ROLES, self.MINT)]
+        cases.append((self.MINT, 500, issued))
+        for call, status, extra in cases:
+            for shape in ("text", "json", "network"):
+                with self.subTest(call=call, status=status, shape=shape):
+                    answers = {call: self.echo(status, shape, extra)}
+                    if call != self.REGISTER:
+                        answers[self.REGISTER] = registered
+                    code = self.sign_in(mezmo=FakeMezmo(answers=answers), browser=FakeBrowser(answer={"code": CODE}))
+                    self.assertEqual(code, 1, self.err)
+                    self.assertTrue(self.err.startswith("Error: "), self.err)
+                    # The authorization URL carries the state by design: the browser needs it.
+                    shown = "\n".join(line for line in (self.out + self.err).splitlines()
+                                      if not self.browser.opened or line != self.browser.opened[0])
+                    held = self.in_hand() + ([*issued] if call != self.REGISTER else [])
+                    self.assertEqual(len(held), len(SECRETS) if call == self.REGISTER else len(SECRETS) + 5)
+                    for value in held:
+                        self.assertNotIn(value, shown)
+                        self.assertNotIn(value[:12], shown)
+
+
 class SavedEventsFollowTheNewTokenTests(SignInTestCase):
     """save-key that replaces a host's token moves the retry file's events for it to the new token."""
 
@@ -884,6 +950,30 @@ class CallbackTests(unittest.TestCase):
                 waiting.join(5)
                 self.assertFalse(waiting.is_alive(), "wait() ran past its limit")
                 self.assertIn("didn't finish within 1 seconds", outcome.get("error", ""))
+
+    def test_an_error_in_the_callback_page_prints_nothing(self) -> None:
+        # The callback server's default error report quotes the exception, which can hold the request's code.
+        def fail(owner, request, status, title, text):  # type: ignore[no-untyped-def]
+            raise RuntimeError(f"could not answer {request.path}")
+
+        callback = self.callback()
+        err = io.StringIO()
+        with patch.object(self.signin.Callback, "_reply", fail), contextlib.redirect_stderr(err):
+            waiting, outcome = self.wait(callback, 10.0)
+            target = callback.redirect_uri + "?" + urllib.parse.urlencode({"code": CODE, "state": "state-1"})
+
+            def visit() -> None:
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                with contextlib.suppress(OSError, http.client.HTTPException):
+                    opener.open(target, timeout=10).close()
+
+            visiting = threading.Thread(target=visit, daemon=True)
+            visiting.start()
+            waiting.join(5)
+            # The server closes the connection only after its error report.
+            visiting.join(5)
+        self.assertEqual(outcome, {"code": CODE})
+        self.assertEqual(err.getvalue(), "")
 
     def test_the_server_drops_a_connection_that_stops_sending(self) -> None:
         with patch.object(self.signin, "READ_SECONDS", 0.5, create=True):
