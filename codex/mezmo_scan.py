@@ -261,8 +261,9 @@ def vector_sources(text: str, suffix: str) -> List[str]:
         except (ValueError, AttributeError):
             return []
         if isinstance(sources, dict):
-            found = [value.get("type") for value in sources.values() if isinstance(value, dict)]
-        return _kept([name for name in found if isinstance(name, str)])
+            found = [value["type"] for value in sources.values()
+                     if isinstance(value, dict) and isinstance(value.get("type"), str)]
+        return _kept(found)
     if suffix == ".toml":
         inside = False
         for line in text.splitlines():
