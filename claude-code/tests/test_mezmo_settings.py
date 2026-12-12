@@ -487,6 +487,19 @@ class DefaultPolicyBridgeTests(unittest.TestCase):
         self.assertIn("refused assigning the policy to the agent with the admin key (HTTP 403, EFORBIDDEN)", result.detail)
         self.assertIn("p-new", result.detail)
 
+    def test_a_bad_flag_or_key_file_sends_no_request_with_either_key(self) -> None:
+        # Found after registration, the run would stop with an agent already registered for this token.
+        self.key_file.chmod(0o640)
+        cases = ({**self.env, "MEZMO_EXPERIMENTAL": "1"}, {**self.env, "MEZMO_EXPERIMENTAL": "admin-default-polcy"},
+                 self.env)
+        for env in cases:
+            for authorize in ((200, {"approved": True}), [(403, {"code": "EPOLICYUNASSIGNED"})]):
+                with self.subTest(flag=env["MEZMO_EXPERIMENTAL"], authorize=authorize):
+                    admin = FakeAdmin()
+                    result, mezmo = self.connect(admin, env, authorize=authorize)
+                    self.assertFalse(result.ok, result.detail)
+                    self.assertEqual((mezmo.calls, admin.calls, admin.keys), ([], [], []))
+
     def test_a_key_file_group_or_others_may_read_is_refused_before_any_call(self) -> None:
         for mode in (0o640, 0o604):
             with self.subTest(mode=oct(mode)):

@@ -697,6 +697,8 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
                 " (config.toml is backed up first).", file=sys.stderr,
             )
             return EXIT_MCP_TAKEN
+        # Before any request: a bad flag or admin key file found after registration leaves an agent behind.
+        mezmo_settings.experimental_preflight()
         pat, pat_kept = read_pat(choices, host, ask)
         governance, governance_key, governance_kept = read_governance(
             choices, host, ask, mezmo_settings.governance_decided(old, host) is True)

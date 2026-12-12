@@ -908,6 +908,26 @@ class OneKeyGovernanceTests(SetupTestCase):
         self.assertTrue(ms.governance_on_for("api.mezmo.com"))
         self.assert_no_token_written_or_shown(out, err)
 
+    def test_a_bad_experimental_flag_or_key_file_stops_setup_before_any_request(self) -> None:
+        folder = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(folder))
+        (folder / "admin").write_text("canary-admin-key-5e19a0")
+        (folder / "admin").chmod(0o640)
+        cases = ({"MEZMO_EXPERIMENTAL": "1"}, {"MEZMO_EXPERIMENTAL": "admin-default-polcy"},
+                 {"MEZMO_EXPERIMENTAL": "admin-default-policy", "MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE": str(folder / "admin")})
+        for env in cases:
+            for argv in (("set", "--governance", "on"),
+                         ("save-key", "--kind", "pat", "--key-file", ReviewFixTests.key_file(self, NEW_PAT))):
+                with self.subTest(flag=env["MEZMO_EXPERIMENTAL"], command=argv[0]):
+                    api = FakeApi()
+                    with patch.dict(os.environ, env):
+                        code, out, err = self.run_setup(*argv, send=api)
+                    self.assertEqual(code, 1, out + err)
+                    self.assertEqual(api.calls, [])
+                    self.assertFalse(ms.governance_on_for("api.mezmo.com"))
+                    self.assertEqual(ms.saved_key(ms.PAT, "api.mezmo.com").value, PAT)
+                    self.assert_no_token_written_or_shown(out, err)
+
     def test_a_crash_between_registration_and_switch_on_is_finished_by_a_rerun(self) -> None:
         with patch.object(ms, "write_config", side_effect=OSError("disk full")):
             code, _, err = self.run_setup("set", "--governance", "on", send=FakeApi())

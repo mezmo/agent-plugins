@@ -387,6 +387,12 @@ def save_key(kind: str, key: str, url: str, send: Transport = mc.http_request, p
     token is saved for it and the project's settings name it."""
     base = ms.api_base(url)
     environment = ms.api_host(url)
+    if kind == ms.PAT:
+        # The checks below send requests: a bad flag or admin key file stops the run first.
+        try:
+            ms.experimental_preflight()
+        except ms.SettingsError as error:
+            raise SetupError(f"{error}. Nothing was sent or saved.") from error
     result = CHECKS[kind](key, base, send)
     print(("ok    " if result.ok else "FAIL  ") + result.detail)
     if not result.ok:
