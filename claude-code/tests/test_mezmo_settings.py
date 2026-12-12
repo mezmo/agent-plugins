@@ -690,7 +690,7 @@ class AccountTests(unittest.TestCase):
 
 class SharedCopyTests(unittest.TestCase):
     def test_both_plugins_ship_the_same_files(self) -> None:
-        for name in ("mezmo_settings.py", "mezmo_mcp_headers.py"):
+        for name in ("mezmo_settings.py", "mezmo_mcp_headers.py", "mezmo_scan.py"):
             with self.subTest(name=name):
                 self.assertEqual(
                     (ROOT / "claude-code" / "scripts" / name).read_bytes(), (ROOT / "codex" / name).read_bytes()

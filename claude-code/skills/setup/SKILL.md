@@ -297,3 +297,17 @@ Tell the user:
 - Telemetry, if set up: look for `service.name` = `claude-code` in Mezmo once a pipeline has an
   **OpenTelemetry** source.
 - `/mezmo:test` checks the setup, and `/mezmo:remove` undoes it.
+
+## 8. Optional: what this machine could send
+
+Only if the user asks what to send to Mezmo, or wants a first pipeline, run the scan:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" scan
+```
+
+It reads only and changes nothing. It lists Kubernetes contexts and namespaces, running Docker
+containers, cloud CLI profile names, OpenTelemetry Collector, Vector and Fluent Bit configs with
+their source types, and log folders. Then it proposes Mezmo pipeline source types. Show the user
+the summary and the proposals. Create nothing from them. A probe marked `absent`, `timeout` or
+`error` is unknown, not a no. Add `--json` for a result another step can read.
