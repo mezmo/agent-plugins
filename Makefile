@@ -60,3 +60,14 @@ test-claude-agent-sdk:
 
 test-tools:
 	$(PYTHON) -m unittest discover -s tools -p 'test_*.py' -v
+
+.PHONY: lint check
+
+RUFF ?= ruff
+
+# ruff.toml holds the rules; `make test` and Jenkins do not need ruff.
+lint:
+	@command -v $(RUFF) >/dev/null 2>&1 || { echo "lint: $(RUFF) not found; install ruff (brew install ruff, or pipx install ruff) or set RUFF=<path>" >&2; exit 1; }
+	$(RUFF) check .
+
+check: lint test
