@@ -879,7 +879,8 @@ class OneKeyGovernanceTests(SetupTestCase):
         answers = {("GET", "/v3/governance/policy"): (200, {"data": [], "meta": {"page": {"next": None}}}),
                    ("POST", "/v3/governance/policy"): (201, {"data": {"policy_id": "p-new"}}),
                    ("GET", "/v3/governance/agent"): (200, {"data": [agent]}),
-                   ("PUT", "/v3/governance/agent/a-1"): (200, {"data": {}})}
+                   ("PUT", "/v3/governance/agent/a-1"): (200, {"data": {}}),
+                   ("GET", "/v3/governance/agent/a-1"): (200, {"data": {**agent, "policy_id": "p-new"}})}
         api = FakeApi()
 
         def send(method, url, headers, body=None, timeout=None):  # type: ignore[no-untyped-def]
@@ -901,7 +902,7 @@ class OneKeyGovernanceTests(SetupTestCase):
         self.assertNotIn(admin, out + err)
         self.assertEqual([(method, path) for method, path, auth, _ in api.calls if auth == f"Token {admin}"], [
             ("GET", "/v3/governance/policy"), ("POST", "/v3/governance/policy"), ("GET", "/v3/governance/agent"),
-            ("PUT", "/v3/governance/agent/a-1")])
+            ("PUT", "/v3/governance/agent/a-1"), ("GET", "/v3/governance/agent/a-1")])
         self.assertEqual([auth for _, path, auth, _ in api.calls if path == "/governance/workflow/authorize"],
                          [f"Token {PAT}"] * 2)
         self.assertTrue(ms.governance_on_for("api.mezmo.com"))

@@ -371,6 +371,10 @@ class FakeAdmin:
             path = url[len(BASE):].split("?")[0]
             step = {("GET", ms.POLICY_PATH): "policies", ("POST", ms.POLICY_PATH): "create",
                     ("GET", ms.AGENT_PATH): "agents"}.get((method, path))
+            if step is None and method == "GET" and path.startswith(ms.AGENT_PATH + "/"):
+                # The read-back after the assign: by default the agent holds what the PUT sent.
+                put = [sent for verb, _, sent in self.calls if verb == "PUT"]
+                return self.answers.get("readback") or (200, {"data": {**AGENT, **(put[-1] if put else {})}})
             return self.answers[step or ("assign" if method == "PUT" else "none")]
         return call
 
@@ -421,7 +425,7 @@ class DefaultPolicyBridgeTests(unittest.TestCase):
         self.assertTrue(result.detail.startswith("[experimental: admin-default-policy]"), result.detail)
         self.assertEqual(admin.keys, [ADMIN_KEY])
         self.assertEqual(admin.steps(), [("GET", ms.POLICY_PATH), ("POST", ms.POLICY_PATH), ("GET", ms.AGENT_PATH),
-                                         ("PUT", f"{ms.AGENT_PATH}/a-1")])
+                                         ("PUT", f"{ms.AGENT_PATH}/a-1"), ("GET", f"{ms.AGENT_PATH}/a-1")])
         created = admin.calls[1][2]
         self.assertEqual((created["name"], created["default_action"], created["rules"]),
                          (ms.ALLOW_ALL_POLICY, {"recourse": "allow"}, []))
@@ -435,7 +439,7 @@ class DefaultPolicyBridgeTests(unittest.TestCase):
         result, _ = self.connect(admin, register=(409, {"code": "ECONFLICT"}))
         self.assertTrue(result.ok, result.detail)
         self.assertNotIn(("POST", ms.POLICY_PATH), admin.steps())
-        self.assertEqual(admin.calls[-1][2], {"name": "pat on box", "policy_id": "p-allow"})
+        self.assertEqual(admin.calls[-2][2], {"name": "pat on box", "policy_id": "p-allow"})
 
     def test_a_policy_of_that_name_with_rules_is_left_alone(self) -> None:
         admin = FakeAdmin(policies=[{**ALLOW_ALL, "rules": [{"rule_id": "r-1"}]}])
@@ -450,6 +454,23 @@ class DefaultPolicyBridgeTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("has policy p-theirs by now", result.detail)
         self.assertNotIn("PUT", [method for method, _ in admin.steps()])
+
+    def test_a_read_back_with_another_policy_is_reported_not_claimed(self) -> None:
+        # Mezmo has no conditional assign: a policy an admin assigns right after the PUT wins, and the read-back
+        # is the only place setup sees it. The probe would pass under the admin's policy too.
+        admin = FakeAdmin(readback=(200, {"data": {**AGENT, "policy_id": "p-theirs"}}))
+        result, _ = self.connect(admin)
+        self.assertFalse(result.ok, result.detail)
+        self.assertIn("reads back policy p-theirs, not p-new", result.detail)
+        self.assertEqual(admin.steps()[-2:], [("PUT", f"{ms.AGENT_PATH}/a-1"), ("GET", f"{ms.AGENT_PATH}/a-1")])
+
+    def test_an_assign_that_cannot_be_read_back_is_not_claimed(self) -> None:
+        for answer in ((500, {}), (200, {"data": {**AGENT, "agent_id": "a-2", "policy_id": "p-new"}})):
+            with self.subTest(answer=answer):
+                admin = FakeAdmin(readback=answer)
+                result, _ = self.connect(admin)
+                self.assertFalse(result.ok, result.detail)
+                self.assertIn("could not be read back", result.detail)
 
     def test_no_agent_after_enodefaultpolicy_registers_it_on_the_policy(self) -> None:
         admin = FakeAdmin(agents=[])

@@ -905,7 +905,11 @@ def own_agent(plan_: Plan, body: dict) -> dict:
 
 
 def assign(http: Http, plan_: Plan, policy_id: str, show: str = "policy show") -> None:
-    """Assign the new policy to the agent: read it again, PUT name and service account with the policy, read back."""
+    """Assign the new policy to the agent: read it again, PUT name and service account with the policy, read back.
+
+    Mezmo's PUT takes no condition, so the read just before it is the only guard: a policy an admin assigns
+    between that read and the PUT is replaced unseen, and the read-back catches only one assigned after the PUT
+    (SECURITY.md). Closing that gap needs Mezmo to refuse the PUT when the agent's policy_id has changed."""
     path = f"/agent/{quote(str(plan_.agent.get('agent_id')), safe='')}"
     # The policy exists before the assign starts, created by this run or an earlier one: a stop before the
     # PUT changed no agent, and names that policy rather than say nothing was written.

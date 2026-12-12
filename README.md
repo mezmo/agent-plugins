@@ -412,6 +412,11 @@ The allow-all policy allows every call, so the agent runs ungoverned until
 an admin changes it. `admin-policy-apply` lets the key's holder publish
 policy, which LOG-25744 rules out for an agent: use it only for a demo.
 
+Mezmo's agent update takes no condition, so both flags assign a policy
+only to an agent that reads unassigned, and read it back after: another
+policy there stops the run. A policy an admin assigns between that read
+and the write is still replaced, unseen (see [SECURITY.md](SECURITY.md)).
+
 ## Install options
 
 ### The mezmo-governance command
