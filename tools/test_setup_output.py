@@ -236,6 +236,15 @@ class RunJsonTests(unittest.TestCase):
                 self.assertNotIn("Traceback", said)
                 self.assertIn("unexpected error: ValueError at <string>:", said)
 
+    def test_a_prompt_shows_masked_through_two_captures(self) -> None:
+        # setup codex under --json writes its child's prompt to stderr, which run_json captures too.
+        so.keep_secret(KEPT)
+        shown = io.StringIO()
+        inner = so.Capture(so.Capture(shown))
+        inner.write(f"key {KEPT}? ")
+        inner.flush_partial()
+        self.assertEqual(shown.getvalue(), "key ***? ")
+
     def test_run_text_masks_stderr_too(self) -> None:
         # A handler's warnings and a stop it prints to stderr can quote a reply that echoes the key.
         self.assert_stderr_masked("so.run_text(handler)")

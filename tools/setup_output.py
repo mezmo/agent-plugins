@@ -148,6 +148,16 @@ class Capture(io.TextIOBase):
     def flush(self) -> None:
         self.target.flush()
 
+    def flush_partial(self) -> None:
+        """Write the line so far, masked, with no newline: a prompt shows before its answer is typed."""
+        if self.partial:
+            self.target.write(mask(self.partial))
+            self.partial = ""
+        if isinstance(self.target, Capture):
+            # Under run_json stderr is a Capture too: it would hold the prompt for a newline.
+            self.target.flush_partial()
+        self.target.flush()
+
     def close_line(self) -> None:
         """Write a last line that had no newline."""
         if self.partial:
