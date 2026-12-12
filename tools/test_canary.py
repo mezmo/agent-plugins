@@ -6,6 +6,9 @@ careless proxy or a verbose server might. The test fails if the key shows up in 
 stdout or stderr, or in any file under the scratch HOME the hook ran with (the audit log, the
 session state, the ledger retry file).
 
+Governance can also answer HTTP 200 with a deny whose reason echoes the key, on the POST or on a
+later poll; those replies must not show the key either.
+
 The CLI and doctor commands already run their own canary checks (CANARY in their tests).
 """
 
@@ -97,6 +100,21 @@ else:
 status, body = hook.http_json("POST", url, {"decision_id": "decision-1"}, 5)
 print(json.dumps({"status": status, "body": body}))
 """
+# Asks one settings hook's authorize, which polls after a 207, with the key handed in, and prints
+# the decision it returns.
+AUTHORIZE_CALL = """
+import json, sys
+folder, name, url, key = sys.argv[1:5]
+sys.path.insert(0, folder)
+hook = __import__(name)
+if hasattr(hook, "required_config"):
+    hook.required_config = lambda: hook.Config(url, key)
+else:
+    hook.authorize_url = lambda: url
+    hook.authorization_header = lambda: "Token " + key
+decision = hook.authorize({"decision_id": "decision-1"})
+print(json.dumps({"approved": decision.approved, "reason": decision.reason}))
+"""
 
 
 def shell_events() -> Dict[str, Tuple[List[str], Dict[str, Any]]]:
@@ -132,13 +150,29 @@ def shell_events() -> Dict[str, Tuple[List[str], Dict[str, Any]]]:
     }
 
 
+# The deny modes: Governance answers HTTP 200 with a deny whose reason echoes the key, either on the
+# POST ("deny") or on the poll after a POST that answers 207 ("deny-after-poll").
+DENY_MODES = ("deny", "deny-after-poll")
+
+
+def deny_reply(method: str, echo: str, mode: str) -> Tuple[int, Dict[str, Any]]:
+    """The status and body a deny mode answers `method` with; the deny's reason echoes `echo`."""
+    if mode == "deny-after-poll" and method == "POST":
+        return 207, {"approved": False, "reason": None}
+    return 200, {"approved": False, "reason": f"policy denied the call for key {echo}"}
+
+
 class EchoStub:
-    """Answers every request with `status` and echoes the Authorization header back."""
+    """Answers every request with `status` and echoes the Authorization header back.
+
+    With `mode` set to one of DENY_MODES it answers with a deny_reply instead."""
 
     def __init__(self) -> None:
         self.status = 500
         self.json = True
+        self.mode = ""
         self.seen: List[str] = []
+        self.methods: List[str] = []
         stub = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -148,15 +182,20 @@ class EchoStub:
                     self.rfile.read(length)
                 echo = self.headers.get("Authorization") or ""
                 stub.seen.append(echo)
-                if stub.json:
+                stub.methods.append(self.command)
+                status = stub.status
+                if stub.mode:
+                    status, reply = deny_reply(self.command, echo, stub.mode)
+                    body = json.dumps(reply).encode()
+                elif stub.json:
                     body = json.dumps({
                         "code": echo, "message": f"bad key {echo}", "error": echo,
                         "reason": echo, "approved": False, "status": echo,
                     }).encode()
                 else:
                     body = f"<html>bad key {echo}</html>".encode()
-                self.send_response(stub.status)
-                self.send_header("Content-Type", "application/json" if stub.json else "text/html")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json" if stub.json or stub.mode else "text/html")
                 self.send_header("X-Echo", echo)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -184,16 +223,21 @@ def leaks(root: Path) -> List[str]:
     return found
 
 
-def fake_httpx(status: int) -> Any:
-    """A stand-in httpx module whose every reply has `status` and echoes the Authorization header."""
+def fake_httpx(status: int, mode: str = "", methods: Any = None) -> Any:
+    """A stand-in httpx module whose every reply has `status` and echoes the Authorization header.
+
+    With `mode` set to one of DENY_MODES it answers with a deny_reply instead, and appends each
+    request's method to `methods`."""
 
     class Response:
-        def __init__(self, echo: str) -> None:
+        def __init__(self, method: str, echo: str) -> None:
             self.status_code = status
-            self.echo = echo
+            self.body: Dict[str, Any] = {"code": echo, "message": f"bad key {echo}", "reason": echo}
+            if mode:
+                self.status_code, self.body = deny_reply(method, echo, mode)
 
         def json(self) -> Any:
-            return {"code": self.echo, "message": f"bad key {self.echo}", "reason": self.echo}
+            return self.body
 
     class AsyncClient:
         def __init__(self, **_: Any) -> None:
@@ -206,7 +250,9 @@ def fake_httpx(status: int) -> Any:
             pass
 
         async def request(self, method: str, url: str, json: Any = None, headers: Any = None) -> Response:
-            return Response(headers["Authorization"])
+            if methods is not None:
+                methods.append(method)
+            return Response(method, headers["Authorization"])
 
     class Module:
         TimeoutException = TimeoutError
@@ -235,6 +281,10 @@ class CanaryKeyTests(unittest.TestCase):
     def tearDownClass(cls) -> None:
         cls.stub.server.shutdown()
         cls.stub.server.server_close()
+
+    def setUp(self) -> None:
+        self.stub.mode = ""
+        self.addCleanup(setattr, self.stub, "mode", "")
 
     def environment(self, home: Path) -> Dict[str, str]:
         """Only what the hook needs, so no developer setting reaches it; every MEZMO_* key is the canary."""
@@ -283,6 +333,49 @@ class CanaryKeyTests(unittest.TestCase):
                     sent = len(self.stub.seen)
                     result = self.run_hook(script, args, event, home)
                     self.assert_no_canary(result, home, sent)
+
+    def assert_deny_without_key(self, shown: str, sent_before: int, mode: str) -> None:
+        """The deny `mode` was asked as it means to be, and `shown` holds its reason with the key masked."""
+        methods = self.stub.methods[sent_before:]
+        self.assertTrue(methods, "the adapter sent no request, so nothing was tested")
+        self.assertIn(CANARY, self.stub.seen[-1], "the stub got no key to echo")
+        self.assertEqual("GET" in methods, mode == "deny-after-poll", methods)
+        self.assertNotIn(CANARY, shown, "the key reached what the adapter shows")
+        self.assertIn("<redacted>", shown, "the deny reason was not shown, so nothing was tested")
+
+    def test_no_hook_shows_the_key_from_a_deny_reason_that_echoes_it(self) -> None:
+        for script, (args, event) in shell_events().items():
+            for mode in DENY_MODES:
+                with self.subTest(hook=script, mode=mode), tempfile.TemporaryDirectory() as scratch:
+                    self.stub.mode = mode
+                    home = Path(scratch)
+                    sent = len(self.stub.seen)
+                    result = self.run_hook(script, args, event, home)
+                    self.assert_no_canary(result, home, sent)
+                    self.assert_deny_without_key(result.stdout + result.stderr, sent, mode)
+
+    def test_no_settings_hook_returns_a_deny_reason_that_shows_the_key(self) -> None:
+        for script in SETTINGS_HOOKS:
+            for mode in DENY_MODES:
+                with self.subTest(hook=script, mode=mode), tempfile.TemporaryDirectory() as scratch:
+                    self.stub.mode = mode
+                    home = Path(scratch)
+                    (home / "tmp").mkdir()
+                    path = REPO / script
+                    sent = len(self.stub.seen)
+                    result = subprocess.run(
+                        [sys.executable, "-c", AUTHORIZE_CALL, str(path.parent), path.stem,
+                         f"{self.stub.url}/v3/governance/workflow/authorize", CANARY],
+                        capture_output=True, text=True,
+                        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": scratch,
+                             "TMPDIR": str(home / "tmp"), "MEZMO_GOVERNANCE_TIMEOUT_SECONDS": "5",
+                             "MEZMO_GOVERNANCE_POLL_INTERVAL_SECONDS": "0.2"},
+                        cwd=scratch, timeout=60, check=False,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertFalse(json.loads(result.stdout)["approved"])
+                    self.assert_deny_without_key(result.stdout + result.stderr, sent, mode)
+                    self.assertEqual(leaks(home), [])
 
     def test_no_hook_shows_the_key_from_a_reply_that_is_not_json(self) -> None:
         for script, (args, event) in shell_events().items():
@@ -346,6 +439,49 @@ class CanaryKeyTests(unittest.TestCase):
                         asyncio.run(client.authorize({"decision_id": "decision-1"}, url=self.stub.url + "/authorize"))
                     self.assertNotIn(CANARY, str(raised.exception))
                     self.assertIn(f"HTTP {status}", str(raised.exception))
+
+    def test_no_sdk_client_returns_a_deny_reason_that_shows_the_key(self) -> None:
+        for path in SDK_CLIENTS:
+            unmet = python_unmet(path)
+            if unmet:
+                with self.subTest(client=path):
+                    self.skipTest(unmet)
+                continue
+            spec = importlib.util.spec_from_file_location(f"canary_deny_{Path(path).parent.name}", REPO / path)
+            assert spec is not None and spec.loader is not None
+            client = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(client)
+            for mode in DENY_MODES:
+                env = {"MEZMO_GOVERNANCE_TOKEN": CANARY, "MEZMO_GOVERNANCE_TIMEOUT_SECONDS": "2",
+                       "MEZMO_GOVERNANCE_POLL_INTERVAL_SECONDS": "0.2"}
+                methods: List[str] = []
+                with self.subTest(client=path, mode=mode), \
+                        unittest.mock.patch.dict(os.environ, env), \
+                        unittest.mock.patch.dict(sys.modules, {"httpx": fake_httpx(200, mode, methods)}):
+                    decision = asyncio.run(client.authorize({"decision_id": "decision-1"},
+                                                            url=self.stub.url + "/authorize"))
+                    self.assertFalse(decision.approved)
+                    self.assertEqual("GET" in methods, mode == "deny-after-poll", methods)
+                    self.assertNotIn(CANARY, repr(decision))
+                    self.assertIn("<redacted>", str(decision.reason))
+
+    def test_no_typescript_client_returns_a_deny_reason_that_shows_the_key(self) -> None:
+        if not node_strips_types():
+            self.skipTest("needs node 22.18 or later")
+        for path in TS_CLIENTS:
+            for mode in DENY_MODES:
+                with self.subTest(client=path, mode=mode), tempfile.TemporaryDirectory() as scratch:
+                    self.stub.mode = mode
+                    home = Path(scratch)
+                    env = {**self.environment(home), "MEZMO_GOVERNANCE_URL": f"{self.stub.url}/authorize"}
+                    sent = len(self.stub.seen)
+                    result = subprocess.run(
+                        ["node", "--input-type=module", "-e", TS_CALL, str(REPO / path)], capture_output=True,
+                        text=True, env=env, cwd=scratch, timeout=60, check=False,
+                    )
+                    self.assertIn('"approved":false', result.stdout, result.stderr)
+                    self.assert_deny_without_key(result.stdout + result.stderr, sent, mode)
+                    self.assertEqual(leaks(home), [])
 
     def test_no_typescript_client_throws_an_error_that_shows_the_key(self) -> None:
         if not node_strips_types():
