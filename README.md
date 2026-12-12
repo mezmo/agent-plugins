@@ -51,9 +51,9 @@ call before you connect it to anything. You need Python 3.9+ and Claude Code
    ```
 
 2. In a second terminal, start Claude Code with the plugin loaded and
-   pointed at the mock. The Claude Code plugin reads no
-   `MEZMO_GOVERNANCE_*` variable; its setup takes the mock's address from
-   `MEZMO_MCP_URL`:
+   pointed at the mock. The Claude Code plugin reads neither
+   `MEZMO_GOVERNANCE_URL` nor `MEZMO_GOVERNANCE_TOKEN`; its setup takes
+   the mock's address from `MEZMO_MCP_URL`:
 
    ```bash
    cd agent-plugins
@@ -262,18 +262,21 @@ daily work.
    environment that holds the policy. The plugin reads neither
    `MEZMO_GOVERNANCE_URL` nor `MEZMO_GOVERNANCE_TOKEN`. Setup registers an
    agent for your token with no policy, so Mezmo applies the account's
-   default policy: assign the policy above to that agent in Mezmo
-   Governance, then run `/mezmo:test`. Setup saves its governance switch in
-   `~/.mezmo/config.json`, so run `/mezmo:governance-off` when the check is
-   done.
-2. Ask it to read a file: it runs, and nothing reaches Mezmo Governance,
+   default policy.
+2. Run `/mezmo:test`, then `/mezmo:setup ledger` to connect Mezmo's MCP
+   server. Do this before the next step: both commands run `Bash`, and the
+   policy below denies it.
+3. In Mezmo Governance, assign the policy above to that agent. Setup saves
+   its governance switch in `~/.mezmo/config.json`, so run
+   `/mezmo:governance-off` when the check is done. It works under this
+   policy; `/mezmo:setup` and `/mezmo:test` do not.
+4. Ask it to read a file: it runs, and nothing reaches Mezmo Governance,
    which only checks Bash and MCP tool calls. (With the ledger on, the read
    is still recorded there, with only its file path.)
-3. Ask it to run `ls`: Claude Code shows your deny message.
-4. Ask it to call an MCP tool, such as listing your Mezmo pipelines once
-   `/mezmo:setup ledger` has connected Mezmo's MCP server: Claude Code waits;
-   approve the call in Mezmo and it runs. Try once more and reject it: the
-   call is blocked.
+5. Ask it to run `ls`: Claude Code shows your deny message.
+6. Ask it to call an MCP tool, such as listing your Mezmo pipelines:
+   Claude Code waits; approve the call in Mezmo and it runs. Try once more
+   and reject it: the call is blocked.
 
 ### Set up rules
 
