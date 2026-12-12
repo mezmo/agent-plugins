@@ -270,6 +270,61 @@ class PolicyCreateTests(unittest.TestCase):
                 self.assertEqual(self.create(body), 400)
 
 
+class AgentPutTests(unittest.TestCase):
+    """The agent PUT, as Mezmo's (ai-governance-service routes/public/governance/agent/_agent_id/put-detail.js and
+    lib/agent/update.js) takes it: name required, service_account_id optional, and refused on a user-bound agent."""
+
+    def setUp(self) -> None:
+        self.state = mock_governance.governance_state()
+        self.service_agent = self.state["agents"][0]
+        self.user_agent = {"agent_id": mock_governance.object_id(), "name": "Codex on example.test",
+                           "instance_id": "codex-example-test", "user_id": mock_governance.USER_ID,
+                           "service_account_id": None, "policy_id": None, "status": "active"}
+        self.state["agents"].append(self.user_agent)
+        self.policy_id = self.state["policies"][0]["policy_id"]
+        server = ThreadingHTTPServer(("127.0.0.1", 0), mock_governance.make_handler([], [], self.state))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.url = f"http://127.0.0.1:{server.server_port}{mock_governance.API}/agent/"
+
+    def put(self, agent_id: str, body: object) -> tuple[int, dict]:
+        request = urllib.request.Request(
+            self.url + agent_id, data=json.dumps(body).encode(), method="PUT",
+            headers={"Authorization": "Token local-test", "Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=10) as reply:
+                return reply.status, json.loads(reply.read())
+        except urllib.error.HTTPError as error:
+            return error.code, json.loads(error.read())
+
+    def test_a_put_without_service_account_id_stores_the_policy(self) -> None:
+        for agent in (self.service_agent, self.user_agent):
+            with self.subTest(agent=agent["name"]):
+                linked = agent["service_account_id"]
+                status, reply = self.put(agent["agent_id"], {"name": agent["name"], "policy_id": self.policy_id})
+                self.assertEqual(status, 200, reply)
+                self.assertEqual(reply["data"]["policy_id"], self.policy_id)
+                self.assertEqual(agent["policy_id"], self.policy_id)
+                # A field the body leaves out is kept.
+                self.assertEqual(agent["service_account_id"], linked)
+
+    def test_a_user_bound_agent_refuses_a_service_account(self) -> None:
+        before = dict(self.user_agent)
+        status, reply = self.put(self.user_agent["agent_id"],
+                                 {"name": "Codex on example.test", "service_account_id": mock_governance.object_id()})
+        self.assertEqual((status, reply.get("code")), (400, "EINVAL"))
+        self.assertEqual(reply.get("message"), "a user-bound agent cannot link a service account")
+        self.assertEqual(self.user_agent, before)
+
+    def test_a_put_still_needs_a_name_and_known_fields(self) -> None:
+        for body in ({"policy_id": self.policy_id}, {"name": "x", "user_id": "someone"}, ["name"]):
+            with self.subTest(body=body):
+                status, reply = self.put(self.service_agent["agent_id"], body)
+                self.assertEqual((status, reply.get("code")), (400, "EINVAL"))
+
+
 class CheckScriptTests(unittest.TestCase):
     def test_exit_status_survives_cleanup(self) -> None:
         # Stopping the mock must not replace the script's own exit status.
