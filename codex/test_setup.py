@@ -1451,6 +1451,8 @@ class SkillTests(unittest.TestCase):
                               "`evaluation.recourse` is `allow` or `deny`", "Mezmo failed closed",
                               "`Policy denied the call.` even when Mezmo's evaluation failed", "ran or was blocked",
                               "whatever the hook's message said", "relay the hook's", "/hooks",
+                              "`allow` means Mezmo allowed the call; `deny` means Mezmo blocked it",
+                              "Allowed does not mean it ran",
                               "skip them"):
                     self.assertIn(shown, flat)
                 self.assertIn("If the pages you read end with a `meta.nextCursor` and hold no match, the decision was "

@@ -89,9 +89,12 @@ agent's section says.
    not a pass. Read further pages, or ask the person.
 3. That decision is the proof only when Mezmo's policy judged the call:
    its `evaluation.errors` is empty and its `evaluation.recourse` is
-   `allow` or `deny`. `allow` ran the call; `deny` blocked it. A decision
-   with errors means Mezmo failed closed, not that a policy checked the
-   call, whatever the hook's message said.
+   `allow` or `deny`.
+   `allow` means Mezmo allowed the call; `deny` means Mezmo blocked it.
+   Allowed does not mean it ran: the agent can still block it. Read the
+   tool's own result to say whether it ran. A decision with errors means
+   Mezmo failed closed, not that a policy checked the call, whatever the
+   hook's message said.
 4. Only a list read to its end, with no `meta.nextCursor`, and no match
    means Mezmo Governance did not check the call. The agent's section
    says why, and the fix. If the call was blocked, relay the hook's
