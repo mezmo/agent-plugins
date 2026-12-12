@@ -1496,6 +1496,10 @@ def codex_dotenv() -> dict:
     return values
 
 
+# The header helper setup writes (codex/mezmo_mcp_headers.py).
+OWN_HEADER_HELPER = "mezmo_mcp_headers.py"
+
+
 def codex_mcp_headers(server: dict, version: Optional[tuple] = None) -> tuple:
     """(headers, how they were found) the way this Codex builds them, or (None, why not)."""
     helper = server.get("http_headers_helper")
@@ -1523,11 +1527,18 @@ def codex_mcp_headers(server: dict, version: Optional[tuple] = None) -> tuple:
             result = subprocess.run(
                 command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=MCP_SECONDS, check=False, env=env,
             )
+        except subprocess.TimeoutExpired:
+            return None, f"http_headers_helper did not finish within {MCP_SECONDS:g} s"
         except (OSError, subprocess.SubprocessError) as error:
-            return None, f"http_headers_helper did not run: {error}"
+            # Its text quotes the command, which can hold a key: the reason alone.
+            return None, f"http_headers_helper did not run: {getattr(error, 'strerror', None) or type(error).__name__}"
         if result.returncode != 0:
+            # Setup's own helper prints only a fixed reason, never the key. Another helper's stderr can print the
+            # token or a variable Codex grants it, so it is never shown.
             last = (result.stderr.strip().splitlines() or [""])[-1]
-            return None, f"http_headers_helper exited {result.returncode}: {last}"
+            if Path(helper.strip()).name == OWN_HEADER_HELPER and last:
+                return None, f"http_headers_helper exited {result.returncode}: {last}"
+            return None, f"http_headers_helper exited {result.returncode}; run it by hand to see its error"
         try:
             headers = json.loads(result.stdout)
         except ValueError:
