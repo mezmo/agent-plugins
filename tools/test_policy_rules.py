@@ -49,6 +49,17 @@ class RulesCase(CliTestCase):
         (self.agent,) = self.governance["agents"]
         self.mock_policy["hitl_approval_channels"] = [{"type": "slack", "hook_id": "hook-example-1"}]
 
+    def flag_apply(self) -> None:
+        """Turn on admin-policy-apply, its key, the same ADMIN, in a private file: the flag never reads it
+        from MEZMO_GOVERNANCE_ADMIN_KEY."""
+        self.env["MEZMO_EXPERIMENTAL"] = "admin-policy-apply"
+        folder = self.tmp / "flag-key"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        path = folder / "admin"
+        path.write_text(ADMIN + "\n")
+        path.chmod(0o600)
+        self.env["MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE"] = str(path)
+
     def file(self, rules: list, default: str = "approval_required", name: str = "starter.json", **more: object) -> str:
         # The seeded probe rule is in every file unless a test leaves it out, so it is no conflict.
         content = {"agent": self.agent["name"], "default_action": {"recourse": default}, "rules": rules, **more}
@@ -162,7 +173,7 @@ class ExperimentalApplyTests(RulesCase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.env["MEZMO_EXPERIMENTAL"] = "admin-policy-apply"
+        self.flag_apply()
 
     def key_file(self, mode: int) -> Path:
         folder = self.tmp / "keys"
@@ -227,6 +238,15 @@ class ExperimentalApplyTests(RulesCase):
         self.assertNotIn(self.FILE_KEY, result.stdout + result.stderr)
         self.assertEqual(self.governance["calls"], [])
 
+    def test_with_the_flag_the_environment_key_is_never_used(self) -> None:
+        # A governed agent's shell may inherit MEZMO_GOVERNANCE_ADMIN_KEY: publishing takes the key
+        # from the private file, or from a prompt in a terminal, and never from the environment.
+        self.env.pop("MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE", None)
+        result = self.apply_yes(self.file(self.with_probe(rule("deny"))))
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE", result.stdout + result.stderr)
+        self.assertEqual(self.governance["calls"], [])
+
     def test_without_the_flag_the_key_file_is_never_read(self) -> None:
         del self.env["MEZMO_EXPERIMENTAL"]
         del self.env["MEZMO_GOVERNANCE_ADMIN_KEY"]
@@ -242,7 +262,7 @@ class ExperimentalFreshAgentTests(RulesCase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.env["MEZMO_EXPERIMENTAL"] = "admin-policy-apply"
+        self.flag_apply()
         self.fresh_agent()
         self.path = self.file([rule("allow", args=[{"field": "program", "op": "eq", "value": "ls"}]),
                                rule("deny", args=[{"field": "program", "op": "eq", "value": "rm"}])])
@@ -523,7 +543,7 @@ class ExperimentalAcceptTests(RulesCase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.env["MEZMO_EXPERIMENTAL"] = "admin-policy-apply"
+        self.flag_apply()
         self.show = f"{LAUNCHER} policy show --url {self.base}"
         self.root = f"/v3/governance/policy/{self.mock_policy['policy_id']}"
         self.path = self.file(self.with_probe(rule("deny")))
