@@ -881,6 +881,22 @@ class OneKeyGovernanceTests(NonInteractiveCase):
         self.assertEqual(self.config()["governance"], {PRODUCTION_HOST: True})
         self.assert_no_token_written()
 
+    def test_a_bad_experimental_flag_or_key_file_stops_setup_before_any_request(self) -> None:
+        admin = self.key_file("canary-admin-key-9a2c71", 0o640)
+        cases = ({"MEZMO_EXPERIMENTAL": "1"}, {"MEZMO_EXPERIMENTAL": "admin-default-polcy"},
+                 {"MEZMO_EXPERIMENTAL": "admin-default-policy", "MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE": str(admin)})
+        for env in cases:
+            with self.subTest(flag=env["MEZMO_EXPERIMENTAL"]):
+                self.sent = []
+                self.send = self.api()
+                with patch.dict(os.environ, env):
+                    code, text = self.main("--key-file", str(self.key_file()), "--governance", "on")
+                self.assertEqual(code, 1, text)
+                self.assertEqual(self.sent, [])
+                self.assertIn("Nothing was saved", text)
+                self.assertIsNone(mezmo_settings.saved_key(mezmo_settings.PAT, PRODUCTION_HOST).value)
+                self.assert_no_token_written()
+
     def test_a_new_token_whose_agent_fails_saves_nothing_while_governance_is_on(self) -> None:
         self.send = self.api()
         self.assertEqual(self.main("--key-file", str(self.key_file()), "--governance", "on")[0], 0)

@@ -818,6 +818,18 @@ def experimental_key_file() -> Optional[str]:
     return key
 
 
+def experimental_preflight() -> None:
+    """Refuse a bad MEZMO_EXPERIMENTAL, and with admin-default-policy a bad file in MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE,
+    before setup sends a request: found later, the run stops with an agent already registered. Raises
+    SettingsError. A file named none is no error: the bridge asks for the key only if it runs."""
+    if not experimental("admin-default-policy"):
+        return
+    try:
+        experimental_key_file()
+    except ValueError as error:
+        raise SettingsError(str(error)) from None
+
+
 def experimental_admin_key(ask: Callable[[str], str] = getpass.getpass) -> str:
     """The admin key an experimental flag uses: from MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE, else typed, not shown.
     Raises ValueError for a bad file or no key typed, and EOFError when there is no terminal to type it in."""
@@ -879,6 +891,10 @@ def connect_agent(send: JsonSend, base: str, probe: dict, admin: Optional[Callab
 
     admin makes a send with another key. With MEZMO_EXPERIMENTAL naming admin-default-policy, an agent left with no
     policy gets one from default_policy_bridge, with an admin key; otherwise admin is never called."""
+    try:
+        experimental_preflight()
+    except SettingsError as error:
+        return AgentCheck(False, f"{error}; nothing was sent")
     name, instance_id = agent_identity()
     user_id = _own_user_id(send, base)
     if isinstance(user_id, AgentCheck):
@@ -896,13 +912,10 @@ def connect_agent(send: JsonSend, base: str, probe: dict, admin: Optional[Callab
         result = AgentCheck(False, NO_DEFAULT_POLICY)
     else:
         result = probe_agent(send, base, probe, registered, instance_id)
-    if not result.ok and result.detail in (NO_DEFAULT_POLICY, UNASSIGNED_POLICY) and admin is not None:
-        try:
-            bridge = experimental("admin-default-policy")
-        except SettingsError as error:
-            return AgentCheck(False, f"{error}; nothing was changed")
-        if bridge:
-            return default_policy_bridge(send, base, probe, request, admin)
+    # experimental_preflight above passed, so this read raises nothing.
+    if (not result.ok and result.detail in (NO_DEFAULT_POLICY, UNASSIGNED_POLICY) and admin is not None
+            and experimental("admin-default-policy")):
+        return default_policy_bridge(send, base, probe, request, admin)
     if not result.ok:
         return result
     how = "registered the agent" if registered else "found the agent already registered"
