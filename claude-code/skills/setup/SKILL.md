@@ -351,3 +351,17 @@ MCP is not connected yet, say "After you reload, try:" before them.
 So the ledger alone gets 1, 3 and 4; governance alone gets 2 and 5; both get 1, 2 and 3. They run
 once the MCP is connected (after the reload above). If the person picks a governance try and its
 tool is missing after the reload, say Mezmo's MCP does not serve it yet; never fail silently.
+
+## 8. Optional: what this machine could send
+
+Only if the user asks what to send to Mezmo, or wants a first pipeline, run the scan:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" scan
+```
+
+It reads only and changes nothing. It lists Kubernetes contexts and namespaces, running Docker
+containers, cloud CLI profile names, OpenTelemetry Collector, Vector and Fluent Bit configs with
+their source types, and log folders. Then it proposes Mezmo pipeline source types. Show the user
+the summary and the proposals. Create nothing from them. A probe marked `absent`, `timeout` or
+`error` is unknown, not a no. Add `--json` for a result another step can read.

@@ -175,3 +175,18 @@ two numbered one-line offers; the person picks one or none:
 2. "Catch up on an incident." (`get_ledger_investigation` with its PagerDuty, Jira or Slack key.)
 
 With the ledger off or no MCP entry of setup's, offer none.
+
+## 9. Optional: what this machine could send
+
+Only if the user asks what to send to Mezmo, or wants a first pipeline, run the scan yourself:
+
+```bash
+python3 "<plugin root>/mezmo_setup.py" --scan
+```
+
+It reads only and changes nothing. It lists Kubernetes contexts and namespaces, running Docker
+containers, cloud CLI profile names, OpenTelemetry Collector, Vector and Fluent Bit configs with
+their source types, and log folders. Then it proposes Mezmo pipeline source types. Show the user
+the summary and the proposals. Create nothing from them. A probe marked `absent`, `timeout` or
+`error` is unknown, not a no: the sandbox may stop `kubectl` from reaching the cluster. Add
+`--json` for a result another step can read.
