@@ -279,12 +279,13 @@ for `~/.codex`.
 
 1. Copy both hook scripts, the governance hook and the ledger hook, the
    [investigation](#investigations) CLI, the settings loader both hooks
-   import, and the setup command with its key-file and MCP helpers:
+   import, and the setup command with its key-file, MCP and scan helpers:
 
 ```bash
 mkdir -p ~/.codex/hooks
 cp codex/mezmo_governance_hook.py codex/mezmo_ledger_hook.py codex/ledger_investigation.py \
-  codex/mezmo_settings.py codex/mezmo_setup.py codex/mezmo_key_file.py codex/mezmo_mcp_headers.py ~/.codex/hooks/
+  codex/mezmo_settings.py codex/mezmo_setup.py codex/mezmo_key_file.py codex/mezmo_mcp_headers.py \
+  codex/mezmo_scan.py ~/.codex/hooks/
 ```
 
 2. Merge [hooks.example.json](hooks.example.json) into `~/.codex/hooks.json`, or

@@ -158,6 +158,12 @@ LEFTOVERS = {
 }
 
 
+# What install copies beside Codex's governance hook: the ledger hook, the investigation CLI, and the setup command
+# with every module it imports (mezmo_scan.py for --scan).
+CODEX_COPIES = ("mezmo_ledger_hook.py", "ledger_investigation.py", "mezmo_settings.py", "mezmo_setup.py",
+                "mezmo_key_file.py", "mezmo_mcp_headers.py", "mezmo_scan.py")
+
+
 class CliTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp())
@@ -302,13 +308,21 @@ class InstallTests(CliTestCase):
                     self.assertEqual(after[copies[0]], original[name])
                     self.assertRegex(first.stdout, rf"backup: \S*{Path(copies[0]).name}\n")
 
+    def test_the_codex_readme_copies_what_install_copies(self) -> None:
+        # The manual way must leave the same files: a hand-copied setup without mezmo_scan.py fails --scan.
+        text = (REPO / "codex" / "README.md").read_text(encoding="utf-8")
+        start = text.index("mkdir -p ~/.codex/hooks\n")
+        block = text[start:text.index("~/.codex/hooks/\n", start)]
+        copied = set(re.findall(r"codex/([\w.]+\.py)", block))
+        self.assertEqual(copied, set(CODEX_COPIES) | {"mezmo_governance_hook.py"})
+
     def test_install_over_an_older_install_replaces_each_stale_copied_file(self) -> None:
         # A user reinstalls to get a fix, such as a new deny in the hook; a stale copy keeps the old hook running.
         copied = {
             "codex": (
                 "codex/hooks/mezmo_governance_hook.py", "codex/hooks/mezmo_ledger_hook.py", "codex/hooks/ledger_investigation.py",
                 "codex/hooks/mezmo_settings.py", "codex/hooks/mezmo_setup.py", "codex/hooks/mezmo_key_file.py",
-                "codex/hooks/mezmo_mcp_headers.py",
+                "codex/hooks/mezmo_mcp_headers.py", "codex/hooks/mezmo_scan.py",
             ),
             "cursor": ("home/.cursor/hooks/mezmo_governance_hook.py",),
             "copilot": ("copilot/hooks/mezmo_governance_hook.py", "copilot/hooks/mezmo-governance.json"),
@@ -734,8 +748,7 @@ class InstallTests(CliTestCase):
                       "statusMessage": f"Recording the {name} in the Mezmo Ledger"}
             self.assertEqual(group["hooks"][1], ledger)
         # Beside it, the investigation CLI, which no handler runs, the settings loader and the setup command.
-        for name in ("mezmo_ledger_hook.py", "ledger_investigation.py", "mezmo_settings.py", "mezmo_setup.py", "mezmo_key_file.py",
-                     "mezmo_mcp_headers.py"):
+        for name in CODEX_COPIES:
             self.assertEqual((self.tmp / "codex/hooks" / name).read_bytes(), (REPO / "codex" / name).read_bytes())
         self.assertIn("next: Start codex, run /hooks, and trust the five Mezmo hook entries", result.stdout)
         # No other agent has a ledger script.
@@ -854,8 +867,7 @@ class InstallTests(CliTestCase):
                                 ("antigravity", "home/.gemini/config")):
             (self.tmp / folder / "hooks").mkdir(parents=True, exist_ok=True)
             shutil.copy2(REPO / adapter / "mezmo_governance_hook.py", self.tmp / folder / "hooks")
-        for name in ("mezmo_ledger_hook.py", "ledger_investigation.py", "mezmo_settings.py", "mezmo_setup.py", "mezmo_key_file.py",
-                     "mezmo_mcp_headers.py"):
+        for name in CODEX_COPIES:
             shutil.copy2(REPO / "codex" / name, self.tmp / "codex/hooks")
         before = self.files()
         result = self.cli("install", "gemini-cli", "codex", "pi", "droid", "windsurf", "antigravity")
