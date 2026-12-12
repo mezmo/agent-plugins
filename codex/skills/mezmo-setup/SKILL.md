@@ -71,6 +71,8 @@ Tell the user, briefly:
 
 - **A current Codex.** Setup refuses one too old to keep the token on the MCP URL setup saved, saves
   nothing, and says how to upgrade.
+- **A Mezmo account.** With none, give the user the signup link `--status` or setup printed, as
+  printed: it carries the plugin's source tag. Then they come back for the token.
 - **A personal access token**, created in Mezmo under **User Preferences > Access Tokens**. If
   `--status` shows one is already saved for this environment, setup can keep it: add `--keep-key`.
 - **For governance, nothing more.** Setup registers an agent for the personal access token, named for

@@ -555,8 +555,9 @@ def current_mcp_url() -> str:
     return mezmo_settings.mcp_url(mezmo_settings.CODEX).value or mezmo_settings.PRODUCTION_MCP_URL
 
 
-def read_pat(choices: Choices, host: str, ask: bool) -> Tuple[str, bool]:
-    """(the personal access token, whether it is the one already saved for host)."""
+def read_pat(choices: Choices, host: str, ask: bool, mcp_url: str = mezmo_settings.PRODUCTION_MCP_URL) -> Tuple[str, bool]:
+    """(the personal access token, whether it is the one already saved for host). With none, the signup link for
+    mcp_url's Mezmo comes first, then the token page."""
     if choices.key_file is not None:
         return read_key(choices.key_file), False
     saved = mezmo_settings.saved_key(mezmo_settings.PAT, host).value
@@ -565,10 +566,12 @@ def read_pat(choices: Choices, host: str, ask: bool) -> Tuple[str, bool]:
             raise SetupError(f"no personal access token is saved for {host}, so there is none to keep; {mezmo_settings.PAT_WHERE}")
         return check_key(saved), True
     if not ask:
-        raise SetupError(
-            f"no personal access token to save for {host}: {mezmo_settings.PAT_WHERE}, then run this in a terminal"
-            " or give --key-file"
-        )
+        steps = mezmo_settings.no_token_steps(
+            mezmo_settings.CODEX, mcp_url, "run this in a terminal, or give --key-file")
+        raise SetupError(f"no personal access token to save for {host}: " + " ".join(steps).rstrip("."))
+    if not saved:
+        for line in mezmo_settings.no_token_steps(mezmo_settings.CODEX, mcp_url, "paste it at the prompt below"):
+            print(line)
     hint = " (Enter keeps the saved one)" if saved else ""
     entered = getpass.getpass(f"Mezmo personal access token for {host}{hint}; create one in Mezmo under User Preferences > Access Tokens (not shown): ").strip()
     if not entered and saved:
@@ -694,7 +697,7 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
                 " (config.toml is backed up first).", file=sys.stderr,
             )
             return EXIT_MCP_TAKEN
-        pat, pat_kept = read_pat(choices, host, ask)
+        pat, pat_kept = read_pat(choices, host, ask, mcp_url)
         governance, governance_key, governance_kept = read_governance(
             choices, host, ask, mezmo_settings.governance_decided(old, host) is True)
         check_ledger(base + mezmo_settings.LEDGER_PATH, pat, send)
@@ -842,6 +845,9 @@ def status(platform: Optional[str] = None) -> int:
         return 1
     if config is None:
         print("not set up: run ~/.mezmo/bin/mezmo-setup")
+        for line in mezmo_settings.no_token_steps(
+                mezmo_settings.CODEX, url.value or "", "run ~/.mezmo/bin/mezmo-setup in a terminal"):
+            print(f"  {line}")
         return 1
     if config.get("unreadable"):
         print(f"FAIL: {mezmo_settings.config_path()} can't be read, so the ledger is off and governance blocks every"
@@ -893,6 +899,11 @@ def status(platform: Optional[str] = None) -> int:
             # Inside Codex's sandbox the Keychain answers "not found" for a key it holds, so a missing key
             # and an unreadable store look the same here. The key file is readable, so it never lands here.
             print(f"{name} for {host}: can't be checked from here, as inside Codex's sandbox")
+        elif kind == mezmo_settings.PAT:
+            print(f"{name} for {host}: none saved")
+            for line in mezmo_settings.no_token_steps(
+                    mezmo_settings.CODEX, url.value or "", "run ~/.mezmo/bin/mezmo-setup in a terminal"):
+                print(f"  {line}")
         else:
             print(f"{name} for {host}: none saved ({where})")
     print(f"Codex MCP: {mcp_status()}")

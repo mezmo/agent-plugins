@@ -75,6 +75,9 @@ governance hook the first time it runs in a session before setup.
 | Personal access token | The [ledger](#ledger) and the [Mezmo MCP](#the-mezmo-mcp). The ledger names you from it | Mezmo, **User Preferences > Access Tokens** |
 | Service token (older setups only) | [Governance](#fail-behavior), in place of the personal access token while it is saved | Mezmo, **Organization > API Keys** |
 
+With no token saved, setup and `--status` print the signup link first, for someone
+with no Mezmo account, tagged `source=codex-plugin`, then the token page.
+
 With governance on and no `--governance-key-file`, setup registers an agent for
 the personal access token, named for your user and machine, with no policy, so
 Mezmo applies the account's default policy. The Claude Code plugin and a rerun

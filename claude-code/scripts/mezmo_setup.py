@@ -567,6 +567,9 @@ def status(claude: ClaudeRunner = mc.run_claude, cwd: Optional[pathlib.Path] = N
     current = ms.read_config()
     if current is None:
         print("Not set up: run /mezmo:setup.")
+        if not ms.saved_key(ms.PAT, host).value:
+            for line in ms.no_token_steps(ms.CLAUDE_CODE, url, "copy it, then run /mezmo:setup again"):
+                print(f"  {line}")
         return 0
     if current.get("unreadable"):
         print(f"FAIL: {ms.config_path()} can't be read, so the ledger is off and governance blocks every call. "
@@ -584,7 +587,9 @@ def status(claude: ClaudeRunner = mc.run_claude, cwd: Optional[pathlib.Path] = N
              else f", account {owner[0]}" + (f" ({owner[1]})" if owner[1] else ""))
     print(f"Personal access token for {label}: {mc.mask(pat.value) if pat.value else 'none'}{store}{whose}")
     if not pat.value:
-        print(f"  The ledger and Mezmo MCP are off here until one is saved: {ms.PAT_WHERE}, then run /mezmo:setup.")
+        print("  The ledger and Mezmo MCP are off here until one is saved.")
+        for line in ms.no_token_steps(ms.CLAUDE_CODE, url, "copy it, then run /mezmo:setup again"):
+            print(f"  {line}")
     print(f"Ledger:     {'on' if ledger_on else 'off'}")
     if ledger_on and pat.value:
         worked, line = describe_last_send(latest_ledger_send(state_dir()))

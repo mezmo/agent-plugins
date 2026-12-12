@@ -119,8 +119,11 @@ Skip this section unless the user chose Ledger and Mezmo MCP, or A different Mez
 project. If status shows a personal access token for this environment, offer to keep it and skip to the
 switch, except on the different-account path or with `--here` when status shows no `Account:` line,
 or one whose account comes from somewhere other than this project's `.claude/settings.local.json`:
-then this project has no account of its own yet, so ask for its token and save it with `--here`. Otherwise tell the user to create one in Mezmo under **User Preferences > Access Tokens**,
-then pass it through the clipboard:
+then this project has no account of its own yet, so ask for its token and save it with `--here`. Otherwise,
+when status shows no token, give the user the signup link status printed first, for someone with no
+Mezmo account (it carries the plugin's source tag; give it as printed), then tell them to sign in
+and create one under **User Preferences > Access Tokens**, and come back with it.
+Then pass it through the clipboard:
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" save-key --kind pat --from-clipboard [--mcp-url <url>] [--here]
