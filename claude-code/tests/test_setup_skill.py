@@ -69,6 +69,19 @@ class SetupSkillTests(unittest.TestCase):
         self.assertNotIn("--key ", self.text.replace("--key-file", ""))
         self.assertNotIn("--use-saved-key", self.text)
 
+    def test_the_sign_in_is_a_preview_offered_for_the_personal_access_token_only(self) -> None:
+        pat = self.text[self.text.index("## 4. "):self.text.index("## 5. ")]
+        self.assertIn("save-key --kind pat --sign-in", pat)
+        self.assertIn("**Sign in to Mezmo in the browser (preview)**", pat)
+        self.assertIn("A token made by hand stays the default", pat)
+        self.assertIn("check only **Readonly**", pat)
+        # It waits for the browser longer than Bash's default two minutes.
+        self.assertIn("Bash timeout of 600000 ms", pat)
+        self.assertEqual(self.text.count("--sign-in"), 1)
+        self.assertIn("one connected-app entry under the account's service accounts", pat)
+        readme = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
+        self.assertIn("one connected-app entry under the account's service accounts", readme)
+
 
 class TestSkillTests(unittest.TestCase):
     def test_it_finds_the_plugins_tools_and_says_to_reload_not_restart(self) -> None:

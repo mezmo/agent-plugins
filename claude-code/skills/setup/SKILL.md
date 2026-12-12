@@ -131,7 +131,31 @@ some permissions needs **Personal Access Tokens** read and **Account** read as w
 with the ledger (an empty batch, so nothing is recorded) before saving it. On
 `FAIL`, show the message: it says what to fix. If it says the token is for another account than the
 one this directory uses, ask the user whether they pasted the wrong token or want to move this
-directory to that account; only for a move, run it again with the `--account <id>` it names. Then, only if the user chose Ledger and Mezmo MCP, turn the ledger on, or off if they only want
+directory to that account; only for a move, run it again with the `--account <id>` it names.
+
+#### Preview: sign in instead
+
+Before asking the user to copy a personal access token, offer the sign-in as the alternative to the
+clipboard, labeled as a preview: **Sign in to Mezmo in the browser (preview)**. Setup then makes the
+token itself, so nobody copies one. A token made by hand stays the default; use the sign-in only
+when the user picks it. It needs a browser on this machine, so don't offer it over SSH or on a
+headless machine.
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" save-key --kind pat --sign-in [--mcp-url <url>] [--here]
+```
+
+Run it with a Bash timeout of 600000 ms: it waits up to 5 minutes for the browser. Before running
+it, tell the user that a browser tab opens, to choose the account there and check only
+**Readonly**. If no browser opens, the command ends after 5 minutes with an error. The new token
+holds only the Readonly role: Mezmo MCP can read logs and settings with it but not change pipelines
+or alerts, which needs a token made by hand. It expires in 30 days; `--expire-days <1-365>` changes
+that. The script checks the token with the ledger, saves it and never shows it; `--here` and
+`--account` work as with a copied token. On `FAIL` or `Error`, show the message and offer the token
+made by hand through the clipboard. The sign-in leaves one connected-app entry under the account's
+service accounts; the next sign-in replaces it.
+
+Then, only if the user chose Ledger and Mezmo MCP, turn the ledger on, or off if they only want
 Mezmo MCP. The switch is for every project, so on the different-account path leave it as it is:
 
 ```bash

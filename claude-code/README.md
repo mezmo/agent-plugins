@@ -52,7 +52,9 @@ What Mezmo does with this data is covered by the
    you run setup, the plugin records nothing and blocks nothing, and says so at the start of each
    session.
 2. **Create a personal access token** in Mezmo under **User Preferences > Access Tokens**, and copy
-   it. The ledger, Mezmo MCP and governance all use this one token.
+   it. The ledger, Mezmo MCP and governance all use this one token. Or, as a preview, let setup
+   sign you in to Mezmo in the browser and make one
+   ([sign-in](#signing-in-instead-of-copying-a-token)).
 3. **Run `/mezmo:setup`.** It is the only setup: it reads the token from the clipboard, checks it
    with Mezmo and saves it, turns the [ledger](#ledger) on, connects [Mezmo MCP](#mezmo-mcp), and
    asks whether to turn on [governance](#governance) and [telemetry](#telemetry). Then run
@@ -200,6 +202,18 @@ The file must be yours and
 readable only by you, in a folder only you can write to, such as your home folder. The scripts
 reject symlinks, hard links, shared permissions and files owned by another user. Key files need
 macOS or Linux.
+
+### Signing in instead of copying a token
+
+A preview: `mezmo_setup.py save-key --kind pat --sign-in` signs you in to Mezmo in the browser,
+with OAuth and PKCE on a loopback port, and makes the personal access token itself. Check only
+**Readonly** on the consent page. The sign-in asks only to create tokens and read roles. The new
+token holds only the Readonly role: the ledger works, and Mezmo MCP can read logs and settings but
+not change pipelines or alerts; for that, use a token made by hand. It expires in 30 days
+(`--expire-days`, 1 to 365). Setup checks it with the ledger, saves it as above, and never shows
+it. A token it can't save is deleted again. It needs a browser on the same machine. The sign-in
+leaves one connected-app entry under the account's service accounts; the next sign-in
+replaces it.
 
 Setup saves each token for its Mezmo environment's API host: in the macOS Keychain (service
 `mezmo`, account `<api host> pat` or `<api host> governance`), the Linux keyring through

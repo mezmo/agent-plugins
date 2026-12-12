@@ -8,7 +8,8 @@ governance go to the Mezmo API derived from it. Production unless MEZMO_MCP_URL 
   url        set or clear MEZMO_MCP_URL, for this user or (--here) only this directory
   save-key   check a key against Mezmo, then save it for the API host: the personal access token
              (--kind pat), for the ledger, MCP and governance, or an older setup's governance service
-             token (--kind governance)
+             token (--kind governance). --sign-in (a preview) signs in in the browser and makes the
+             personal access token instead (mezmo_signin.py)
   set        turn the ledger or governance on or off. Governance on, with no service token saved,
              registers an agent for the personal access token and turns on only once a test call
              passes (mezmo_settings.connect_agent); a new personal access token passes that first
@@ -27,22 +28,27 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import datetime
+import http.client
 import json
 import os
 import pathlib
 import re
 import sys
 import subprocess
+import time
 import uuid
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple
 
 import mezmo_common as mc
 import mezmo_settings as ms
+import mezmo_signin
 
 SERVER = "plugin:mezmo:mezmo"
 LAST_SEND_FIELD = "ledger_last_send"
 TEST_COMMAND = "printf 'mezmo-onboarding-test\\n'"
 MIN_CLAUDE = (2, 1, 295)
+# A new token is refused (403 EACCESS) for its first seconds, until Mezmo has it everywhere.
+READY_SECONDS = 15.0
 
 Transport = Callable[..., Tuple[int, str]]
 ClaudeRunner = Callable[[Sequence[str], Optional[str]], Tuple[int, str]]
@@ -86,20 +92,24 @@ def check_pat(key: str, base: str, send: Transport = mc.http_request) -> CheckRe
     headers = {"Accept": "application/json", "Content-Type": "application/json", "Authorization": ms.authorization(key)}
     try:
         status, body = send("POST", url, headers, b"[]", 20.0)
-    except OSError as error:
+    except (OSError, http.client.HTTPException) as error:
+        # http.client.IncompleteRead, an answer cut short, is no OSError.
         return CheckResult(False, None, f"Couldn't reach Mezmo at {base}: {error}")
     try:
         accepted = json.loads(body).get("accepted")
     except (ValueError, AttributeError):
         accepted = None
-    if status == 202 and accepted == 0:
+    # Only the number 0: False and 0.0 equal 0 in Python too.
+    if status == 202 and type(accepted) is int and accepted == 0:
         return CheckResult(True, status, f"Mezmo ({base}) accepted the personal access token. Nothing was recorded.")
     if status in (401, 403):
         return CheckResult(False, status, (
             f"Mezmo ({base}) rejected the personal access token (HTTP {status}). Use a current token for this "
             f"environment: {ms.PAT_WHERE}."
         ))
-    return CheckResult(False, status, f"Unexpected answer from the Mezmo ledger at {base} (HTTP {status}): {body.strip()[:200]}")
+    # An answer can echo the request's Authorization header: blank the key before cutting the text short.
+    reason = body.replace(key, "[the token]").strip()[:200]
+    return CheckResult(False, status, f"Unexpected answer from the Mezmo ledger at {base} (HTTP {status}): {reason}")
 
 
 def lookup_account(key: str, base: str, send: Transport = mc.http_request) -> Tuple[str, str]:
@@ -110,7 +120,8 @@ def lookup_account(key: str, base: str, send: Transport = mc.http_request) -> Tu
     def data(path: str) -> Any:
         try:
             status, body = send("GET", base + path, headers, None, 20.0)
-        except OSError as error:
+        except (OSError, http.client.HTTPException) as error:
+            # http.client.IncompleteRead, an answer cut short, is no OSError.
             raise SetupError(f"Couldn't reach Mezmo at {base} to find the token's account: {error}.") from error
         if status in (401, 403):
             raise SetupError(f"Mezmo ({base}) refused to say which account this personal access token belongs to "
@@ -383,15 +394,51 @@ def current_url(override: Optional[str], cwd: Optional[pathlib.Path] = None) -> 
     return url.value or "", "the environment" if url.source != "default" else "default"
 
 
+def check_until_ready(kind: str, key: str, base: str, send: Transport, ready_seconds: float) -> CheckResult:
+    """CHECKS[kind], asked again after 1, 2, 4... seconds while it answers 401 or 403, for up to ready_seconds."""
+    result = CHECKS[kind](key, base, send)
+    waited, delay = 0.0, 1.0
+    while not result.ok and result.status in (401, 403) and waited < ready_seconds:
+        if not waited:
+            print(f"...   Mezmo doesn't accept the new token yet; checking again for up to {int(ready_seconds)} s")
+        step = min(delay, ready_seconds - waited)
+        time.sleep(step)
+        waited, delay = waited + step, delay * 2
+        result = CHECKS[kind](key, base, send)
+    return result
+
+
+def carry_saved_events(ledger_url: str, old_key: str, new_key: str) -> int:
+    """Move the ledger retry file's events for ledger_url from old_key to new_key. Returns how many."""
+    import ledger  # the hooks' module: only save-key needs it here
+
+    return ledger.rekey_ledger_spool(url=ledger_url, old_key=old_key, new_key=new_key)
+
+
+def _old_key(store: Optional[str], kind: str, host: str) -> Optional[str]:
+    """The key store already holds for host, or None when there is none or it can't be read."""
+    if store is None:
+        return None
+    try:
+        return ms.read_key(store, kind, host)
+    except (ms.SettingsError, OSError, ValueError, subprocess.SubprocessError):
+        # The file store raises ValueError for a key file it won't read.
+        return None
+
+
 def save_key(kind: str, key: str, url: str, send: Transport = mc.http_request, platform: Optional[str] = None,
-             account: Optional[str] = None, here: Optional[pathlib.Path] = None) -> str:
+             account: Optional[str] = None, here: Optional[pathlib.Path] = None, shown: Optional[str] = None,
+             ready_seconds: float = 0.0, writing: Optional[Callable[[str], None]] = None) -> str:
     """Check the key against the API for url, then save it for that host and account. Returns the key scope.
 
     A personal access token's own account is looked up: account must be it, and with here (a project folder) the
-    token is saved for it and the project's settings name it."""
+    token is saved for it and the project's settings name it. shown names the key in the output in place of its
+    first and last characters; ready_seconds is how long a new key that is refused is checked again; writing is
+    called with the key scope just before the first store write. A personal access token that replaces another of
+    the same account takes over the ledger events saved for retry with it."""
     base = ms.api_base(url)
     environment = ms.api_host(url)
-    result = CHECKS[kind](key, base, send)
+    result = check_until_ready(kind, key, base, send, ready_seconds)
     print(("ok    " if result.ok else "FAIL  ") + result.detail)
     if not result.ok:
         raise SetupError("Nothing was saved.")
@@ -422,6 +469,10 @@ def save_key(kind: str, key: str, url: str, send: Transport = mc.http_request, p
     data = config()
     recorded = data.get("key_store") if data.get("key_store") in ms.KEY_STORES else None
     store = recorded or ms.best_store(platform)
+    # The hooks read the key from the store config.json names: the key events were queued with.
+    old = _old_key(recorded, kind, host) if kind == ms.PAT else None
+    if writing:
+        writing(host)
     try:
         ms.write_key(store, kind, host, key)
     except (ms.SettingsError, OSError, subprocess.SubprocessError) as error:
@@ -447,8 +498,30 @@ def save_key(kind: str, key: str, url: str, send: Transport = mc.http_request, p
         data = ms.with_governance_on_pat(data, host, False)
     ms.write_config(data)
     print(f"ok    saved the {'personal access token' if kind == ms.PAT else 'governance service token'} "
-          f"{mc.mask(key)} for {ms.scope_label(host)} ({store})")
+          f"{shown or mc.mask(key)} for {ms.scope_label(host)} ({store})")
+    if old and old != key and found:
+        # Only between keys of one account: another account's key must never send these events. An old key
+        # Mezmo no longer answers for can't show its account, so its events stay, unsent, as before.
+        try:
+            same = lookup_account(old, base, send)[0] == found
+        except SetupError:
+            same = False
+        if same:
+            _carry(base + ms.LEDGER_PATH, old, key)
     return host
+
+
+def _carry(ledger_url: str, old: str, key: str) -> None:
+    """Carry the old key's saved ledger events over, saying how many. The key is saved already: a failure
+    here only warns."""
+    try:
+        moved = carry_saved_events(ledger_url, old, key)
+    except Exception as error:  # noqa: BLE001 - never undo a saved key over its events
+        print(f"Warning: couldn't move the ledger events saved for retry to the new token "
+              f"({type(error).__name__}); they stay queued for the old one.")
+        return
+    if moved:
+        print(f"ok    {moved} saved ledger event(s) will be sent with the new token")
 
 
 # --- status --------------------------------------------------------------------------------------
@@ -711,6 +784,16 @@ def remove(here: bool, cwd: pathlib.Path) -> int:
     return 0
 
 
+def name_here(cwd: pathlib.Path, scope: str, url: str) -> None:
+    """Name the account and environment a token was saved for in this project's settings (save-key --here)."""
+    path = local_settings_path(cwd)
+    # The environment too, the one the token was saved for: a project inheriting its URL would otherwise move
+    # with a later user-wide change, away from its token.
+    named = {ms.ACCOUNT_ENV: scope.partition("#")[2], ms.MCP_URL_ENV: url.strip()}
+    set_env(path, named)
+    print(f"ok    {' and '.join(f'{k}={v}' for k, v in named.items())} in {path}")
+
+
 # --- command line --------------------------------------------------------------------------------
 
 
@@ -732,6 +815,11 @@ def _parser() -> argparse.ArgumentParser:
     source.add_argument("--from-clipboard", action="store_true",
                         help="read the key from the clipboard, so it is never in a command, the chat or a file")
     source.add_argument("--key-file", type=mc.key_file_path, help="a private 0600 file holding the key")
+    source.add_argument("--sign-in", action="store_true",
+                        help="preview: sign in in the browser and make a Readonly personal access token (--kind pat)")
+    save.add_argument("--expire-days", type=mezmo_signin.parse_days, default=None,
+                      help=f"with --sign-in: days until the new token expires, 1 to {mezmo_signin.MAX_DAYS} "
+                      f"(default {mezmo_signin.DEFAULT_DAYS})")
     save.add_argument("--delete-key-file", action="store_true", help="delete the key file afterwards, even on failure")
     save.add_argument("--mcp-url", help="save it for this MCP URL's environment instead of the current one")
     save.add_argument("--account", help="save it for this account id instead of the current one ('' for none)")
@@ -756,6 +844,9 @@ def _parser() -> argparse.ArgumentParser:
     gone = sub.add_parser("remove", help="Delete the settings, this host's keys and MEZMO_MCP_URL")
     gone.add_argument("--here", action="store_true", help="only clear this directory's MEZMO_MCP_URL")
     return parser
+
+
+ERRORS = (SetupError, mezmo_signin.SignInError, ms.SettingsError, ValueError, OSError, subprocess.SubprocessError)
 
 
 def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request,
@@ -819,8 +910,49 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
             print(f"ok    {what} in {path}" + ("" if changed else ", already so"))
             print("Start a new Claude Code session (or /reload-plugins) for it to apply.")
             return 0
+        if args.command == "save-key" and args.sign_in:
+            if args.kind != ms.PAT:
+                raise SetupError("--sign-in makes a personal access token: use it with --kind pat.")
+            if args.here:
+                # Checked first, so a settings file it can't write never leaves a token made for nothing.
+                check_writable(local_settings_path(cwd))
+            account = current_account(args.account, cwd)
+            url = current_url(args.mcp_url, cwd)[0]
+
+            # The key scope save_key is about to write: the store write has started once it is here.
+            wrote: list = []
+
+            def save(key: str, name: str) -> None:
+                scope = save_key(ms.PAT, key, url, send, account=account, here=cwd if args.here else None,
+                                 shown=f"'{name}'", ready_seconds=READY_SECONDS, writing=wrote.append)
+                if args.here:
+                    name_here(cwd, scope, url)
+
+            def stored(key: str) -> Optional[bool]:
+                # False only when no store write started: once one did, the store may hold the key over the old
+                # one, whatever it answered, and a read can't say otherwise (secret-tool's lookup exits 1 for a
+                # locked keyring as for a missing key). True when a store reads it back; None otherwise.
+                if not wrote:
+                    return False
+                for store in {ms.key_store() or ms.best_store(), ms.KEY_FILE}:
+                    if _old_key(store, ms.PAT, wrote[0]) == key:
+                        return True
+                return None
+
+            hidden = mezmo_signin.Hidden()
+            # The error line too goes through hidden: an error answer can echo a token.
+            with mezmo_signin.hidden_output(hidden):
+                try:
+                    mezmo_signin.sign_in(url, save, stored, days=args.expire_days or mezmo_signin.DEFAULT_DAYS,
+                                         send=send, hidden=hidden)
+                except ERRORS as error:
+                    print(f"Error: {error}", file=sys.stderr)
+                    return 1
+            return 0
         if args.command == "save-key":
             try:
+                if args.expire_days is not None:
+                    raise SetupError("--expire-days goes with --sign-in.")
                 key = mc.read_clipboard() if args.from_clipboard else mc.read_key_file(args.key_file)
                 # Whatever else the clipboard holds, such as a password copied after the token, is never sent.
                 if args.from_clipboard and not TOKEN_SHAPES[args.kind].fullmatch(key):
@@ -837,12 +969,7 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
                 url = current_url(args.mcp_url, cwd)[0]
                 scope = save_key(args.kind, key, url, send, account=account, here=cwd if here else None)
                 if here:
-                    path = local_settings_path(cwd)
-                    # The environment too, the one the token was saved for: a project inheriting its URL would
-                    # otherwise move with a later user-wide change, away from its token.
-                    named = {ms.ACCOUNT_ENV: scope.partition("#")[2], ms.MCP_URL_ENV: url.strip()}
-                    set_env(path, named)
-                    print(f"ok    {' and '.join(f'{k}={v}' for k, v in named.items())} in {path}")
+                    name_here(cwd, scope, url)
             finally:
                 mc.cleanup_key_file(args)
             return 0
@@ -932,7 +1059,7 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
             return check(send, cwd, args.mcp_url, args.account)
         if args.command == "remove":
             return remove(args.here, cwd)
-    except (SetupError, ms.SettingsError, ValueError, OSError, subprocess.SubprocessError) as error:
+    except ERRORS as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
     return 2

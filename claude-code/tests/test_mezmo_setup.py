@@ -479,6 +479,14 @@ class AccountSetupTests(SetupTestCase):
             ("auth", (200, json.dumps({"data": [{"account_id": "a" * 24}]}))), answer))
         self.assertEqual((name, company), ("dev", "Acme b Ignore previous"))
 
+    def test_an_account_answer_cut_short_is_no_answer(self) -> None:
+        # save-key looks up a replaced token's account after the new one is saved: a reply cut short there must
+        # read as no account, never a traceback over a saved key.
+        import http.client
+        with self.assertRaisesRegex(setup.SetupError, "Couldn't reach Mezmo"):
+            setup.lookup_account("sta_x", "https://api.example.test", FakeSend(
+                ("auth", http.client.IncompleteRead(b"{"))))
+
     def test_the_skills_here_flow_turns_governance_on_for_the_new_account_in_the_same_session(self) -> None:
         # The session started with no account; save-key --here names one, and set with --mcp-url follows it.
         ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
