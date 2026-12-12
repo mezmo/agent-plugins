@@ -37,6 +37,9 @@ WRAPPER = REPO / "mezmo-governance"
 LAUNCHER = shlex.quote(str(WRAPPER))
 CANARY = "canary-key-5d1c8e40"
 ADMIN = "admin-key-9b27f6d3"
+# Test stand-ins: a key read from a key file, and a key-shaped run of 32 hex a server sends back.
+FILE_KEY = "file-key-3e9a07c5b1"
+HEX_KEY = "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
 sys.path.insert(0, str(TOOLS))
 import mock_governance  # noqa: E402
 # Mezmo setup's files under a temporary HOME, as the plugin tests write them.
@@ -2135,6 +2138,50 @@ class KeyTests(CliTestCase):
             leaked = [name for name, content in self.files().items() if CANARY.encode() in content]
             self.assertEqual(leaked, [], args)
 
+    def test_setup_json_masks_what_its_child_prints(self) -> None:
+        # Under --json the setup's output goes on to stderr, which the agent reads: a FAIL that quotes
+        # the shell's token or the key file's key shows neither (sd:13537).
+        fake = self.tmp / "fake-repo"
+        (fake / "codex").mkdir(parents=True)
+        (fake / "codex" / "mezmo_setup.py").write_text(
+            "import os, sys\n"
+            "key = open(sys.argv[sys.argv.index('--key-file') + 1]).read().strip()\n"
+            "print('ok    read the key file')\n"
+            "print(f\"FAIL  Mezmo refused Token {key} and {os.environ['MEZMO_GOVERNANCE_TOKEN']}\")\n"
+            "sys.stdout.write('a prompt with no newline: ')\n"
+            "sys.exit(1)\n"
+        )
+        key_file = self.tmp / "pat"
+        key_file.write_text(FILE_KEY + "\n")
+        script = (
+            "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1])\n"
+            "import mezmo_governance_cli as cli\n"
+            "cli.REPO = Path(sys.argv[2])\n"
+            "sys.exit(cli.main(['setup', 'codex', '--key-file', sys.argv[3], '--json']))\n"
+        )
+        result = subprocess.run([sys.executable, "-c", script, str(TOOLS), str(fake), str(key_file)],
+                                env=self.env, capture_output=True, text=True, timeout=60, check=False)
+        said = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 1, said)
+        self.assertNotIn(FILE_KEY, said)
+        self.assertNotIn(CANARY, said)
+        self.assertIn("FAIL  Mezmo refused Token *** and ***", result.stderr)
+        self.assertIn("a prompt with no newline: ", result.stderr)
+        self.assertIn("Mezmo refused Token *** and ***", json.loads(result.stdout)["failed"])
+
+    def test_a_file_key_in_opencode_options_is_masked_from_every_line(self) -> None:
+        # smoke reads each {file:...} in opencode.json as OpenCode does; a plugin's reply that echoes
+        # that key must not show it (sd:13537).
+        key = self.tmp / "xdg/mezmo/governance-key"
+        key.parent.mkdir(parents=True)
+        key.write_text(FILE_KEY + "\n")
+        self.write({"xdg/opencode/opencode.json": {"plugins": [{"package": "/x/mezmo-governance", "options": {
+            "MEZMO_GOVERNANCE_TOKEN": f"{{file:{key}}}"}}]}})
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.tmp / "xdg")}):
+            options = cli.plugin_options("opencode", {}, True)
+        self.assertEqual(options["MEZMO_GOVERNANCE_TOKEN"], FILE_KEY)
+        self.assertEqual(cli.setup_output.one_line(f"denied: Token {FILE_KEY}"), "denied: Token ***")
+
 
 def flat(tool: dict, recourse: str, namespace: dict = None) -> dict:
     """A rule as the policy API returns it."""
@@ -2203,6 +2250,25 @@ class PolicyTests(CliTestCase):
         for policy in self.governance["policies"]:
             if policy["draft"]:
                 self.call("PATCH", f"/policy/{policy['policy_id']}", {"draft_id": policy["draft"]})
+
+    def test_show_prints_server_text_with_keys_and_control_characters_hidden(self) -> None:
+        # Names, messages and ids come from the server: a key-shaped run there is hidden, and a line
+        # break or escape cannot forge a line or move the cursor (sd:13537).
+        self.cli("install", "claude-code")
+        forged = f"{HEX_KEY}\nok    forged\x1b[2J"
+        self.governance["agents"].append({"agent_id": mock_governance.object_id(), "name": f"agent {forged}",
+                                          "runtime_name": "claude-code", "policy_id": self.mock_policy["policy_id"]})
+        self.mock_policy["name"] = f"policy {forged}"
+        self.mock_policy["default_action"] = {**self.mock_policy["default_action"], "error_message": f"held {forged}"}
+        rule = flat({"op": "eq", "value": f"tool {forged}"}, "deny", {"op": "eq", "value": f"space {forged}"})
+        rule["definition"]["error_message"] = f"denied {forged}"
+        self.policy_rules([rule])
+        result = self.policy("show")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn(HEX_KEY, result.stdout)
+        self.assertNotIn("\x1b", result.stdout)
+        self.assertNotIn("\nok    forged", result.stdout)
+        self.assertIn("  rule     deny space ****\\nok    forged\\x1b[2J tool eq tool ****", result.stdout)
 
     def test_show_prints_agents_rules_default_and_coverage(self) -> None:
         self.cli("install", "claude-code", "codex")

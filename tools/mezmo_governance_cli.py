@@ -7,6 +7,7 @@ finds Python 3.9 or later. It never writes the token into any file.
 
 from __future__ import annotations
 
+import codecs
 import http.client
 import json
 import os
@@ -33,6 +34,7 @@ import mock_governance  # noqa: E402
 import policy_rules  # noqa: E402
 import setup_output  # noqa: E402
 from doctor import HOOK_FILE, LAUNCHER, REPO, as_dict, as_list, read_json, shown  # noqa: E402
+from policy_rules import safe  # noqa: E402
 
 LIBRARIES = (
     ("LangChain", "langchain/README.md"),
@@ -1244,7 +1246,8 @@ def plugin_options(name: str, env: dict, live: bool) -> dict:
         text = doctor.read_text(path if path.is_absolute() else config.parent / path)
         if text is None:
             raise Failure(f"{shown(config)} names {{file:{match.group(1)}}}, which is missing")
-        return text.strip()
+        # A file read here holds a key, as setup writes it: a reply that echoes it is masked from every line.
+        return setup_output.keep_secret(text.strip()) or ""
 
     return {key: re.sub(r"\{file:([^}]+)\}", read, value) if isinstance(value, str) else value for key, value in options.items()}
 
@@ -1669,20 +1672,20 @@ def covering(rules: list, namespace: str, tool: str) -> Optional[dict]:
 def condition_text(condition: Any) -> str:
     condition = as_dict(condition)
     value = condition.get("value")
-    return f"{condition.get('op', 'eq')} {', '.join(map(str, value)) if isinstance(value, list) else value}"
+    return f"{safe(condition.get('op', 'eq'))} {safe(', '.join(map(str, value)) if isinstance(value, list) else value)}"
 
 
 def rule_text(definition: dict) -> str:
-    """'<recourse> <namespace or *> tool <op> <value>: <message>', from an authored rule."""
+    """'<recourse> <namespace or *> tool <op> <value>: <message>', from an authored rule; each server value safe."""
     space = as_dict(definition.get("namespace"))
-    shown_space = "*" if not space else str(space.get("value")) if space.get("op", "eq") == "eq" else condition_text(space)
+    shown_space = "*" if not space else safe(space.get("value")) if space.get("op", "eq") == "eq" else condition_text(space)
     tool = condition_text(definition["tool"]) if definition.get("tool") else "*"
     checks = f" args {len(definition['args'])}" if definition.get("args") else ""
-    return f"{definition.get('recourse')} {shown_space} tool {tool}{checks}: {definition.get('error_message') or '-'}"
+    return f"{safe(definition.get('recourse'))} {shown_space} tool {tool}{checks}: {safe(definition.get('error_message') or '-')}"
 
 
 def kept_text(rule: Any) -> str:
-    return f"{rule_text(as_dict(as_dict(rule).get('definition')))} (rule_id {as_dict(rule).get('rule_id')})"
+    return f"{rule_text(as_dict(as_dict(rule).get('definition')))} (rule_id {safe(as_dict(rule).get('rule_id'))})"
 
 
 def mezmo_agent(records: list, chosen: Optional[str]) -> Optional[dict]:
@@ -1707,7 +1710,7 @@ def assigned(name: str, records: list, policies: list, fixed: Optional[dict]) ->
         return [], f"no Mezmo agent has Runtime Name {name}; pass --agent <name or agent_id>"
     ids = {str(record.get("policy_id")) for record in matched}
     found = [policy for policy in policies if str(as_dict(policy).get("policy_id")) in ids]
-    return found, "" if found else f"Mezmo agent {matched[0].get('name')} has no policy that this key can read"
+    return found, "" if found else f"Mezmo agent {safe(matched[0].get('name'))} has no policy that this key can read"
 
 
 def starter_rules(rules: list, names: list) -> list:
@@ -1731,17 +1734,19 @@ def draft_of(policy: dict) -> str:
 
 
 def policy_show(records: list, policies: list, fixed: Optional[dict]) -> int:
+    """Each value from the server goes through safe: a key-shaped run hidden, a control character escaped."""
     for record in map(as_dict, records):
-        print(f"agent   {record.get('name')}  runtime {record.get('runtime_name')}  policy {record.get('policy_id') or '-'}", flush=True)
+        print(f"agent   {safe(record.get('name'))}  runtime {safe(record.get('runtime_name'))}"
+              f"  policy {safe(record.get('policy_id') or '-')}", flush=True)
     if not records:
         print("agent   none in Mezmo", flush=True)
     for policy in map(as_dict, policies):
-        draft = f", draft {draft_of(policy)} open" if draft_of(policy) else ""
-        print(f"policy  {policy.get('name')} ({policy.get('policy_id')}){draft}", flush=True)
+        draft = f", draft {safe(draft_of(policy))} open" if draft_of(policy) else ""
+        print(f"policy  {safe(policy.get('name'))} ({safe(policy.get('policy_id'))}){draft}", flush=True)
         for rule in as_list(policy.get("rules")):
             print(f"  rule     {kept_text(rule)}", flush=True)
         default = as_dict(policy.get("default_action"))
-        print(f"  default  {default.get('recourse')}: {default.get('error_message') or '-'}", flush=True)
+        print(f"  default  {safe(default.get('recourse'))}: {safe(default.get('error_message') or '-')}", flush=True)
     for name in [name for name in AGENTS if installed_at(name)]:
         agent = AGENTS[name]
         found, why = assigned(name, records, policies, fixed)
@@ -1752,8 +1757,9 @@ def policy_show(records: list, policies: list, fixed: Optional[dict]) -> int:
             for kind in [kind for kind in STARTER if getattr(agent, kind)]:
                 tool = getattr(agent, kind)
                 rule = covering(as_list(policy.get("rules")), agent.namespace, tool)
-                parts.append(f"{kind} {tool} " + (f"covered ({rule_recourse(rule)}, rule_id {rule.get('rule_id')})" if rule else "not covered"))
-            print(f"cover   {name} in {policy.get('name')}: {'; '.join(parts)}", flush=True)
+                parts.append(f"{kind} {tool} " + (f"covered ({safe(rule_recourse(rule))}, rule_id {safe(rule.get('rule_id'))})"
+                                                  if rule else "not covered"))
+            print(f"cover   {name} in {safe(policy.get('name'))}: {'; '.join(parts)}", flush=True)
     return 0
 
 
@@ -1874,13 +1880,13 @@ def policy_apply(base: str, key: str, records: list, policies: list, fixed: Opti
     for policy, chosen in plans.values():
         rules = as_list(policy.get("rules"))
         added = starter_rules(rules, chosen)
-        print(f"policy  {policy.get('name')} ({policy.get('policy_id')}) for {', '.join(chosen)}:", flush=True)
+        print(f"policy  {safe(policy.get('name'))} ({safe(policy.get('policy_id'))}) for {', '.join(chosen)}:", flush=True)
         for rule in rules:
             print(f"  keep     {kept_text(rule)}", flush=True)
         for rule in added:
             print(f"  {'add' if yes else 'would add':<8} {rule_text(rule)}", flush=True)
         if not added:
-            print(f"ok    {policy.get('name')}: a rule covers each shell and read tool, nothing to add", flush=True)
+            print(f"ok    {safe(policy.get('name'))}: a rule covers each shell and read tool, nothing to add", flush=True)
             continue
         planned = True
         if not yes:
@@ -1888,14 +1894,14 @@ def policy_apply(base: str, key: str, records: list, policies: list, fixed: Opti
         try:
             added, kept, draft_id = write_rules(base, key, policy, chosen, show, publish)
         except Failure as error:
-            print(f"FAIL  {policy.get('name')}: {error}", flush=True)
+            print(f"FAIL  {safe(policy.get('name'))}: {error}", flush=True)
             failed = True
             continue
         if publish:
-            print(f"ok    {policy.get('name')}: {len(added)} rule{'' if len(added) == 1 else 's'} added, {len(kept)} kept;"
+            print(f"ok    {safe(policy.get('name'))}: {len(added)} rule{'' if len(added) == 1 else 's'} added, {len(kept)} kept;"
                   f" draft {policy_rules.safe(draft_id)} accepted {policy_rules.MARK}", flush=True)
             continue
-        print(f"ok    {policy.get('name')}: {len(added)} rule{'' if len(added) == 1 else 's'} added, {len(kept)} kept;"
+        print(f"ok    {safe(policy.get('name'))}: {len(added)} rule{'' if len(added) == 1 else 's'} added, {len(kept)} kept;"
               f" draft {policy_rules.safe(draft_id)} holds them, unpublished: accept it in Mezmo to publish them, signed in as the person whose key"
               " ran this: only they can accept it", flush=True)
     if planned and not yes and publish:
@@ -2309,6 +2315,19 @@ ASK_FOR_KEY = "setup codex run again in a plain terminal, where it can ask for t
 NO_KEY_TO_ASK = "no personal access token to save for "
 
 
+# How much of the setup's output setup_codex reads at once: a shorter read means the setup paused.
+CHUNK = 4096
+
+
+def key_in(path: str) -> Optional[str]:
+    """The key in a key file, as codex/mezmo_setup.py reads it, or None: the setup itself reports a file it cannot read."""
+    try:
+        with open(path, "rb") as stream:
+            return stream.read(16385).decode("utf-8").strip() or None
+    except (OSError, UnicodeError):
+        return None
+
+
 def setup_codex(flags: list, as_json: bool) -> int:
     """Run codex/mezmo_setup.py. In the user's terminal: the key is typed into getpass, never passed as an argument.
 
@@ -2317,16 +2336,28 @@ def setup_codex(flags: list, as_json: bool) -> int:
     command = [sys.executable, str(REPO / "codex" / "mezmo_setup.py"), *flags]
     if not as_json:
         return subprocess.call(command)
+    # Its output goes on to stderr, which the agent reads: each line masked, the key files' keys too.
+    for name, words in setup_pairs(flags):
+        if name in ("--key-file", "--governance-key-file"):
+            setup_output.keep_secret(key_in(words[1] if len(words) == 2 else words[0].partition("=")[2]))
     # Unbuffered, so a prompt shows before the setup waits for its answer.
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={**os.environ, "PYTHONUNBUFFERED": "1"})
-    chunks = []
+    out = setup_output.Capture(sys.stderr)
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    texts = []
     with process:
         assert process.stdout is not None
-        for chunk in iter(lambda: os.read(process.stdout.fileno(), 4096), b""):
-            os.write(2, chunk)
-            chunks.append(chunk)
+        for chunk in iter(lambda: os.read(process.stdout.fileno(), CHUNK), b""):
+            texts.append(decoder.decode(chunk))
+            out.write(texts[-1])
+            if len(chunk) < CHUNK:
+                # The setup paused, as at a prompt: show the line so far, masked.
+                out.flush_partial()
+    texts.append(decoder.decode(b"", final=True))
+    out.write(texts[-1])
+    out.close_line()
     if process.returncode:
-        stop = setup_stop(b"".join(chunks).decode("utf-8", "replace"), flags)
+        stop = setup_stop("".join(texts), flags)
         setup_output.emit_stop(stop, "setup codex", False, sys.stdout)
     return process.returncode
 
