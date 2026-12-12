@@ -50,11 +50,21 @@ class SetupSkillTests(unittest.TestCase):
         self.assertIn("prints a command and exits 3", step)
         self.assertIn("in a terminal window of their own", step)
         self.assertIn("hidden prompt", step)
-        # Then status, not the user's word, says the token is saved.
+        # Then status, not the user's word alone, says the token is saved.
         self.assertIn("Run status (step 3) again", step)
-        # A failed replacement leaves the old token saved: only a changed token counts as done.
+        # A changed token is saved and checked.
         self.assertIn("Note the `Personal access token for` line before", step)
-        self.assertIn("the same token as before means nothing was saved", step)
+        self.assertIn("A token other than the one noted", step)
+        # The same token saved again, after an admin granted it a permission, is done too: save-key's own success
+        # line names the token status shows, and check proves it works. A failed or cancelled save prints no such
+        # line, and the old token left saved can't pass as done.
+        self.assertNotIn("the same token as before means nothing was saved", step)
+        same = step[step.index("The same token, or none"):]
+        self.assertIn("`ok saved the personal access token`", same)
+        self.assertIn("the token and environment status shows", same)
+        self.assertIn('mezmo_setup.py" check [--mcp-url <url>]', same)
+        self.assertIn("exits 0 with no `FAIL` line", same)
+        self.assertIn("Otherwise nothing was saved", same)
         # The private file stays for the ingestion key, and for a person who can't run the command.
         self.assertIn("create-key-file", step)
         self.assertIn('`! pbpaste > "<KEY_FILE>"`', step)

@@ -90,11 +90,16 @@ an expanded command substitution: governance and the ledger record Bash argument
 2. Show that command to the user in a code block. Ask them to run it in a terminal window of their
    own, outside Claude Code, then come back. It asks for the token at a hidden prompt, checks it
    with Mezmo and saves it, as `save-key` does here. They copy the token in Mezmo when it asks.
-3. Run status (step 3) again with the same `--mcp-url` once they say it is done. Go on only once
-   its `Personal access token for` line shows a token other than the one noted before (with
-   `--here`, under this project's `Account:` line). `save-key` saves a token only after Mezmo
-   accepts it, so a new one there is saved and checked; the same token as before means nothing was
-   saved. Then ask what the command printed: a `FAIL` line says what to fix.
+3. Run status (step 3) again with the same `--mcp-url` once they say it is done. Read its
+   `Personal access token for` line (with `--here`, under this project's `Account:` line):
+   - A token other than the one noted: `save-key` saves a token only after Mezmo accepts it, so
+     it is saved and checked. Go on.
+   - The same token, or none: ask for the last line the command printed. Go on only if it is
+     `ok    saved the personal access token` with the token and environment status shows, and
+     `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" check [--mcp-url <url>]` then exits 0
+     with no `FAIL` line. That is the same token saved again, such as after an admin granted it
+     a permission. Otherwise nothing was saved: a `FAIL` line, or `Nothing was saved`, says what
+     to fix. Have them fix it, then run the command again.
 
 **The ingestion key, or a person who can't run that command: a private file.**
 
