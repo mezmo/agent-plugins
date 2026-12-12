@@ -98,6 +98,21 @@ def handler():
 sys.exit(so.run_json("x", handler, so.Stop("x failed", "each FAIL fixed", so.WHO_YOU, "again")))
 """
 
+# Test stand-ins for a key: KEPT is one the run keeps, UNKEPT one it never saw.
+KEPT = "so-kept-7c1e5a90d2"
+UNKEPT = "so-unkept-4b8f2e61a3"
+
+RAISE = f"""
+import sys
+sys.path.insert(0, sys.argv[1])
+import setup_output as so
+def handler():
+    raise ValueError("Invalid header value b'Token {UNKEPT}\\\\n'")
+if sys.argv[2] == "json":
+    sys.exit(so.run_json("x", handler, so.Stop("x failed", "each FAIL fixed")))
+sys.exit(so.run_text(handler))
+"""
+
 
 def command_problem(text: str, anywhere: bool = False):
     """Why TEXT is not a command line a person can paste, or None: it must parse in bash, and each line
@@ -206,7 +221,40 @@ class RunJsonTests(unittest.TestCase):
         self.assertEqual((code, stop["failed"], stop["nextStep"]), (1, "codex: one; pi: two", "again"))
         code, stop = self.run_json("raise")
         self.assertEqual(code, 1)
-        self.assertIn("RuntimeError: boom", stop["failed"])
+        self.assertIn("unexpected error: RuntimeError at <string>:", stop["failed"])
+
+    def test_an_unexpected_error_shows_its_type_never_its_text(self) -> None:
+        # An exception's text can quote a key no run kept, such as urllib's refusal of a header: the
+        # stop and stderr name the error's type and where it was raised, and drop the text and traceback.
+        for mode in ("json", "text"):
+            with self.subTest(mode=mode):
+                result = subprocess.run([sys.executable, "-c", RAISE, str(Path(so.__file__).parent), mode],
+                                        capture_output=True, text=True, timeout=60, check=False)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                said = result.stdout + result.stderr
+                self.assertNotIn(UNKEPT, said)
+                self.assertNotIn("Traceback", said)
+                self.assertIn("unexpected error: ValueError at <string>:", said)
+
+    def test_run_text_masks_stderr_too(self) -> None:
+        # A handler's warnings and a stop it prints to stderr can quote a reply that echoes the key.
+        self.assert_stderr_masked("so.run_text(handler)")
+
+    def test_run_json_masks_the_handlers_own_stderr(self) -> None:
+        self.assert_stderr_masked("so.run_json('x', handler, so.Stop('x failed', 'fixed'))")
+
+    def assert_stderr_masked(self, run: str) -> None:
+        script = (
+            "import sys; sys.path.insert(0, sys.argv[1]); import setup_output as so\n"
+            f"so.keep_secret({KEPT!r})\n"
+            f"def handler():\n    print('warn  Mezmo said {KEPT}', file=sys.stderr)\n    return 0\n"
+            f"sys.exit({run})\n"
+        )
+        result = subprocess.run([sys.executable, "-c", script, str(Path(so.__file__).parent)],
+                                capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(KEPT, result.stderr)
+        self.assertIn("warn  Mezmo said ***", result.stderr)
 
     def test_extra_fields_keep_their_names_and_mask_only_values(self) -> None:
         # A key typed as "checks" masks the doctor's lines, never the field that holds them.
