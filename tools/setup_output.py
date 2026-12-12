@@ -154,27 +154,39 @@ class Capture(io.TextIOBase):
             self.write("\n")
 
 
+def unexpected(error: BaseException) -> str:
+    """An unexpected error by its type and where it was raised, never its text: an exception's text can
+    quote a key no run kept, such as urllib's refusal of a header, and a traceback quotes it again."""
+    frames = traceback.extract_tb(error.__traceback__)
+    where = f" at {os.path.basename(frames[-1].filename)}:{frames[-1].lineno}" if frames else ""
+    return f"unexpected error: {type(error).__name__}{where}"
+
+
 def run_json(command: str, handler: Callable[[], int], default: Stop, extra: Optional[dict] = None) -> int:
     """Run HANDLER for --json: its output, and every child's, on stderr; then one object on stdout.
 
     A failure gives the stop HANDLER printed, else DEFAULT with the FAIL lines as what failed.
     EXTRA, which HANDLER may fill, adds its fields to the object, each value masked like every line.
+    Each line HANDLER prints to stderr is masked too.
     """
     sys.stdout.flush()
     saved = os.dup(1)
     os.dup2(2, 1)  # a child process writes to fd 1 itself
-    real, capture = sys.stdout, Capture(sys.stderr)
-    sys.stdout = capture  # type: ignore[assignment]
+    real, err = sys.stdout, sys.stderr
+    capture, err_capture = Capture(err), Capture(err)
+    sys.stdout, sys.stderr = capture, err_capture  # type: ignore[assignment]
     try:
         code = handler()
-    except Exception as error:  # noqa: BLE001 - one object even then; the traceback stays on stderr
-        traceback.print_exc()
-        capture.fails.append(f"{command} stopped on an unexpected error: {type(error).__name__}: {error}")
+    except Exception as error:  # noqa: BLE001 - one object even then; its type, never its text
+        said = f"{command} stopped on an {unexpected(error)}"
+        print(f"FAIL  {said}", file=err_capture)
+        capture.fails.append(said)
         code = 1
     finally:
         capture.close_line()
-        sys.stdout = real
-        sys.stderr.flush()
+        err_capture.close_line()
+        sys.stdout, sys.stderr = real, err
+        err.flush()
         os.dup2(saved, 1)
         os.close(saved)
     more = mask_values(extra or {})
@@ -190,17 +202,24 @@ def run_json(command: str, handler: Callable[[], int], default: Stop, extra: Opt
 
 
 def run_text(handler: Callable[[], int]) -> int:
-    """Run HANDLER with each line it prints on stdout masked, as run_json masks them for --json: a line can
-    quote a server's name, rule or error text, which can echo a key. A child process writes to fd 1 itself."""
+    """Run HANDLER with each line it prints on stdout and stderr masked, as run_json masks them for --json:
+    a line can quote a server's name, rule or error text, which can echo a key. A child process writes to
+    fd 1 itself. An unexpected error shows its type and place only (unexpected)."""
     sys.stdout.flush()
-    real, capture = sys.stdout, Capture(sys.stdout)
-    sys.stdout = capture  # type: ignore[assignment]
+    real, err = sys.stdout, sys.stderr
+    capture, err_capture = Capture(real), Capture(err)
+    sys.stdout, sys.stderr = capture, err_capture  # type: ignore[assignment]
     try:
         return handler()
+    except Exception as error:  # noqa: BLE001 - its type, never its text or a traceback
+        print(f"FAIL  stopped on an {unexpected(error)}", file=err_capture)
+        return 1
     finally:
         capture.close_line()
-        sys.stdout = real
+        err_capture.close_line()
+        sys.stdout, sys.stderr = real, err
         real.flush()
+        err.flush()
 
 
 def emit_stop(stop: Stop, command: str, as_json: bool, out: Optional[TextIO] = None) -> None:
