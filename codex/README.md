@@ -162,11 +162,13 @@ Codex's `config.toml` (`$CODEX_HOME`, default `~/.codex`) as `mezmo`:
 url = "https://mcp.mezmo.com/mcp"
 http_headers_helper = "/Users/you/.mezmo/codex-mcp/mezmo_mcp_headers.py"
 http_headers_helper_env_vars = ["MEZMO_CODEX_HELPER", "CODEX_HOME", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"]
-enabled_tools = ["get_ledger_investigation", "list_ledger_entries"]
+enabled_tools = ["get_ledger_investigation", "list_ledger_entries", "list_governance_decision", "get_governance_decision"]
 default_tools_approval_mode = "auto"
 ```
 
-- Only the two ledger reads are on, and they run without asking. The
+- Only the two ledger reads and the two Governance decision reads are on,
+  and they run without asking. The decision reads let the `mezmo-setup`
+  skill confirm the first governed call from Mezmo's own record. The
   server's other tools, including the ones that change pipelines, stay off.
 - `http_headers_helper` is a program Codex runs when it connects, and reads a
   JSON object of headers from its output. This one prints `{"Authorization": "Token <token>"}` with the personal access token

@@ -510,7 +510,8 @@ class NonInteractiveTests(NonInteractiveCase):
             '[mcp_servers.mezmo]\nurl = "https://mcp.mezmo.com/mcp"\n'
             f'http_headers_helper = "{self.dir}/codex-mcp/mezmo_mcp_headers.py"\n'
             'http_headers_helper_env_vars = ["MEZMO_CODEX_HELPER", "CODEX_HOME", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"]\n'
-            'enabled_tools = ["get_ledger_investigation", "list_ledger_entries"]\ndefault_tools_approval_mode = "auto"\n',
+            'enabled_tools = ["get_ledger_investigation", "list_ledger_entries", "list_governance_decision", '
+            '"get_governance_decision"]\ndefault_tools_approval_mode = "auto"\n',
             config,
         )
 
@@ -1424,6 +1425,104 @@ class SkillTests(unittest.TestCase):
                 self.assertIsNone(re.search(r"\b\d+\.\d+\.\d+\b", text))
                 self.assertIn(f"<plugin root>/skills/{name}/SKILL.md", text)
 
+    def test_the_first_governed_call_is_confirmed_by_mezmos_decision(self) -> None:
+        # A local record proves nothing: Codex trusts each hook on its own, so the result recorder can run while the
+        # authorize hook is skipped. The skill and the guide read the decision from Mezmo, through the MCP tools
+        # setup turns on, and tie it to this run by a check word in the command: the `codex:` prefix is shared by
+        # every Codex session.
+        import mezmo_governance_hook
+        template = "echo mezmo-check-<nonce>"
+        reads = ("list_governance_decision", "get_governance_decision")
+        self.assertEqual(set(reads) & set(mezmo_setup.MCP_TOOLS), set(reads))
+        block = "\n".join(mezmo_setup.mcp_block("https://mcp.example.test/mcp"))
+        for read in reads:
+            self.assertIn(f'"{read}"', block)
+        guide = (ADAPTER_DIR.parent / "docs" / "set-up-mezmo.md").read_text(encoding="utf-8")
+        skill = self.skills()["mezmo-setup"]
+        for name, text in (("skill", skill), ("guide", guide)):
+            with self.subTest(text=name):
+                flat = " ".join(text.split())
+                self.assertIn("A call that runs is not proof that Mezmo Governance checked it", flat)
+                self.assertIn(f"```bash\n{template}\n```", text.replace("   ```", "```").replace("\n   ", "\n"))
+                for shown in (*reads, "12 random lowercase letters and digits", "new each time",
+                              "up to five pages", "`codex:`",
+                              "`meta.nextCursor`", "`arguments.command` is exactly the command you ran, check word and all",
+                              "another session's decision has another word", "`evaluation.errors` is empty",
+                              "`evaluation.recourse` is `allow` or `deny`", "Mezmo failed closed",
+                              "`Policy denied the call.` even when Mezmo's evaluation failed", "ran or was blocked",
+                              "whatever the hook's message said", "relay the hook's", "/hooks",
+                              "`allow` means Mezmo allowed the call; `deny` means Mezmo blocked it",
+                              "Allowed does not mean it ran",
+                              "skip them"):
+                    self.assertIn(shown, flat)
+                self.assertIn("If the pages you read end with a `meta.nextCursor` and hold no match, the decision was "
+                              "not found in the pages read: the result is unknown, not a pass.", flat)
+                self.assertNotIn("No such decision means", flat)
+                self.assertIn("A denied call prints nothing: select the decision by the check word in its "
+                              "`arguments.command`, never by output or by a time", flat)
+                for local in ("governance-audit.jsonl", "python3 -c", "`pwd`", "two minutes", "date -u"):
+                    self.assertNotIn(local, text)
+                # An older setup's MCP entry lacks the decision reads: unknown, never a pass, and setup fixes it.
+                self.assertIn("unknown, not a pass", flat)
+                self.assertIn("older setup turned on only the ledger tools", flat)
+        self.assertIn("`tool_namespace` `codex`", " ".join(skill.split()))
+        command = template.replace("<nonce>", "k3f9q2x7m1ab")
+
+        def decision(session: str, nonce: str, created_at: str = "2026-12-10T21:00:00Z", errors: tuple = (),
+                     recourse: Any = "allow") -> dict:
+            payload = mezmo_governance_hook.approval_payload({
+                "hook_event_name": "PreToolUse", "session_id": session, "turn_id": "turn-1", "tool_use_id": "t1",
+                "tool_name": "Bash", "tool_input": {"command": template.replace("<nonce>", nonce)}})
+            return {"request_id": payload["request_id"], "items": payload["items"], "created_at": created_at,
+                    "evaluation": {"errors": list(errors), "recourse": recourse}}
+
+        def is_proof(found: dict) -> bool:
+            # The texts' rule: agent, the exact command with its check word, and a policy's verdict. A denied call
+            # prints nothing and never runs, so no output and no printed time takes part.
+            evaluation = found["evaluation"]
+            return (found["request_id"].startswith("codex:")
+                    and any((item["tool_namespace"], item["tool_name"], item["arguments"].get("command"))
+                            == ("codex", "Bash", command) for item in found["items"])
+                    and not evaluation["errors"] and evaluation["recourse"] in ("allow", "deny"))
+
+        self.assertTrue(is_proof(decision("s1", "k3f9q2x7m1ab")))
+        # A call the policy denied: the hook blocks it before it runs, so nothing is printed. The decision's check
+        # word alone finds it, at any time.
+        for created_at in ("2026-12-10T21:00:00Z", "2000-01-01T00:00:00Z"):
+            with self.subTest(denied_at=created_at):
+                self.assertTrue(is_proof(decision("s1", "k3f9q2x7m1ab", created_at, recourse="deny")))
+        refused = {
+            # Another session ran the same check with its own word: the prefix alone matched it.
+            "another session": decision("s2", "p0w8e2r6t4y1"),
+            "another check word": decision("s1", "p0w8e2r6t4y1"),
+            "failed closed": decision("s1", "k3f9q2x7m1ab", errors=({"message": "timeout"},), recourse="deny"),
+            "no verdict": decision("s1", "k3f9q2x7m1ab", recourse=None),
+        }
+        for case, found in refused.items():
+            with self.subTest(refused=case):
+                self.assertTrue(found["request_id"].startswith("codex:"))
+                self.assertFalse(is_proof(found))
+
+    def test_setup_asks_about_the_account_and_offers_both_paths(self) -> None:
+        # The operator's ruling: never assume signup. The question comes before either path and the shared token.
+        text = " ".join(self.skills()["mezmo-setup"].split())
+        account = text[text.index("**A Mezmo account.**"):text.index("**A personal access token**")]
+        question = '"Do you already have a Mezmo account?"'
+        self.assertIn("Ask first: " + question, account)
+        self.assertIn("Never assume the user needs to sign up, and never skip the question", account)
+        existing, new = account.index("An existing account:"), account.index("A new account:")
+        self.assertLess(account.index(question), min(existing, new))
+        self.assertIn("governance service token for the host, from an older setup", account[existing:new])
+        self.assertIn("verify their email", account[new:])
+        self.assertIn("ask them for an invite rather than start a new account", account[new:])
+        # Setup registers a new agent with no policy of its own: an existing account still meets the stop.
+        self.assertNotIn("already has a Governance policy", text)
+        self.assertIn("an admin sets one in Mezmo Governance, or assigns the agent a policy if it is already registered",
+                      text)
+        self.assertIn("This holds for an existing account too.", text)
+        # The older-setup line the skill points at is the one --status prints.
+        self.assertIn('print(f"{name} for {host}, from an older setup: {shown}")', inspect.getsource(mezmo_setup.status))
+
     def test_setup_hands_the_user_one_terminal_command_that_asks_for_the_key(self) -> None:
         text = self.skills()["mezmo-setup"]
         # Codex can't save the key: its sandbox can't reach the Keychain, and a fresh Codex can't
@@ -1443,6 +1542,10 @@ class SkillTests(unittest.TestCase):
         # It never asks which environment, and says where each token is made.
         self.assertIn("Never ask which environment.", text)
         self.assertIn("**User Preferences > Access Tokens**", text)
+        # Phase 1 from no account to a governed call, as in the Set up Mezmo guide.
+        self.assertIn("**A Mezmo account.**", text)
+        self.assertIn("make the first governed call", text)
+        self.assertIn("docs/set-up-mezmo.md", text)
         # Governance needs no second token, and setup says who fixes a failed test call.
         for fix in ("default policy", "deactivated", "agent:write", "service_account:read", "instance id"):
             self.assertIn(fix, text)

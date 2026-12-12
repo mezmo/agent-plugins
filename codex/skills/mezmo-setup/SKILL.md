@@ -11,7 +11,8 @@ One **personal access token** turns on the ledger, the Mezmo MCP and, if asked, 
   person the token belongs to. Only the Mezmo MCP server's tools keep their output unless setup
   adds more.
 - **The Mezmo MCP**: Codex connects to Mezmo's MCP server as `mezmo`, so an investigation can read
-  the ledger (`get_ledger_investigation`, `list_ledger_entries`).
+  the ledger (`get_ledger_investigation`, `list_ledger_entries`), and Codex can read Mezmo
+  Governance's decisions (`list_governance_decision`, `get_governance_decision`).
 - **Governance**, off unless turned on: before each tool call, a hook asks Mezmo Governance whether
   this exact call may run, and blocks it when the answer is no.
 
@@ -59,8 +60,8 @@ Tell the user, briefly:
   pattern such as `mcp__github__*`). If they do, tell them that whatever those tools print is then
   stored in the ledger on their responsibility, and get a yes first. `--keep-output-for default`
   goes back.
-- The Mezmo MCP server is added as `mezmo` with only its two ledger read tools turned on, and
-  those run without asking. Codex reads the token from where setup saved it each time it connects;
+- The Mezmo MCP server is added as `mezmo` with only its ledger and decision read tools turned on,
+  and those run without asking. Codex reads the token from where setup saved it each time it connects;
   `config.toml` never holds it.
 - Governance, only if they want it: every tool call waits for Mezmo Governance before it runs. A
   call the policy denies is blocked with the policy's reason. A call the policy sends to a person
@@ -71,6 +72,13 @@ Tell the user, briefly:
 
 - **A current Codex.** Setup refuses one too old to keep the token on the MCP URL setup saved, saves
   nothing, and says how to upgrade.
+- **A Mezmo account.** Ask first: "Do you already have a Mezmo account?" Never assume the user needs
+  to sign up, and never skip the question. Both answers lead to the same token and setup steps.
+  - An existing account: they sign in to the Mezmo web app. If `--status` (step 1) shows a
+    governance service token for the host, from an older setup, setup moves governance to the
+    personal access token, as below.
+  - A new account: they sign up at https://www.mezmo.com/platform/governance and verify their email.
+    If colleagues already use Mezmo, they ask them for an invite rather than start a new account.
 - **A personal access token**, created in Mezmo under **User Preferences > Access Tokens**. If
   `--status` shows one is already saved for this environment, setup can keep it: add `--keep-key`.
 - **For governance, nothing more.** Setup registers an agent for the personal access token, named for
@@ -116,7 +124,9 @@ prompt keeps the one already saved. It checks the token with Mezmo, and saves no
 check passes. If the governance test call fails, setup saves the rest with governance off, prints
 `FAIL` and what to fix, and exits 1:
 
-- No default policy: an admin sets one in Mezmo Governance, then they run setup again.
+- No default policy: an admin sets one in Mezmo Governance, or assigns the agent a policy if it is
+  already registered. Then they run setup again. This holds for an existing account
+  too.
 - The agent is deactivated: they create a new personal access token and run setup again.
 - The token lacks a permission it names (`agent:write`, `service_account:read`,
   `access_token:read`): an admin grants it, or they make a token that has it.
@@ -157,7 +167,55 @@ If the workspace is a clone of the plugin's repository (it has a `mezmo-governan
 root), run `./mezmo-governance doctor codex` there: it checks the hooks' trust, the tokens, the
 ledger and the MCP connection.
 
+With governance on, make the first governed call. Make up a check word for this run: 12 random
+lowercase letters and digits, such as `k3f9q2x7m1ab`, new each time. Run this harmless shell command
+with it in place of `<nonce>`:
+
+```bash
+echo mezmo-check-<nonce>
+```
+
+**A call that runs is not proof that Mezmo Governance checked it, and a block is not proof that a
+policy did.** A hook says `Policy denied the call.` even when Mezmo's evaluation failed. Only Mezmo's
+own decision on the call is proof; a hook's message, a status line or a local file is not. Whether
+the call ran or was blocked, read the decision from Mezmo:
+
+1. Call the `mezmo` MCP tool `list_governance_decision`. It lists the account's decisions, newest
+   first. Your own Mezmo MCP calls get decisions too; skip them.
+2. Look for a decision that meets all of these:
+   - Its `request_id` starts with `codex:`.
+   - Its `items` hold a `Bash` call with `tool_namespace` `codex`.
+
+   Read pages with `meta.nextCursor`, up to five pages first.
+3. Read each candidate with `get_governance_decision`, with its `workflow_id`. It is the one when an
+   item's `arguments.command` is exactly the command you ran, check word and all. Only the check word ties a
+   decision to this run: another session's decision has another word. A denied call prints nothing:
+   select the decision by the check word in its `arguments.command`, never by output or by a time.
+
+If the pages you read end with a `meta.nextCursor` and hold no match, the decision was not found in the pages read: the result is unknown, not a pass. Read further pages, or ask the person.
+
+That decision is the proof only when Mezmo's policy judged the call: its `evaluation.errors` is empty
+and its `evaluation.recourse` is `allow` or `deny`. A decision with errors means Mezmo failed closed,
+not that a policy checked the call, whatever the hook's message said. Tell the user the session is
+governed, and name the decision's time and recourse:
+`allow` means Mezmo allowed the call; `deny` means Mezmo blocked it.
+Allowed does not mean it ran: Codex can still block it at its own approval check.
+Read the tool's own result to say whether it ran.
+
+Only a list read to its end, with no `meta.nextCursor`, and no match means Mezmo Governance did not check the call. If it was blocked, relay the hook's
+message too. The user trusts the five Mezmo hooks
+in `/hooks` (step 6), or turns governance on for this environment with setup (step 4). `--status`
+(step 1) shows whether governance is on.
+
+If the tools are missing, or Mezmo refuses the read, the result is unknown, not a pass. Tell the
+user Mezmo couldn't show the decision, and don't say the session is governed. The tools are missing
+when an older setup turned on only the ledger tools: the user runs setup again (step 4), then quits
+Codex completely and starts it again. A refusal names what the token lacks.
+
 Then the user can ask Codex to investigate an incident: it reads the Mezmo ledger first.
+
+The same steps, for any agent, are in the Set up Mezmo guide:
+https://github.com/mezmo/agent-plugins/blob/main/docs/set-up-mezmo.md
 
 To undo all of it, the user runs `~/.mezmo/bin/mezmo-setup --remove` in their own terminal, as in step
 4: it deletes this environment's saved tokens, the settings and the MCP entry setup wrote, and turns

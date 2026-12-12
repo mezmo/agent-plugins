@@ -778,6 +778,8 @@ class ReviewFixTests(SetupTestCase):
         self.assertIn(f"MCP URL:    {DEV} ({self.home / '.claude' / 'settings.json'})", out)
         self.assertIn("This session still uses https://mcp.mezmo.com/mcp", out)
         self.assertIn("Personal access token for api.use.dev.mezmo.it: none", out)
+        # Setup with no --mcp-url uses the URL on that MCP URL line: get-started takes it when none is named.
+        self.assertEqual(setup.current_url(None, self.cwd)[0], DEV)
         send = FakeSend((202, '{"accepted": 0}'))
         code, out, err = self.run_setup("save-key", "--kind", "pat", "--key-file", self.key_file(), "--delete-key-file",
                                         send=send)
@@ -785,6 +787,9 @@ class ReviewFixTests(SetupTestCase):
         self.assertEqual(send.calls[0][1], "https://api.use.dev.mezmo.it/v1/audit/events")
         code, out, _ = self.run_setup("status", "--mcp-url", "https://mcp.mezmo.com/mcp")
         self.assertIn("MCP URL:    https://mcp.mezmo.com/mcp (--mcp-url)", out)
+        # With --mcp-url, status never says the session uses another URL: get-started reads bare status.
+        code, out, _ = self.run_setup("status", "--mcp-url", DEV)
+        self.assertNotIn("This session still uses", out)
 
     def test_remove_without_config_still_deletes_this_hosts_keys(self) -> None:
         mezmo_env.write_settings(str(self.home), governance=False, ledger=True, host="api.mezmo.com")
