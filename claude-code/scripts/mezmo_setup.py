@@ -18,8 +18,10 @@ governance go to the Mezmo API derived from it. Production unless MEZMO_MCP_URL 
   remove     delete the settings and this host's keys, and MEZMO_MCP_URL from the user's settings
              (--here: from this directory's)
 
-Keys are only ever read from a private file (--key-file, which mezmo_common.py create-key-file
-makes), so they never appear in a command line, and they are never printed.
+Keys never appear in a command line, and they are never printed. save-key reads a key from a
+private file (--key-file, which mezmo_common.py create-key-file makes), or, without one, at a
+hidden getpass prompt. Claude Code gives its commands no terminal: there, save-key reads nothing,
+prints the command for the user to run in a terminal of their own, and exits 3.
 """
 
 from __future__ import annotations
@@ -27,13 +29,16 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import datetime
+import getpass
 import json
 import os
 import pathlib
 import re
+import shlex
 import sys
 import subprocess
 import uuid
+import warnings
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple
 
 import mezmo_common as mc
@@ -704,6 +709,52 @@ def remove(here: bool, cwd: pathlib.Path) -> int:
     return 0
 
 
+# --- the hidden prompt ---------------------------------------------------------------------------
+
+NEEDS_TERMINAL = 3
+
+
+def interactive() -> bool:
+    """Whether a person can answer: stdin is a terminal. Never raises."""
+    try:
+        return sys.stdin.isatty()
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def terminal_command(args: argparse.Namespace, cwd: pathlib.Path) -> str:
+    """This save-key, as the user runs it in a terminal of their own: from this directory, by full paths, and with
+    the MCP URL and account resolved here. The terminal's environment may lack this session's MEZMO_MCP_URL or
+    MEZMO_ACCOUNT, and would then send the token to another environment or save it for another account."""
+    script = pathlib.Path(__file__).resolve()
+    url = current_url(args.mcp_url, cwd)[0] or ms.PRODUCTION_MCP_URL
+    ms.api_base(url)  # one that can't be a Mezmo URL fails here, not in the user's terminal
+    argv = ["save-key", "--kind", args.kind, "--mcp-url", url, "--account", current_account(args.account, cwd) or ""]
+    if args.here:
+        argv.append("--here")
+    return " ".join(shlex.quote(str(part)) for part in ("cd", cwd)) + " && " + " ".join(
+        shlex.quote(str(part)) for part in (sys.executable, script, *argv))
+
+
+def ask_key(kind: str) -> str:
+    """The key, typed at a getpass prompt that never shows it. A prompt that would show it is refused."""
+    what = ("Mezmo personal access token; create one in Mezmo under User Preferences > Access Tokens"
+            if kind == ms.PAT else "Mezmo governance service token")
+    with warnings.catch_warnings():
+        # getpass warns, then reads with echo on, when it can't turn echo off: never read a key that way.
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            key = getpass.getpass(f"{what} (not shown): ").strip()
+        except getpass.GetPassWarning:
+            raise SetupError("this terminal can't hide what is typed, so no token was read. Nothing was saved. "
+                             "Run it in another terminal, or pass the token in a private file (--key-file).") from None
+        except (EOFError, KeyboardInterrupt):
+            raise SetupError("no token was typed. Nothing was saved.") from None
+    if not key or any(c in key for c in "\r\n\x00"):
+        raise SetupError("no token was typed. Nothing was saved.")
+    return key
+
+
 # --- command line --------------------------------------------------------------------------------
 
 
@@ -721,7 +772,8 @@ def _parser() -> argparse.ArgumentParser:
                      "it stays while the API host does. save-key --kind pat --here sets it from the token")
     save = sub.add_parser("save-key", help="Check a key against Mezmo and save it for the API host", allow_abbrev=False)
     save.add_argument("--kind", choices=ms.KINDS, required=True)
-    save.add_argument("--key-file", type=pathlib.Path, required=True, help="a private 0600 file holding the key")
+    save.add_argument("--key-file", type=pathlib.Path,
+                      help="a private 0600 file holding the key; without it, a hidden prompt at a terminal asks for it")
     save.add_argument("--delete-key-file", action="store_true", help="delete the key file afterwards, even on failure")
     save.add_argument("--mcp-url", help="save it for this MCP URL's environment instead of the current one")
     save.add_argument("--account", help="save it for this account id instead of the current one ('' for none)")
@@ -810,8 +862,16 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
             print("Start a new Claude Code session (or /reload-plugins) for it to apply.")
             return 0
         if args.command == "save-key":
+            if args.key_file is None:
+                if args.delete_key_file:
+                    raise SetupError("--delete-key-file needs --key-file")
+                if not interactive():
+                    print("No terminal here, so no token was read. Ask the user to run this in a terminal window of "
+                          "their own; it asks for the token at a prompt that doesn't show it:")
+                    print(f"  {terminal_command(args, cwd)}")
+                    return NEEDS_TERMINAL
             try:
-                key = mc.read_key_file(args.key_file)
+                key = mc.read_key_file(args.key_file) if args.key_file is not None else ask_key(args.kind)
                 here = args.here and args.kind == ms.PAT
                 if here:
                     # Checked first, so a settings file it can't write never leaves a token saved for nothing.

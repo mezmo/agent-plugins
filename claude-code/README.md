@@ -48,7 +48,9 @@ What Mezmo does with this data is covered by the
    Installing asks for nothing. Until you run setup, the plugin records nothing and blocks nothing,
    and says so at the start of each session.
 2. **Create a personal access token** in Mezmo under **User Preferences > Access Tokens**.
-3. **Run `/mezmo:setup`.** It is the only setup: it checks the token with Mezmo and saves it, turns
+3. **Run `/mezmo:setup`.** It is the only setup: it gives you a command to run in a terminal of your
+   own, which takes the token at a hidden prompt, never in the chat
+   ([Passing a token safely](#passing-a-token-safely)), checks it with Mezmo and saves it. Setup turns
    the [ledger](#ledger) on, connects [Mezmo MCP](#mezmo-mcp), and asks whether to turn on
    [governance](#governance) and [telemetry](#telemetry). Then run `/reload-plugins`, or start a
    new session.
@@ -167,13 +169,21 @@ tokens from inside Claude Code.
 
 ## Passing a token safely
 
-Setup takes each token from a private file, so no token is ever in a Bash command, which the ledger
-records. `python3 scripts/mezmo_common.py create-key-file` creates an empty file (0600) in a private
-directory (0700). Setup asks which way you want: fill it yourself (recommended, for example
-`! pbpaste > "<path>"` on macOS), or paste the token in the chat for Claude's Write tool. A
-pasted token stays in the conversation's transcript, so setup warns first. Then pass its path with
-`--key-file "<path>" --delete-key-file`. Never fill it with a Bash command containing the token.
-Use a fresh file for each command.
+No token is ever in the chat or in a Bash command, which the ledger records. A token in the chat
+would go to the model provider and stay in the transcript and the local session log, so setup never
+asks for one there, and won't use one pasted anyway: delete that token in Mezmo and make a new one.
+
+You type the personal access token at a hidden prompt in a terminal of your own, as the Codex
+plugin's setup does. Claude Code gives its commands no terminal, so `/mezmo:setup` prints the
+command to run, such as
+`cd <project> && python3 <plugin>/scripts/mezmo_setup.py save-key --kind pat`. It asks for the token
+without showing it, checks it with Mezmo and saves it. Setup then reads status to see it saved.
+
+The ingestion key, and a token you can't type at a terminal, go through a private file.
+`python3 scripts/mezmo_common.py create-key-file` creates an empty file (0600) in a private
+directory (0700). Fill it yourself, for example `! pbpaste > "<path>"` on macOS, or in an editor.
+Setup then passes its path with `--key-file "<path>" --delete-key-file`. Never fill it with a Bash
+command containing the token. Use a fresh file for each command.
 
 The scripts reject symlinks, hard links, shared permissions and files owned by another user.
 Key files need macOS or Linux; on Windows the helper stops before a file is created.
@@ -183,8 +193,7 @@ argument-parsing failure, use `python3 scripts/mezmo_common.py delete-key-file "
 Setup saves each token for its Mezmo environment's API host: in the macOS Keychain (service
 `mezmo`, account `<api host> pat` or `<api host> governance`), the Linux keyring through
 `secret-tool`, or else `~/.mezmo/keys/<api host>.<pat|governance>` (0600). A token is only ever
-sent to the host it was saved for. File input does not erase earlier chat, so prefer filling the
-file yourself if the token should stay out of the conversation.
+sent to the host it was saved for.
 
 ## Governance
 

@@ -19,7 +19,8 @@ class SetupSkillTests(unittest.TestCase):
     def test_each_token_says_where_to_make_it(self) -> None:
         pat = self.text[self.text.index("## 4. "):self.text.index("## 5. ")]
         self.assertIn("**User Preferences > Access Tokens**", pat)
-        self.assertIn("save-key --kind pat --key-file", pat)
+        self.assertIn("save-key --kind pat [--mcp-url <url>] [--here]", pat)
+        self.assertNotIn("save-key --kind pat --key-file", pat)
         governance = self.text[self.text.index("## 5. "):self.text.index("## 6. ")]
         # Governance runs on the personal access token: no second token to ask for.
         self.assertNotIn("Organization > API Keys", governance)
@@ -32,16 +33,41 @@ class SetupSkillTests(unittest.TestCase):
         self.assertIn("even when the user chose only", before_on)
         self.assertIn("save-key --kind pat", before_on)
 
-    def test_the_user_picks_the_file_or_the_chat_and_is_warned_about_the_chat(self) -> None:
-        step = self.text[self.text.index("### Pass new tokens through a private file"):self.text.index("## 4. ")]
-        own = step.index("**Recommended: fill the file yourself.**")
-        chat = step.index("**Or paste it in the chat.**")
-        self.assertLess(own, chat)
+    def test_no_token_is_ever_taken_from_the_chat(self) -> None:
+        # A token in the chat goes to the model provider, the transcript and the local session log.
+        self.assertNotIn("paste it in the chat", self.text)
+        self.assertNotIn("Write file tool", self.text)
+        self.assertNotIn("then use it", self.text)
+        self.assertIn("Never ask for a token in the chat, and never offer that", self.text)
+        # One pasted anyway is never used: it has already left the machine.
+        pasted = self.text[self.text.index("If the user pastes a token in the chat anyway"):]
+        self.assertIn("don't use it", pasted[:400])
+        self.assertIn("delete that token in Mezmo", pasted[:400])
+
+    def test_the_personal_access_token_is_typed_at_a_hidden_prompt_in_the_users_terminal(self) -> None:
+        step = self.text[self.text.index("### Hand over new tokens"):self.text.index("## 4. ")]
+        # Claude Code's Bash has no terminal: the script prints the command for the user to run in theirs.
+        self.assertIn("prints a command and exits 3", step)
+        self.assertIn("in a terminal window of their own", step)
+        self.assertIn("hidden prompt", step)
+        # Then status, not the user's word alone, says the token is saved.
+        self.assertIn("Run status (step 3) again", step)
+        # A changed token is saved and checked.
+        self.assertIn("Note the `Personal access token for` line before", step)
+        self.assertIn("A token other than the one noted", step)
+        # The same token saved again, after an admin granted it a permission, is done too: save-key's own success
+        # line names the token status shows, and check proves it works. A failed or cancelled save prints no such
+        # line, and the old token left saved can't pass as done.
+        self.assertNotIn("the same token as before means nothing was saved", step)
+        same = step[step.index("The same token, or none"):]
+        self.assertIn("`ok saved the personal access token`", same)
+        self.assertIn("the token and environment status shows", same)
+        self.assertIn('mezmo_setup.py" check [--mcp-url <url>]', same)
+        self.assertIn("exits 0 with no `FAIL` line", same)
+        self.assertIn("Otherwise nothing was saved", same)
+        # The private file stays for the ingestion key, and for a person who can't run the command.
+        self.assertIn("create-key-file", step)
         self.assertIn('`! pbpaste > "<KEY_FILE>"`', step)
-        warning = step[chat:]
-        for words in ("stays in this conversation's transcript", "model provider", "local session log"):
-            self.assertIn(words, warning)
-        self.assertIn("If the user pastes a token without being asked, give the same warning once", step)
 
     def test_no_token_goes_in_a_command_line(self) -> None:
         self.assertNotIn("--key ", self.text.replace("--key-file", ""))
