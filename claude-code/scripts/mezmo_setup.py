@@ -17,6 +17,8 @@ governance go to the Mezmo API derived from it. Production unless MEZMO_MCP_URL 
   check      ask Mezmo whether it accepts the saved keys; records nothing
   remove     delete the settings and this host's keys, and MEZMO_MCP_URL from the user's settings
              (--here: from this directory's)
+  scan       list what this machine could send to Mezmo and propose pipeline sources (mezmo_scan.py);
+             reads only, changes nothing; --json for a machine-readable result
 
 Keys are only ever read from the clipboard (--from-clipboard) or a private file (--key-file), so they
 never appear in a command line, and they are never printed.
@@ -37,6 +39,7 @@ import uuid
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple
 
 import mezmo_common as mc
+import mezmo_scan
 import mezmo_settings as ms
 
 SERVER = "plugin:mezmo:mezmo"
@@ -755,6 +758,8 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--account", help="for this account instead of the one the settings files name ('' for none)")
     gone = sub.add_parser("remove", help="Delete the settings, this host's keys and MEZMO_MCP_URL")
     gone.add_argument("--here", action="store_true", help="only clear this directory's MEZMO_MCP_URL")
+    look = sub.add_parser("scan", help="List what this machine could send to Mezmo; changes nothing", allow_abbrev=False)
+    look.add_argument("--json", action="store_true", help="print the result as JSON")
     return parser
 
 
@@ -932,6 +937,8 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
             return check(send, cwd, args.mcp_url, args.account)
         if args.command == "remove":
             return remove(args.here, cwd)
+        if args.command == "scan":
+            return mezmo_scan.report(args.json)
     except (SetupError, ms.SettingsError, ValueError, OSError, subprocess.SubprocessError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1

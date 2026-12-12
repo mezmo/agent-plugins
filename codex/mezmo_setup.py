@@ -10,6 +10,7 @@ passes; an older setup's governance service token keeps working instead while it
     python3 mezmo_setup.py --mcp-url https://mcp.use.dev.mezmo.it/mcp   # another Mezmo environment
     python3 mezmo_setup.py --status            # what is saved, never a key
     python3 mezmo_setup.py --remove            # delete the settings, this environment's keys and the MCP entry
+    python3 mezmo_setup.py --scan [--json]     # what this machine could send to Mezmo; reads only, changes nothing
 
 Everything follows one MCP URL: the `url` of [mcp_servers.mezmo] in Codex's config.toml, which this
 writes (production unless --mcp-url says otherwise). The ledger and governance use the Mezmo API next
@@ -971,6 +972,9 @@ def main(argv: Optional[list] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     parser.add_argument("--remove", action="store_true", help="delete the settings, this environment's keys and the MCP entry")
     parser.add_argument("--status", action="store_true", help="show what is saved, never a key")
+    parser.add_argument("--scan", action="store_true",
+                        help="list what this machine could send to Mezmo and propose pipeline sources; changes nothing")
+    parser.add_argument("--json", action="store_true", help="with --scan, print the result as JSON")
     parser.add_argument("--ledger", choices=("on", "off"), help="turn the ledger on or off (default: as saved, else on)")
     parser.add_argument("--no-ledger", action="store_true", help="the same as --ledger off")
     parser.add_argument(
@@ -996,6 +1000,12 @@ def main(argv: Optional[list] = None) -> int:
     try:
         if args.delete_key_file and not files:
             parser.error("--delete-key-file requires --key-file or --governance-key-file")
+        if args.json and not args.scan:
+            parser.error("--json requires --scan")
+        if args.scan:
+            # Imported here: a copy of this script installed without mezmo_scan.py keeps every other option.
+            import mezmo_scan
+            return mezmo_scan.report(args.json)
         if args.remove:
             return remove()
         if args.status:

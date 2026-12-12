@@ -162,3 +162,18 @@ Then the user can ask Codex to investigate an incident: it reads the Mezmo ledge
 To undo all of it, the user runs `~/.mezmo/bin/mezmo-setup --remove` in their own terminal, as in step
 4: it deletes this environment's saved tokens, the settings and the MCP entry setup wrote, and turns
 Mezmo off for the Claude Code plugin too.
+
+## 8. Optional: what this machine could send
+
+Only if the user asks what to send to Mezmo, or wants a first pipeline, run the scan yourself:
+
+```bash
+python3 "<plugin root>/mezmo_setup.py" --scan
+```
+
+It reads only and changes nothing. It lists Kubernetes contexts and namespaces, running Docker
+containers, cloud CLI profile names, OpenTelemetry Collector, Vector and Fluent Bit configs with
+their source types, and log folders. Then it proposes Mezmo pipeline source types. Show the user
+the summary and the proposals. Create nothing from them. A probe marked `absent`, `timeout` or
+`error` is unknown, not a no: the sandbox may stop `kubectl` from reaching the cluster. Add
+`--json` for a result another step can read.

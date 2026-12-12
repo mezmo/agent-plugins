@@ -26,6 +26,7 @@ sends nothing to Anthropic or to anyone else.
 | [Governance](#governance) | You turn it on with `/mezmo:setup governance` | `https://api.mezmo.com/governance/workflow/authorize` | Each Bash command, split into its parts, and each MCP tool call with its arguments, before it runs, and the personal access token (an older setup's governance service token until it moves) |
 | [Telemetry](#telemetry) | You turn it on with `/mezmo:setup telemetry` | `https://logs.mezmo.com/otel` | Claude Code's own OpenTelemetry metrics, events and traces, sent by Claude Code from the settings setup writes. Prompt text, response text and tool details only if you opt in. Once per session the status display checks the ingestion key with an empty request |
 | Setup and `/mezmo:test` | You run them | The Mezmo API | Checks that record nothing: an empty batch to the ledger, and a status read of a made-up governance decision |
+| Setup's scan | You ask setup for it | Nowhere: it prints to the session | What this machine could send to Mezmo: Kubernetes contexts and namespaces, running Docker containers, cloud CLI profile names, collector configs' source types and log folders. Names and paths only, never a value; it changes nothing |
 
 On your machine, setup keeps each token in the macOS Keychain, the Linux keyring or a file under
 `~/.mezmo/keys` readable only by you, and its settings in `~/.mezmo/config.json`. Ledger records

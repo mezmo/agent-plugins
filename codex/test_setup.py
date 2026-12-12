@@ -1399,6 +1399,44 @@ class KeyFileCopyTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
 
 
+class ScanTests(unittest.TestCase):
+    """--scan lists what this machine could send to Mezmo (mezmo_scan.py, shared with Claude Code's plugin)."""
+
+    def run_scan(self, *args: str) -> tuple:
+        folder = Path(tempfile.mkdtemp(prefix="mezmo-scan-"))
+        self.addCleanup(__import__("shutil").rmtree, folder, True)
+        home, empty = folder / "home", folder / "bin"
+        (home / ".aws").mkdir(parents=True)
+        empty.mkdir()
+        (home / ".aws" / "config").write_text("[default]\n[profile dev]\naws_secret_access_key = canary-aws-secret\n")
+        env = {"HOME": str(home), "PATH": str(empty), "AWS_CONFIG_FILE": str(home / ".aws" / "config"),
+               "CLOUDSDK_CONFIG": str(home / ".gcloud"), "AZURE_CONFIG_DIR": str(home / ".azure")}
+        out = StringIO()
+        with patch.dict(os.environ, env), redirect_stdout(out):
+            code = mezmo_setup.main(["--scan", *args])
+        return code, out.getvalue(), sorted(str(path) for path in folder.rglob("*"))
+
+    def test_scan_prints_json_profiles_never_secrets_and_changes_nothing(self) -> None:
+        code, out, after = self.run_scan("--json")
+        self.assertEqual(code, 0)
+        result = json.loads(out)
+        self.assertEqual(result["scan"]["aws"]["profiles"], ["default", "dev"])
+        self.assertEqual(result["scan"]["kubernetes"]["status"], "absent")
+        self.assertIn({"from": "aws", "source_type": "s3"},
+                      [{k: item[k] for k in ("from", "source_type")} for item in result["proposals"]])
+        self.assertNotIn("canary-aws-secret", out)
+        self.assertEqual(len(after), 4)  # home, home/.aws, its config and the empty bin: nothing written
+
+    def test_scan_prints_a_summary(self) -> None:
+        code, out, _ = self.run_scan()
+        self.assertEqual(code, 0)
+        self.assertIn("read only; nothing was changed", out)
+
+    def test_json_needs_scan(self) -> None:
+        with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+            mezmo_setup.main(["--json"])
+
+
 class SkillTests(unittest.TestCase):
     def skills(self) -> dict:
         manifest = json.loads((ADAPTER_DIR / ".codex-plugin" / "plugin.json").read_text(encoding="utf-8"))
@@ -1423,6 +1461,14 @@ class SkillTests(unittest.TestCase):
                 self.assertNotIn("plugins/cache", text)
                 self.assertIsNone(re.search(r"\b\d+\.\d+\.\d+\b", text))
                 self.assertIn(f"<plugin root>/skills/{name}/SKILL.md", text)
+
+    def test_setup_offers_the_read_only_scan(self) -> None:
+        text = " ".join(self.skills()["mezmo-setup"].split())
+        step = text[text.index("## 8. Optional: what this machine could send"):]
+        self.assertIn('python3 "<plugin root>/mezmo_setup.py" --scan', step)
+        self.assertIn("It reads only and changes nothing.", step)
+        self.assertIn("Create nothing from them.", step)
+        self.assertIn("is unknown, not a no", step)
 
     def test_setup_hands_the_user_one_terminal_command_that_asks_for_the_key(self) -> None:
         text = self.skills()["mezmo-setup"]

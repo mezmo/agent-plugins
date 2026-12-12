@@ -112,6 +112,7 @@ script runs it, it asks nothing and needs a token from `--key-file` or
 | `--skip-codex-check` | Don't check the `codex` on `PATH`: for a Codex app or IDE extension that is 0.174.0 or later while that `codex` is older |
 | `--status` | Show what is saved, never a token |
 | `--remove` | Delete this environment's tokens, `~/.mezmo/config.json` and the MCP entry setup wrote |
+| `--scan` | List what this machine could send to Mezmo (Kubernetes contexts, Docker containers, cloud CLI profiles, collector configs, log folders) and propose Mezmo pipeline sources. Reads only and changes nothing; prints names, paths and source types, never a value. `--json` prints it as JSON |
 
 A token never goes through the chat or a command line: the ledger records
 each shell command's arguments, so a token there would end up in it.
@@ -278,12 +279,13 @@ for `~/.codex`.
 
 1. Copy both hook scripts, the governance hook and the ledger hook, the
    [investigation](#investigations) CLI, the settings loader both hooks
-   import, and the setup command with its key-file and MCP helpers:
+   import, and the setup command with its key-file, MCP and scan helpers:
 
 ```bash
 mkdir -p ~/.codex/hooks
 cp codex/mezmo_governance_hook.py codex/mezmo_ledger_hook.py codex/ledger_investigation.py \
-  codex/mezmo_settings.py codex/mezmo_setup.py codex/mezmo_key_file.py codex/mezmo_mcp_headers.py ~/.codex/hooks/
+  codex/mezmo_settings.py codex/mezmo_setup.py codex/mezmo_key_file.py codex/mezmo_mcp_headers.py \
+  codex/mezmo_scan.py ~/.codex/hooks/
 ```
 
 2. Merge [hooks.example.json](hooks.example.json) into `~/.codex/hooks.json`, or

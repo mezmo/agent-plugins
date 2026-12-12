@@ -65,6 +65,13 @@ class SetupSkillTests(unittest.TestCase):
         self.assertIn("Mezmo MCP and governance all use one **personal access token**", self.text)
         self.assertIn("leave `--from-clipboard` out of the `configure` command", self.text)
 
+    def test_the_optional_scan_proposes_sources_and_changes_nothing(self) -> None:
+        step = self.text[self.text.index("## 8. Optional: what this machine could send"):]
+        self.assertIn('python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" scan', step)
+        self.assertIn("It reads only and changes nothing.", step)
+        self.assertIn("Create nothing from them.", step)
+        self.assertIn("is unknown, not a no", step)
+
     def test_no_token_goes_in_a_command_line(self) -> None:
         self.assertNotIn("--key ", self.text.replace("--key-file", ""))
         self.assertNotIn("--use-saved-key", self.text)
