@@ -44,6 +44,12 @@ Known limits, not vulnerabilities:
   that can read them can call Mezmo with it. Give the agent's service account
   no write access to policies or agents, and keep `MEZMO_GOVERNANCE_ADMIN_KEY`,
   which `./mezmo-governance policy` uses, out of the agents' environment.
+- With a `MEZMO_EXPERIMENTAL` flag, setup and `policy apply` assign a
+  policy to an agent that reads unassigned. Mezmo's agent update takes no
+  condition, so a policy an admin assigns in the moment between that read
+  and the write is replaced; the read-back after the write sees only a
+  later one. Closing it needs Mezmo to refuse the update when the agent's
+  policy is no longer the one the caller read.
 
 ## Data handling
 

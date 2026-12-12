@@ -219,6 +219,10 @@ call passes. The new agent gets the account's default policy, which may differ f
 agent's. The service token stays saved, so a Codex plugin not yet updated keeps working; setup
 prints how to remove it once both plugins are updated.
 
+For a demo before LOG-25677 gives every account a default policy, `MEZMO_EXPERIMENTAL=admin-default-policy`
+lets setup put the agent on an allow-all policy with an admin key, as the
+[root README](../README.md#experimental-demo-flags) says. Off by default.
+
 Once it is on, governance fails closed: with no token saved for the environment in use,
 an MCP URL with no Mezmo API, or an unreadable `~/.mezmo/config.json`, every Bash and MCP call is
 blocked, with a message that says how to fix it. Governance sends to

@@ -2284,6 +2284,20 @@ class PolicyTests(CliTestCase):
         self.assertIn(f"draft {draft} is already open", again.stdout)
         self.assertEqual(self.writes(), [])
 
+    def test_the_publish_flag_accepts_the_draft_apply_writes(self) -> None:
+        # MEZMO_EXPERIMENTAL=admin-policy-apply (MEZMOPM-24): apply publishes, as before LOG-25744, for a demo.
+        self.cli("install", "claude-code")
+        self.env["MEZMO_EXPERIMENTAL"] = "admin-policy-apply"
+        before = self.mock_policy["revision_id"]
+        result = self.policy("apply", "--yes")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([method for method, _ in self.writes()], ["POST", "PUT", "PATCH"])
+        self.assertIsNone(self.mock_policy["draft"])
+        self.assertNotEqual(self.mock_policy["revision_id"], before)
+        self.assertIn({"op": "in", "value": ["Bash"]}, [rule["definition"]["tool"] for rule in self.mock_policy["rules"]])
+        self.assertIn("accepted [experimental: admin-policy-apply]", result.stdout)
+        self.assertNotIn(ADMIN, result.stdout + result.stderr)
+
     def test_apply_yes_writes_through_a_draft_and_keeps_every_rule(self) -> None:
         self.cli("install", "claude-code")
         kept = flat({"op": "eq", "value": "Write"}, "approval_required")
