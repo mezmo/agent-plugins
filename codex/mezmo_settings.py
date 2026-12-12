@@ -974,10 +974,21 @@ def default_policy_bridge(send: JsonSend, base: str, probe: dict, request: dict,
         return AgentCheck(False, f"{BRIDGE} the agent has policy {agent.get('policy_id')} by now, so setup leaves it as"
                                  " it is: run setup again")
     else:
+        # Mezmo's PUT takes no condition: a policy an admin assigns between the read above and the PUT is
+        # replaced unseen (SECURITY.md). The read-back sees one assigned after it.
         path = f"{base}{AGENT_PATH}/{quote(str(agent.get('agent_id')), safe='')}"
         status, body = call("PUT", path, {"name": agent.get("name"), "policy_id": policy_id})
         if status != 200:
             return _bridge_refused("assigning the policy to the agent", status, body, policy_id)
+        status, body = call("GET", path, None)
+        back = body.get("data") if isinstance(body.get("data"), dict) else {}
+        if status != 200 or back.get("agent_id") != agent.get("agent_id"):
+            return AgentCheck(False, f"{BRIDGE} Mezmo took the assign of policy {policy_id}, but the agent could not be"
+                                     f" read back (HTTP {status}), so which policy it has is unknown: check it in"
+                                     " Mezmo Governance, then run setup again")
+        if back.get("policy_id") != policy_id:
+            return AgentCheck(False, f"{BRIDGE} the agent reads back policy {back.get('policy_id')}, not {policy_id}:"
+                                     " someone assigned it another policy meanwhile, so setup leaves it as it is")
     result = probe_agent(send, base, probe, None, str(request.get("instance_id")))
     how = "created" if made else "found"
     if not result.ok:

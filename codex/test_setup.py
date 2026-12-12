@@ -855,7 +855,8 @@ class OneKeyGovernanceTests(NonInteractiveCase):
             answers = {("GET", "/v3/governance/policy"): (200, {"data": [], "meta": {"page": {"next": None}}}),
                        ("POST", "/v3/governance/policy"): (201, {"data": {"policy_id": "p-new"}}),
                        ("GET", "/v3/governance/agent"): (200, {"data": [agent]}),
-                       ("PUT", "/v3/governance/agent/a-1"): (200, {"data": {}})}
+                       ("PUT", "/v3/governance/agent/a-1"): (200, {"data": {}}),
+                       ("GET", "/v3/governance/agent/a-1"): (200, {"data": {**agent, "policy_id": "p-new"}})}
             if (method, path) in answers:
                 self.sent.append((method, path, key, json.loads(body) if body else None))
                 return answers[(method, path)]
@@ -874,7 +875,8 @@ class OneKeyGovernanceTests(NonInteractiveCase):
         self.assertIn("[experimental: admin-default-policy]", text)
         self.assertEqual([(method, path, key) for method, path, key, _ in self.sent if key == admin], [
             ("GET", "/v3/governance/policy", admin), ("POST", "/v3/governance/policy", admin),
-            ("GET", "/v3/governance/agent", admin), ("PUT", "/v3/governance/agent/a-1", admin)])
+            ("GET", "/v3/governance/agent", admin), ("PUT", "/v3/governance/agent/a-1", admin),
+            ("GET", "/v3/governance/agent/a-1", admin)])
         self.assertEqual([key for _, path, key, _ in self.sent if path == "/governance/workflow/authorize"], [KEY, KEY])
         self.assertEqual(self.config()["governance"], {PRODUCTION_HOST: True})
         self.assert_no_token_written()
