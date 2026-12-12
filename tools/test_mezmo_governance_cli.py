@@ -8,6 +8,7 @@ including what each leaves behind after an uninstall.
 from __future__ import annotations
 
 import ast
+import contextlib
 import getpass
 import io
 import json
@@ -2187,6 +2188,37 @@ def flat(tool: dict, recourse: str, namespace: dict = None) -> dict:
     """A rule as the policy API returns it."""
     definition = {"recourse": recourse, "tool": tool, **({"namespace": namespace} if namespace else {})}
     return mock_governance.compiled(definition)
+
+
+class ServerTextTests(unittest.TestCase):
+    """Server and hook text in a printed line: masked before any cut, safe before print (sd:13537)."""
+
+    def test_a_failed_apply_prints_its_failure_safe(self) -> None:
+        record = {"agent_id": "a1", "name": "a", "runtime_name": "claude-code", "policy_id": "p1"}
+        policy = {"policy_id": "p1", "name": "p", "rules": []}
+        failure = cli.Failure(f"write the draft: Mezmo said {HEX_KEY}\nok    forged\x1b[2J")
+        out = io.StringIO()
+        with mock.patch.object(cli, "write_rules", side_effect=failure), contextlib.redirect_stdout(out):
+            code = cli.policy_apply("https://example.test/v3/governance", "k" * 12, [record], [policy], record,
+                                    ["claude-code"], True)
+        self.assertEqual(code, 1)
+        self.assertNotIn(HEX_KEY, out.getvalue())
+        self.assertNotIn("\x1b", out.getvalue())
+        self.assertNotIn("\nok    forged", out.getvalue())
+        self.assertIn("FAIL  p: write the draft: Mezmo said ****\\nok    forged\\x1b[2J", out.getvalue())
+
+    def test_a_hook_reply_is_masked_before_its_cut(self) -> None:
+        # The cut at 200 characters would leave a kept key's prefix that the line's mask no longer matches.
+        key = "cut-key-8e41b07a5c93"
+        cli.setup_output.keep_secret(key)
+        said = "x" * 190 + key
+        for text, want in ((cli.DENIED + said, "denied"), (said, "error")):
+            with self.subTest(want=want):
+                outcome, detail = cli.live_outcome(subprocess.CompletedProcess([], 2, text, ""))
+                self.assertEqual(outcome, want)
+                self.assertNotIn(key[:6], cli.setup_output.mask(detail))
+                self.assertTrue(detail.endswith("***"), detail)
+        self.assertEqual(cli.hook_detail(said), "x" * 190 + "***")
 
 
 class StarterDraftInterruptTests(unittest.TestCase):

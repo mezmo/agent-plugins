@@ -1285,6 +1285,11 @@ def strings(value: Any) -> list:
 DENIED = "denied this exact tool call: "
 
 
+def hook_detail(text: str) -> str:
+    """A hook's own text on one bounded line, masked first: the cut would leave a kept key's prefix unmasked."""
+    return doctor.hook.error_detail(setup_output.mask(text))
+
+
 def live_outcome(result: subprocess.CompletedProcess) -> tuple:
     """('allowed' | 'denied' | 'pending approval' | 'error', detail) from one hook or plugin run."""
     texts = []
@@ -1297,10 +1302,10 @@ def live_outcome(result: subprocess.CompletedProcess) -> tuple:
         return "pending approval", ""
     for text in texts:
         if DENIED in text:
-            return "denied", doctor.hook.error_detail(text.split(DENIED, 1)[1])
+            return "denied", hook_detail(text.split(DENIED, 1)[1])
     if result.returncode == 0 and not doctor.denied(result):
         return "allowed", ""
-    return "error", doctor.hook.error_detail(next((text for text in reversed(texts) if text.strip()), "no output"))
+    return "error", hook_detail(next((text for text in reversed(texts) if text.strip()), "no output"))
 
 
 class Stopped(Exception):
@@ -1433,7 +1438,7 @@ def smoke_calls(names: list, env: dict, live: bool, seconds: float) -> int:
                     print(f"ok    {name}: {tool} was {label} by the mock ({shown(path)})", flush=True)
                 else:
                     failed = True
-                    detail = doctor.hook.error_detail(said.strip().splitlines()[-1] if said.strip() else "no output")
+                    detail = hook_detail(said.strip().splitlines()[-1] if said.strip() else "no output")
                     print(f"FAIL  {name}: {tool} should be {label}, exit {result.returncode}: {detail}", flush=True)
     if not tried and not failed:
         print(f"FAIL  smoke: no installed hook to run; install one with {LAUNCHER} install <agent>", flush=True)
@@ -1894,7 +1899,8 @@ def policy_apply(base: str, key: str, records: list, policies: list, fixed: Opti
         try:
             added, kept, draft_id = write_rules(base, key, policy, chosen, show, publish)
         except Failure as error:
-            print(f"FAIL  {safe(policy.get('name'))}: {error}", flush=True)
+            # Its text can quote the server's reply: safe, as every other server value here.
+            print(f"FAIL  {safe(policy.get('name'))}: {safe(error)}", flush=True)
             failed = True
             continue
         if publish:
