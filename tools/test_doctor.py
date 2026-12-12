@@ -1733,6 +1733,35 @@ class CodexTests(DoctorTestCase):
         self.assertNotIn("server-line-example", result.stdout)
 
 
+    def test_the_mcp_header_helpers_own_output_is_never_shown(self) -> None:
+        # The helper prints the token, and Codex hands it variables the doctor never sees: its stderr, and
+        # the command a failed start quotes, are left out (sd:13537).
+        helper_key = "helper-key-6d2f9a0c41"
+        cases = (
+            (f"echo 'Token {helper_key}' >&2; exit 3", "exited 3"),
+            (f"/nonexistent/{helper_key}", "exited 127"),
+        )
+        self.agent("codex", "codex-cli 0.174.0")
+        for helper, words in cases:
+            with self.subTest(words=words):
+                self.mcp(f'[mcp_servers.mezmo]\nurl = "MCP_URL"\nhttp_headers_helper = "{helper}"\n')
+                result = self.doctor()
+                self.assertNotIn(helper_key, result.stdout + result.stderr)
+                self.assertIn(words, self.assertStatus(result, "Codex MCP auth", "warn"))
+        # A helper that does not start, or does not finish, is named without its command.
+        sys.path.insert(0, str(REPO / "tools"))
+        import doctor
+
+        server = {"http_headers_helper": f"/x/{helper_key}", "http_headers_helper_env_vars": []}
+        for error in (FileNotFoundError(2, "No such file or directory", f"/x/{helper_key}"),
+                      subprocess.TimeoutExpired([f"/x/{helper_key}"], 10)):
+            with self.subTest(error=type(error).__name__), mock.patch.object(doctor.subprocess, "run", side_effect=error), \
+                    mock.patch.object(doctor, "codex_dotenv", dict):
+                headers, how = doctor.codex_mcp_headers(server, (0, 174, 0))
+                self.assertIsNone(headers)
+                self.assertNotIn(helper_key, how)
+                self.assertIn("http_headers_helper did not", how)
+
     def test_a_malformed_mcp_header_is_named_by_type_never_quoted(self) -> None:
         # http.client refuses a header value with a line break by a ValueError that quotes the value, escaped:
         # a token's pieces can be too short to redact, so the error is named by its type only.
