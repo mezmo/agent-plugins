@@ -42,6 +42,7 @@ import stat
 import subprocess
 import sys
 import time
+import warnings
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple, Union
@@ -830,13 +831,30 @@ def experimental_preflight() -> None:
         raise SettingsError(str(error)) from None
 
 
+def _terminal() -> bool:
+    """Whether stdin is a terminal a person can type a key into. Never raises."""
+    try:
+        return bool(sys.stdin and sys.stdin.isatty())
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
 def experimental_admin_key(ask: Callable[[str], str] = getpass.getpass) -> str:
     """The admin key an experimental flag uses: from MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE, else typed, not shown.
-    Raises ValueError for a bad file or no key typed, and EOFError when there is no terminal to type it in."""
+    Raises ValueError for a bad file or no key typed, and EOFError when there is no terminal to type it in, or
+    one whose echo can't be turned off: getpass would then read the key from stdin as typed, shown."""
     key = experimental_key_file()
     if key is None:
-        key = ask(f"Mezmo admin key for {EXPERIMENTAL_ENV} (not shown; a 0600 file named in"
-                  f" {EXPERIMENTAL_KEY_FILE_ENV} skips this): ").strip()
+        if not _terminal():
+            raise EOFError
+        with warnings.catch_warnings():
+            # getpass warns before it falls back to an echoing read: as an error, the read never starts.
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            try:
+                key = ask(f"Mezmo admin key for {EXPERIMENTAL_ENV} (not shown; a 0600 file named in"
+                          f" {EXPERIMENTAL_KEY_FILE_ENV} skips this): ").strip()
+            except getpass.GetPassWarning:
+                raise EOFError from None
         if not key or not (key.isascii() and key.isprintable()):
             raise ValueError("no admin key was entered on one line")
     return key
@@ -1067,9 +1085,7 @@ def _allow_all_policy(call: JsonSend, base: str) -> Union[Tuple[str, bool], Agen
         for policy in page:
             if not isinstance(policy, dict) or policy.get("name") != ALLOW_ALL_POLICY:
                 continue
-            action = policy.get("default_action")
-            if not (isinstance(action, dict) and action.get("recourse") == "allow" and policy.get("rules") == []
-                    and isinstance(policy.get("policy_id"), str) and policy.get("policy_id")):
+            if not _is_allow_all(policy):
                 return AgentCheck(False, f"{BRIDGE} a policy named {ALLOW_ALL_POLICY!r} holds rules or another default,"
                                          " so setup leaves it alone: rename or delete it in Mezmo, then run setup again")
             return policy["policy_id"], False
@@ -1091,7 +1107,19 @@ def _allow_all_policy(call: JsonSend, base: str) -> Union[Tuple[str, bool], Agen
     policy_id = data.get("policy_id") if isinstance(data, dict) else None
     if status != 201 or not isinstance(policy_id, str) or not policy_id:
         return _bridge_refused("creating the allow-all policy", status, body)
+    if not _is_allow_all(data):
+        # The same check as an earlier run's policy: the agent goes only on a policy shown to allow every call.
+        return AgentCheck(False, f"{BRIDGE} Mezmo created policy {policy_id}, but its reply shows rules or another"
+                                 " default, so it is not allow-all and setup assigns it to no agent: check or delete"
+                                 " it in Mezmo, then run setup again")
     return policy_id, True
+
+
+def _is_allow_all(policy: dict) -> bool:
+    """Whether a policy record shows ALLOW_ALL_POLICY's content: an allow default, no rules, and a policy_id."""
+    action = policy.get("default_action")
+    return (isinstance(action, dict) and action.get("recourse") == "allow" and policy.get("rules") == []
+            and isinstance(policy.get("policy_id"), str) and bool(policy.get("policy_id")))
 
 
 def _registered_agent(call: JsonSend, base: str, instance_id: str, user_id: str) -> Union[dict, None, AgentCheck]:

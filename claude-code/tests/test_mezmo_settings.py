@@ -1,5 +1,6 @@
 """Tests for scripts/mezmo_settings.py and scripts/mezmo_mcp_headers.py, shared with the Codex plugin."""
 
+import getpass
 import io
 import json
 import os
@@ -494,6 +495,18 @@ class DefaultPolicyBridgeTests(unittest.TestCase):
         self.assertIn("can't tell whose agent", result.detail)
         self.assertEqual((admin.calls, admin.keys), ([], []))
 
+    def test_a_created_policy_that_is_not_allow_all_is_not_assigned(self) -> None:
+        for data in ({**ALLOW_ALL, "policy_id": "p-new", "default_action": {"recourse": "deny"}},
+                     {**ALLOW_ALL, "policy_id": "p-new", "rules": [{"rule_id": "r-1"}]},
+                     {"policy_id": "p-new", "name": ms.ALLOW_ALL_POLICY}):
+            with self.subTest(data=data):
+                admin = FakeAdmin(create=(201, {"data": data}))
+                result, _ = self.connect(admin)
+                self.assertFalse(result.ok, result.detail)
+                self.assertIn("p-new", result.detail)
+                self.assertIn("not allow-all", result.detail)
+                self.assertNotIn("PUT", [method for method, _ in admin.steps()])
+
     def test_an_agent_given_a_policy_meanwhile_is_not_overwritten(self) -> None:
         admin = FakeAdmin(agents=[{**AGENT, "policy_id": "p-theirs"}])
         result, _ = self.connect(admin)
@@ -602,11 +615,52 @@ class DefaultPolicyBridgeTests(unittest.TestCase):
                 self.assertIn(f"has mode {mode:o}; run chmod 600 on it", result.detail)
                 self.assertEqual(admin.keys, [])
 
+    def bridge_without_a_key_file(self, admin: FakeAdmin, stdin, ask):  # type: ignore[no-untyped-def]
+        env = {"MEZMO_EXPERIMENTAL": "admin-default-policy", "MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE": ""}
+        request = {"name": "pat on box", "instance_id": "mezmo-plugins:pat@box", "user_id": USER_ID}
+        with patch.dict(os.environ, env), patch.object(sys, "stdin", stdin):
+            return ms.default_policy_bridge(FakeMezmo(), BASE, PROBE, request, admin.sender, ask=ask)
+
+    def test_with_stdin_redirected_no_key_is_read(self) -> None:
+        # getpass with no terminal reads the key from stdin as typed, echoed: the bridge must not ask at all.
+        asked: list = []
+
+        def echoing(prompt: str) -> str:
+            asked.append(prompt)
+            return sys.stdin.readline()
+        admin = FakeAdmin()
+        result = self.bridge_without_a_key_file(admin, io.StringIO(ADMIN_KEY + "\n"), echoing)
+        self.assertFalse(result.ok, result.detail)
+        self.assertIn("name a 0600 file holding it in MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE", result.detail)
+        self.assertIn("nothing was changed", result.detail)
+        self.assertEqual((asked, admin.calls, admin.keys), ([], [], []))
+
+    def test_a_getpass_that_would_echo_reads_no_key(self) -> None:
+        # A terminal whose echo can't be turned off: getpass warns (GetPassWarning), then reads the key echoed.
+        import warnings
+
+        def falls_back(prompt: str) -> str:
+            warnings.warn("Can not control echo on the terminal.", getpass.GetPassWarning, stacklevel=2)
+            return ADMIN_KEY
+
+        class Terminal(io.StringIO):
+            def isatty(self) -> bool:
+                return True
+        admin = FakeAdmin()
+        result = self.bridge_without_a_key_file(admin, Terminal(), falls_back)
+        self.assertFalse(result.ok, result.detail)
+        self.assertIn("name a 0600 file holding it in MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE", result.detail)
+        self.assertEqual((admin.calls, admin.keys), ([], []))
+
     def test_with_no_key_file_the_key_is_typed_into_getpass(self) -> None:
+        class Terminal(io.StringIO):
+            def isatty(self) -> bool:
+                return True
         admin = FakeAdmin()
         env = {"MEZMO_EXPERIMENTAL": "admin-default-policy", "MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE": ""}
         mezmo = FakeMezmo()
-        with patch.dict(os.environ, env), patch.object(ms, "agent_identity", return_value=("pat on box", "mezmo-plugins:pat@box")):
+        with patch.dict(os.environ, env), patch.object(ms, "agent_identity", return_value=("pat on box", "mezmo-plugins:pat@box")), \
+                patch.object(sys, "stdin", Terminal()):
             result = ms.default_policy_bridge(mezmo, BASE, PROBE, {"name": "pat on box", "instance_id": "mezmo-plugins:pat@box",
                                                                     "user_id": USER_ID},
                                               admin.sender, ask=lambda prompt: f" {ADMIN_KEY} ")
