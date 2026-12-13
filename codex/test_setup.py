@@ -848,7 +848,8 @@ class OneKeyGovernanceTests(NonInteractiveCase):
         admin = "canary-admin-key-41b7e2"
         routes = self.api()
         unassigned = [(403, {"code": "EPOLICYUNASSIGNED"})]
-        agent = {"agent_id": "a-1", "name": "me on box", "instance_id": mezmo_settings.agent_identity()[1], "policy_id": None}
+        agent = {"agent_id": "a-1", "name": "me on box", "instance_id": mezmo_settings.agent_identity()[1], "policy_id": None,
+                 "user_id": USER_ID}
 
         def send(method: str, url: str, key: str, body: Any) -> tuple:
             path = "/" + url.split("://", 1)[1].split("/", 1)[1].split("?")[0]
@@ -877,8 +878,8 @@ class OneKeyGovernanceTests(NonInteractiveCase):
         self.assertNotIn(admin, text)
         self.assertIn("[experimental: admin-default-policy]", text)
         self.assertEqual([(method, path, key) for method, path, key, _ in self.sent if key == admin], [
-            ("GET", "/v3/governance/policy", admin), ("POST", "/v3/governance/policy", admin),
-            ("GET", "/v3/governance/agent", admin), ("PUT", "/v3/governance/agent/a-1", admin),
+            ("GET", "/v3/governance/agent", admin), ("GET", "/v3/governance/policy", admin),
+            ("POST", "/v3/governance/policy", admin), ("PUT", "/v3/governance/agent/a-1", admin),
             ("GET", "/v3/governance/agent/a-1", admin)])
         self.assertEqual([key for _, path, key, _ in self.sent if path == "/governance/workflow/authorize"], [KEY, KEY])
         self.assertEqual(self.config()["governance"], {PRODUCTION_HOST: True})
@@ -888,7 +889,8 @@ class OneKeyGovernanceTests(NonInteractiveCase):
         # Each print of the bridge's server text (a refusal's code, a test call's code, a policy id) passes
         # through the hooks' without_key for the key that call carried.
         admin = "canary-admin-key-41b7e2"
-        agent = {"agent_id": "a-1", "name": "me on box", "instance_id": mezmo_settings.agent_identity()[1], "policy_id": None}
+        agent = {"agent_id": "a-1", "name": "me on box", "instance_id": mezmo_settings.agent_identity()[1], "policy_id": None,
+                 "user_id": USER_ID}
         cases = {
             "admin refusal": {("PUT", "/v3/governance/agent/a-1"): (403, {"code": admin, "message": f"bad key {admin}"})},
             "admin read-back": {("GET", "/v3/governance/agent/a-1"): (200, {"data": {**agent, "policy_id": admin}})},
