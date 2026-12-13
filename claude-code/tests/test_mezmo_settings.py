@@ -374,7 +374,7 @@ class FakeMezmo:
 
 ADMIN_KEY = "admin-key-3f9d6c20"
 ALLOW_ALL = {"policy_id": "p-allow", "name": ms.ALLOW_ALL_POLICY, "default_action": {"recourse": "allow"}, "rules": []}
-AGENT = {"agent_id": "a-1", "name": "pat on box", "instance_id": "mezmo-plugins:pat@box", "policy_id": None,
+AGENT = {"agent_id": "a-1", "name": "pat on box", "instance_id": "mezmo-plugins:pat@box", "policy_id": None, "user_id": USER_ID,
          "status": "active"}
 
 
@@ -450,9 +450,10 @@ class DefaultPolicyBridgeTests(unittest.TestCase):
         self.assertTrue(result.ok, result.detail)
         self.assertTrue(result.detail.startswith("[experimental: admin-default-policy]"), result.detail)
         self.assertEqual(admin.keys, [ADMIN_KEY])
-        self.assertEqual(admin.steps(), [("GET", ms.POLICY_PATH), ("POST", ms.POLICY_PATH), ("GET", ms.AGENT_PATH),
+        # The agent is read, and proven the token user's own, before the admin key writes anything.
+        self.assertEqual(admin.steps(), [("GET", ms.AGENT_PATH), ("GET", ms.POLICY_PATH), ("POST", ms.POLICY_PATH),
                                          ("PUT", f"{ms.AGENT_PATH}/a-1"), ("GET", f"{ms.AGENT_PATH}/a-1")])
-        created = admin.calls[1][2]
+        created = admin.calls[2][2]
         self.assertEqual((created["name"], created["default_action"], created["rules"]),
                          (ms.ALLOW_ALL_POLICY, {"recourse": "allow"}, []))
         self.assertEqual(admin.calls[3][2], {"name": "pat on box", "policy_id": "p-new"})
@@ -472,7 +473,26 @@ class DefaultPolicyBridgeTests(unittest.TestCase):
         result, _ = self.connect(admin)
         self.assertFalse(result.ok)
         self.assertIn("leaves it alone", result.detail)
-        self.assertEqual(admin.steps(), [("GET", ms.POLICY_PATH)])
+        self.assertEqual(admin.steps(), [("GET", ms.AGENT_PATH), ("GET", ms.POLICY_PATH)])
+
+    def test_another_users_agent_on_the_same_instance_is_never_assigned(self) -> None:
+        # An admin key for another account, or another user's agent with this machine's instance id, must not
+        # be put on allow-all: the agent must be the personal access token user's own.
+        for agents in ([{**AGENT, "user_id": "5e0c1d2f3a4b5c6d7e8f9a0b"}],
+                       [{key: value for key, value in AGENT.items() if key != "user_id"}], []):
+            with self.subTest(agents=agents):
+                admin = FakeAdmin(agents=agents)
+                result, _ = self.connect(admin)
+                self.assertFalse(result.ok, result.detail)
+                self.assertIn("no agent of this personal access token's user", result.detail)
+                self.assertEqual([step for step in admin.steps() if step[0] != "GET"], [])
+
+    def test_an_unknown_token_user_sends_no_admin_call(self) -> None:
+        admin = FakeAdmin()
+        result, _ = self.connect(admin, tokens=(403, {}))
+        self.assertFalse(result.ok, result.detail)
+        self.assertIn("can't tell whose agent", result.detail)
+        self.assertEqual((admin.calls, admin.keys), ([], []))
 
     def test_an_agent_given_a_policy_meanwhile_is_not_overwritten(self) -> None:
         admin = FakeAdmin(agents=[{**AGENT, "policy_id": "p-theirs"}])
@@ -541,13 +561,16 @@ class DefaultPolicyBridgeTests(unittest.TestCase):
                 self.assertFalse(result.ok, result.detail)
                 self.assertIn("could not be read back", result.detail)
 
-    def test_no_agent_after_enodefaultpolicy_registers_it_on_the_policy(self) -> None:
+    def test_no_agent_after_enodefaultpolicy_changes_nothing(self) -> None:
+        # The admin key can't show an unregistered agent is the token user's, so it writes nothing. Today's
+        # service sends no ENODEFAULTPOLICY (ai-governance-service lib/ and routes/ hold none).
         admin = FakeAdmin(agents=[])
         result, mezmo = self.connect(admin, register=[(400, {"code": "ENODEFAULTPOLICY"}), (201, {})],
                                      authorize=(200, {"approved": True}))
-        self.assertTrue(result.ok, result.detail)
-        self.assertEqual(mezmo.calls[2][2]["policy_id"], "p-new")
-        self.assertNotIn("PUT", [method for method, _ in admin.steps()])
+        self.assertFalse(result.ok, result.detail)
+        self.assertIn("no agent of this personal access token's user", result.detail)
+        self.assertEqual(admin.steps(), [("GET", ms.AGENT_PATH)])
+        self.assertEqual([step for step in mezmo.steps() if step == ("POST", ms.AGENT_PATH)], [("POST", ms.AGENT_PATH)])
 
     def test_a_refused_assign_names_the_policy_and_the_key_stays_hidden(self) -> None:
         admin = FakeAdmin(assign=(403, {"code": "EFORBIDDEN", "message": f"bad key {ADMIN_KEY}"}))
@@ -584,14 +607,16 @@ class DefaultPolicyBridgeTests(unittest.TestCase):
         env = {"MEZMO_EXPERIMENTAL": "admin-default-policy", "MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE": ""}
         mezmo = FakeMezmo()
         with patch.dict(os.environ, env), patch.object(ms, "agent_identity", return_value=("pat on box", "mezmo-plugins:pat@box")):
-            result = ms.default_policy_bridge(mezmo, BASE, PROBE, {"name": "pat on box", "instance_id": "mezmo-plugins:pat@box"},
+            result = ms.default_policy_bridge(mezmo, BASE, PROBE, {"name": "pat on box", "instance_id": "mezmo-plugins:pat@box",
+                                                                    "user_id": USER_ID},
                                               admin.sender, ask=lambda prompt: f" {ADMIN_KEY} ")
             self.assertTrue(result.ok, result.detail)
             self.assertEqual(admin.keys, [ADMIN_KEY])
 
             def no_terminal(prompt: str) -> str:
                 raise EOFError
-            result = ms.default_policy_bridge(mezmo, BASE, PROBE, {"instance_id": "x"}, admin.sender, ask=no_terminal)
+            result = ms.default_policy_bridge(mezmo, BASE, PROBE, {"instance_id": "x", "user_id": USER_ID}, admin.sender,
+                                              ask=no_terminal)
             self.assertFalse(result.ok)
             self.assertIn("name a 0600 file holding it in MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE", result.detail)
 

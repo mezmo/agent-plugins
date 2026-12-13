@@ -920,7 +920,8 @@ class OneKeyGovernanceTests(SetupTestCase):
         self.addCleanup(lambda: __import__("shutil").rmtree(folder))
         (folder / "admin").write_text(admin)
         (folder / "admin").chmod(0o600)
-        agent = {"agent_id": "a-1", "name": "me on box", "instance_id": ms.agent_identity()[1], "policy_id": None}
+        agent = {"agent_id": "a-1", "name": "me on box", "instance_id": ms.agent_identity()[1], "policy_id": None,
+                 "user_id": "64f1c2e5a1b2c3d4e5f6a7b8"}
         unassigned = [(403, {"code": "EPOLICYUNASSIGNED"})]
         answers = {("GET", "/v3/governance/policy"): (200, {"data": [], "meta": {"page": {"next": None}}}),
                    ("POST", "/v3/governance/policy"): (201, {"data": {"policy_id": "p-new"}}),
@@ -947,7 +948,7 @@ class OneKeyGovernanceTests(SetupTestCase):
         self.assertIn("[experimental: admin-default-policy]", out)
         self.assertNotIn(admin, out + err)
         self.assertEqual([(method, path) for method, path, auth, _ in api.calls if auth == f"Token {admin}"], [
-            ("GET", "/v3/governance/policy"), ("POST", "/v3/governance/policy"), ("GET", "/v3/governance/agent"),
+            ("GET", "/v3/governance/agent"), ("GET", "/v3/governance/policy"), ("POST", "/v3/governance/policy"),
             ("PUT", "/v3/governance/agent/a-1"), ("GET", "/v3/governance/agent/a-1")])
         self.assertEqual([auth for _, path, auth, _ in api.calls if path == "/governance/workflow/authorize"],
                          [f"Token {PAT}"] * 2)
@@ -962,7 +963,8 @@ class OneKeyGovernanceTests(SetupTestCase):
         self.addCleanup(lambda: __import__("shutil").rmtree(folder))
         (folder / "admin").write_text(admin)
         (folder / "admin").chmod(0o600)
-        agent = {"agent_id": "a-1", "name": "me on box", "instance_id": ms.agent_identity()[1], "policy_id": None}
+        agent = {"agent_id": "a-1", "name": "me on box", "instance_id": ms.agent_identity()[1], "policy_id": None,
+                 "user_id": "64f1c2e5a1b2c3d4e5f6a7b8"}
         echo = {"code": admin, "message": f"bad key {admin}"}
         cases = {
             "admin refusal": {("PUT", "/v3/governance/agent/a-1"): (403, echo)},
