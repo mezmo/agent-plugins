@@ -41,7 +41,8 @@ BODY_FIELDS = {"name", "description", "default_action", "approver_role_id", "hit
 RECOURSES = {"allow", "deny", "approval_required"}
 # What a draft copies from its policy, and what accepting it copies back.
 DRAFT_FIELDS = ("name", "description", "default_action", "approver_role_id", "hitl_approval_channels", "rules")
-# What an agent PUT takes; name and service_account_id are required, like Mezmo's.
+# What an agent PUT takes. Like Mezmo's (ai-governance-service lib/agent/update.js:64-70): name is required,
+# service_account_id optional, and refused for a user-bound agent.
 AGENT_FIELDS = {"name", "description", "version", "policy_id", "runtime_name", "endpoint_url", "healthcheck_url",
                 "documentation_url", "service_account_id"}
 
@@ -299,8 +300,10 @@ def make_handler(deny: list[str], hold: list[str], governance: dict | None = Non
                 return 200, {"data": found}
             if method != "PUT":
                 return 404, {"code": "ENOENT", "message": "no such route"}
-            if not isinstance(body, dict) or set(body) - AGENT_FIELDS or not body.get("name") or not body.get("service_account_id"):
-                return 400, {"code": "EINVAL", "message": "name and service_account_id are required; no other fields"}
+            if not isinstance(body, dict) or set(body) - AGENT_FIELDS or not body.get("name"):
+                return 400, {"code": "EINVAL", "message": "name is required; no other fields"}
+            if body.get("service_account_id") and found.get("user_id"):
+                return 400, {"code": "EINVAL", "message": "a user-bound agent cannot link a service account"}
             if body.get("policy_id") and not any(item["policy_id"] == body["policy_id"] for item in state["policies"]):
                 return 400, {"code": "EINVAL", "message": "no such policy"}
             # Like Mezmo's (ai-governance-service lib/agent/update.js): a field the body leaves out is kept,

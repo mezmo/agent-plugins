@@ -721,6 +721,10 @@ def plan(path: str, http: Http, picked: list, drops: list, no_channel: bool, pub
         held = draft_id_of(policy)
         if held:
             refusals.append(f"draft {safe(held)} is already open on this policy; finish or delete it in Mezmo, then run this again")
+    elif publish and identity_problem(agent):
+        # The assign could not succeed: refused before the create, so no policy is left unassigned.
+        lines.append(f"{target} no policy yet")
+        refusals.append(identity_problem(agent))
     elif publish:
         name = f"{stem_of(path)} apply {secrets.token_hex(4)}"
         lines.append(f"{target} no policy yet: apply creates policy \"{name}\" and assigns it {MARK}")
@@ -896,6 +900,23 @@ def checked_text(status: int, body: Any, what: str) -> str:
     return f"{what}: HTTP {status}{' ' + safe(code) if isinstance(code, str) and code.isidentifier() else ''}"
 
 
+def bound_to(agent: dict, field: str) -> bool:
+    return isinstance(agent.get(field), str) and bool(agent.get(field))
+
+
+def identity_problem(agent: dict) -> str:
+    """Why an agent PUT cannot be built for AGENT, or "". Mezmo binds an agent to exactly one user or service
+    account (ai-governance-service schema/agent.js): its PUT takes service_account_id as optional and refuses
+    one for a user-bound agent (lib/agent/update.js:64-70). A record that shows neither, or both, leaves the
+    PUT unknown, so apply stops before it creates a policy it could not assign."""
+    user, account = bound_to(agent, "user_id"), bound_to(agent, "service_account_id")
+    if user != account:
+        return ""
+    shows = "both a user_id and a service_account_id" if user else "neither a user_id nor a service_account_id"
+    return (f"agent {safe(agent.get('name'))} ({safe(agent.get('agent_id'))}) shows {shows}, so apply cannot assign"
+            f" it a policy. Check the agent{IN_MEZMO}")
+
+
 def own_agent(plan_: Plan, body: dict) -> dict:
     """The agent a read sent back, checked, and the plan's own: a PUT built from another would replace it."""
     agent = assignable_agent("data", body.get("data"))
@@ -923,13 +944,18 @@ def assign(http: Http, plan_: Plan, policy_id: str, show: str = "policy show") -
     if agent.get("policy_id"):
         raise Refused(f"agent {safe(agent.get('name'))} was assigned a policy since the plan ({safe(agent.get('policy_id'))});"
                       f" policy {safe(policy_id)} stays unassigned. Run the plan again")
-    fields = ("name", "description", "version", "runtime_name", "endpoint_url", "healthcheck_url", "documentation_url", "service_account_id")
+    fields = ("name", "description", "version", "runtime_name", "endpoint_url", "healthcheck_url", "documentation_url")
     # Mezmo's PUT keeps a field its body leaves out, so one the read omits stays as it is. The body carries
-    # every field the read gave, the two the PUT requires among them, and the read-back proves each kept.
-    for field in ("name", "service_account_id"):
-        if not isinstance(agent.get(field), str) or not agent.get(field):
-            raise Refused(f"Mezmo's agent read has no data.{field}, which the assign must send; {left}")
+    # every field the read gave, the name the PUT requires among them, and the read-back proves each kept.
+    if not isinstance(agent.get("name"), str) or not agent.get("name"):
+        raise Refused(f"Mezmo's agent read has no data.name, which the assign must send; {left}")
+    problem = identity_problem(agent)
+    if problem:
+        raise Refused(f"{problem}; {left}")
     body = {key: agent[key] for key in fields if agent.get(key) is not None}
+    if bound_to(agent, "service_account_id"):
+        # A service-account agent keeps its account; a user-bound one sends none, which Mezmo would refuse.
+        body["service_account_id"] = agent["service_account_id"]
     body["policy_id"] = policy_id
     rerun = (f"policy {safe(policy_id)} exists unassigned: preview again, with a key that may update agents if this"
              " one may not, and the plan it prints assigns that policy")
