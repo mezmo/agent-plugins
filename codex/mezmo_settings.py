@@ -994,6 +994,8 @@ def default_policy_bridge(send: JsonSend, base: str, probe: dict, request: dict,
         # Mezmo's PUT takes no condition: a policy an admin assigns between the read above and the PUT is
         # replaced unseen (SECURITY.md). The read-back sees one assigned after it.
         path = f"{base}{AGENT_PATH}/{quote(str(agent.get('agent_id')), safe='')}"
+        # No service_account_id: ai-governance-service lib/agent/update.js:70 takes it as optional, and :64-66
+        # refuses one for a user-bound agent (400 EINVAL), which is what setup registers.
         status, body = call("PUT", path, {"name": agent.get("name"), "policy_id": policy_id})
         if status != 200:
             return _bridge_refused("assigning the policy to the agent", status, body, policy_id)
