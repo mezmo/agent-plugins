@@ -288,6 +288,42 @@ class ExperimentalFreshAgentTests(RulesCase):
         self.assertEqual(self.agent["policy_id"], created["policy_id"])
         self.assertIn("approval notices show each held call's arguments", result.stdout)
 
+    def test_a_user_bound_agent_is_assigned_with_no_service_account_id(self) -> None:
+        # Setup registers user-bound agents. ai-governance-service lib/agent/update.js:64-66 refuses a
+        # service_account_id for one (400 EINVAL), and :70 takes it as optional.
+        self.agent.update(service_account_id=None, user_id="64f1c2e5a1b2c3d4e5f6a7b8")
+        result = self.apply_yes(self.path, "--channel", "hook-example-1")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        (created,) = self.ours()
+        agent_path = f"/v3/governance/agent/{self.agent['agent_id']}"
+        self.assertEqual(self.writes(), [("POST", "/v3/governance/policy"), ("PUT", agent_path)])
+        (put,) = self.bodies("PUT")
+        self.assertNotIn("service_account_id", put)
+        self.assertEqual((put["name"], put["policy_id"]), (self.agent["name"], created["policy_id"]))
+        self.assertEqual(self.agent["policy_id"], created["policy_id"])
+
+    def test_an_agent_with_neither_id_creates_no_policy(self) -> None:
+        for shape in ({"service_account_id": None, "user_id": None}, {"service_account_id": None},
+                      {"service_account_id": "sa-1", "user_id": "64f1c2e5a1b2c3d4e5f6a7b8"}):
+            with self.subTest(shape=shape):
+                self.setUp()
+                self.agent.pop("user_id", None)
+                self.agent.update(shape)
+                result = self.apply_yes(self.path, "--channel", "hook-example-1")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("so apply cannot assign it a policy", result.stdout)
+                self.assertEqual(self.writes(), [])
+                self.assertEqual(self.ours(), [])
+
+    def test_a_service_account_agent_still_sends_its_id(self) -> None:
+        self.agent["user_id"] = None
+        before = dict(self.agent)
+        result = self.apply_yes(self.path, "--channel", "hook-example-1")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        (put,) = self.bodies("PUT")
+        self.assertEqual(put["service_account_id"], before["service_account_id"])
+        self.assertNotIn("user_id", put)
+
     def test_a_partial_agent_read_keeps_the_fields_it_left_out(self) -> None:
         # Mezmo's agent PUT keeps a field its body leaves out; a read that omits fields must not erase them.
         kept = {"endpoint_url": "https://agent.example.test/run", "version": "1.2.0",
@@ -306,7 +342,7 @@ class ExperimentalFreshAgentTests(RulesCase):
 
     def test_an_assign_that_stops_before_its_put_names_the_policy_it_created(self) -> None:
         # The create landed, so "nothing was written" would be false: the stop names the unassigned policy.
-        for partial, words in ((True, "no data.service_account_id"), (False, "read the agent: HTTP 500")):
+        for partial, words in ((True, "shows neither a user_id nor a service_account_id"), (False, "read the agent: HTTP 500")):
             with self.subTest(words=words):
                 self.setUp()
                 agent_path = f"/v3/governance/agent/{self.agent['agent_id']}"

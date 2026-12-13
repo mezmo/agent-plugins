@@ -270,6 +270,44 @@ class PolicyCreateTests(unittest.TestCase):
                 self.assertEqual(self.create(body), 400)
 
 
+class AgentPutTests(unittest.TestCase):
+    """The mock's agent PUT, like ai-governance-service lib/agent/update.js:64-70: service_account_id is optional,
+    and refused for a user-bound agent."""
+
+    def setUp(self) -> None:
+        self.state = mock_governance.governance_state()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), mock_governance.make_handler([], [], self.state))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        (self.agent,) = self.state["agents"]
+        self.url = f"http://127.0.0.1:{server.server_port}{mock_governance.API}/agent/{self.agent['agent_id']}"
+
+    def put(self, body: dict) -> int:
+        request = urllib.request.Request(
+            self.url, data=json.dumps(body).encode(), method="PUT",
+            headers={"Authorization": "Token local-test", "Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=10) as reply:
+                return reply.status
+        except urllib.error.HTTPError as error:
+            return error.code
+
+    def test_a_user_bound_agent_takes_no_service_account(self) -> None:
+        self.agent.update(service_account_id=None, user_id="64f1c2e5a1b2c3d4e5f6a7b8")
+        self.assertEqual(self.put({"name": "renamed", "service_account_id": "sa-1"}), 400)
+        self.assertEqual(self.agent["name"], "Claude Code on example.test")
+        self.assertEqual(self.put({"name": "renamed"}), 200)
+        self.assertEqual((self.agent["name"], self.agent["service_account_id"]), ("renamed", None))
+
+    def test_a_service_account_agent_may_leave_its_id_out_or_send_it(self) -> None:
+        account = self.agent["service_account_id"]
+        self.assertEqual(self.put({"name": "renamed"}), 200)
+        self.assertEqual(self.put({"name": "renamed", "service_account_id": account}), 200)
+        self.assertEqual(self.agent["service_account_id"], account)
+
+
 class CheckScriptTests(unittest.TestCase):
     def test_exit_status_survives_cleanup(self) -> None:
         # Stopping the mock must not replace the script's own exit status.
