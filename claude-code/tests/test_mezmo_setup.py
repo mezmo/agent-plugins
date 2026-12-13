@@ -878,7 +878,7 @@ class OneKeyGovernanceTests(SetupTestCase):
                  "user_id": "64f1c2e5a1b2c3d4e5f6a7b8"}
         unassigned = [(403, {"code": "EPOLICYUNASSIGNED"})]
         answers = {("GET", "/v3/governance/policy"): (200, {"data": [], "meta": {"page": {"next": None}}}),
-                   ("POST", "/v3/governance/policy"): (201, {"data": {"policy_id": "p-new"}}),
+                   ("POST", "/v3/governance/policy"): (201, {"data": {"policy_id": "p-new", "default_action": {"recourse": "allow"}, "rules": []}}),
                    ("GET", "/v3/governance/agent"): (200, {"data": [agent]}),
                    ("PUT", "/v3/governance/agent/a-1"): (200, {"data": {}}),
                    ("GET", "/v3/governance/agent/a-1"): (200, {"data": {**agent, "policy_id": "p-new"}})}
@@ -930,7 +930,7 @@ class OneKeyGovernanceTests(SetupTestCase):
                 ms.write_config({"ledger": True, "governance": {"api.mezmo.com": False}, "key_store": ms.KEY_FILE})
                 unassigned = [(403, {"code": "EPOLICYUNASSIGNED"})]
                 answers = {("GET", "/v3/governance/policy"): (200, {"data": [], "meta": {"page": {"next": None}}}),
-                           ("POST", "/v3/governance/policy"): (201, {"data": {"policy_id": "p-new"}}),
+                           ("POST", "/v3/governance/policy"): (201, {"data": {"policy_id": "p-new", "default_action": {"recourse": "allow"}, "rules": []}}),
                            ("GET", "/v3/governance/agent"): (200, {"data": [agent]}),
                            ("PUT", "/v3/governance/agent/a-1"): (200, {"data": {}}),
                            ("GET", "/v3/governance/agent/a-1"): (200, {"data": {**agent, "policy_id": "p-new"}})}
