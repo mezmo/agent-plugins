@@ -407,7 +407,14 @@ the file `MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE` names, which only you may read
 request. With no file, both ask for the key in a terminal; a flag never
 reads `MEZMO_GOVERNANCE_ADMIN_KEY`, which a governed agent's shell may
 inherit. The key is never saved or printed. Without its flag, the file is
-never read.
+never read. A governed agent that runs as you can read that file too: keep
+`MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE` out of an agent's environment, and
+delete the file once the demo is over.
+
+`admin-default-policy` changes only the agent of the personal access
+token's own user on this machine. It matches the admin key's agent list on
+both the instance id and that user's id, before the key writes anything,
+and changes nothing when Mezmo does not show which user the token is for.
 
 The allow-all policy allows every call, so the agent runs ungoverned until
 an admin changes it. `admin-policy-apply` lets the key's holder publish
