@@ -481,6 +481,49 @@ class DefaultPolicyBridgeTests(unittest.TestCase):
         self.assertIn("has policy p-theirs by now", result.detail)
         self.assertNotIn("PUT", [method for method, _ in admin.steps()])
 
+    def test_an_agent_record_without_a_policy_id_key_is_not_assigned(self) -> None:
+        # ai-governance-service schema/agent.js:139 shows policy_id null until one is assigned; a record that
+        # leaves the key out proves nothing, so the agent may hold a policy the PUT would replace.
+        record = {key: value for key, value in AGENT.items() if key != "policy_id"}
+        admin = FakeAdmin(agents=[record])
+        result, mezmo = self.connect(admin)
+        self.assertFalse(result.ok, result.detail)
+        self.assertIn("shows no policy_id", result.detail)
+        self.assertIn("nothing was changed", result.detail)
+        self.assertNotIn("PUT", [method for method, _ in admin.steps()])
+        self.assertEqual([step for step in mezmo.steps() if step == ("POST", ms.AGENT_PATH)], [("POST", ms.AGENT_PATH)])
+
+    def test_an_agent_record_with_an_unexpected_policy_id_is_not_assigned(self) -> None:
+        for value in (0, False, [], {}, 7, True, {"policy_id": "p-theirs"}, ["p-theirs"]):
+            with self.subTest(value=value):
+                admin = FakeAdmin(agents=[{**AGENT, "policy_id": value}])
+                result, _ = self.connect(admin)
+                self.assertFalse(result.ok, result.detail)
+                self.assertIn("shows no policy_id", result.detail)
+                self.assertNotIn("PUT", [method for method, _ in admin.steps()])
+
+    def test_an_agent_record_with_null_or_empty_policy_id_is_assigned(self) -> None:
+        for value in (None, ""):
+            with self.subTest(value=value):
+                admin = FakeAdmin(agents=[{**AGENT, "policy_id": value}])
+                result, _ = self.connect(admin)
+                self.assertTrue(result.ok, result.detail)
+                self.assertEqual([method for method, _ in admin.steps()].count("PUT"), 1)
+
+    def test_a_read_back_without_a_policy_id_is_reported_unknown(self) -> None:
+        for back in ({key: value for key, value in AGENT.items() if key != "policy_id"}, {**AGENT, "policy_id": 0},
+                     {**AGENT, "policy_id": {"policy_id": "p-new"}}):
+            with self.subTest(back=back):
+                admin = FakeAdmin(readback=(200, {"data": back}))
+                result, mezmo = self.connect(admin)
+                self.assertFalse(result.ok, result.detail)
+                self.assertIn("which policy it has is unknown", result.detail)
+                self.assertNotIn("someone assigned it another policy", result.detail)
+                # One PUT, then the read-back: no second PUT and no second test call.
+                self.assertEqual(admin.steps()[-2:], [("PUT", f"{ms.AGENT_PATH}/a-1"), ("GET", f"{ms.AGENT_PATH}/a-1")])
+                self.assertEqual([method for method, _ in admin.steps()].count("PUT"), 1)
+                self.assertEqual(len([step for step in mezmo.steps() if "authorize" in step[1]]), 1)
+
     def test_a_read_back_with_another_policy_is_reported_not_claimed(self) -> None:
         # Mezmo has no conditional assign: a policy an admin assigns right after the PUT wins, and the read-back
         # is the only place setup sees it. The probe would pass under the admin's policy too.

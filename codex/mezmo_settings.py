@@ -983,8 +983,12 @@ def default_policy_bridge(send: JsonSend, base: str, probe: dict, request: dict,
         status, body = send("POST", base + AGENT_PATH, {**request, "policy_id": policy_id})
         if status not in (200, 201):
             return _bridge_refused("registering the agent on that policy", status, body, policy_id)
-    elif agent.get("policy_id"):
-        return AgentCheck(False, f"{BRIDGE} the agent has policy {agent.get('policy_id')} by now, so setup leaves it as"
+    elif _agent_policy(agent) is _UNKNOWN_POLICY:
+        return AgentCheck(False, f"{BRIDGE} Mezmo's agent list shows no policy_id for this agent, so setup can't tell"
+                                 " whether it has a policy and nothing was changed: check the agent's policy in Mezmo"
+                                 " Governance, then run setup again")
+    elif _agent_policy(agent):
+        return AgentCheck(False, f"{BRIDGE} the agent has policy {agent['policy_id']} by now, so setup leaves it as"
                                  " it is: run setup again")
     else:
         # Mezmo's PUT takes no condition: a policy an admin assigns between the read above and the PUT is
@@ -999,8 +1003,13 @@ def default_policy_bridge(send: JsonSend, base: str, probe: dict, request: dict,
             return AgentCheck(False, f"{BRIDGE} Mezmo took the assign of policy {policy_id}, but the agent could not be"
                                      f" read back (HTTP {status}), so which policy it has is unknown: check it in"
                                      " Mezmo Governance, then run setup again")
-        if back.get("policy_id") != policy_id:
-            return AgentCheck(False, f"{BRIDGE} the agent reads back policy {back.get('policy_id')}, not {policy_id}:"
+        held = _agent_policy(back)
+        if held is _UNKNOWN_POLICY:
+            return AgentCheck(False, f"{BRIDGE} Mezmo took the assign of policy {policy_id}, but the agent reads back"
+                                     " no policy_id, so which policy it has is unknown: check it in Mezmo Governance,"
+                                     " then run setup again")
+        if held != policy_id:
+            return AgentCheck(False, f"{BRIDGE} the agent reads back policy {held or 'none'}, not {policy_id}:"
                                      " someone assigned it another policy meanwhile, so setup leaves it as it is")
     result = probe_agent(send, base, probe, None, str(request.get("instance_id")))
     how = "created" if made else "found"
@@ -1010,6 +1019,21 @@ def default_policy_bridge(send: JsonSend, base: str, probe: dict, request: dict,
                             f" {ALLOW_ALL_POLICY!r} ({policy_id}) with the admin key and put the agent"
                             f" {str(request.get('name'))!r} on it; Mezmo Governance answered its test call. It allows"
                             " every call until an admin changes it")
+
+
+_UNKNOWN_POLICY = object()
+
+
+def _agent_policy(agent: dict) -> object:
+    """The policy an agent record shows: its policy_id, a non-empty string; None only when the record positively
+    shows none, the key present and null or empty (ai-governance-service schema/agent.js:139, "Null until one is
+    assigned"); else _UNKNOWN_POLICY. A missing key or another shape proves nothing, so the bridge must not assign."""
+    if "policy_id" not in agent:
+        return _UNKNOWN_POLICY
+    held = agent["policy_id"]
+    if held is None or held == "":
+        return None
+    return held if isinstance(held, str) else _UNKNOWN_POLICY
 
 
 def _bridge_refused(step: str, status: int, body: dict, policy_id: str = "") -> AgentCheck:
