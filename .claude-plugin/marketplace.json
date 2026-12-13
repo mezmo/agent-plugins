@@ -1,6 +1,6 @@
 {
   "name": "mezmo",
-  "description": "Mezmo's plugin for Claude Code: governance, telemetry and MCP.",
+  "description": "Mezmo plugins for AI agents. Govern every action, keep a shared activity record across agents, access live production insights, and draw on memory of past investigations.",
   "owner": {
     "name": "Mezmo",
     "url": "https://www.mezmo.com"
@@ -9,7 +9,7 @@
     {
       "name": "mezmo",
       "source": "./claude-code",
-      "description": "Check Claude Code's tool calls with Mezmo Governance, send Claude Code telemetry to Mezmo, and connect Claude to Mezmo MCP."
+      "description": "Keep a shared activity record across agents, give Claude live production insights from Mezmo, draw on memory of past investigations when it works an incident, and optionally govern its commands and MCP tools with your Mezmo policies."
     }
   ]
 }
