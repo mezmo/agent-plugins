@@ -196,7 +196,9 @@ def connect_agent(api_url: str, key: str, send: Http = http) -> None:
                 status, body = send(method, url, token, None if payload is None else json.dumps(payload).encode())
             except SetupError as error:
                 raise OSError(str(error)) from error
-            return status, body if isinstance(body, dict) else {}
+            # Every reply loses the key it was sent with, as the hooks' replies do: setup prints a reply's code and
+            # ids, and a server may echo the personal access token or the admin key in any of them.
+            return status, mezmo_governance_hook.without_key(body, mezmo_settings.authorization(token)) if isinstance(body, dict) else {}
         return call
 
     run = uuid.uuid4()

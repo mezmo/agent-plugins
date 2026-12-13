@@ -165,7 +165,11 @@ CHECKS = {ms.PAT: check_pat, ms.GOVERNANCE: check_governance}
 
 
 def json_send(key: str, send: Transport) -> ms.JsonSend:
-    """send for mezmo_settings.connect_agent: JSON in and out, with the personal access token."""
+    """send for mezmo_settings.connect_agent: JSON in and out, with the key given, the personal access token or
+    the admin-default-policy bridge's admin key. Every reply loses that key, as the hooks' replies do: setup
+    prints a reply's code and ids, and a server may echo the key in any of them."""
+    import governance_hook
+
     def call(method: str, url: str, payload: Optional[dict]) -> Tuple[int, dict]:
         headers = {"Authorization": ms.authorization(key), "Accept": "application/json"}
         body = None
@@ -177,7 +181,7 @@ def json_send(key: str, send: Transport) -> ms.JsonSend:
             parsed = json.loads(text) if text else {}
         except ValueError:
             parsed = {}
-        return status, parsed if isinstance(parsed, dict) else {}
+        return status, governance_hook.without_key(parsed, headers["Authorization"]) if isinstance(parsed, dict) else {}
 
     return call
 
