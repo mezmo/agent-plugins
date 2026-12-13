@@ -203,7 +203,9 @@ Built-in tools (`Bash`, `Read`, `Write`, `Edit`, `WebFetch` and the rest) use
 namespace `claude_agent_sdk`: write policy for `claude_agent_sdk:Bash`. MCP
 tools, including tools from `create_sdk_mcp_server`, arrive as
 `mcp__<server>__<tool>`: the server is the namespace, so the example's
-`delete_note` tool on server `notes` is `notes:delete_note`.
+`delete_note` tool on server `notes` is `notes:delete_note`. A server named
+`claude_agent_sdk` is denied: its tools would pass as built-ins, its `Bash` as
+the shell.
 
 A deny returns:
 

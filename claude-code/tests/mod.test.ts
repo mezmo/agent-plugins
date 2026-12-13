@@ -14,6 +14,7 @@ import {
   livePending,
   parseGovernanceState,
   summarizeCall,
+  toolLabel,
 } from '../hooks/governance'
 import type { GovernanceState, LastDecision } from '../hooks/governance'
 import {
@@ -586,4 +587,12 @@ test('a resumed session does not toast a decision made before it started', async
   await $.tool.call({ tool: 'Read', file_path: '/work/README.md' })
 
   expect(toasts).toEqual([])
+})
+
+test('an MCP tool label splits at the server, as the hook does', () => {
+  expect(toolLabel('mcp__k8s__pods_delete')).toBe('k8s/pods_delete')
+  expect(toolLabel('mcp__files__read__all')).toBe('files/read__all')
+  expect(toolLabel('Bash')).toBe('Bash')
+  expect(toolLabel('mcp__broken')).toBe('mcp__broken')
+  expect(toolLabel('mcp____x')).toBe('mcp____x')
 })

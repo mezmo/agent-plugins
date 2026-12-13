@@ -119,8 +119,13 @@ export function summarizeCall(tool: string, input: Record<string, unknown>): str
 
 /** A tool name as people read it: MCP tools without their mcp__ prefix. */
 export function toolLabel(toolName: string): string {
-  const parts = toolName.split('__')
-  return parts.length === 3 && parts[0] === 'mcp' ? `${parts[1]}/${parts[2]}` : toolName
+  // The server ends at the first __ after the prefix; the tool's own name may hold more.
+  if (!toolName.startsWith('mcp__')) return toolName
+  const rest = toolName.slice('mcp__'.length)
+  const end = rest.indexOf('__')
+  const server = end < 0 ? '' : rest.slice(0, end)
+  const name = end < 0 ? '' : rest.slice(end + 2)
+  return server && name ? `${server}/${name}` : toolName
 }
 
 /** 72 seconds as 1:12. */

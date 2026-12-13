@@ -323,3 +323,39 @@ test(
       });
     }),
 );
+
+test(
+  "an afterToolCall record that cannot join a decision carries no ids",
+  () =>
+    withEnv(ENV, async () => {
+      const dir = await mkdtemp(join(tmpdir(), "mezmo-gov-"));
+      const path = join(dir, "audit.jsonl");
+      await withEnv({ MEZMO_GOVERNANCE_AUDIT_LOG: path }, async () => {
+        const hooks = createMezmoGovernanceHooks({
+          fetchImpl: async () => jsonResponse(200, { approved: true }),
+        });
+        // No toolCallId, and no beforeToolCall saw this context: a made-up id joins nothing.
+        await hooks.afterToolCall({
+          toolName: "weatherTool",
+          input: { location: "Austin" },
+          context: { agent: { threadId: "thread-1" } },
+          output: { temperatureCelsius: 21 },
+        });
+        // beforeToolCall denied an input that is not an object before Mezmo saw it.
+        for (const input of ["Austin", ["Austin"], 42]) {
+          await hooks.afterToolCall({
+            toolName: "weatherTool",
+            input,
+            context: { agent: { threadId: "thread-1", toolCallId: "call-1" } },
+            output: { temperatureCelsius: 21 },
+          });
+        }
+        const lines = (await readFile(path, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+        assert.equal(lines.length, 4);
+        for (const line of lines) {
+          assert.deepEqual([line.decision_id, line.request_id], [null, null]);
+          assert.equal(line.tool_name, "weatherTool");
+        }
+      });
+    }),
+);

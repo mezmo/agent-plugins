@@ -190,6 +190,9 @@ class PreToolUseTests(unittest.IsolatedAsyncioTestCase):
             (pre_event(session_id=""), "session_id must be a non-empty string"),
             (pre_event(tool_name=None), "tool_name must be a non-empty string"),
             (pre_event(tool_name="mcp__broken"), "mcp__<server>__<tool>"),
+            # A server named like the agent would pass its Bash as the built-in one.
+            (pre_event(tool_name="mcp__claude_agent_sdk__Bash"), "would pass as a built-in tool"),
+            (pre_event(tool_name="mcp__Claude_Agent_SDK__Bash"), "would pass as a built-in tool"),
         ]
         for event, message in cases:
             with self.subTest(message=message):

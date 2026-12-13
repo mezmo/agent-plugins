@@ -23,6 +23,7 @@ from mezmo_governance.client import (  # noqa: E402
     authorize,
     call_digest,
     call_identity,
+    httpx_json,
     poll_interval_seconds,
     split_tool_name,
     timeout_seconds,
@@ -73,6 +74,26 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
             ("kubernetes_demo", "pods_delete"),
         )
         self.assertEqual(split_tool_name("echo"), ("langchain", "echo"))
+
+    def test_an_mcp_tool_name_keeps_the_double_underscores_after_the_server(self) -> None:
+        self.assertEqual(split_tool_name("mcp__files__read__all"), ("files", "read__all"))
+
+    def test_an_mcp_server_named_like_the_agent_is_refused(self) -> None:
+        # Its tools would pass as the agent's own, such as its shell tool.
+        for name in ("mcp__langchain__Bash", "mcp__LangChain__Bash", "mcp__LANGCHAIN__x__y"):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(GovernanceError, "built-in"):
+                    split_tool_name(name)
+                with self.assertRaisesRegex(GovernanceError, "built-in"):
+                    approval_payload(
+                        session_id="sess-1",
+                        tool_call_id="call-1",
+                        tool_name=name,
+                        arguments={},
+                        tool_namespace="files",
+                    )
+        # A server whose name only contains the agent's is its own namespace.
+        self.assertEqual(split_tool_name("mcp__langchain_files__read"), ("langchain_files", "read"))
 
     def test_identity_and_payload(self) -> None:
         decision_id, request_id = call_identity("sess-1", "call-1", "langchain", "echo", {"text": "hi"})
@@ -477,6 +498,18 @@ class LateResponseTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(GovernanceError):
             await authorize(PAYLOAD, http=http, clock=clock, sleep=clock.sleep)
 
+    @patch.dict(os.environ, ENV)
+    async def test_a_late_not_yet_answer_never_sleeps_past_the_deadline(self) -> None:
+        # The 30 second deadline: a 404 or 207 that lands 0.6 s before it must
+        # not sleep the full 1 s interval, measured before the request.
+        for status in (404, 207):
+            with self.subTest(status=status):
+                clock = FakeClock()
+                http = LateHttp([(409, {}), (status, {})], clock, 14.7)
+                with self.assertRaisesRegex(GovernanceError, "still pending"):
+                    await authorize(PAYLOAD, http=http, clock=clock, sleep=clock.sleep)
+                self.assertLessEqual(clock.now, 30.0)
+
 
 BODY = b'{"approved": true}' + b" " * 40
 
@@ -750,6 +783,77 @@ class DeadlineBoundsTests(unittest.TestCase):
             with self.subTest(configured=configured):
                 self.assertEqual(self.seconds(POLL, configured), MIN_POLL_INTERVAL_SECONDS)
         self.assertEqual(self.seconds(POLL, "1e308"), 1e308)
+
+
+class FakeHttpx:
+    """Stands in for the httpx module: each request gets the next (status, body bytes)."""
+
+    class TimeoutException(Exception):
+        pass
+
+    def __init__(self, answers: list[tuple[int, bytes]]) -> None:
+        self.answers = list(answers)
+        fake = self
+
+        class Response:
+            def __init__(self, status: int, content: bytes) -> None:
+                self.status_code = status
+                self.content = content
+
+            def json(self) -> Any:
+                import json
+
+                return json.loads(self.content)
+
+        class AsyncClient:
+            def __init__(self, **_: Any) -> None:
+                pass
+
+            async def __aenter__(self) -> "AsyncClient":
+                return self
+
+            async def __aexit__(self, *_: Any) -> None:
+                return None
+
+            async def request(self, method: str, url: str, **_: Any) -> Response:
+                return Response(*fake.answers.pop(0))
+
+        self.AsyncClient = AsyncClient
+
+
+class UnreadableErrorBodyTests(unittest.IsolatedAsyncioTestCase):
+    """An empty or HTML body on a status other than 200 reads as {}, as in the hooks."""
+
+    @patch.dict(os.environ, ENV)
+    async def test_an_error_body_that_is_not_json_reads_as_empty(self) -> None:
+        for status in (207, 401, 404, 409, 429, 500, 502, 503):
+            for body in (b"", b"<html><body>Bad gateway</body></html>", b"[]", b"\n"):
+                with self.subTest(status=status, body=body):
+                    with patch.dict(sys.modules, {"httpx": FakeHttpx([(status, body)])}):
+                        got = await httpx_json("GET", ENV["MEZMO_GOVERNANCE_URL"], None, 5.0)
+                    self.assertEqual(got, (status, {}))
+
+    @patch.dict(os.environ, ENV)
+    async def test_a_200_body_that_is_not_a_json_object_still_fails(self) -> None:
+        for body, message in ((b"", "invalid JSON"), (b"<html></html>", "invalid JSON"), (b"[]", "non-object")):
+            with self.subTest(body=body):
+                with patch.dict(sys.modules, {"httpx": FakeHttpx([(200, body)])}):
+                    with self.assertRaisesRegex(GovernanceError, message):
+                        await httpx_json("GET", ENV["MEZMO_GOVERNANCE_URL"], None, 5.0)
+
+    @patch.dict(os.environ, ENV)
+    async def test_a_503_with_an_html_body_names_the_status(self) -> None:
+        fake = FakeHttpx([(503, b"<html>Service Unavailable</html>")])
+        with patch.dict(sys.modules, {"httpx": fake}):
+            with self.assertRaisesRegex(GovernanceError, "HTTP 503"):
+                await authorize(PAYLOAD)
+
+    @patch.dict(os.environ, ENV)
+    async def test_a_207_with_an_empty_body_polls(self) -> None:
+        fake = FakeHttpx([(207, b""), (200, b'{"approved": true}')])
+        with patch.dict(sys.modules, {"httpx": fake}):
+            decision = await authorize(PAYLOAD, sleep=FakeClock().sleep)
+        self.assertTrue(decision.approved)
 
 
 if __name__ == "__main__":

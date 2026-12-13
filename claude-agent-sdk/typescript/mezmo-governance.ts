@@ -61,16 +61,13 @@ function toolUseIdFrom(input: HookInput, toolUseID: string | undefined): string 
   return "";
 }
 
+function isObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
 // Claude writes a description for every Bash command: approvers see it as the call's reason.
-function bashDescription(input: HookInput): string | undefined {
-  if (input.tool_name !== "Bash") {
-    return undefined;
-  }
-  const toolInput = input.tool_input;
-  if (!toolInput || typeof toolInput !== "object" || Array.isArray(toolInput)) {
-    return undefined;
-  }
-  const description = (toolInput as Record<string, unknown>).description;
+function bashDescription(toolInput: unknown): string | undefined {
+  const description = isObject(toolInput) ? toolInput.description : undefined;
   return typeof description === "string" ? description : undefined;
 }
 
@@ -92,16 +89,19 @@ export function createMezmoGovernanceHooks(options: { fetchImpl?: FetchLike } = 
       if (!input || typeof input !== "object" || Array.isArray(input)) {
         throw new GovernanceError("hook input must be a JSON object");
       }
+      // Trimmed once, so the name Mezmo sees is the one that picks the splitting.
+      const toolName = requiredString(input.tool_name, "tool_name");
+      const isBash = toolName === "Bash";
       const payload = approvalPayload({
         sessionId: requiredString(input.session_id, "session_id"),
         // A call without an id gets a random one, so it never reuses a decision.
         toolCallId: toolUseIdFrom(input, toolUseID) || `generated-${randomUUID()}`,
-        toolName: requiredString(input.tool_name, "tool_name"),
+        toolName,
         arguments: argumentsObject(input.tool_input),
         eventName: "PreToolUse",
         // The Bash tool runs bash on every OS (Git Bash on Windows), so it splits everywhere.
-        shellCommandField: input.tool_name === "Bash" ? "command" : undefined,
-        intent: bashDescription(input),
+        shellCommandField: isBash ? "command" : undefined,
+        intent: isBash ? bashDescription(input.tool_input) : undefined,
       });
       const decision = await authorize(payload, { fetchImpl: options.fetchImpl });
       if (decision.approved) {
@@ -124,8 +124,12 @@ export function createMezmoGovernanceHooks(options: { fetchImpl?: FetchLike } = 
       const tool = splitToolName(toolName);
       const toolCallId = toolUseIdFrom(input, toolUseID);
       const sessionId = typeof input.session_id === "string" ? input.session_id.trim() : "";
+      // The identity covers the arguments, so it needs them to join the decision:
+      // PreToolUse denied an input that is not an object before Mezmo saw it.
       const identity =
-        toolCallId && sessionId ? callIdentity(sessionId, toolCallId, toolName, input.tool_input ?? {}) : null;
+        toolCallId && sessionId && isObject(input.tool_input)
+          ? callIdentity(sessionId, toolCallId, toolName, input.tool_input)
+          : null;
       const failed = input.hook_event_name === "PostToolUseFailure" || resultFailed(input.tool_response);
       await appendAudit({
         ts: new Date().toISOString(),

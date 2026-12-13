@@ -150,7 +150,8 @@ approval UI. These hooks talk to Mezmo.
 ## What the hooks send
 
 Built-in tools use namespace `mastra`. Names of the form `mcp__<server>__<tool>`
-split into that server and tool.
+split into that server and tool. A server named `mastra` is denied: its tools
+would pass as built-ins.
 
 The hooks see the call but none of the model's text, so they send no reason for
 the call on their own. `intentProvider` is opt-in and off by default. It gets
