@@ -40,6 +40,7 @@ SDK_CLIENTS = (
     "langchain/mezmo_governance/client.py",
     "openai-agents/mezmo_governance_openai_agents/client.py",
     "claude-agent-sdk/python/mezmo_governance_claude_agent_sdk/client.py",
+    "strands/mezmo_strands/client.py",
 )
 TS_CLIENTS = (
     "pi/client.ts",
@@ -57,6 +58,9 @@ ENV = {
     "MEZMO_GOVERNANCE_POLL_INTERVAL_SECONDS": "1",
 }
 APPROVED = (200, {"approved": True})
+# Bodies a proxy or load balancer sends in place of Mezmo's JSON. On any status but 200 the
+# hooks read them as {}, so the status alone decides; each client must do the same.
+UNREADABLE_BODIES = ("", "<html><body><h1>502 Bad Gateway</h1></body></html>")
 
 
 def reply(status: int) -> Tuple[int, Dict[str, Any]]:
@@ -105,7 +109,7 @@ for (const { stage, status, replies } of JSON.parse(rowsJson)) {
   const fetchImpl = async () => {
     const [code, body] = replies[Math.min(calls, replies.length - 1)];
     calls += 1;
-    return { status: code, text: async () => JSON.stringify(body) };
+    return { status: code, text: async () => (typeof body === "string" ? body : JSON.stringify(body)) };
   };
   try {
     const decision = await client.authorize({ decision_id: "decision-1" }, { fetchImpl, sleep: async () => {} });
@@ -116,6 +120,43 @@ for (const { stage, status, replies } of JSON.parse(rowsJson)) {
 }
 console.log(JSON.stringify(out));
 """
+
+
+def fake_httpx(answers: List[Tuple[int, Any]]) -> Any:
+    """A stand-in httpx module whose client answers with ``answers``, the last one repeated.
+
+    A str body goes as written; any other as JSON. ``sent`` counts the requests."""
+
+    class Response:
+        def __init__(self, status: int, body: Any) -> None:
+            self.status_code = status
+            self.content = (body if isinstance(body, str) else json.dumps(body)).encode()
+
+        def json(self) -> Any:
+            return json.loads(self.content)
+
+    class AsyncClient:
+        def __init__(self, **_: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> "AsyncClient":
+            return self
+
+        async def __aexit__(self, *_: Any) -> None:
+            return None
+
+        async def request(self, *_: Any, **__: Any) -> Response:
+            module.sent += 1
+            return Response(*answers[min(module.sent, len(answers)) - 1])
+
+    class TimeoutException(Exception):
+        pass
+
+    module = ModuleType("httpx")
+    module.sent = 0  # type: ignore[attr-defined]
+    module.AsyncClient = AsyncClient  # type: ignore[attr-defined]
+    module.TimeoutException = TimeoutException  # type: ignore[attr-defined]
+    return module
 
 
 @mock.patch.dict(os.environ, ENV)
@@ -213,6 +254,62 @@ class StatusPolicyTests(unittest.TestCase):
                         got = outcome(run["stage"], run["calls"], run["approved"])
                     self.assertEqual(got, wants[(run["stage"], run["status"])])
 
+    def unreadable_rows(self) -> List[Tuple[str, int, str, str]]:
+        return [(stage, status, want, body) for stage, status, want in self.rows() if status != 200
+                for body in UNREADABLE_BODIES]
+
+    @staticmethod
+    def with_body(answers: List[Tuple[int, Any]], body: str) -> List[Tuple[int, Any]]:
+        """The replies with each body but the approval's replaced by ``body``."""
+        return [(code, reply_body if code == 200 else body) for code, reply_body in answers]
+
+    def test_each_sdk_client_reads_an_unreadable_error_body_as_empty(self) -> None:
+        for path in SDK_CLIENTS:
+            unmet = python_unmet(path)
+            if unmet:
+                with self.subTest(client=path):
+                    self.skipTest(unmet)
+                continue
+            client = load(path)
+            for stage, status, want, body in self.unreadable_rows():
+                with self.subTest(client=path, stage=stage, status=status, body=body):
+                    answers = self.with_body(replies(stage, status), body)
+                    httpx = fake_httpx(answers)
+
+                    async def sleep(_: float) -> None:
+                        return None
+
+                    try:
+                        with mock.patch.dict(sys.modules, {"httpx": httpx}):
+                            decision = asyncio.run(client.authorize({"decision_id": "decision-1"}, sleep=sleep))
+                        got = outcome(stage, httpx.sent, decision.approved)
+                    except client.GovernanceError as error:
+                        got = "fail"
+                        self.assertIn(f"HTTP {status}", str(error))
+                    self.assertEqual(got, want)
+
+    def test_each_typescript_client_reads_an_unreadable_error_body_as_empty(self) -> None:
+        if not node_strips_types():
+            self.skipTest("needs node 22.18 or later")
+        cases = self.unreadable_rows()
+        rows = [{"stage": stage, "status": status, "replies": self.with_body(replies(stage, status), body)}
+                for stage, status, _, body in cases]
+        for path in TS_CLIENTS:
+            with tempfile.TemporaryDirectory() as scratch:
+                result = subprocess.run(
+                    ["node", "--input-type=module", "-e", TS_RUN, str(REPO / path), json.dumps(rows)],
+                    capture_output=True, text=True, cwd=scratch, timeout=120, check=False,
+                    env={**os.environ, "HOME": scratch},
+                )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for run, (stage, status, want, body) in zip(json.loads(result.stdout), cases):
+                with self.subTest(client=path, stage=stage, status=status, body=body):
+                    if "error" in run:
+                        got = "fail"
+                        self.assertIn(f"HTTP {status}", run["error"])
+                    else:
+                        got = outcome(stage, run["calls"], run["approved"])
+                    self.assertEqual(got, want)
 
     def test_each_ledger_sender_retries_as_the_table_says(self) -> None:
         for path in LEDGERS:

@@ -308,3 +308,31 @@ test("other tools go whole, whatever their input", () =>
     const body = await itemsSent({ tool_name: "Task", tool_input: { command: COMPOUND, program: "ls" } });
     assert.deepEqual(body.items.map((item: any) => item.arguments), [{ command: COMPOUND, program: "ls" }]);
   }));
+
+test("a Bash name with spaces around it is still split and carries its description", () =>
+  withEnv(ENV, async () => {
+    for (const name of [" Bash", "Bash ", "\tBash\n"]) {
+      const body = await itemsSent({ tool_name: name, tool_input: { command: COMPOUND, description: "Clear the build" } });
+      assert.equal(body.items.length, 2, JSON.stringify(name));
+      assert.deepEqual(body.items.map((item: any) => item.tool_call_intent), ["Clear the build", "Clear the build"]);
+    }
+  }));
+
+test("a post-tool record that cannot join a decision carries no ids", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "mezmo-agent-sdk-"));
+  const log = join(dir, "audit.jsonl");
+  const post = createMezmoGovernanceHooks();
+  // PreToolUse denies each of these inputs before Mezmo records a decision.
+  const unjoinable = [undefined, null, "rm -rf build", ["rm"], 42];
+  await withEnv({ MEZMO_GOVERNANCE_AUDIT_LOG: log }, async () => {
+    for (const toolInput of unjoinable) {
+      const event = { ...preEvent({ hook_event_name: "PostToolUse", tool_input: toolInput }), tool_response: "ok" };
+      await post.PostToolUse[0].hooks[0](event, "toolu_01", SIGNAL);
+    }
+  });
+  const records = (await readFile(log, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(records.length, unjoinable.length);
+  for (const [index, record] of records.entries()) {
+    assert.deepEqual([record.decision_id, record.request_id], [null, null], String(unjoinable[index]));
+  }
+});

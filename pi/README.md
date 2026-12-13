@@ -106,6 +106,7 @@ approval never carries over to the next run.
 `<digest>` hashes the tool and its arguments, so an edited call gets its own
 decision ([identity](../docs/protocol.md#identity)). Built-in tools use namespace
 `pi`. Names of the form `mcp__<server>__<tool>` split the same way as Codex.
+A server named `pi` is denied: its tools would pass as built-ins.
 
 ### Tool names for policy
 

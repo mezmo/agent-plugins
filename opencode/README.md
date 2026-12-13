@@ -169,7 +169,8 @@ so on 2.x each call sends `<callID>#<random UUID>#<digest>`: no two calls share 
 decision. Built-in tools use namespace
 `opencode`. Names of the form `mcp__<server>__<tool>` split into that server
 and tool. OpenCode MCP naming is not uniform across versions; unknown names stay
-in namespace `opencode`.
+in namespace `opencode`. A server named `opencode` is denied: its tools would
+pass as built-ins.
 
 The audit line is `failed` when the shell exit code (`metadata.exit`) is
 non-zero, or null because the command was killed. It is also `failed` when an

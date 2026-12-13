@@ -144,7 +144,8 @@ inspected.
 `<digest>` hashes the tool and its arguments, so an edited call gets its own
 decision ([identity](../docs/protocol.md#identity)). Tool names
 `mcp__<server>__<tool>` use that MCP server as `tool_namespace`; everything else
-uses `langchain`.
+uses `langchain`. A server named `langchain` is denied: its tools would pass as
+built-ins.
 
 ### Tool names for policy
 

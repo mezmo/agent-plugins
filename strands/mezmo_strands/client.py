@@ -142,12 +142,19 @@ def status_url(decision_id: str, base: str | None = None) -> str:
     return urlunparse(parsed._replace(query=urlencode(query, doseq=True)))
 
 
+def server_namespace(name: str) -> str:
+    """Refuse a server named like the agent: its tools would pass as built-ins."""
+    if name.lower() == AGENT:
+        raise GovernanceError(f"a tool namespace named {name!r} would pass as a built-in tool")
+    return name
+
+
 def split_tool_name(tool_name: str) -> tuple[str, str]:
     if tool_name.startswith(MCP_TOOL_PREFIX):
         parts = tool_name.split("__", 2)
         if len(parts) != 3 or not parts[1] or not parts[2]:
             raise GovernanceError("MCP tool names must use mcp__<server>__<tool>")
-        return parts[1], parts[2]
+        return server_namespace(parts[1]), parts[2]
     return AGENT, tool_name
 
 
@@ -258,11 +265,17 @@ async def httpx_json(
                 headers=headers,
             )
             try:
-                return response.status_code, response.json()
+                body = response.json()
             except ValueError as error:
+                # An error page, such as a proxy's HTML: the status decides.
+                if response.status_code != 200:
+                    return response.status_code, {}
                 raise GovernanceError(
                     "Mezmo Governance returned an invalid JSON response"
                 ) from error
+            if response.status_code != 200 and not isinstance(body, dict):
+                return response.status_code, {}
+            return response.status_code, body
 
     try:
         # httpx timeouts apply to each read; wait_for bounds the whole response,
@@ -360,6 +373,8 @@ async def poll_decision(
         except TimeoutError as error:
             raise GovernanceError(f"Mezmo Governance is unavailable: {error}") from error
         in_time(deadline, clock)
+        # The request took time: wait only what is left of the deadline.
+        leftover = remaining_seconds(deadline, clock)
         # 404: not recorded yet. 207: Mezmo still waits for a person.
         if status in (404, 207):
             await sleep(min(interval, leftover))
@@ -369,7 +384,6 @@ async def poll_decision(
         decided = decision_from_status(body)
         if decided is not None:
             return decided
-        leftover = remaining_seconds(deadline, clock)
         await sleep(min(interval, leftover))
 
 

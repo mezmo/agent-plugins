@@ -81,8 +81,11 @@ function requiredEnv(name: string): string {
 }
 
 // The token travels in a header: plain http only to this machine, such as
-// tools/mock_governance.py.
-const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
+// tools/mock_governance.py. URL writes an IPv4 address in full and IPv6 in
+// its shortest form, so these match every spelling of a loopback address.
+function isLoopback(hostname: string): boolean {
+  return hostname === "localhost" || hostname === "[::1]" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname);
+}
 
 export function authorizeUrl(): string {
   const value = requiredEnv("MEZMO_GOVERNANCE_URL");
@@ -92,7 +95,11 @@ export function authorizeUrl(): string {
   } catch {
     throw new GovernanceError("MEZMO_GOVERNANCE_URL is not a valid URL");
   }
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && LOOPBACK.has(url.hostname))) {
+  // No message quotes the URL, which may hold a secret.
+  if (url.username || url.password) {
+    throw new GovernanceError("MEZMO_GOVERNANCE_URL must not carry a user name or password");
+  }
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && isLoopback(url.hostname))) {
     throw new GovernanceError("MEZMO_GOVERNANCE_URL must use https, or http to this machine");
   }
   return value;
@@ -167,13 +174,25 @@ export function statusUrl(decisionId: string, base = authorizeUrl()): string {
   return url.toString();
 }
 
+// Refuse a server named like the agent: its tools would pass as built-ins.
+function serverNamespace(name: string): string {
+  if (name.toLowerCase() === AGENT) {
+    throw new GovernanceError(`a tool namespace named ${JSON.stringify(name)} would pass as a built-in tool`);
+  }
+  return name;
+}
+
 export function splitToolName(toolName: string): { namespace: string; name: string } {
   if (toolName.startsWith("mcp__")) {
-    const parts = toolName.split("__");
-    if (parts.length !== 3 || !parts[1] || !parts[2]) {
+    // The server ends at the first "__"; the tool's own name may hold more.
+    const rest = toolName.slice("mcp__".length);
+    const end = rest.indexOf("__");
+    const server = end < 0 ? "" : rest.slice(0, end);
+    const name = end < 0 ? "" : rest.slice(end + 2);
+    if (!server || !name) {
       throw new GovernanceError("MCP tool names must use mcp__<server>__<tool>");
     }
-    return { namespace: parts[1], name: parts[2] };
+    return { namespace: serverNamespace(server), name };
   }
   return { namespace: AGENT, name: toolName };
 }
@@ -810,13 +829,21 @@ async function parseObject(response: { status: number; text(): Promise<string> }
   if (!raw) {
     return {};
   }
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
-    }
+    parsed = JSON.parse(raw);
   } catch {
+    // An error page, such as a proxy's HTML: the status decides.
+    if (response.status !== 200) {
+      return {};
+    }
     throw new GovernanceError("Mezmo Governance returned an invalid JSON response");
+  }
+  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+    return parsed as Record<string, unknown>;
+  }
+  if (response.status !== 200) {
+    return {};
   }
   throw new GovernanceError("Mezmo Governance returned a non-object response");
 }
@@ -979,9 +1006,11 @@ async function pollDecision(
       throw error;
     }
     inTime(deadline, now);
+    // The request took time: wait only what is left of the deadline.
+    const left = remainingMs(deadline, now);
     // 404: not recorded yet. 207: Mezmo still waits for a person.
     if (status === 404 || status === 207) {
-      await sleep(Math.min(intervalMs, leftover));
+      await sleep(Math.min(intervalMs, left));
       continue;
     }
     if (status !== 200) {
@@ -991,8 +1020,7 @@ async function pollDecision(
     if (decided) {
       return decided;
     }
-    const wait = Math.min(intervalMs, remainingMs(deadline, now));
-    await sleep(wait);
+    await sleep(Math.min(intervalMs, left));
   }
 }
 
@@ -1064,8 +1092,10 @@ export async function appendAudit(record: Record<string, unknown>): Promise<void
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const handle = await open(path, "a", 0o600);
   try {
-    // An older version created the log 0644.
-    if ((await handle.stat()).mode & 0o077) {
+    // An older version created the log 0644. Only a regular file: a device
+    // such as /dev/null is not ours to change.
+    const info = await handle.stat();
+    if (process.platform !== "win32" && info.isFile() && info.mode & 0o077) {
       await handle.chmod(0o600);
     }
     await handle.appendFile(`${JSON.stringify(record)}\n`, "utf8");

@@ -80,6 +80,7 @@ function fallbackIds() {
       }
       return id;
     },
+    // "" when no beforeToolCall sent an id for this call: none joins it.
     after(hook: HookContext): string {
       const fromAgent = toolCallIdFromHook(hook.context);
       if (fromAgent) {
@@ -90,7 +91,7 @@ function fallbackIds() {
       if (key) {
         pending.delete(key);
       }
-      return id || randomUUID();
+      return id || "";
     },
   };
 }
@@ -137,13 +138,16 @@ export function createMezmoGovernanceHooks(options: MezmoGovernanceOptions = {})
       try {
         const sessionId = sessionFromHook(hook.context, hook.metadata);
         const toolCallId = ids.after(hook);
-        const identity = callIdentity(sessionId, toolCallId, hook.toolName, hook.input ?? {});
+        const input = hook.input ?? {};
+        // beforeToolCall denied an input that is not an object before Mezmo saw it.
+        const identity =
+          toolCallId && asRecord(input) ? callIdentity(sessionId, toolCallId, hook.toolName, input) : null;
         const tool = splitToolName(hook.toolName);
         await appendAudit({
           ts: new Date().toISOString(),
           agent: AGENT,
-          decision_id: identity.decisionId,
-          request_id: identity.requestId,
+          decision_id: identity?.decisionId ?? null,
+          request_id: identity?.requestId ?? null,
           tool_namespace: tool.namespace,
           tool_name: tool.name,
           status: hook.error || resultFailed(hook.output) ? "failed" : "observed",
