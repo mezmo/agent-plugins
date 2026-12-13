@@ -8,6 +8,8 @@ including what each leaves behind after an uninstall.
 from __future__ import annotations
 
 import ast
+import getpass
+import io
 import json
 import os
 import re
@@ -20,6 +22,8 @@ import sys
 import tempfile
 import threading
 import unittest
+import warnings
+from contextlib import redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -2869,7 +2873,7 @@ class PolicyTests(CliTestCase):
         import mezmo_governance_cli as cli
 
         with mock.patch.dict(os.environ, {"MEZMO_GOVERNANCE_ADMIN_KEY": ""}), mock.patch.object(cli.sys, "stdin") as stdin, \
-                mock.patch.object(cli.getpass, "getpass", return_value=" typed-key \n") as asked:
+                mock.patch.object(getpass, "getpass", return_value=" typed-key \n") as asked:
             stdin.isatty.return_value = True
             self.assertEqual(cli.admin_key(), "typed-key")
         self.assertIn("MEZMO_GOVERNANCE_ADMIN_KEY", asked.call_args[0][0])
@@ -3157,6 +3161,53 @@ class KeyTextTests(RecordingServerCase):
                     cli.api("list the agents", key, "GET", f"http://{self.host}/v3/governance/agent")
                 self.assertIn("(ValueError)", str(caught.exception))
                 self.assertNotIn("piece", str(caught.exception))
+
+
+class Typed(io.StringIO):
+    """stdin holding the admin key as a person would type it: a terminal or a redirect."""
+
+    def __init__(self, tty: bool) -> None:
+        super().__init__(ADMIN + "\n")
+        self.tty = tty
+
+    def isatty(self) -> bool:
+        return self.tty
+
+
+def falls_back(prompt: str, stream: object = None) -> str:
+    """getpass at a terminal whose echo can't be turned off: it warns, then reads stdin as typed, shown."""
+    warnings.warn("Can not control echo on the terminal.", getpass.GetPassWarning, stacklevel=2)
+    return sys.stdin.readline()
+
+
+class HiddenKeyPromptTests(RecordingServerCase):
+    """Each admin key prompt, the policy commands' and the admin-policy-apply flag's: with stdin
+    redirected, or a terminal whose echo getpass can't turn off, no key is read and nothing is sent."""
+
+    def run_policy(self, stdin: Typed, verb: tuple, **env: str) -> tuple:
+        url = f"http://{self.host}/v3/governance"
+        clean = {name: value for name, value in os.environ.items() if not name.startswith("MEZMO_")}
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {**clean, **env}, clear=True), mock.patch.object(sys, "stdin", stdin), \
+                mock.patch.object(getpass, "getpass", falls_back), redirect_stdout(out), redirect_stderr(out):
+            code = cli.main(["policy", *verb, "--url", url])
+        return code, out.getvalue()
+
+    def test_no_admin_key_is_read_unless_a_terminal_hides_it(self) -> None:
+        rules = self.tmp / "rules.json"
+        rules.write_text("{}")
+        cases = ((("show",), {}), (("apply", "claude-code", "--yes"), {}),
+                 (("apply", "--rules", str(rules)), {"MEZMO_EXPERIMENTAL": "admin-policy-apply"}))
+        for verb, env in cases:
+            for tty in (False, True):
+                with self.subTest(verb=verb, tty=tty):
+                    typed = Typed(tty)
+                    self.hits.clear()
+                    code, said = self.run_policy(typed, verb, **env)
+                    self.assertNotEqual(code, 0, said)
+                    self.assertEqual(typed.tell(), 0, "a key was read from stdin")
+                    self.assertEqual(self.hits, [])
+                    self.assertNotIn(ADMIN, said)
 
 
 if __name__ == "__main__":

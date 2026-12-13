@@ -29,7 +29,6 @@ which runs this script from the newest installed plugin, so the command survives
 from __future__ import annotations
 
 import argparse
-import getpass
 import json
 import os
 import re
@@ -527,10 +526,7 @@ def mcp_status() -> str:
 
 def interactive() -> bool:
     """Whether a person can answer: stdin is a terminal. Never raises."""
-    try:
-        return sys.stdin.isatty()
-    except (AttributeError, OSError, ValueError):
-        return False
+    return mezmo_settings.terminal()
 
 
 class Choices:
@@ -575,7 +571,13 @@ def read_pat(choices: Choices, host: str, ask: bool) -> Tuple[str, bool]:
             " or give --key-file"
         )
     hint = " (Enter keeps the saved one)" if saved else ""
-    entered = getpass.getpass(f"Mezmo personal access token for {host}{hint}; create one in Mezmo under User Preferences > Access Tokens (not shown): ").strip()
+    entered = mezmo_settings.ask_hidden(f"Mezmo personal access token for {host}{hint}; create one in Mezmo under User Preferences > Access Tokens (not shown): ")
+    if entered is None:
+        # getpass can't hide it here: it would read the token as typed, shown. Nothing was read.
+        raise SetupError(
+            f"this terminal can't hide a personal access token as it is typed, so setup didn't ask for one for {host}:"
+            " give --key-file naming a file that holds it"
+        )
     if not entered and saved:
         return check_key(saved), True
     return check_key(entered), False

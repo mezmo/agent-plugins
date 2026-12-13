@@ -831,12 +831,27 @@ def experimental_preflight() -> None:
         raise SettingsError(str(error)) from None
 
 
-def _terminal() -> bool:
+def terminal() -> bool:
     """Whether stdin is a terminal a person can type a key into. Never raises."""
     try:
         return bool(sys.stdin and sys.stdin.isatty())
     except (AttributeError, OSError, ValueError):
         return False
+
+
+def ask_hidden(prompt: str, ask: Optional[Callable[[str], str]] = None) -> Optional[str]:
+    """A key typed at a terminal, not shown, stripped: getpass unless ASK is given. None, with nothing read,
+    when stdin is no terminal, or is one whose echo getpass can't turn off: it would then warn and read the key
+    from stdin as typed, shown. Every key prompt goes through here."""
+    if not terminal():
+        return None
+    with warnings.catch_warnings():
+        # getpass warns before it falls back to an echoing read: as an error, the read never starts.
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            return (ask or getpass.getpass)(prompt).strip()
+        except getpass.GetPassWarning:
+            return None
 
 
 def experimental_admin_key(ask: Callable[[str], str] = getpass.getpass) -> str:
@@ -845,16 +860,10 @@ def experimental_admin_key(ask: Callable[[str], str] = getpass.getpass) -> str:
     one whose echo can't be turned off: getpass would then read the key from stdin as typed, shown."""
     key = experimental_key_file()
     if key is None:
-        if not _terminal():
+        key = ask_hidden(f"Mezmo admin key for {EXPERIMENTAL_ENV} (not shown; a 0600 file named in"
+                         f" {EXPERIMENTAL_KEY_FILE_ENV} skips this): ", ask)
+        if key is None:
             raise EOFError
-        with warnings.catch_warnings():
-            # getpass warns before it falls back to an echoing read: as an error, the read never starts.
-            warnings.simplefilter("error", getpass.GetPassWarning)
-            try:
-                key = ask(f"Mezmo admin key for {EXPERIMENTAL_ENV} (not shown; a 0600 file named in"
-                          f" {EXPERIMENTAL_KEY_FILE_ENV} skips this): ").strip()
-            except getpass.GetPassWarning:
-                raise EOFError from None
         if not key or not (key.isascii() and key.isprintable()):
             raise ValueError("no admin key was entered on one line")
     return key

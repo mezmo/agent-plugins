@@ -7,7 +7,6 @@ finds Python 3.9 or later. It never writes the token into any file.
 
 from __future__ import annotations
 
-import getpass
 import http.client
 import json
 import os
@@ -1463,12 +1462,13 @@ def publish_key(show: str) -> str:
         key = doctor.codex_settings.experimental_key_file() or ""
     except ValueError as error:
         raise Failure(f"{error}; nothing was sent", need=need, who=setup_output.WHO_YOU, next_step=show) from None
-    if not key and sys.stdin.isatty():
-        key = getpass.getpass(f"admin key for {EXPERIMENTAL_APPLY} (a Mezmo key that may write policies;"
-                              " not shown): ").strip()
+    if not key:
+        # Asked only where getpass can hide it: never read from a redirect, or shown at a terminal that echoes.
+        key = doctor.codex_settings.ask_hidden(f"admin key for {EXPERIMENTAL_APPLY} (a Mezmo key that may write"
+                                               " policies; not shown): ") or ""
     if not key:
         raise Failure(
-            f"{EXPERIMENTAL_APPLY} needs the admin key from {file_env} or typed in a terminal; it never reads"
+            f"{EXPERIMENTAL_APPLY} needs the admin key from {file_env} or typed in a terminal that hides it; it never reads"
             f" {ADMIN_KEY}, which a governed agent's shell may inherit. Nothing was sent",
             need=need,
             who=setup_output.WHO_YOU,
@@ -1486,8 +1486,8 @@ def admin_key(show: str = "./mezmo-governance policy show", publish: bool = Fals
         key = publish_key(show)
     else:
         key = (os.environ.get(ADMIN_KEY) or "").strip()
-        if not key and sys.stdin.isatty():
-            key = getpass.getpass(f"{ADMIN_KEY} (a Mezmo key that may write policies; not shown): ").strip()
+        if not key:
+            key = doctor.codex_settings.ask_hidden(f"{ADMIN_KEY} (a Mezmo key that may write policies; not shown): ") or ""
     # A reply may echo the key: every stop masks it from here on.
     setup_output.keep_secret(key)
     # urllib would refuse a line break with a ValueError quoting the header, key and all, and send a
