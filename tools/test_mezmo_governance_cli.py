@@ -172,11 +172,13 @@ class CliTestCase(unittest.TestCase):
             self.fake(binary, version)
         self.log = self.tmp / "cli.log"
         # Every agent's folder override points into the temp folder. The developer's ledger settings stay out:
-        # with them, a hook that denies would post a made-up event to the real ledger.
+        # with them, a hook that denies would post a made-up event to the real ledger. MEZMO_EXPERIMENTAL and its
+        # key file stay out too: each test that needs the flag sets it.
         self.env = {
             key: value
             for key, value in os.environ.items()
-            if not key.startswith(("MEZMO_GOVERNANCE_", "MEZMO_LEDGER_", "MEZMO_MCP_", "MEZMO_CODEX_", "MEZMO_ACCOUNT"))
+            if not key.startswith(("MEZMO_GOVERNANCE_", "MEZMO_LEDGER_", "MEZMO_MCP_", "MEZMO_CODEX_", "MEZMO_ACCOUNT",
+                                   "MEZMO_EXPERIMENTAL"))
             and key.lower() not in {"http_proxy", "https_proxy", "all_proxy"}
             # The harness running the tests sets its own signal; each test sets the one it checks.
             and key not in ("CLAUDECODE", "GEMINI_CLI", "CURSOR_AGENT", "AGENT", "GOOSE_TERMINAL", "COPILOT_AGENT_PROMPT")
@@ -2303,6 +2305,24 @@ class PolicyTests(CliTestCase):
         self.assertIn({"op": "in", "value": ["Bash"]}, [rule["definition"]["tool"] for rule in self.mock_policy["rules"]])
         self.assertIn("accepted [experimental: admin-policy-apply]", result.stdout)
         self.assertNotIn(ADMIN, result.stdout + result.stderr)
+
+    def test_the_publish_flag_never_shows_a_key_a_refusal_echoes(self) -> None:
+        # policy_apply prints a write's Failure, which quotes the reply's message: the admin key's mask covers it.
+        self.cli("install", "claude-code")
+        self.env["MEZMO_EXPERIMENTAL"] = "admin-policy-apply"
+        folder = self.tmp / "flag-key"
+        folder.mkdir(mode=0o700)
+        (folder / "admin").write_text(ADMIN + "\n")
+        (folder / "admin").chmod(0o600)
+        self.env["MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE"] = str(folder / "admin")
+        root = f"/v3/governance/policy/{self.mock_policy['policy_id']}"
+        for method, path in (("PATCH", root), ("POST", f"{root}/draft")):
+            with self.subTest(method=method):
+                self.governance["raw"] = {(method, path): (409, {"code": "ECONFLICT", "message": f"bad key {ADMIN}"})}
+                result = self.policy("apply", "--yes")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("bad key ***", result.stdout)
+                self.assertNotIn(ADMIN, result.stdout + result.stderr)
 
     def test_apply_yes_writes_through_a_draft_and_keeps_every_rule(self) -> None:
         self.cli("install", "claude-code")
