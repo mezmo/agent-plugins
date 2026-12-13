@@ -41,6 +41,9 @@ MACHINE_VARS = (
     "MEZMO_LEDGER_SPOOL",
     "MEZMO_LEDGER_URL",
     "MEZMO_MCP_KEY",
+    # A demo bridge's flag and admin key file: each test that needs them sets them.
+    "MEZMO_EXPERIMENTAL",
+    "MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE",
     # Set in every process a set-up Codex starts, the tests' own included when run from one.
     "MEZMO_CODEX_HELPER",
     "CLAUDE_PLUGIN_OPTION_API_URL",
