@@ -49,9 +49,10 @@ directory (`.claude/settings.local.json`); without, to every directory:
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" url --mcp-url <url> [--here]
 ```
 
-`--here` without a URL means "this directory uses its own environment or account": if status (step
-3) shows the MCP URL already comes from this project's settings file, keep it; otherwise ask for its
-MCP URL once, with no default. Pass the same `--mcp-url <url>` to every `save-key` below, so the keys are saved
+`--here` without a URL means "this directory gets its own account, or its own environment": keep the
+MCP URL already in effect (status, step 3, shows it), and only if the user says this project is in
+another Mezmo environment, ask for that environment's MCP URL once, with no default, and save it with
+the `url` command above before going on. Pass the same `--mcp-url <url>` to every `save-key` below, so the keys are saved
 for that environment.
 
 One Mezmo environment can hold several accounts, such as the dev, stage, int and prod cluster logs
@@ -70,49 +71,59 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" status [--mcp-url <url>]
 Pass the same `--mcp-url <url>` as step 2, if there was one. Without it, status reads the settings files
 the next session will use, and says when this session still uses another environment.
 
+Say what each needs before asking: the ledger (which records each tool call under the user's name),
+Mezmo MCP and governance all use one **personal access token**, the user's own. Only telemetry needs
+another key, an **ingestion key**.
+
 Unless the arguments already say, ask in one AskUserQuestion call what to set up (multi-select):
-Ledger and Mezmo MCP (default), Governance, Telemetry. Never repeat a full key back to the user;
+Ledger and Mezmo MCP (default), Governance, Telemetry. Without `--here`, when status shows a personal
+access token for this environment and either no `Account:` line or one whose account comes from
+somewhere other than this project's `.claude/settings.local.json` (the user's settings or the shell,
+which other directories share), also offer **A different Mezmo account for
+this project**: chosen, carry on from step 4 as if the arguments had `--here`: ask no MCP URL and run no `url` step, but
+give `save-key` and `set` the MCP URL status shows as `--mcp-url`, as `--here` always does, so this project gets its own account's tokens and the other
+directories keep theirs. Never repeat a full key back to the user;
 refer to keys by their first and last four characters, as the scripts do.
 
-### Pass new tokens through a private file
+### Pass new tokens through the clipboard
 
 Never put token text in a Bash command, including `--key`, `echo`, `printf`, a heredoc,
-inline environment assignment, or an expanded command substitution. Governance records
-Bash arguments. For each command that needs a new token:
+inline environment assignment, or an expanded command substitution: governance records Bash
+arguments. Never ask the user to paste a token into the chat either. For each new token:
 
-1. Finish prerequisite checks before requesting the token. Run
-   `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_common.py" create-key-file`.
-   It prints only a path to an empty 0600 file inside a private 0700 directory.
-2. Ask the user how they want to hand over the token, and offer both ways:
-   - **Recommended: fill the file yourself.** Copy the token in Mezmo, then type
-     `! pbpaste > "<KEY_FILE>"` here (macOS), or open the file in an editor, paste the
-     token and save. The token never enters the chat. Wait until they say it is done.
-   - **Or paste it in the chat.** Warn first: "A token pasted here stays in this
-     conversation's transcript: it goes to the model provider and stays in the local
-     session log. Filling the file yourself avoids that." If they still paste it, use
-     Claude's Write file tool under its normal permissions to write only the token to that
-     exact existing file. Write refuses a file it has not read, so first read the empty
-     file with the Read tool, then write the token.
-
-   If the user pastes a token without being asked, give the same warning once, then use it.
-   Do not use Bash to write the contents. Do not display or read the file back once it
-   holds the token.
-3. Pass the quoted path as `--key-file "<KEY_FILE>" --delete-key-file`. The script checks
-   ownership and permissions, rejects links, and removes the file after the action,
-   including an action failure. Use a fresh file for each command; the previous one is gone.
-4. If the command is interrupted, fails to parse, or reports cleanup failure, run
-   `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_common.py" delete-key-file "<KEY_FILE>"`.
-   If that refuses, ask the user to remove it locally; never print its contents.
+1. Tell the user where to create it, then ask them to copy it and tell you when it's copied. Don't
+   show them a command to run or copy: copying it would replace the token on the clipboard.
+2. When they say it's copied, run the command below with `--from-clipboard`. The script reads the
+   clipboard itself (pbpaste, wl-paste, xclip, xsel or PowerShell), never prints the token, and
+   refuses anything that isn't a single token: show what it printed and ask them to copy it again.
+3. Only if it says no clipboard tool was found or answered, or the user is on SSH or a headless
+   machine (where the clipboard is another machine's), use a private file. Run
+   `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_common.py" create-key-file`: it prints the path of
+   an empty 0600 file in a new private folder, so nothing of theirs is overwritten. Ask the user to
+   open it in an editor, put only the token in it, save, and tell you. Pass
+   `--key-file "<path>" --delete-key-file` instead of `--from-clipboard`: the script checks the file
+   is theirs and private, and removes it afterwards, even on failure. If that removal fails, ask
+   them to delete the file. Use a fresh file for each token.
+4. If the user pastes a token in the chat anyway, warn once: "A token pasted here stays in this
+   conversation's transcript: it goes to the model provider and stays in the local session log.
+   Copying it to the clipboard avoids that." Then use it: make a fresh file with `create-key-file`,
+   read the empty file with the Read tool, write only the token to it with the Write tool, and pass
+   `--key-file "<path>" --delete-key-file`. Never use Bash to write it, and never show it.
+5. If a command with `--key-file` is interrupted, fails to parse, or reports a cleanup failure, run
+   `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_common.py" delete-key-file "<path>"`. If that
+   refuses, ask the user to delete the file; never print its contents.
 
 ## 4. The ledger and Mezmo MCP: personal access token
 
-Skip this section unless the user chose Ledger and Mezmo MCP. If status shows a personal access token for this environment, offer to keep it and skip to the
-switch, except with `--here` when status shows no `Account:` line: then this project has no account
-of its own yet, so ask for its token and save it with `--here`. Otherwise tell the user to create one in Mezmo under **User Preferences > Access Tokens**,
-then pass it through a private file:
+Skip this section unless the user chose Ledger and Mezmo MCP, or A different Mezmo account for this
+project. If status shows a personal access token for this environment, offer to keep it and skip to the
+switch, except on the different-account path or with `--here` when status shows no `Account:` line,
+or one whose account comes from somewhere other than this project's `.claude/settings.local.json`:
+then this project has no account of its own yet, so ask for its token and save it with `--here`. Otherwise tell the user to create one in Mezmo under **User Preferences > Access Tokens**,
+then pass it through the clipboard:
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" save-key --kind pat --key-file "<KEY_FILE>" --delete-key-file [--mcp-url <url>] [--here]
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" save-key --kind pat --from-clipboard [--mcp-url <url>] [--here]
 ```
 
 With `--here`, setup also asks Mezmo which account the token belongs to, so a token created with only
@@ -120,8 +131,8 @@ some permissions needs **Personal Access Tokens** read and **Account** read as w
 with the ledger (an empty batch, so nothing is recorded) before saving it. On
 `FAIL`, show the message: it says what to fix. If it says the token is for another account than the
 one this directory uses, ask the user whether they pasted the wrong token or want to move this
-directory to that account; only for a move, run it again with the `--account <id>` it names. Then turn the ledger on, or off if the user only wants
-Mezmo MCP:
+directory to that account; only for a move, run it again with the `--account <id>` it names. Then, only if the user chose Ledger and Mezmo MCP, turn the ledger on, or off if they only want
+Mezmo MCP. The switch is for every project, so on the different-account path leave it as it is:
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" set --ledger on
@@ -155,7 +166,7 @@ MCP tool call waits for Mezmo Governance, and is blocked if it can't get an answ
 Governance uses the personal access token from section 4; ask for no other token. If status shows
 none saved for this environment, save one first, as in section 4, even when the user chose only
 Governance: tell them to create it under **User Preferences > Access Tokens**, then run the
-`save-key --kind pat` command there with a fresh private file. Do the same when governance said
+`save-key --kind pat` command there, through the clipboard. Do the same when governance said
 Mezmo rejected its token. `set` registers the agent on the saved personal access token and, once
 its test call passes, moves governance to it. An older setup's governance service token stays
 saved for a plugin not yet updated; `set` prints how to remove it by hand once the Claude Code and
@@ -200,8 +211,8 @@ administrator to deploy).
 
 ### Ingestion key
 
-- If the telemetry status shows Mezmo is already configured, offer to keep the current key. To keep it, leave `--key` out of the `configure` command.
-- Otherwise, ask the user for their Mezmo ingestion key. It's under **Settings > API Keys** in Mezmo.
+- If the telemetry status shows Mezmo is already configured, offer to keep the current key. To keep it, leave `--from-clipboard` out of the `configure` command: the clipboard may still hold another token.
+- Otherwise, ask the user to copy their Mezmo ingestion key, under **Settings > API Keys** in Mezmo, and tell you when it's copied, as for the tokens above.
 
 ### What to send
 
@@ -224,14 +235,16 @@ Build the flags: `--no-metrics`, `--no-logs` or `--no-traces` for each signal le
 ### Just me
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/claude_code_otel.py" configure --key-file "<KEY_FILE>" --delete-key-file <flags>
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/claude_code_otel.py" configure --from-clipboard <flags>
 ```
 
 What each exit code means:
 
 - **0**: done. Report what the script printed.
 - **2**: bad input, such as a malformed key or resource attribute. Show the message and ask again.
-- **3**: the settings already send OpenTelemetry somewhere else, or have settings that would override Mezmo. Show the user the keys the script lists. Explain that Claude Code exports to one OTLP endpoint. Ask whether to replace them. If the user says yes, run the same command with `--force`. The script backs up the file first.
+- **3**: the settings already send OpenTelemetry somewhere else, or have settings that would override Mezmo. Show the user the keys the script lists. Explain that Claude Code exports to one OTLP endpoint, and ask whether to replace them. If the user says yes, ask them to copy the ingestion key again and tell you, then run the same command with `--force`. The script backs up the file first.
+
+To avoid that second round, ask before the key is copied: when the telemetry `status` lists `Conflicting settings`, explain them and ask whether to replace them, and add `--force` to `configure` if the user agrees.
 - **1**: the settings file couldn't be read or written. Show the message.
 
 Then check the connection. The script reads the key from the settings:
@@ -247,10 +260,10 @@ Pass only the selected signals (Events is `logs`). The check probes those endpoi
 Write a managed-settings file for an administrator to deploy. The script replaces only its own keys:
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/claude_code_otel.py" managed --key-file "<KEY_FILE>" --delete-key-file <flags> --output ./mezmo-managed-settings.json
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/claude_code_otel.py" managed --from-clipboard <flags> --output ./mezmo-managed-settings.json
 ```
 
-Check the key with `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_check.py" --key-file "<KEY_FILE>" --delete-key-file --signals <selected signals>`.
+Check the key with `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_check.py" --from-clipboard --signals <selected signals>`, while the ingestion key is still on the clipboard. After the private-file fallback, the `managed` command deleted the file, so make a fresh one for the check and pass `--key-file "<path>" --delete-key-file` instead.
 
 ### Deploying the managed-settings file
 

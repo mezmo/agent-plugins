@@ -413,6 +413,40 @@ class AccountSetupTests(SetupTestCase):
                 self.assertEqual(ms.saved_key(ms.PAT, self.HOST).value, "sta_Dev")
                 self.assertIsNone(ms.token_account(ms.read_config(), self.HOST))
 
+    def test_save_key_here_pins_the_environment_it_saved_for(self) -> None:
+        # The URL comes from the user's settings: the project still names it, so a later user-wide change
+        # doesn't move it away from its token.
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
+        self.run_setup("url", "--mcp-url", self.INT)
+        token = "sta_" + "d" * 40
+        with patch.object(setup.mc, "read_clipboard", return_value=token):
+            code, out, err = self.run_setup("save-key", "--kind", "pat", "--from-clipboard", "--here",
+                                            send=FakeSend((202, '{"accepted": 0}')))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.local(), {"MEZMO_ACCOUNT": "d" * 40, "MEZMO_MCP_URL": self.INT})
+        self.run_setup("url", "--mcp-url", DEV)
+        self.assertEqual(setup.current_scope(None, None, self.cwd), f"{self.HOST}#{'d' * 40}")
+
+    def test_a_clipboard_that_isnt_a_token_of_that_kind_is_never_sent(self) -> None:
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
+        for kind, held in (("pat", "hunter2-my-password"), ("pat", "sts_" + "a" * 40), ("pat", "sta_" + "a" * 39),
+                           ("governance", "sta_" + "a" * 40)):
+            with self.subTest(kind=kind, held=held[:8]):
+                send = FakeSend()
+                with patch.object(setup.mc, "read_clipboard", return_value=held):
+                    code, out, err = self.run_setup("save-key", "--kind", kind, "--from-clipboard",
+                                                    "--mcp-url", self.INT, send=send)
+                self.assertNotEqual(code, 0)
+                self.assertIn("Nothing was sent or saved", out + err)
+                self.assertEqual(send.calls, [])
+                self.assertNotIn(held, out + err)
+
+    def test_status_says_where_the_account_comes_from(self) -> None:
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
+        self.run_setup("url", "--mcp-url", self.INT, "--account", "int")
+        out = self.run_setup("status")[1]
+        self.assertIn(f"MEZMO_ACCOUNT from {self.home / '.claude' / 'settings.json'}", out)
+
     def test_a_lookup_refused_names_the_permissions_it_needs(self) -> None:
         ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
         code, out, err = self.save_pat("sta_Dev", "--here",

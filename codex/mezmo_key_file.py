@@ -35,8 +35,9 @@ def _private_key_fd(path: pathlib.Path) -> Tuple[int, int]:
     fd = None
     try:
         parent = os.fstat(directory)
-        if parent.st_uid != os.getuid() or parent.st_mode & 0o077:
-            raise ValueError("Key file must be in a private directory owned by this user (mode 0700).")
+        # Owned by this user and writable by nobody else, such as a home folder: no one else can swap the file.
+        if parent.st_uid != os.getuid() or parent.st_mode & 0o022:
+            raise ValueError("Key file must be in a directory owned by this user that no one else can write to.")
         fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_nlink != 1:
