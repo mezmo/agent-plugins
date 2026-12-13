@@ -614,6 +614,14 @@ class ExperimentalFlagTests(unittest.TestCase):
 
 
 class ConnectAgentTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # The shell's MEZMO_EXPERIMENTAL and its key file stay out: each bridge test sets its own.
+        env = patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("MEZMO_EXPERIMENTAL", None)
+        os.environ.pop("MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE", None)
+
     def connect(self, **answers):  # type: ignore[no-untyped-def]
         mezmo = FakeMezmo(**answers)
         with patch.object(ms, "agent_identity", return_value=("pat on box", "mezmo-plugins:pat@box")):

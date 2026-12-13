@@ -109,6 +109,9 @@ class SettingsCase(unittest.TestCase):
         # Set in every process a set-up Codex starts, these tests included when run from one.
         os.environ.pop("MEZMO_CODEX_HELPER", None)
         os.environ.pop("MEZMO_ACCOUNT", None)
+        # A demo bridge's flag and admin key file: each test that needs them sets them.
+        os.environ.pop("MEZMO_EXPERIMENTAL", None)
+        os.environ.pop("MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE", None)
         mezmo_settings._cached_key.cache_clear()
         self.addCleanup(mezmo_settings._cached_key.cache_clear)
         self.stderr = StringIO()
