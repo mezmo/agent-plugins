@@ -22,6 +22,8 @@ per agent or SDK; `README.md` lists them, `docs/protocol.md` the wire format.
   Run `make test-claude-code-mod` separately for the status display; it
   needs the Claude CLI.
 - `make test-<folder>` runs one, such as `make test-codex`.
+- `make check` runs `make lint` (ruff, `ruff.toml`), then `make test`; the
+  local gate runs it. Shrink `ruff.toml`'s per-file list; never add to it.
 - `.ts` tests need Node 22.18+. The SDK suites skip unless the folder has a
   `.venv` with its `requirements.txt` installed.
 - `./mezmo-governance mock --deny Bash` starts a local stand-in for Mezmo.
