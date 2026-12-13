@@ -954,6 +954,53 @@ class OneKeyGovernanceTests(SetupTestCase):
         self.assertTrue(ms.governance_on_for("api.mezmo.com"))
         self.assert_no_token_written_or_shown(out, err)
 
+    def test_admin_default_policy_never_shows_a_key_a_reply_echoes(self) -> None:
+        # Each print of the bridge's server text (a refusal's code, a test call's code, a policy id) passes
+        # through the hooks' without_key for the key that call carried.
+        admin = "canary-admin-key-8c03f1"
+        folder = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(folder))
+        (folder / "admin").write_text(admin)
+        (folder / "admin").chmod(0o600)
+        agent = {"agent_id": "a-1", "name": "me on box", "instance_id": ms.agent_identity()[1], "policy_id": None}
+        echo = {"code": admin, "message": f"bad key {admin}"}
+        cases = {
+            "admin refusal": {("PUT", "/v3/governance/agent/a-1"): (403, echo)},
+            "admin read-back": {("GET", "/v3/governance/agent/a-1"): (200, {"data": {**agent, "policy_id": admin}})},
+            "token test call": {("POST", "/governance/workflow/authorize"): (403, {"code": PAT, "message": PAT})},
+        }
+        for name, override in cases.items():
+            with self.subTest(case=name):
+                ms.write_config({"ledger": True, "governance": {"api.mezmo.com": False}, "key_store": ms.KEY_FILE})
+                unassigned = [(403, {"code": "EPOLICYUNASSIGNED"})]
+                answers = {("GET", "/v3/governance/policy"): (200, {"data": [], "meta": {"page": {"next": None}}}),
+                           ("POST", "/v3/governance/policy"): (201, {"data": {"policy_id": "p-new"}}),
+                           ("GET", "/v3/governance/agent"): (200, {"data": [agent]}),
+                           ("PUT", "/v3/governance/agent/a-1"): (200, {"data": {}}),
+                           ("GET", "/v3/governance/agent/a-1"): (200, {"data": {**agent, "policy_id": "p-new"}})}
+                answers.update(override)
+                api = FakeApi()
+
+                def send(method, url, headers, body=None, timeout=None):  # type: ignore[no-untyped-def]
+                    path = "/" + url.split("://", 1)[1].split("/", 1)[1].split("?")[0]
+                    if path == "/governance/workflow/authorize" and unassigned:
+                        status, answer = unassigned.pop()
+                    elif (method, path) in answers:
+                        status, answer = answers[(method, path)]
+                    else:
+                        return api(method, url, headers, body, timeout)
+                    api.calls.append((method, path, headers.get("Authorization"), json.loads(body) if body else None))
+                    return status, json.dumps(answer)
+
+                env = {"MEZMO_EXPERIMENTAL": "admin-default-policy",
+                       "MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE": str(folder / "admin")}
+                with patch.dict(os.environ, env):
+                    code, out, err = self.run_setup("set", "--governance", "on", send=send)
+                self.assertEqual(code, 1, out + err)
+                self.assertIn("[experimental: admin-default-policy]", out)
+                self.assertNotIn(admin, out + err)
+                self.assert_no_token_written_or_shown(out, err)
+
     def test_a_bad_experimental_flag_or_key_file_stops_setup_before_any_request(self) -> None:
         folder = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(folder))

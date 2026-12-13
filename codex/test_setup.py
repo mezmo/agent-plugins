@@ -881,6 +881,52 @@ class OneKeyGovernanceTests(NonInteractiveCase):
         self.assertEqual(self.config()["governance"], {PRODUCTION_HOST: True})
         self.assert_no_token_written()
 
+    def test_admin_default_policy_never_shows_a_key_a_reply_echoes(self) -> None:
+        # Each print of the bridge's server text (a refusal's code, a test call's code, a policy id) passes
+        # through the hooks' without_key for the key that call carried.
+        admin = "canary-admin-key-41b7e2"
+        agent = {"agent_id": "a-1", "name": "me on box", "instance_id": mezmo_settings.agent_identity()[1], "policy_id": None}
+        cases = {
+            "admin refusal": {("PUT", "/v3/governance/agent/a-1"): (403, {"code": admin, "message": f"bad key {admin}"})},
+            "admin read-back": {("GET", "/v3/governance/agent/a-1"): (200, {"data": {**agent, "policy_id": admin}})},
+            "token test call": {("POST", "/governance/workflow/authorize"): (403, {"code": KEY, "message": KEY})},
+        }
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(folder))
+        (folder / "admin").write_text(admin)
+        (folder / "admin").chmod(0o600)
+        for name, override in cases.items():
+            with self.subTest(case=name):
+                self.sent = []
+                routes = self.api()
+                unassigned = [(403, {"code": "EPOLICYUNASSIGNED"})]
+                answers = {("GET", "/v3/governance/policy"): (200, {"data": [], "meta": {"page": {"next": None}}}),
+                           ("POST", "/v3/governance/policy"): (201, {"data": {"policy_id": "p-new"}}),
+                           ("GET", "/v3/governance/agent"): (200, {"data": [agent]}),
+                           ("PUT", "/v3/governance/agent/a-1"): (200, {"data": {}}),
+                           ("GET", "/v3/governance/agent/a-1"): (200, {"data": {**agent, "policy_id": "p-new"}}),
+                           **override}
+
+                def send(method: str, url: str, key: str, body: Any) -> tuple:
+                    path = "/" + url.split("://", 1)[1].split("/", 1)[1].split("?")[0]
+                    if path == "/governance/workflow/authorize" and unassigned:
+                        self.sent.append((method, path, key, None))
+                        return unassigned.pop()
+                    if (method, path) in answers:
+                        self.sent.append((method, path, key, json.loads(body) if body else None))
+                        return answers[(method, path)]
+                    return routes(method, url, key, body)
+
+                self.send = send
+                env = {"MEZMO_EXPERIMENTAL": "admin-default-policy",
+                       "MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE": str(folder / "admin")}
+                with patch.dict(os.environ, env):
+                    code, text = self.main("--key-file", str(self.key_file()), "--governance", "on")
+                self.assertEqual(code, 1, text)
+                self.assertIn("[experimental: admin-default-policy]", text)
+                self.assertNotIn(admin, text)
+                self.assertNotIn(KEY, text)
+
     def test_a_bad_experimental_flag_or_key_file_stops_setup_before_any_request(self) -> None:
         admin = self.key_file("canary-admin-key-9a2c71", 0o640)
         cases = ({"MEZMO_EXPERIMENTAL": "1"}, {"MEZMO_EXPERIMENTAL": "admin-default-polcy"},
