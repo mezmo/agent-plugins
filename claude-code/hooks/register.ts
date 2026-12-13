@@ -30,7 +30,6 @@ import {
 } from './governance'
 import type { GovernanceState, InFlightCall } from './governance'
 import {
-  CHECK_URL,
   describe,
   factsOf,
   footerLabel,
@@ -141,7 +140,9 @@ async function runCheck($: EngineInterface, apikey: string): Promise<MezmoCheck>
   const key = mask(apikey)
   let result: MezmoCheck
   try {
-    const response = await $.http.fetch(CHECK_URL, {
+    // The mod's only network request, written out here so the plugin directory can read where it
+    // goes. tests/mod.test.ts checks it against CHECK_URL.
+    const response = await $.http.fetch('https://logs.mezmo.com/otel/v1/logs', {
       method: 'POST',
       headers: { apikey, 'content-type': 'application/json' },
       body: '{}',

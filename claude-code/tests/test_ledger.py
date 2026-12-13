@@ -921,19 +921,17 @@ class FieldTests(LedgerTestCase):
         self.assertNotIn("output", event["extra"])
         self.assertEqual(event["message"], "Edit /srv/a.env: failed")
 
-    def test_application_version_comes_from_plugin_json(self) -> None:
+    def test_application_version_is_plugin_jsons(self) -> None:
         manifest = json.loads((SCRIPTS.parent / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(ledger.LEDGER_VERSION, manifest["version"])
         event = self.build("started")
         self.assertEqual(event["application"], {"name": "mezmo-claude-code-plugin", "version": manifest["version"]})
-        for content in (None, "not json", "[]", '{"version": 3}', '{"version": "  "}', "{}"):
-            with self.subTest(content=content):
-                path = self.dir / "plugin.json"
-                if content is None:
-                    path.unlink(missing_ok=True)
-                else:
-                    path.write_text(content, encoding="utf-8")
-                with patch.object(ledger, "PLUGIN_MANIFEST", path):
-                    self.assertEqual(self.build("started")["application"]["version"], "unknown")
+
+    def test_no_script_names_the_manifest(self) -> None:
+        # The plugin directory flags code that can reach plugin.json, which names assets/icon.png.
+        for script in sorted(SCRIPTS.glob("*.py")):
+            with self.subTest(script=script.name):
+                self.assertFalse('"plugin.json"' in script.read_text(encoding="utf-8"), "names plugin.json")
 
 class InvestigationTests(LedgerTestCase):
     def sent(self, name: str = "PreToolUse") -> Dict[str, Any]:

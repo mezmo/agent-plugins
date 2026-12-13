@@ -4,7 +4,8 @@
 import type { MezmoCheck, MezmoFacts } from './state'
 
 export const MEZMO_OTEL_ENDPOINT = 'https://logs.mezmo.com/otel'
-// Mezmo answers an empty JSON object here with 207 and publishes nothing.
+// Mezmo answers an empty JSON object here with 207 and publishes nothing. register.ts writes it out
+// at its one fetch call, for the plugin directory's checks.
 export const CHECK_URL = `${MEZMO_OTEL_ENDPOINT}/v1/logs`
 
 /** The variables that decide where Claude Code exports, from the process or a settings file's `env`. */
