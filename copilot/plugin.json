@@ -1,6 +1,6 @@
 {
   "name": "mezmo-governance",
-  "description": "Gate Copilot CLI tool calls through Mezmo Governance before they run",
+  "description": "Govern Copilot CLI's tool calls with your Mezmo policies, so they're allowed, blocked or sent for approval before they run.",
   "version": "0.3.0",
   "author": {
     "name": "Mezmo"
