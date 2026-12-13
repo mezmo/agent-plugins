@@ -71,7 +71,7 @@ class SplitTests(unittest.TestCase):
 
     def test_sudo_and_paths_stay_as_written(self):
         self.assertEqual(first("sudo rm -rf /tmp/x"), ("sudo", ["rm", "/tmp/x"]))
-        self.assertEqual(first("/usr/bin/curl https://example.com")[0], "/usr/bin/curl")
+        self.assertEqual(first("/usr/bin/git status")[0], "/usr/bin/git")
 
     def test_an_escaped_program_is_unescaped(self):
         self.assertEqual(first("\\rm notes"), ("rm", ["notes"]))
@@ -79,7 +79,7 @@ class SplitTests(unittest.TestCase):
     def test_line_continuations_join(self):
         # Bash drops a backslash-newline pair, so the two halves of a word it splits are one word.
         # The part's text stays as written.
-        self.assertEqual(read("curl -s \\\n  https://example.com"), [("curl -s \\\n  https://example.com", "curl", ["https://example.com"], None)])
+        self.assertEqual(read("ls -l \\\n  /tmp"), [("ls -l \\\n  /tmp", "ls", ["/tmp"], None)])
         self.assertEqual(read("git pu\\\nsh --force origin main"), [("git pu\\\nsh --force origin main", "git", ["push", "origin", "main"], None)])
         self.assertEqual(first('echo "pu\\\nsh"'), ("echo", ["push"]))
         self.assertEqual(read("ls \\\n#c"), [("ls \\\n#c", "ls", [], None)])
@@ -221,8 +221,8 @@ class UnreadableTests(unittest.TestCase):
                 self.assertTrue(all(program is None and args == [] for _, program, args, _ in parts), parts)
 
     def test_only_the_unreadable_part_loses_its_fields(self):
-        parts = read("cd /repo && echo $TOKEN | curl -d @- https://example.com")
-        self.assertEqual([program for _, program, _, _ in parts], ["cd", None, "curl"])
+        parts = read("cd /repo && echo $TOKEN | wc -c")
+        self.assertEqual([program for _, program, _, _ in parts], ["cd", None, "wc"])
 
 
 class WholeCommandTests(unittest.TestCase):
