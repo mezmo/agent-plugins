@@ -236,8 +236,9 @@ class SetupTests(SettingsCase):
 
         with (
             patch.object(mezmo_setup, "interactive", lambda: True),
+            patch.object(mezmo_settings, "terminal", lambda: True),
             patch("builtins.input", ask),
-            patch.object(mezmo_setup.getpass, "getpass", secret),
+            patch.object(mezmo_settings.getpass, "getpass", secret),
             patch.object(mezmo_settings.shutil, "which", which),
             patch.object(subprocess, "run", fake),
             redirect_stdout(out),
@@ -289,8 +290,9 @@ class SetupTests(SettingsCase):
         out = StringIO()
         with (
             patch.object(mezmo_setup, "interactive", lambda: True),
+            patch.object(mezmo_settings, "terminal", lambda: True),
             patch("builtins.input", lambda prompt: "y"),
-            patch.object(mezmo_setup.getpass, "getpass", lambda prompt: KEY),
+            patch.object(mezmo_settings.getpass, "getpass", lambda prompt: KEY),
             patch.object(mezmo_settings.shutil, "which", lambda name: f"/usr/bin/{name}"),
             patch.object(subprocess, "run", fake),
             redirect_stdout(out),
@@ -353,8 +355,9 @@ class SetupTests(SettingsCase):
         out = StringIO()
         with (
             patch.object(mezmo_setup, "interactive", lambda: True),
+            patch.object(mezmo_settings, "terminal", lambda: True),
             patch("builtins.input", lambda prompt: "y"),
-            patch.object(mezmo_setup.getpass, "getpass", lambda prompt: KEY),
+            patch.object(mezmo_settings.getpass, "getpass", lambda prompt: KEY),
             patch.object(mezmo_settings.shutil, "which", lambda name: f"/usr/bin/{name}"),
             patch.object(subprocess, "run", fake),
             redirect_stdout(out),
@@ -372,6 +375,50 @@ class SetupTests(SettingsCase):
         self.assertEqual(code, 0, text)
         self.assertEqual(self.config()["key_store"], "file")
         self.assertEqual((self.dir / "keys" / f"{PRODUCTION_HOST}.pat").read_text(encoding="utf-8"), KEY + "\n")
+
+
+class HiddenTokenPromptTests(SettingsCase):
+    """The personal access token prompt: with stdin redirected, or a terminal whose echo getpass can't
+    turn off, no token is read and nothing is sent or saved."""
+
+    def test_no_token_is_read_unless_a_terminal_hides_it(self) -> None:
+        import getpass
+        import warnings
+
+        class Typed(StringIO):
+            def __init__(self, tty: bool) -> None:
+                super().__init__(KEY + "\n")
+                self.tty = tty
+
+            def isatty(self) -> bool:
+                return self.tty
+
+        def falls_back(prompt: str, stream: object = None) -> str:
+            # getpass at a terminal whose echo can't be turned off: it warns, then reads stdin as typed, shown.
+            warnings.warn("Can not control echo on the terminal.", getpass.GetPassWarning, stacklevel=2)
+            return sys.stdin.readline()
+
+        for tty in (False, True):
+            with self.subTest(tty=tty):
+                typed, fake, out = Typed(tty), FakeStore(), StringIO()
+                self.sent.clear()
+                with (
+                    patch.object(sys, "stdin", typed),
+                    patch.object(mezmo_settings.getpass, "getpass", falls_back),
+                    patch("builtins.input", lambda prompt: "n"),
+                    patch.object(mezmo_settings.shutil, "which", lambda name: f"/usr/bin/{name}"),
+                    patch.object(subprocess, "run", fake),
+                    redirect_stdout(out),
+                    redirect_stderr(out),
+                ):
+                    code = mezmo_setup.setup(send=self.answers(), platform="darwin")
+                text = out.getvalue() + self.stderr.getvalue()
+                self.assertEqual(code, 1, text)
+                self.assertEqual(typed.tell(), 0, "a token was read from stdin")
+                self.assertEqual((self.sent, fake.keys), ([], {}))
+                self.assertNotIn(KEY, text)
+                self.assertFalse((self.dir / "config.json").exists())
+                self.assertIn("can't hide a personal access token" if tty else "then run this in a terminal", text)
 
 
 class NonInteractiveCase(SettingsCase):
