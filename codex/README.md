@@ -782,8 +782,10 @@ MCP server's investigation tools.
    `result` `choose`, show the list and ask which one. Give the user the `url`
    when the reply has one. On `result` `closed`, ask the user before calling
    `reopen_investigation`.
-2. Before you change anything, read the open reply's findings, and
-   `get_investigation` for the rest and the calls every agent made.
+2. Unless you just created it, call `get_investigation` before you change
+   anything: it holds the calls every agent made. When the open reply's
+   `findings_total` is more than 0, read the findings too, passing
+   `findings_next_cursor` as `findings_cursor` for older pages.
 3. Run one command per shell call: no `;`, `&&` or `||` chains. Stay on the
    incident's service and namespace: if a command fails because a target
    isn't found, report it and stop.

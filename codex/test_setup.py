@@ -3158,7 +3158,7 @@ class SkillTests(unittest.TestCase):
             "`open_investigation`", "with the link or id the user gave as `reference`", "a title is required",
             "`choose`", "`reopen_investigation`", "`get_investigation`", "`add_investigation_finding`", "`cites`",
             "don't run a call again to cite it", "`close_investigation`", "`rests_on`", "one command per shell call",
-            "stay on the incident's service and namespace",
+            "stay on the incident's service and namespace", "`findings_total`", "`findings_cursor`",
         ):
             with self.subTest(step=step):
                 self.assertIn(step, block)

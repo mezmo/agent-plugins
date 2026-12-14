@@ -56,10 +56,13 @@ someone closed it meanwhile: stop and ask the same way.
 
 ## 2. Read before changing anything
 
-The open reply holds the investigation and its latest findings, newest first, and `findings_total`
-says how many there are. `get_investigation` holds the rest of the findings and the activity: the
-tool calls every agent made while in the investigation, newest first. Read them, and build on that
-work: don't repeat a change someone already made, or undo one they are waiting on.
+The open reply holds the investigation and `findings_total`, how many findings it has, but not the
+findings. Unless this session just created the investigation, call `get_investigation` with its
+`investigation_id` before any other work. Its activity is the tool calls every agent made while in
+the investigation, newest first. When `findings_total` is more than 0, read the findings too: they
+come in pages, newest first, so pass the reply's `findings_next_cursor` as `findings_cursor` until
+you have read the findings your work builds on. Build on that work: don't repeat a change someone
+already made, or undo one they are waiting on.
 
 ## 3. Work the incident
 
