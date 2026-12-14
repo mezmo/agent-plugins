@@ -797,6 +797,8 @@ EXPERIMENTAL_FLAGS = {
     "admin-policy-apply": "MEZMOPM-24",
     # Setup's read-only scan of what this machine could send to Mezmo; off until it leaves experimental.
     "scan": "sd:13361",
+    # Setup's first-pipeline: preview, or with --apply build, a first pipeline from a scan finding.
+    "first-pipeline": "sd:13362",
 }
 
 

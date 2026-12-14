@@ -20,6 +20,10 @@ governance go to the Mezmo API derived from it. Production unless MEZMO_MCP_URL 
   scan       list what this machine could send to Mezmo and propose pipeline sources (mezmo_scan.py);
              reads only, changes nothing; --json for a machine-readable result. Experimental: runs only
              when MEZMO_EXPERIMENTAL names scan
+  first-pipeline  preview a first pipeline (one source, one transform, Log Analysis) from the scan's
+             proposal or --source; --apply creates it with the personal access token, saves its access
+             key in the key store, sends one test event and checks pipeline health (mezmo_pipeline.py).
+             Experimental: runs only when MEZMO_EXPERIMENTAL names first-pipeline
 
 Keys never appear in a command line, and they are never printed. save-key reads a key from the
 clipboard (--from-clipboard), a private file (--key-file), or, without either, at a hidden getpass
@@ -45,6 +49,7 @@ import warnings
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple
 
 import mezmo_common as mc
+import mezmo_pipeline
 import mezmo_scan
 import mezmo_settings as ms
 
@@ -718,6 +723,32 @@ def probe_agent(key: str, base: str, send: Transport) -> CheckResult:
     return CheckResult(result.ok, None, result.detail + ("." if result.ok else ""))
 
 
+def first_pipeline(source: Optional[str], apply: bool, send: Transport, cwd: pathlib.Path) -> int:
+    """Preview, or with apply create, a first pipeline for this directory's Mezmo environment and account."""
+    if source is None:
+        ms.require_experimental("scan", "first-pipeline without --source reads the scan, which")
+        source = mezmo_pipeline.pick(mezmo_scan.scan()["proposals"])
+    built = mezmo_pipeline.manifest(source)
+    url = current_url(None, cwd)[0]
+    base = ms.api_base(url)
+    scope = current_scope(None, None, cwd)
+    store = ms.key_store()
+    ingest = mezmo_pipeline.ingest_base(base)
+    if not apply:
+        print(mezmo_pipeline.preview(built, base, ingest, store or "key"))
+        return 0
+    if store is None:
+        raise SetupError("setup has saved no key yet, so there is no key store for the pipeline's access key: run"
+                         " /mezmo:setup first. Nothing was sent.")
+    pat = ms.saved_key(ms.PAT, scope).value
+    if not pat:
+        raise SetupError(f"{ms.missing_key_reason(ms.PAT, scope)}; then run /mezmo:setup. Nothing was sent.")
+
+    def save(kind: str, key: str) -> None:
+        ms.write_key(store, kind, scope, key)
+    return mezmo_pipeline.apply(built, json_send(pat, send), send, base, ingest, save, print)
+
+
 def remove(here: bool, cwd: pathlib.Path) -> int:
     url, _ = current_url(None, cwd)
     if here:
@@ -849,6 +880,11 @@ def _parser() -> argparse.ArgumentParser:
     gone.add_argument("--here", action="store_true", help="only clear this directory's MEZMO_MCP_URL")
     look = sub.add_parser("scan", help="List what this machine could send to Mezmo; changes nothing", allow_abbrev=False)
     look.add_argument("--json", action="store_true", help="print the result as JSON")
+    first = sub.add_parser("first-pipeline", help="Preview, or with --apply create, a first pipeline",
+                           allow_abbrev=False)
+    first.add_argument("--source", help="the source type (http, fluent or mezmo-agent); left out, the scan's first"
+                       " proposal it can build, which needs MEZMO_EXPERIMENTAL to name scan too")
+    first.add_argument("--apply", action="store_true", help="create it; without this, print what it would do")
     return parser
 
 
@@ -1053,6 +1089,10 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
             ms.require_experimental("scan", "The scan")
             print("[experimental: scan]", file=sys.stderr)
             return mezmo_scan.report(args.json)
+        if args.command == "first-pipeline":
+            ms.require_experimental("first-pipeline", "first-pipeline")
+            print("[experimental: first-pipeline]", file=sys.stderr)
+            return first_pipeline(args.source, args.apply, send, cwd)
     except (SetupError, ms.SettingsError, ValueError, OSError, subprocess.SubprocessError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1

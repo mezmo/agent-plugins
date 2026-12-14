@@ -179,6 +179,13 @@ class SetupSkillTests(unittest.TestCase):
         self.assertIn("it runs only when `MEZMO_EXPERIMENTAL` names `scan`", " ".join(step.split()))
         self.assertIn("Don't set it yourself.", step)
 
+    def test_the_optional_first_pipeline_previews_before_it_applies(self) -> None:
+        step = " ".join(self.text[self.text.index("## 9. Optional: a first pipeline"):].split())
+        self.assertIn('python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" first-pipeline --source <type>', step)
+        self.assertIn("Only once they agree, run the same command with `--apply`.", step)
+        self.assertIn("it runs only when `MEZMO_EXPERIMENTAL` names `first-pipeline`", step)
+        self.assertIn("Don't set it yourself.", step)
+
     def test_no_token_goes_in_a_command_line(self) -> None:
         self.assertNotIn("--key ", self.text.replace("--key-file", ""))
         self.assertNotIn("--use-saved-key", self.text)
