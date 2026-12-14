@@ -218,10 +218,17 @@ the account's default policy. The Codex plugin and a rerun reuse that agent. The
 call, and turns governance on only if Mezmo answers it. Otherwise it prints `FAIL`, keeps governance
 off and exits 1. Relay what it names, and who can fix it:
 
-- No default policy: an admin sets one in Mezmo Governance, then the user runs setup again.
+- No default policy, or the agent setup found already registered has no policy: an admin assigns
+  this agent a policy, or sets a default policy for agents, in Mezmo Governance; then the user runs
+  setup again.
 - The agent is deactivated: the user creates a new personal access token and saves it.
 - The token lacks a permission it names (`agent:write`, `service_account:read`,
   `access_token:read`): an admin grants it, or the user makes a token that has it.
+
+When only an admin can fix it, setup prints `Only a Mezmo admin can fix this: ask them for`
+what is missing (a default policy for agents, a policy for this agent, or the two permissions),
+then a short message the user can send their admin. It names the account and the agent, never a
+key. Show the user both, as printed, and offer no workaround.
 - Another active agent has this user and machine's instance id: an admin deactivates it.
 
 While governance runs on the token, `save-key --kind pat` registers and tests a new token before it

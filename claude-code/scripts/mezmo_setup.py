@@ -242,8 +242,18 @@ def connect_agent(key: str, url: str, send: Transport, scope: Optional[str] = No
     except OSError as error:
         raise SetupError(f"Couldn't reach Mezmo Governance at {base}: {error}. Nothing was saved; {state}.") from error
     print(("ok    " if result.ok else "FAIL  ") + result.detail)
+    for line in ms.admin_request(result, account_label(host)):
+        print(line)
     if not result.ok:
         raise SetupError(f"Nothing was saved; {state}.")
+
+
+def account_label(scope: str) -> str:
+    """The account a key scope is, for a person: its id and company name when setup looked them up, else the scope."""
+    owner = ms.token_account(ms.read_config(), scope)
+    if owner and owner[0]:
+        return f"{owner[0]}" + (f" ({owner[1]})" if owner[1] else "") + f" on {scope.partition('#')[0]}"
+    return ms.scope_label(scope)
 
 
 # --- settings files ------------------------------------------------------------------------------

@@ -958,6 +958,38 @@ class OneKeyGovernanceTests(SetupTestCase):
                 self.assertFalse(ms.governance_on_for("api.mezmo.com"))
                 self.assert_no_token_written_or_shown(out, err)
 
+    def test_a_failure_only_an_admin_can_fix_says_what_to_ask_for_and_drafts_the_message(self) -> None:
+        # sd:13382: no default policy, an agent with no policy, or a 403 on registering the agent.
+        name = ms.agent_identity()[0]
+        cases = (
+            ({"/v3/governance/agent": (400, {"code": "ENODEFAULTPOLICY"})}, "a default policy for agents, or a"
+             " policy for this agent", "set a default policy for agents in Mezmo Governance"),
+            ({"/governance/workflow/authorize": (403, {"code": "EPOLICYUNASSIGNED"})}, "a default policy for agents",
+             "the account has no default policy for agents"),
+            ({"/v3/governance/agent": (409, {}), "/governance/workflow/authorize": (403, {"code": "EPOLICYUNASSIGNED"})},
+             "a policy for this agent, or a default policy for agents", "assign my agent a policy"),
+            ({"/v3/governance/agent": (403, {})}, "the agent:write and service_account:read permissions",
+             "grant my user the agent:write and service_account:read permissions"),
+        )
+        for answers, ask, message in cases:
+            with self.subTest(ask=ask, answers=answers):
+                code, out, err = self.run_setup("set", "--governance", "on", send=FakeApi(**answers))
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"Only a Mezmo admin can fix this: ask them for {ask}", out)
+                self.assertIn("A message you can send them:", out)
+                draft = out[out.index("A message you can send them:"):]
+                self.assertIn(message, draft)
+                self.assertIn(repr(name), draft)
+                self.assertIn("Mezmo account: api.mezmo.com", draft)
+                self.assertNotIn("Traceback", err)
+                self.assertFalse(ms.governance_on_for("api.mezmo.com"))
+                self.assert_no_token_written_or_shown(out, err)
+        # A failure the person fixes alone drafts nothing.
+        code, out, _ = self.run_setup(
+            "set", "--governance", "on", send=FakeApi(**{"/governance/workflow/authorize": (403, {"code": "EAGENTINACTIVE"})}))
+        self.assertEqual(code, 1)
+        self.assertNotIn("A message you can send them", out)
+
     def test_admin_default_policy_puts_the_agent_on_an_allow_all_policy_with_the_admin_key(self) -> None:
         # MEZMO_EXPERIMENTAL=admin-default-policy, a bridge until LOG-25677 (mezmo_settings.default_policy_bridge).
         admin = "canary-admin-key-8c03f1"

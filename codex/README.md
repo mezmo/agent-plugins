@@ -83,7 +83,10 @@ Mezmo answers it. When it can't, it saves the rest with governance off, exits
 1 and says what failed and who can fix it: an admin sets a default policy,
 grants the token `agent:write` and `service_account:read`, or deactivates
 another agent with your instance id; or you create a new token for a
-deactivated agent. While governance runs on the token, a new token must pass
+deactivated agent. When only an admin can fix it, such as a missing default
+policy for agents or a policy for this agent, setup says what to ask for and
+prints a short message to send your admin, naming the account and the agent
+and never a key. While governance runs on the token, a new token must pass
 that test call before setup saves anything.
 
 For a demo before LOG-25677 gives every account a default policy,

@@ -270,7 +270,9 @@ plugin and a rerun reuse it. Setup then sends a test call and turns governance o
 answers it. When it can't, it keeps governance off and says what failed and who can fix it: an
 admin sets a default policy, grants the token `agent:write` and `service_account:read`, or
 deactivates another agent with your instance id; or you create a new token for a deactivated
-agent. A governance service token an older setup saved keeps working until you run
+agent. When only an admin can fix it, such as a missing default policy for agents or a policy for
+this agent, setup says what to ask for and prints a short message to send your admin, naming the
+account and the agent and never a key. A governance service token an older setup saved keeps working until you run
 `/mezmo:setup governance` again, which moves governance to the personal access token once the test
 call passes. The new agent gets the account's default policy, which may differ from the older
 agent's. The service token stays saved, so a Codex plugin not yet updated keeps working; setup

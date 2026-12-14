@@ -86,6 +86,14 @@ class SetupError(Exception):
     pass
 
 
+class AdminNeeded(SetupError):
+    """A governance failure only a Mezmo admin can fix: lines says what to ask for, and a message to send them."""
+
+    def __init__(self, detail: str, lines: List[str]) -> None:
+        super().__init__(detail)
+        self.lines = lines
+
+
 class RefuseRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args: Any, **kwargs: Any) -> None:
         return None
@@ -186,9 +194,10 @@ def check_ledger(url: str, key: str, send: Http = http) -> None:
     raise SetupError(f"the ledger answered HTTP {status} at {shown_url(url)}, not 202 {{\"accepted\": 0}}")
 
 
-def connect_agent(api_url: str, key: str, send: Http = http) -> None:
+def connect_agent(api_url: str, key: str, send: Http = http, host: str = "") -> None:
     """Register the agent for the personal access token and run the test call (mezmo_settings.connect_agent).
-    Raises SetupError, saying what failed and who can fix it, unless Mezmo Governance answered the test call."""
+    Raises SetupError, saying what failed and who can fix it, unless Mezmo Governance answered the test call:
+    AdminNeeded, with a message for an admin naming host's account, when only an admin can fix it."""
     import mezmo_governance_hook
 
     def sender(token: str) -> mezmo_settings.JsonSend:
@@ -210,7 +219,8 @@ def connect_agent(api_url: str, key: str, send: Http = http) -> None:
     # sender(admin) only runs for MEZMO_EXPERIMENTAL=admin-default-policy (mezmo_settings.default_policy_bridge).
     result = mezmo_settings.connect_agent(sender(key), api_url, probe, sender)
     if not result.ok:
-        raise SetupError(result.detail)
+        lines = mezmo_settings.admin_request(result, mezmo_settings.scope_label(host) if host else api_url)
+        raise AdminNeeded(result.detail, lines) if lines else SetupError(result.detail)
     print(f"ok    {result.detail}")
 
 
@@ -682,6 +692,8 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
         print("warn  --governance off: the --governance-key-file token is not used", file=sys.stderr)
     saved: list = []
     agent_failure = ""
+    # What to ask a Mezmo admin for, printed after the FAIL line it explains.
+    admin_lines: List[str] = []
     try:
         if choices.mcp_url:
             mcp_url = check_url(choices.mcp_url, "the MCP URL")
@@ -723,8 +735,9 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
                 governance_key, governance_kept = None, False
         if governance and not governance_key:
             try:
-                connect_agent(base, pat, send)
+                connect_agent(base, pat, send, host)
             except (SetupError, OSError) as error:
+                admin_lines = list(getattr(error, "lines", []))
                 if mezmo_settings.governance_decided(old, host) is True:
                     # On already: saving a token its agent can't use would block every call.
                     raise SetupError(f"{error}. Mezmo Governance is still on for {host}, as before") from error
@@ -745,6 +758,8 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
     except (SetupError, OSError, subprocess.SubprocessError, mezmo_settings.SettingsError) as error:
         tail = f"Only {saved[0]} was saved; the settings are unchanged" if saved else "Nothing was saved"
         print(f"FAIL  {error}. {tail}.", file=sys.stderr)
+        for line in admin_lines:
+            print(line, file=sys.stderr)
         return 1
     # Shared with the Claude Code plugin, which may have changed it while this run waited at a prompt: read again,
     # and change only what this run was told or asked.
@@ -822,6 +837,8 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
             print(f"      the previous config.toml is in {backup}")
     if agent_failure:
         print(f"FAIL  {agent_failure}.", file=sys.stderr)
+        for line in admin_lines:
+            print(line, file=sys.stderr)
         code = 1
     print("next: quit Codex completely and start it again, run /hooks, and trust the five Mezmo hooks")
     if mcp_changed:

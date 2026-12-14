@@ -918,6 +918,30 @@ class OneKeyGovernanceTests(NonInteractiveCase):
         self.assertEqual(mezmo_settings.saved_key(mezmo_settings.PAT, PRODUCTION_HOST).value, KEY)
         self.assert_no_token_written()
 
+    def test_a_failure_only_an_admin_can_fix_says_what_to_ask_for_and_drafts_the_message(self) -> None:
+        # sd:13382: no default policy, an agent with no policy, or a 403 on registering the agent.
+        name = mezmo_settings.agent_identity()[0]
+        cases = (
+            ({"/v3/governance/agent": (400, {"code": "ENODEFAULTPOLICY"})}, "a default policy for agents, or a"
+             " policy for this agent"),
+            ({"/v3/governance/agent": (409, {}), "/governance/workflow/authorize": (403, {"code": "EPOLICYUNASSIGNED"})},
+             "a policy for this agent, or a default policy for agents"),
+            ({"/v3/governance/agent": (403, {})}, "the agent:write and service_account:read permissions"),
+        )
+        for answers, ask in cases:
+            with self.subTest(ask=ask):
+                self.send = self.api(**answers)
+                code, text = self.main("--key-file", str(self.key_file()), "--delete-key-file", "--governance", "on")
+                self.assertEqual(code, 1, text)
+                self.assertIn(f"Only a Mezmo admin can fix this: ask them for {ask}", text)
+                draft = text[text.index("A message you can send them:"):]
+                self.assertIn(repr(name), draft)
+                self.assertIn("Mezmo account: api.mezmo.com", draft)
+                # After the FAIL line it explains.
+                self.assertLess(text.index("FAIL"), text.index("Only a Mezmo admin"))
+                self.assertNotIn("Traceback", text)
+                self.assert_no_token_written()
+
     def test_admin_default_policy_puts_the_agent_on_an_allow_all_policy_with_the_admin_key(self) -> None:
         # MEZMO_EXPERIMENTAL=admin-default-policy, a bridge until LOG-25677 (mezmo_settings.default_policy_bridge).
         admin = "canary-admin-key-41b7e2"

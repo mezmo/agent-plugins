@@ -916,10 +916,40 @@ BRIDGE = "[experimental: admin-default-policy]"
 JsonSend = Callable[[str, str, Optional[dict]], Tuple[int, dict]]
 
 
+# What only a Mezmo admin can give when governance setup stops (sd:13382), as admin_request names it.
+ASK_DEFAULT_POLICY = "a default policy for agents, or a policy for this agent"
+ASK_AGENT_POLICY = "a policy for this agent, or a default policy for agents"
+ASK_PERMISSION = "the agent:write and service_account:read permissions"
+ADMIN_ASKS = {
+    ASK_DEFAULT_POLICY: ("the account has no default policy for agents",
+                         "set a default policy for agents in Mezmo Governance, or assign my agent a policy"),
+    ASK_AGENT_POLICY: ("my agent has no policy and no default policy applies to it",
+                       "assign my agent a policy in Mezmo Governance, or set a default policy for agents"),
+    ASK_PERMISSION: ("my user lacks the agent:write or service_account:read permission",
+                     "grant my user the agent:write and service_account:read permissions"),
+}
+
+
 class AgentCheck(NamedTuple):
     ok: bool
     # What happened, or what failed and who can fix it. Never holds a key.
     detail: str
+    # One of ADMIN_ASKS when only a Mezmo admin can fix the failure, else "".
+    admin_ask: str = ""
+
+
+def admin_request(check: AgentCheck, account: str) -> List[str]:
+    """What to ask a Mezmo admin for, then a short message the person can send them, naming the account and this
+    machine's agent and never a key. [] when the failure needs no admin."""
+    if check.ok or check.admin_ask not in ADMIN_ASKS:
+        return []
+    name, instance_id = agent_identity()
+    why, give = ADMIN_ASKS[check.admin_ask]
+    return [
+        f"Only a Mezmo admin can fix this: ask them for {check.admin_ask}. A message you can send them:",
+        f"  I'm setting up Mezmo Governance for my coding agent {name!r} (instance id {instance_id}; Mezmo account:"
+        f" {account}), and setup stopped because {why}. Could you {give}? I'll run setup again after.",
+    ]
 
 
 def agent_identity() -> Tuple[str, str]:
@@ -957,7 +987,7 @@ def connect_agent(send: JsonSend, base: str, probe: dict, admin: Optional[Callab
         return _refused("registering the agent", status, code, user_id)
     registered = status != 409
     if code == "ENODEFAULTPOLICY":
-        result = AgentCheck(False, NO_DEFAULT_POLICY)
+        result = AgentCheck(False, NO_DEFAULT_POLICY, ASK_DEFAULT_POLICY)
     else:
         result = probe_agent(send, base, probe, registered, instance_id)
     # experimental_preflight above passed, so this read raises nothing.
@@ -990,9 +1020,9 @@ def probe_agent(send: JsonSend, base: str, probe: dict, registered: Optional[boo
             "the agent for this personal access token was deactivated in Mezmo Governance. A new token is needed:"
             f" {PAT_WHERE}, then run setup again with it"))
     if code == "ENODEFAULTPOLICY" or (code == "EPOLICYUNASSIGNED" and registered):
-        return AgentCheck(False, NO_DEFAULT_POLICY)
+        return AgentCheck(False, NO_DEFAULT_POLICY, ASK_DEFAULT_POLICY)
     if code == "EPOLICYUNASSIGNED":
-        return AgentCheck(False, UNASSIGNED_POLICY)
+        return AgentCheck(False, UNASSIGNED_POLICY, ASK_AGENT_POLICY)
     if code == "ENOAGENT" and registered is False:
         return AgentCheck(False, (
             f"another active agent already has the instance id {instance_id!r}. An admin"
@@ -1232,7 +1262,7 @@ def _refused(step: str, status: int, code: str, user_id: Optional[str], register
     if status == 403:
         return AgentCheck(False, detail + (
             "The personal access token lacks the agent:write or service_account:read permission: create one that has"
-            f" both ({PAT_WHERE}), or ask an admin for them"))
+            f" both ({PAT_WHERE}), or ask an admin for them"), ASK_PERMISSION)
     if status == 400 and user_id is None:
         return AgentCheck(False, detail + (
             "Mezmo needs your user id, which it lists only for a token with the access_token:read permission: create"

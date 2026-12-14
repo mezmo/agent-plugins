@@ -116,12 +116,18 @@ prompt keeps the one already saved. It checks the token with Mezmo, and saves no
 check passes. If the governance test call fails, setup saves the rest with governance off, prints
 `FAIL` and what to fix, and exits 1:
 
-- No default policy: an admin sets one in Mezmo Governance, then they run setup again.
+- No default policy, or the agent setup found already registered has no policy: an admin assigns
+  this agent a policy, or sets a default policy for agents, in Mezmo Governance; then they run
+  setup again.
 - The agent is deactivated: they create a new personal access token and run setup again.
 - The token lacks a permission it names (`agent:write`, `service_account:read`,
   `access_token:read`): an admin grants it, or they make a token that has it.
-- Another active agent has this user and machine's instance id: an admin deactivates it. The ledger switch is shared with the Claude Code plugin on this
-machine. Governance is on or off per Mezmo environment, and applies to Claude Code wherever it uses
+- Another active agent has this user and machine's instance id: an admin deactivates it.
+
+When only an admin can fix it, setup prints `Only a Mezmo admin can fix this: ask them for`
+what is missing, then a short message they can send their admin, naming the account and the
+agent and never a key. If they pasted it to you, help them send it as is. The ledger switch is
+shared with the Claude Code plugin on this machine. Governance is on or off per Mezmo environment, and applies to Claude Code wherever it uses
 the same one. Ask them to tell you when
 it's done, and what it printed if it failed.
 
