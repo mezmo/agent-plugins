@@ -177,15 +177,20 @@ tokens from inside Claude Code.
 
 ## Passing a token safely
 
-No token is ever in a Bash command, which the ledger records, or in the chat. During
-`/mezmo:setup`, copy the token in Mezmo and tell Claude it's copied: setup reads it from the
+No token is ever in a Bash command, which the ledger records, or in the chat. A token in the chat
+would go to the model provider and stay in the transcript and the local session log, so setup never
+asks for one there, and won't use one pasted anyway: delete that token in Mezmo and make a new one.
+
+During `/mezmo:setup`, copy the token in Mezmo and tell Claude it's copied: setup reads it from the
 clipboard with pbpaste, wl-paste, xclip, xsel or PowerShell, prints only its first and last four
 characters, and refuses anything that isn't a single token.
 
-Without a clipboard, such as over SSH, put the token in a private file. During `/mezmo:setup`,
-Claude creates an empty one in a new private folder and tells you its path: open it in an editor,
-paste only the token, save, and tell Claude. Setup reads it from there and deletes it afterwards, on
-success or failure. To save a token from a terminal instead, outside Claude Code, run the plugin's
+Without a clipboard, such as over SSH, `/mezmo:setup` prints a command for you to run in a
+terminal of your own. It names the environment and account to save for, and asks for the personal
+access token at a prompt that doesn't show it. The ingestion key, or a token you can't give that
+way, goes in a private file: Claude creates an empty one in a new private folder and tells you its
+path. Open it in an editor, paste only the token, save, and tell Claude. Setup reads it from there
+and deletes it afterwards, on success or failure. To save a token from a terminal instead, outside Claude Code, run the plugin's
 scripts from the project's folder (the version folder is the plugin's installed version):
 
 ```bash
@@ -196,6 +201,8 @@ python3 ~/.claude/plugins/cache/mezmo/mezmo/<version>/scripts/mezmo_setup.py \
   save-key --kind pat --key-file <path> --delete-key-file [--here]
 ```
 
+Leave out `--key-file <path> --delete-key-file` to type the token at the hidden prompt instead.
+
 The file must be yours and
 readable only by you, in a folder only you can write to, such as your home folder. The scripts
 reject symlinks, hard links, shared permissions and files owned by another user. Key files need
@@ -204,8 +211,7 @@ macOS or Linux.
 Setup saves each token for its Mezmo environment's API host: in the macOS Keychain (service
 `mezmo`, account `<api host> pat` or `<api host> governance`), the Linux keyring through
 `secret-tool`, or else `~/.mezmo/keys/<api host>.<pat|governance>` (0600). A token is only ever
-sent to the host it was saved for. File input does not erase earlier chat, so prefer filling the
-file yourself if the token should stay out of the conversation.
+sent to the host it was saved for.
 
 ## Governance
 

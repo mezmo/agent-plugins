@@ -843,7 +843,7 @@ def status(platform: Optional[str] = None) -> int:
     except mezmo_settings.SettingsError as error:
         print(f"FAIL: {error}")
         return 1
-    print(f"MCP URL: {url.value} ({'from ' + url.source if url.source != 'default' else 'default, nothing saved'})")
+    print(f"MCP URL: {mezmo_settings.shown_url(url.value or '')} ({'from ' + url.source if url.source != 'default' else 'default, nothing saved'})")
     try:
         host = mezmo_settings.api_host(url.value or "")
     except mezmo_settings.SettingsError as error:
