@@ -176,6 +176,8 @@ class SetupSkillTests(unittest.TestCase):
         self.assertIn("It reads only and changes nothing.", step)
         self.assertIn("Create nothing from them.", step)
         self.assertIn("is unknown, not a no", step)
+        self.assertIn("it runs only when `MEZMO_EXPERIMENTAL` names `scan`", " ".join(step.split()))
+        self.assertIn("Don't set it yourself.", step)
 
     def test_no_token_goes_in_a_command_line(self) -> None:
         self.assertNotIn("--key ", self.text.replace("--key-file", ""))

@@ -190,3 +190,6 @@ their source types, and log folders. Then it proposes Mezmo pipeline source type
 the summary and the proposals. Create nothing from them. A probe marked `absent`, `timeout` or
 `error` is unknown, not a no: the sandbox may stop `kubectl` from reaching the cluster. Add
 `--json` for a result another step can read.
+The scan is experimental: it runs only when `MEZMO_EXPERIMENTAL` names `scan`. If it says it is
+off, tell the user it needs `MEZMO_EXPERIMENTAL=scan` in the environment their agent starts with.
+Don't set it yourself.

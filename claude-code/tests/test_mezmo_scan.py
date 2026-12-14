@@ -294,7 +294,8 @@ class ProposalTests(unittest.TestCase):
 def env(m: Machine) -> dict:
     """The scan's environment: this fake machine's HOME and PATH, and no cloud config path from the real one."""
     return {"HOME": str(m.home), "PATH": str(m.bin), "AWS_CONFIG_FILE": str(m.home / ".aws" / "config"),
-            "CLOUDSDK_CONFIG": str(m.home / ".config" / "gcloud"), "AZURE_CONFIG_DIR": str(m.home / ".azure")}
+            "CLOUDSDK_CONFIG": str(m.home / ".config" / "gcloud"), "AZURE_CONFIG_DIR": str(m.home / ".azure"),
+            "MEZMO_EXPERIMENTAL": "scan"}
 
 
 class ScanCommandTests(unittest.TestCase):
@@ -317,6 +318,21 @@ class ScanCommandTests(unittest.TestCase):
             self.assertEqual(setup.main(["scan"]), 0)
         self.assertIn("read only; nothing was changed", out.getvalue())
         self.assertIn("Kubernetes  absent", out.getvalue())
+
+    def test_setup_scan_is_off_unless_mezmo_experimental_names_scan(self) -> None:
+        m = Machine(self)
+        m.kubectl()
+        m.tool("docker", "echo api\n")
+        for value in ("", "admin-policy-apply"):
+            with self.subTest(value=value):
+                out, err = io.StringIO(), io.StringIO()
+                with patch.dict(os.environ, {**env(m), "MEZMO_EXPERIMENTAL": value}), \
+                        contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = setup.main(["scan", "--json"])
+                self.assertNotEqual(code, 0)
+                self.assertEqual(out.getvalue(), "")
+                self.assertIn("MEZMO_EXPERIMENTAL=scan", err.getvalue())
+                self.assertEqual(m.ran(), set())  # no probe ran
 
 
 if __name__ == "__main__":

@@ -1585,7 +1585,8 @@ class KeyFileCopyTests(unittest.TestCase):
 class ScanTests(unittest.TestCase):
     """--scan lists what this machine could send to Mezmo (mezmo_scan.py, shared with Claude Code's plugin)."""
 
-    def run_scan(self, *args: str) -> tuple:
+    def run_scan(self, *args: str, flags: str = "scan") -> tuple:
+        self.err = StringIO()
         folder = Path(tempfile.mkdtemp(prefix="mezmo-scan-"))
         self.addCleanup(__import__("shutil").rmtree, folder, True)
         home, empty = folder / "home", folder / "bin"
@@ -1593,9 +1594,10 @@ class ScanTests(unittest.TestCase):
         empty.mkdir()
         (home / ".aws" / "config").write_text("[default]\n[profile dev]\naws_secret_access_key = canary-aws-secret\n")
         env = {"HOME": str(home), "PATH": str(empty), "AWS_CONFIG_FILE": str(home / ".aws" / "config"),
-               "CLOUDSDK_CONFIG": str(home / ".gcloud"), "AZURE_CONFIG_DIR": str(home / ".azure")}
+               "CLOUDSDK_CONFIG": str(home / ".gcloud"), "AZURE_CONFIG_DIR": str(home / ".azure"),
+               "MEZMO_EXPERIMENTAL": flags}
         out = StringIO()
-        with patch.dict(os.environ, env), redirect_stdout(out):
+        with patch.dict(os.environ, env), redirect_stdout(out), redirect_stderr(self.err):
             code = mezmo_setup.main(["--scan", *args])
         return code, out.getvalue(), sorted(str(path) for path in folder.rglob("*"))
 
@@ -1614,6 +1616,16 @@ class ScanTests(unittest.TestCase):
         code, out, _ = self.run_scan()
         self.assertEqual(code, 0)
         self.assertIn("read only; nothing was changed", out)
+
+    def test_scan_is_off_unless_mezmo_experimental_names_scan(self) -> None:
+        for flags in ("", "admin-policy-apply"):
+            with self.subTest(flags=flags), patch.dict(sys.modules, {"mezmo_scan": None}):
+                # Off, mezmo_scan is never imported, so no probe can run: importing it here raises.
+                code, out, after = self.run_scan("--json", flags=flags)
+                self.assertNotEqual(code, 0)
+                self.assertEqual(out, "")
+                self.assertIn("MEZMO_EXPERIMENTAL=scan", self.err.getvalue())
+                self.assertEqual(len(after), 4)
 
     def test_json_needs_scan(self) -> None:
         with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
@@ -1666,6 +1678,8 @@ class SkillTests(unittest.TestCase):
         self.assertIn("It reads only and changes nothing.", step)
         self.assertIn("Create nothing from them.", step)
         self.assertIn("is unknown, not a no", step)
+        self.assertIn("it runs only when `MEZMO_EXPERIMENTAL` names `scan`", " ".join(step.split()))
+        self.assertIn("Don't set it yourself.", step)
 
     def test_setup_hands_the_user_one_terminal_command_that_asks_for_the_key(self) -> None:
         text = self.skills()["mezmo-setup"]

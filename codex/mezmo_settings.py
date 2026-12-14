@@ -795,6 +795,8 @@ EXPERIMENTAL_FLAGS = {
     "admin-default-policy": "LOG-25677",
     # policy apply creates, publishes and assigns a policy; without it apply stops at the draft (LOG-25744).
     "admin-policy-apply": "MEZMOPM-24",
+    # Setup's read-only scan of what this machine could send to Mezmo; off until it leaves experimental.
+    "scan": "sd:13361",
 }
 
 
@@ -807,6 +809,14 @@ def experimental(flag: str) -> bool:
         raise SettingsError(f"{EXPERIMENTAL_ENV} names {', '.join(repr(name[:64]) for name in unknown)}, which is no"
                             f" experimental flag; name only {' or '.join(EXPERIMENTAL_FLAGS)}, comma-separated, or unset it")
     return flag in names
+
+
+def require_experimental(flag: str, what: str) -> None:
+    """Refuse WHAT unless MEZMO_EXPERIMENTAL names flag: raises SettingsError saying how to turn it on. Call it
+    before WHAT reads or sends anything, so off means nothing ran."""
+    if not experimental(flag):
+        raise SettingsError(f"{what} is experimental and off. Nothing was read, sent or changed. To try it, set"
+                            f" {EXPERIMENTAL_ENV}={flag} (comma-separated with any other flag) and run it again")
 
 
 def experimental_key_file() -> Optional[str]:

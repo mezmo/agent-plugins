@@ -18,7 +18,8 @@ governance go to the Mezmo API derived from it. Production unless MEZMO_MCP_URL 
   remove     delete the settings and this host's keys, and MEZMO_MCP_URL from the user's settings
              (--here: from this directory's)
   scan       list what this machine could send to Mezmo and propose pipeline sources (mezmo_scan.py);
-             reads only, changes nothing; --json for a machine-readable result
+             reads only, changes nothing; --json for a machine-readable result. Experimental: runs only
+             when MEZMO_EXPERIMENTAL names scan
 
 Keys never appear in a command line, and they are never printed. save-key reads a key from the
 clipboard (--from-clipboard), a private file (--key-file), or, without either, at a hidden getpass
@@ -1049,6 +1050,8 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
         if args.command == "remove":
             return remove(args.here, cwd)
         if args.command == "scan":
+            ms.require_experimental("scan", "The scan")
+            print("[experimental: scan]", file=sys.stderr)
             return mezmo_scan.report(args.json)
     except (SetupError, ms.SettingsError, ValueError, OSError, subprocess.SubprocessError) as error:
         print(f"Error: {error}", file=sys.stderr)

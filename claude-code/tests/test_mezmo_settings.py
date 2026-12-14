@@ -689,7 +689,8 @@ class ExperimentalFlagTests(unittest.TestCase):
 
     def test_every_flag_names_the_ticket_that_retires_it(self) -> None:
         for flag, ticket in ms.EXPERIMENTAL_FLAGS.items():
-            self.assertRegex(ticket, r"^[A-Z]+-\d+$", flag)
+            # A Jira ticket, or for a feature still in trial, the work item that takes it out of experimental.
+            self.assertRegex(ticket, r"^([A-Z]+-\d+|sd:\d+)$", flag)
 
 
 class ConnectAgentTests(unittest.TestCase):

@@ -408,18 +408,20 @@ copy it.
 ### Experimental demo flags
 
 `MEZMO_EXPERIMENTAL` turns on bridges for a demo of features the Mezmo
-backend does not have yet. It takes flag names, comma-separated; unset, no
-flag is on and nothing above changes. A name it does not know, `1` too, is
-refused before any request. Each step a flag unlocks prints
+backend does not have yet, and setup features still on trial. It takes
+flag names, comma-separated; unset, no flag is on and nothing above
+changes. A name it does not know, `1` too, is refused before any request. Each step a flag unlocks prints
 `[experimental: <flag>]`.
 
 | Flag | What it does | Retires on |
 | --- | --- | --- |
 | `admin-default-policy` | Claude Code and Codex setup: when the account has no default policy for agents, put the new agent on `Mezmo Default Allow All (experimental)`, created if missing, then run the test call again | LOG-25677 |
 | `admin-policy-apply` | `policy apply` publishes the draft it writes, and for an agent with no policy creates one and assigns it | MEZMOPM-24 |
+| `scan` | Claude Code `mezmo_setup.py scan` and Codex `mezmo_setup.py --scan`: list what this machine could send to Mezmo and propose pipeline sources. Reads only. Off, it probes nothing, says how to turn it on and exits 1 | sd:13361 |
 
-Both use an admin key that may write policies and agents. They read it from
-the file `MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE` names, which only you may read
+The two `admin-` flags use an admin key that may write policies and
+agents. They read it from the file `MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE`
+names, which only you may read
 (`chmod 600`); a file group or others may read is refused before any
 request. With no file, both ask for the key in a terminal; a flag never
 reads `MEZMO_GOVERNANCE_ADMIN_KEY`, which a governed agent's shell may

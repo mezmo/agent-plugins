@@ -27,7 +27,7 @@ sends nothing to Anthropic or to anyone else.
 | [Telemetry](#telemetry) | You turn it on with `/mezmo:setup telemetry` | `https://logs.mezmo.com/otel` | Claude Code's own OpenTelemetry metrics, events and traces, sent by Claude Code from the settings setup writes. Prompt text, response text and tool details only if you opt in |
 | Setup and `/mezmo:test` | You run them | The Mezmo API | Checks that record nothing: an empty batch to the ledger, and a status read of a made-up governance decision |
 | [Status display](#the-status-display-mod) | This session or your user settings send telemetry to Mezmo | `https://logs.mezmo.com/otel/v1/logs` | Once per session, `{}` with your ingestion key, to check that Mezmo accepts the key. Mezmo publishes nothing from it |
-| Setup's scan | You ask setup for it | Nowhere: it prints to the session | What this machine could send to Mezmo: Kubernetes contexts and namespaces, running Docker containers, cloud CLI profile names, collector configs' source types and log folders. Names and paths only, never a value; it changes nothing |
+| Setup's scan | You ask setup for it, with `MEZMO_EXPERIMENTAL=scan` ([experimental](../README.md#experimental-demo-flags)) | Nowhere: it prints to the session | What this machine could send to Mezmo: Kubernetes contexts and namespaces, running Docker containers, cloud CLI profile names, collector configs' source types and log folders. Names and paths only, never a value; it changes nothing |
 
 On your machine, setup keeps each token in the macOS Keychain, the Linux keyring or a file under
 `~/.mezmo/keys` readable only by you, and its settings in `~/.mezmo/config.json`. Ledger records
