@@ -368,3 +368,20 @@ the summary and the proposals. Create nothing from them. A probe marked `absent`
 The scan is experimental: it runs only when `MEZMO_EXPERIMENTAL` names `scan`. If it says it is
 off, tell the user it needs `MEZMO_EXPERIMENTAL=scan` in the environment their agent starts with.
 Don't set it yourself.
+
+## 9. Optional: a first pipeline
+
+Only if the user asks for a first pipeline, preview it:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" first-pipeline --source <type>
+```
+
+`<type>` is `http`, `fluent` or `mezmo-agent`; left out, it takes the scan's first proposal it can
+build. The preview prints the manifest (one source, one transform, a Log Analysis destination) and
+every call it would make, and sends nothing. Show it to the user. Only once they agree, run the
+same command with `--apply`. That creates and publishes the pipeline with the personal access
+token, saves the source's access key in the key store, never shown, sends an `http` source one
+test event and checks pipeline health. A failure before the key is saved deletes the pipeline
+again. The command is experimental: it runs only when `MEZMO_EXPERIMENTAL` names `first-pipeline`
+(and `scan` too without `--source`). If it says it is off, tell the user. Don't set it yourself.
