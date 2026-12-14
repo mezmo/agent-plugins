@@ -528,6 +528,15 @@ arguments and exit status but without its output, which can hold secrets or
 customer data. An entry is an MCP server's name (exact, but `mezmo` in any
 case), a Codex tool (`Bash`, `apply_patch`) or a pattern on the full tool name
 (`mcp__github__*`). A bare name never matches an MCP server's tool.
+
+### What your team's agents did
+
+Ask Codex "what did my team's agents do on `checkout/prod` today?" or "who
+changed `checkout/prod`?". It calls `list_ledger_entries` with that `target`
+and reads the calls everyone in the account made on that service. The tool
+has no person or agent filter, so Codex groups the entries by each entry's
+person and agent itself, and keeps only `write` calls for "who changed". It
+reads one service at a time, at most `limit` entries.
 `mezmo-setup --keep-output-for "mezmo,Bash"` sets it and `--keep-output-for
 default` goes back. Adding a tool makes whatever it prints part of the ledger,
 on your responsibility. The list is shared with the Claude Code plugin.

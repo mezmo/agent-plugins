@@ -93,6 +93,9 @@ status.
    as `Ledger: last send 16:14:40 UTC to api.mezmo.com, HTTP 202, 2 events`, whether the
    `mezmo` MCP server connects, and this session's id (from `CLAUDE_CODE_SESSION_ID`), which
    Claude passes to `list_ledger_entries` to read back its own calls.
+   Ask "what did my team's agents do on `checkout/prod` today?" or "who changed
+   `checkout/prod`?": Claude reads that service's ledger entries for everyone in the account and
+   groups them by person and agent itself, since `list_ledger_entries` has no person filter.
    Each environment's URLs: [URLs for each Mezmo environment](../README.md#urls-for-each-mezmo-environment).
 5. **Investigate**: ask Claude to investigate an incident. It joins the incident's
    [investigation](#investigations) and reads the ledger first, so it sees what other agents and

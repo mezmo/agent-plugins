@@ -1,3 +1,4 @@
+import re
 import unittest
 from pathlib import Path
 
@@ -147,6 +148,19 @@ class SetupSkillTests(unittest.TestCase):
         # The team view and the Governance view come first: the ruling on sd:13360.
         self.assertIn("my team's agents", offers[1])
         self.assertIn("last Governance decision and which role can approve it", offers[2])
+
+    def test_the_team_view_groups_one_services_entries_by_person_and_agent(self) -> None:
+        # sd:13372. list_ledger_entries takes target or session_id, from_time, to_time, limit and utc_offset, and no
+        # person, user or agent filter (mcp-service crates/mcp-service/src/tools/ledger.rs:46-61): the agent groups
+        # the entries itself, by each entry's person and agent (ledger.rs:198-210).
+        team = self.offers()[1]
+        for part in ("`target`", "`from_time`", "`utc_offset`", "`limit`", "takes no person or agent filter",
+                     "group its `entries` by `person.name` and `agent` yourself", "`access` is `write`",
+                     "\"Who changed", "`truncated`"):
+            with self.subTest(part=part):
+                self.assertIn(part, team)
+        named = set(re.findall(r"`([a-z_]+)` ", team.split("(", 1)[1]))
+        self.assertLessEqual(named & {"user", "user_id", "person", "email", "agent_id"}, set())
 
     def offered(self, ledger: bool, governance: bool) -> list:
         """The offers the closing yields for a mode: its first three whose switch is on, whatever tools are loaded."""

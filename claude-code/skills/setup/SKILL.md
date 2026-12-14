@@ -337,8 +337,12 @@ what setup turned on, not by which tools are loaded: the Mezmo MCP connects only
 so a new setup has none of them yet. Take the first three whose switch is on, in this order. If the
 MCP is not connected yet, say "After you reload, try:" before them.
 
-1. Ledger on: "What did my team's agents do on `<service/env>` in the last 24 hours?"
-   (`list_ledger_entries` with `target`; each entry names the person.) Ask for the service.
+1. Ledger on: "What did my team's agents do on `<service/env>` today?" (`list_ledger_entries` with
+   `target` `<service/env>`, `from_time` the start of today, `utc_offset` from `date +%z` and `limit`
+   500. It reads one service's calls by everyone in the account, and takes no person or agent filter,
+   so group its `entries` by `person.name` and `agent` yourself, with no person for a headless run.
+   "Who changed `<service/env>`?" is the same call: keep the entries whose `access` is `write`. Say
+   so when `truncated` is true.) Ask for the service.
 2. Governance on: "Explain the last Governance decision and which role can approve it."
    (`list_governance_decision`, then `get_governance_decision`: its `approver_role_id`.)
 3. Ledger on: "What did I do in this session?" (`list_ledger_entries` with this session's id from

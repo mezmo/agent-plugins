@@ -1696,6 +1696,18 @@ class SkillTests(unittest.TestCase):
         self.assertEqual(offered, set(mezmo_setup.MCP_TOOLS))
         self.assertNotIn("governance_decision", step.split("1. ", 1)[1])
 
+    def test_the_team_view_groups_one_services_entries_by_person_and_agent(self) -> None:
+        # sd:13372: list_ledger_entries has no person, user or agent filter (mcp-service
+        # crates/mcp-service/src/tools/ledger.rs:46-61), so the agent groups the entries itself.
+        text = " ".join(self.skills()["mezmo-setup"].split())
+        step = text[text.index("## 8. Offer a first try"):]
+        team = step[step.index("1. \"What did my team's agents"):step.index(" 2. ")]
+        for part in ("`target`", "`from_time`", "`utc_offset`", "`limit`", "takes no person or agent filter",
+                     "group its `entries` by `person.name` and `agent` yourself", "`access` is `write`",
+                     "\"Who changed", "`truncated`"):
+            with self.subTest(part=part):
+                self.assertIn(part, team)
+
     def test_setup_offers_the_read_only_scan(self) -> None:
         text = " ".join(self.skills()["mezmo-setup"].split())
         step = text[text.index("## 9. Optional: what this machine could send"):]

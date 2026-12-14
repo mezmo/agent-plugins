@@ -170,8 +170,12 @@ so offer a try only when `--status` shows the ledger on and the Codex MCP line s
 entry (not `not set up` or `(not written by setup)`), and never a governance one. End with up to
 two numbered one-line offers; the person picks one or none:
 
-1. "What did my team's agents do on `<service/env>` in the last 24 hours?" (`list_ledger_entries`
-   with `target`; each entry names the person.) Ask for the service.
+1. "What did my team's agents do on `<service/env>` today?" (`list_ledger_entries` with `target`
+   `<service/env>`, `from_time` the start of today, `utc_offset` from `date +%z` and `limit` 500. It
+   reads one service's calls by everyone in the account, and takes no person or agent filter, so
+   group its `entries` by `person.name` and `agent` yourself, with no person for a headless run.
+   "Who changed `<service/env>`?" is the same call: keep the entries whose `access` is `write`. Say
+   so when `truncated` is true.) Ask for the service.
 2. "Catch up on an incident." (`get_ledger_investigation` with its PagerDuty, Jira or Slack key.)
 
 With the ledger off or no MCP entry of setup's, offer none.
