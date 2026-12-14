@@ -1627,6 +1627,31 @@ class ScanTests(unittest.TestCase):
                 self.assertIn("MEZMO_EXPERIMENTAL=scan", self.err.getvalue())
                 self.assertEqual(len(after), 4)
 
+    def test_an_action_that_saves_no_key_never_deletes_a_key_file(self) -> None:
+        # --scan (flag on or off), --remove and --status never read a key file, so --delete-key-file must not
+        # delete one: they refuse every key file option before anything runs.
+        folder = Path(tempfile.mkdtemp(prefix="mezmo-keyfile-"))
+        self.addCleanup(__import__("shutil").rmtree, folder, True)
+        token = folder / "token"
+        for action in (["--scan"], ["--scan", "--json"], ["--remove"], ["--status"]):
+            for flags in ("scan", ""):
+                for files in (["--key-file", str(token)], ["--governance-key-file", str(token)]):
+                    with self.subTest(action=action, flags=flags, files=files[0]):
+                        token.write_text("sta_canary\n")
+                        token.chmod(0o600)
+                        err = StringIO()
+                        with patch.dict(os.environ, {"MEZMO_EXPERIMENTAL": flags}), \
+                                patch.object(mezmo_setup, "remove") as removed, \
+                                patch.object(mezmo_setup, "status") as shown, \
+                                patch.dict(sys.modules, {"mezmo_scan": None}), \
+                                redirect_stdout(StringIO()), redirect_stderr(err), self.assertRaises(SystemExit) as ended:
+                            mezmo_setup.main([*action, *files, "--delete-key-file"])
+                        self.assertEqual(ended.exception.code, 2)
+                        self.assertTrue(token.exists(), "the key file was deleted")
+                        self.assertIn("take no key file", err.getvalue())
+                        removed.assert_not_called()
+                        shown.assert_not_called()
+
     def test_json_needs_scan(self) -> None:
         with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
             mezmo_setup.main(["--json"])
