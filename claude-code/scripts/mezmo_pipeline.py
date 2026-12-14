@@ -7,6 +7,11 @@ previews: it prints the manifest and every call --apply would make, and reads, s
 create the pipeline, add its nodes, make the source's access key, publish. It saves that key in the key store
 setup uses, sends one test event to an http source, and reads the pipeline's health.
 
+The test event goes where pipeline-service says a source takes data: https://<pipeline ingestion host>/v1/
+<consumer_id> (lib/pipeline/sources/webhook.js:27), with the bare key in Authorization (the HTTP source docs).
+consumer_id is the gateway route's own uuid, not its id (lib/db/create-gateway-route.js:20), and the gateway
+checks the key against it (lib/pipeline/access-key.js:11), so it is read from the route first.
+
 A failure before the key is saved deletes the pipeline again, so no key is left saved for a pipeline that
 isn't there. A reply's body is never printed: Mezmo may echo a key in it. The access key is never printed.
 """
@@ -69,7 +74,8 @@ def pick(proposals: List[dict]) -> str:
 
 def ingest_base(api_base: str) -> str:
     """Where a pipeline's sources take data: https://api.<rest> becomes https://pipeline.<rest>, the host
-    Mezmo's HTTP source docs give for ingestion. A server on this machine serves both."""
+    Mezmo's HTTP source docs give for ingestion, and pipeline-service's pipeline-ingestion-hostname next to
+    its API hostname (config.js:46-52). A server on this machine serves both."""
     parts = urlsplit(api_base)
     host = parts.netloc
     if host.startswith("api."):
@@ -86,12 +92,13 @@ def plan(built: dict, api_base: str, ingest: str, store: str) -> List[str]:
         f"POST {pipeline}/source  add the {source_type} source",
         f"POST {pipeline}/transform  add {TRANSFORM['type']}, fed by the source",
         f"POST {pipeline}/sink  add {DESTINATION['title']}, fed by the transform",
+        f"GET {api_base}{PIPELINE_PATH}/gateway-route/<gateway_route_id>  read the route's consumer_id",
         f"POST {api_base}{PIPELINE_PATH}/gateway-route/<gateway_route_id>/access-key  make the source's access"
         f" key; saved in the {store} store, never shown",
         f"POST {pipeline}/publish  publish it",
     ]
     if source_type in TEST_EVENT_SOURCES:
-        calls.append(f"POST {ingest}/v1/<gateway_route_id>  send one test event with the access key")
+        calls.append(f"POST {ingest}/v1/<consumer_id>  send one test event with the access key")
     calls.append(f"GET {api_base}{HEALTH_PATH}?pipeline_id=<pipeline_id>  confirm its nodes in pipeline health")
     calls.append(f"On a failure before the key is saved: DELETE {pipeline}")
     return calls
@@ -125,7 +132,7 @@ def _node(node: dict, inputs: List[str]) -> dict:
     return payload
 
 
-# What --apply made so far: pipeline_id, source_id, transform_id, sink_id, gateway_route_id.
+# What --apply made so far: pipeline_id, source_id, transform_id, sink_id, gateway_route_id, consumer_id.
 Created = Dict[str, str]
 
 
@@ -146,6 +153,11 @@ def create(built: dict, call: JsonSend, api_base: str, made: Created) -> str:
     reply = _post(call, f"{pipeline}/sink", _node(built["destinations"][0], [made["transform_id"]]),
                   "add the Log Analysis destination")
     made["sink_id"] = _id(reply, "id", "add the Log Analysis destination")
+    step = "read the source's gateway route"
+    status, reply = call("GET", f"{base}/gateway-route/{made['gateway_route_id']}", None)
+    if status != 200:
+        raise PipelineError(f"{step}: Mezmo answered HTTP {status}")
+    made["consumer_id"] = _id(reply if isinstance(reply.get("data"), dict) else {"data": reply}, "consumer_id", step)
     reply = _post(call, f"{base}/gateway-route/{made['gateway_route_id']}/access-key",
                   {"type": "generated", **source["access_key"]}, "make the access key")
     key = (reply.get("data") or {}).get("key") if isinstance(reply.get("data"), dict) else None
@@ -167,12 +179,12 @@ def _retry(attempt: Callable[[], Optional[str]], sleep: Callable[[float], None])
     return failure
 
 
-def test_event(send: Transport, ingest: str, route: str, key: str) -> Optional[str]:
+def test_event(send: Transport, ingest: str, consumer: str, key: str) -> Optional[str]:
     """Send one JSON event to the source. None when Mezmo took it, else why not (never the key or the reply)."""
     body = json.dumps({"message": "Mezmo setup test event", "app": "mezmo-setup"}).encode()
     headers = {"Authorization": key, "Content-Type": "application/json"}
     try:
-        status, _ = send("POST", f"{ingest}/v1/{route}", headers, body, 15.0)
+        status, _ = send("POST", f"{ingest}/v1/{consumer}", headers, body, 15.0)
     except OSError as error:
         return f"the test event couldn't be sent: {type(error).__name__}"
     return None if 200 <= status < 300 else f"the source answered the test event with HTTP {status}"
@@ -216,9 +228,10 @@ def apply(built: dict, call: JsonSend, send: Transport, api_base: str, ingest: s
         out(f"FAIL  {_reason(error)}")
         _undo(call, api_base, made, built["title"], out)
         return 1
-    route = made["gateway_route_id"]
+    consumer = made["consumer_id"]
     if built["sources"][0]["type"] in TEST_EVENT_SOURCES:
-        failure = _retry(lambda: test_event(send, ingest, route, key), sleep)
+        # Retried: a just-published pipeline's route may take a moment to accept its new key.
+        failure = _retry(lambda: test_event(send, ingest, consumer, key), sleep)
         if failure:
             out(f"FAIL  {failure}. The pipeline and its key stay; it is not confirmed.")
             return 1
@@ -231,7 +244,7 @@ def apply(built: dict, call: JsonSend, send: Transport, api_base: str, ingest: s
         out(f"FAIL  {failure}. The pipeline and its key stay; it is not confirmed.")
         return 1
     out(f"ok    pipeline health lists {made['pipeline_id']} with its source, transform and destination")
-    out(f"Ingestion URL: {ingest}/v1/{route}")
+    out(f"Ingestion URL: {ingest}/v1/{consumer}")
     return 0
 
 
