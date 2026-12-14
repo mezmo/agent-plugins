@@ -1007,6 +1007,10 @@ def main(argv: Optional[list] = None) -> int:
     )
     args = parser.parse_args(argv)
     files = [path for path in (args.key_file, args.governance_key_file) if path is not None]
+    if (args.scan or args.remove or args.status) and (files or args.delete_key_file):
+        # Refused here, before the try: its finally deletes the key files, which these never read or save.
+        parser.error("--scan, --remove and --status take no key file: leave out --key-file,"
+                     " --governance-key-file and --delete-key-file")
     try:
         if args.delete_key_file and not files:
             parser.error("--delete-key-file requires --key-file or --governance-key-file")
