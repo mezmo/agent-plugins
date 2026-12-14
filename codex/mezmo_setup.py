@@ -10,7 +10,8 @@ passes; an older setup's governance service token keeps working instead while it
     python3 mezmo_setup.py --mcp-url https://mcp.use.dev.mezmo.it/mcp   # another Mezmo environment
     python3 mezmo_setup.py --status            # what is saved, never a key
     python3 mezmo_setup.py --remove            # delete the settings, this environment's keys and the MCP entry
-    python3 mezmo_setup.py --scan [--json]     # what this machine could send to Mezmo; reads only, changes nothing
+    python3 mezmo_setup.py --scan [--json]     # what this machine could send to Mezmo; reads only, changes nothing;
+                                               # experimental: only when MEZMO_EXPERIMENTAL names scan
 
 Everything follows one MCP URL: the `url` of [mcp_servers.mezmo] in Codex's config.toml, which this
 writes (production unless --mcp-url says otherwise). The ledger and governance use the Mezmo API next
@@ -1012,6 +1013,8 @@ def main(argv: Optional[list] = None) -> int:
         if args.json and not args.scan:
             parser.error("--json requires --scan")
         if args.scan:
+            mezmo_settings.require_experimental("scan", "The scan")
+            print("[experimental: scan]", file=sys.stderr)
             # Imported here: a copy of this script installed without mezmo_scan.py keeps every other option.
             import mezmo_scan
             return mezmo_scan.report(args.json)
