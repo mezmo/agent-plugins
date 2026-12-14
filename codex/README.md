@@ -81,6 +81,8 @@ one. With none recorded, that is the service token while one is saved, else
 the personal access token, so an update changes nothing.
 `--governance-credential pat` or `--governance-credential service-token`
 switches, and `--governance-key-file` saves a service token and chooses it.
+`--status` shows each saved token and the one governance sends
+(`governance for <environment> sends: ...`).
 
 With governance on the personal access token, setup registers an agent for
 the personal access token, named for your user and machine, with no policy, so

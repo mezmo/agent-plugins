@@ -278,7 +278,8 @@ personal access token gets the account's default policy, which may differ from t
 token's agent's. Setup never removes either key. A service token Mezmo rejects, or one that can't
 be read, gives way to the personal access token when you name no credential. With no personal
 access token saved, the ledger and the Mezmo MCP send the service token, which setup checks
-against the ledger before saving it.
+against the ledger before saving it. `/mezmo:test` shows each saved key and the one governance
+sends (`Governance for <environment> sends: ...`), and checks that one.
 
 A Mezmo server older than ai-governance-service 9.18.0 has no agents for a personal access token
 and refuses the registration (`HTTP 400 EINVAL`). There governance runs on a saved governance
