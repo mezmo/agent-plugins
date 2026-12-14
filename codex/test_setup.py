@@ -171,6 +171,24 @@ class LedgerCheckTests(unittest.TestCase):
                     self.assertIn("User Preferences > Access Tokens", str(raised.exception))
 
 
+class ConnectAgentEchoTests(unittest.TestCase):
+    """Registering the agent prints Mezmo's error code; a code that quotes the token never shows it."""
+
+    def test_a_code_quoting_the_token_never_shows_it(self) -> None:
+        for status in (400, 403, 500):
+            with self.subTest(status=status):
+                calls = []
+
+                def echo(method: str, url: str, key: str, body: Any) -> tuple:
+                    calls.append(url)
+                    return status, {"code": f"Token {key}", "message": key}
+
+                with self.assertRaises(mezmo_setup.SetupError) as raised:
+                    mezmo_setup.connect_agent("https://api.example.test", KEY, echo)
+                self.assertTrue(calls)
+                self.assertNotIn(KEY, str(raised.exception))
+
+
 class CutOffReplyTests(unittest.TestCase):
     """sd:12958: http() turns a reply cut short into a SetupError that never quotes the server's bytes."""
 
@@ -528,6 +546,16 @@ class NonInteractiveTests(NonInteractiveCase):
         self.assertIn("MCP URL: https://mcp.mezmo.com/mcp", text)
         self.assertIn(f"personal access token for {PRODUCTION_HOST}: saved", text)
         self.assertIn("governance for api.mezmo.com: off", text)
+
+    def test_status_never_shows_the_mcp_urls_secret_parts(self) -> None:
+        # Status is relayed into the chat: the URL's user name, password, query and fragment stay out.
+        self.assertEqual(self.main("--key-file", str(self.key_file()), "--delete-key-file")[0], 0)
+        url = "https://user:s3cretpw@mcp.mezmo.com/mcp?key=canary#fr4gval"
+        with patch.object(mezmo_settings, "mcp_url", return_value=mezmo_settings.Setting(url, "config.toml")):
+            code, text = self.main("--status")
+        self.assertIn("MCP URL: https://mcp.mezmo.com/mcp (from config.toml)", text)
+        for secret in ("s3cretpw", "canary", "fr4gval"):
+            self.assertNotIn(secret, text)
 
     def test_status_before_setup(self) -> None:
         code, text = self.main("--status")

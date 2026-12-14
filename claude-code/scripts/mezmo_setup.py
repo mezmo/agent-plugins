@@ -18,8 +18,10 @@ governance go to the Mezmo API derived from it. Production unless MEZMO_MCP_URL 
   remove     delete the settings and this host's keys, and MEZMO_MCP_URL from the user's settings
              (--here: from this directory's)
 
-Keys are only ever read from the clipboard (--from-clipboard) or a private file (--key-file), so they
-never appear in a command line, and they are never printed.
+Keys never appear in a command line, and they are never printed. save-key reads a key from the
+clipboard (--from-clipboard), a private file (--key-file), or, without either, at a hidden getpass
+prompt. Claude Code gives its commands no terminal: there, the prompt reads nothing; save-key
+prints the command for the user to run in a terminal of their own, and exits 3.
 """
 
 from __future__ import annotations
@@ -27,13 +29,16 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import datetime
+import getpass
 import json
 import os
 import pathlib
 import re
+import shlex
 import sys
 import subprocess
 import uuid
+import warnings
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple
 
 import mezmo_common as mc
@@ -162,6 +167,24 @@ def check_governance(key: str, base: str, send: Transport = mc.http_request) -> 
 
 
 CHECKS = {ms.PAT: check_pat, ms.GOVERNANCE: check_governance}
+
+
+# A credential after an auth scheme, as a reply might quote a header: stops at a quote, brace or space.
+QUOTED_CREDENTIAL = re.compile(r"\b(Token|Bearer)(\s+)[A-Za-z0-9._~+/=-]{16,}", re.IGNORECASE)
+
+
+def without_keys(send: Transport) -> Transport:
+    """send, with the key it sent replaced in every reply, as the hooks do, and any "Token <x>" or "Bearer <x>" too:
+    setup prints parts of Mezmo's replies (a body, a code), and none of them may show a token."""
+    import governance_hook
+
+    def call(method: str, url: str, headers: Mapping[str, str], body: Optional[bytes] = None,
+             timeout: float = 15.0) -> Tuple[int, str]:
+        status, text = send(method, url, headers, body, timeout)
+        text = governance_hook.without_key(text, headers.get("Authorization") or "")
+        return status, QUOTED_CREDENTIAL.sub(r"\1\2<redacted>", text) if isinstance(text, str) else text
+
+    return call
 
 
 def json_send(key: str, send: Transport) -> ms.JsonSend:
@@ -545,10 +568,11 @@ def status(claude: ClaudeRunner = mc.run_claude, cwd: Optional[pathlib.Path] = N
            account_override: Optional[str] = None) -> int:
     cwd = cwd or pathlib.Path.cwd()
     url, source = current_url(override, cwd)
-    print(f"MCP URL:    {url} ({source})")
+    print(f"MCP URL:    {ms.shown_url(url)} ({source})")
     session = (os.environ.get(ms.MCP_URL_ENV) or "").strip() or ms.PRODUCTION_MCP_URL
     if source not in ("--mcp-url", "default", "the environment") and session != url:
-        print(f"  This session still uses {session}; start a new session for {url} to apply.")
+        print(f"  This session still uses {ms.shown_url(session)}; start a new session for "
+              f"{ms.shown_url(url)} to apply.")
     elif source == "the environment":
         print("  No settings file sets it: it comes from the shell. If it was just removed from a settings file, "
               f"the next session uses production; check with --mcp-url {ms.PRODUCTION_MCP_URL}.")
@@ -722,6 +746,56 @@ def remove(here: bool, cwd: pathlib.Path) -> int:
     return 0
 
 
+# --- the hidden prompt ---------------------------------------------------------------------------
+
+NEEDS_TERMINAL = 3
+
+
+def interactive() -> bool:
+    """Whether a person can answer: stdin is a terminal. Never raises."""
+    try:
+        return sys.stdin.isatty()
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def terminal_command(args: argparse.Namespace, cwd: pathlib.Path) -> str:
+    """This save-key, as the user runs it in a terminal of their own: from this directory, by full paths, and with
+    the MCP URL and account resolved here. The terminal's environment may lack this session's MEZMO_MCP_URL or
+    MEZMO_ACCOUNT, and would then send the token to another environment or save it for another account."""
+    script = pathlib.Path(__file__).resolve()
+    url = current_url(args.mcp_url, cwd)[0] or ms.PRODUCTION_MCP_URL
+    ms.api_base(url)  # one that can't be a Mezmo URL fails here, not in the user's terminal
+    if ms.shown_url(url) != url.strip():
+        # The command goes to the chat. Cut short, it would save a different URL than this session uses.
+        raise SetupError("the Mezmo MCP URL holds a query or fragment, which the command would show in the chat; "
+                         "give the token with --from-clipboard or --key-file instead.")
+    argv = ["save-key", "--kind", args.kind, "--mcp-url", url, "--account", current_account(args.account, cwd) or ""]
+    if args.here:
+        argv.append("--here")
+    return " ".join(shlex.quote(str(part)) for part in ("cd", cwd)) + " && " + " ".join(
+        shlex.quote(str(part)) for part in (sys.executable, script, *argv))
+
+
+def ask_key(kind: str) -> str:
+    """The key, typed at a getpass prompt that never shows it. A prompt that would show it is refused."""
+    what = ("Mezmo personal access token; create one in Mezmo under User Preferences > Access Tokens"
+            if kind == ms.PAT else "Mezmo governance service token")
+    with warnings.catch_warnings():
+        # getpass warns, then reads with echo on, when it can't turn echo off: never read a key that way.
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            key = getpass.getpass(f"{what} (not shown): ").strip()
+        except getpass.GetPassWarning:
+            raise SetupError("this terminal can't hide what is typed, so no token was read. Nothing was saved. "
+                             "Run it in another terminal, or pass the token in a private file (--key-file).") from None
+        except (EOFError, KeyboardInterrupt):
+            raise SetupError("no token was typed. Nothing was saved.") from None
+    if not key or any(c in key for c in "\r\n\x00"):
+        raise SetupError("no token was typed. Nothing was saved.")
+    return key
+
+
 # --- command line --------------------------------------------------------------------------------
 
 
@@ -739,10 +813,13 @@ def _parser() -> argparse.ArgumentParser:
                      "it stays while the API host does. save-key --kind pat --here sets it from the token")
     save = sub.add_parser("save-key", help="Check a key against Mezmo and save it for the API host", allow_abbrev=False)
     save.add_argument("--kind", choices=ms.KINDS, required=True)
-    source = save.add_mutually_exclusive_group(required=True)
+    # Neither: a hidden prompt at a terminal asks for it.
+    source = save.add_mutually_exclusive_group()
     source.add_argument("--from-clipboard", action="store_true",
                         help="read the key from the clipboard, so it is never in a command, the chat or a file")
-    source.add_argument("--key-file", type=mc.key_file_path, help="a private 0600 file holding the key")
+    source.add_argument("--key-file", type=mc.key_file_path,
+                        help="a private 0600 file holding the key; without it or --from-clipboard, a hidden prompt "
+                             "at a terminal asks for it")
     save.add_argument("--delete-key-file", action="store_true", help="delete the key file afterwards, even on failure")
     save.add_argument("--mcp-url", help="save it for this MCP URL's environment instead of the current one")
     save.add_argument("--account", help="save it for this account id instead of the current one ('' for none)")
@@ -773,6 +850,7 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
          claude: ClaudeRunner = mc.run_claude, cwd: Optional[pathlib.Path] = None) -> int:
     args = _parser().parse_args(argv)
     cwd = cwd or pathlib.Path.cwd()
+    send = without_keys(send)  # every command: whatever Mezmo answers is printed with no token in it
     try:
         if args.command == "preflight":
             preflight(claude)
@@ -831,12 +909,33 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
             print("Start a new Claude Code session (or /reload-plugins) for it to apply.")
             return 0
         if args.command == "save-key":
+            configured = current_url(None, cwd)[0]
+            if args.mcp_url and args.mcp_url.strip() != configured and args.mcp_url.strip() == ms.shown_url(configured):
+                # status's shortened form, copied back: with --here it would replace the URL that works.
+                raise SetupError("--mcp-url is the configured MCP URL without its query or fragment, as status "
+                                 "shows it; leave --mcp-url out to use the configured one. Nothing was saved.")
+            if args.key_file is None and not args.from_clipboard:
+                if args.delete_key_file:
+                    raise SetupError("--delete-key-file needs --key-file")
+                if not interactive():
+                    command = terminal_command(args, cwd)  # a URL or account that can't be one fails first
+                    print("No terminal here, so no token was read. Ask the user to run this in a terminal window of "
+                          "their own; it asks for the token at a prompt that doesn't show it:")
+                    print(f"  {command}")
+                    return NEEDS_TERMINAL
             try:
-                key = mc.read_clipboard() if args.from_clipboard else mc.read_key_file(args.key_file)
-                # Whatever else the clipboard holds, such as a password copied after the token, is never sent.
-                if args.from_clipboard and not TOKEN_SHAPES[args.kind].fullmatch(key):
-                    raise SetupError(f"The clipboard doesn't hold a Mezmo {TOKEN_WHAT[args.kind]}: copy it again, "
-                                     "then try again. Nothing was sent or saved.")
+                key = (mc.read_clipboard() if args.from_clipboard
+                       else mc.read_key_file(args.key_file) if args.key_file is not None else ask_key(args.kind))
+                # Every way in, one check before any request or write: whatever else was read, such as a password
+                # copied after the token or typed at the prompt, is never sent.
+                if not TOKEN_SHAPES[args.kind].fullmatch(key):
+                    what = f"a Mezmo {TOKEN_WHAT[args.kind]}"
+                    raise SetupError(
+                        (f"The clipboard doesn't hold {what}: copy it again, then try again." if args.from_clipboard
+                         else f"The key file doesn't hold {what}: put only the token in a fresh file, then try again."
+                         if args.key_file is not None
+                         else f"What was typed isn't {what}: run it again and give only the token.")
+                        + " Nothing was sent or saved.")
                 here = args.here and args.kind == ms.PAT
                 if here:
                     # Checked first, so a settings file it can't write never leaves a token saved for nothing.
@@ -853,7 +952,8 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
                     # otherwise move with a later user-wide change, away from its token.
                     named = {ms.ACCOUNT_ENV: scope.partition("#")[2], ms.MCP_URL_ENV: url.strip()}
                     set_env(path, named)
-                    print(f"ok    {' and '.join(f'{k}={v}' for k, v in named.items())} in {path}")
+                    shown = {**named, ms.MCP_URL_ENV: ms.shown_url(named[ms.MCP_URL_ENV])}
+                    print(f"ok    {' and '.join(f'{k}={v}' for k, v in shown.items())} in {path}")
             finally:
                 mc.cleanup_key_file(args)
             return 0

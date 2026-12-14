@@ -80,16 +80,17 @@ Ledger and Mezmo MCP (default), Governance, Telemetry. Without `--here`, when st
 access token for this environment and either no `Account:` line or one whose account comes from
 somewhere other than this project's `.claude/settings.local.json` (the user's settings or the shell,
 which other directories share), also offer **A different Mezmo account for
-this project**: chosen, carry on from step 4 as if the arguments had `--here`: ask no MCP URL and run no `url` step, but
-give `save-key` and `set` the MCP URL status shows as `--mcp-url`, as `--here` always does, so this project gets its own account's tokens and the other
-directories keep theirs. Never repeat a full key back to the user;
+this project**: chosen, carry on from step 4 as if the arguments had `--here`: ask no MCP URL, run no `url` step,
+and give `save-key` and `set` no `--mcp-url`, as section 5 says for `--here`, so this project gets its own account's
+tokens and the other directories keep theirs. Never repeat a full key back to the user;
 refer to keys by their first and last four characters, as the scripts do.
 
 ### Pass new tokens through the clipboard
 
-Never put token text in a Bash command, including `--key`, `echo`, `printf`, a heredoc,
-inline environment assignment, or an expanded command substitution: governance records Bash
-arguments. Never ask the user to paste a token into the chat either. For each new token:
+Never ask for a token in the chat, and never offer that: a token in the chat goes to the model
+provider and stays in the transcript and the local session log. Never put token text in a Bash
+command either, including `--key`, `echo`, `printf`, a heredoc, inline environment assignment, or
+an expanded command substitution: governance records Bash arguments. For each new token:
 
 1. Tell the user where to create it, then ask them to copy it and tell you when it's copied. Don't
    show them a command to run or copy: copying it would replace the token on the clipboard.
@@ -97,21 +98,46 @@ arguments. Never ask the user to paste a token into the chat either. For each ne
    clipboard itself (pbpaste, wl-paste, xclip, xsel or PowerShell), never prints the token, and
    refuses anything that isn't a single token: show what it printed and ask them to copy it again.
 3. Only if it says no clipboard tool was found or answered, or the user is on SSH or a headless
-   machine (where the clipboard is another machine's), use a private file. Run
+   machine (where the clipboard is another machine's), hand the personal access token over at a
+   hidden prompt in the user's own terminal (below). For the ingestion key, or a person who can't
+   run that command, use a private file. Run
    `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_common.py" create-key-file`: it prints the path of
    an empty 0600 file in a new private folder, so nothing of theirs is overwritten. Ask the user to
    open it in an editor, put only the token in it, save, and tell you. Pass
    `--key-file "<path>" --delete-key-file` instead of `--from-clipboard`: the script checks the file
    is theirs and private, and removes it afterwards, even on failure. If that removal fails, ask
    them to delete the file. Use a fresh file for each token.
-4. If the user pastes a token in the chat anyway, warn once: "A token pasted here stays in this
-   conversation's transcript: it goes to the model provider and stays in the local session log.
-   Copying it to the clipboard avoids that." Then use it: make a fresh file with `create-key-file`,
-   read the empty file with the Read tool, write only the token to it with the Write tool, and pass
-   `--key-file "<path>" --delete-key-file`. Never use Bash to write it, and never show it.
-5. If a command with `--key-file` is interrupted, fails to parse, or reports a cleanup failure, run
+4. If a command with `--key-file` is interrupted, fails to parse, or reports a cleanup failure, run
    `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_common.py" delete-key-file "<path>"`. If that
    refuses, ask the user to delete the file; never print its contents.
+
+**The personal access token without a clipboard: a hidden prompt in the user's own terminal.**
+
+1. Note the `Personal access token for` line before the handoff from status (step 3). Run the
+   `save-key --kind pat` command from section 4 without `--from-clipboard`. Claude Code gives
+   its commands no terminal, so it reads no token: it prints a command and exits 3. That command
+   names the MCP URL and account this session resolved, so the user's terminal saves it there.
+2. Show that command to the user in a code block. Ask them to run it in a terminal window of their
+   own, outside Claude Code, then come back. It asks for the token at a hidden prompt, checks it
+   with Mezmo and saves it, as `save-key` does here. They copy the token in Mezmo when it asks.
+3. Run status (step 3) again with the same `--mcp-url` once they say it is done. Read its
+   `Personal access token for` line (with `--here`, under this project's `Account:` line):
+   - A token other than the one noted: `save-key` saves a token only after Mezmo accepts it, so
+     it is saved and checked. Go on.
+   - The same token, or none: ask what the command printed; it never prints a token. Go on only
+     if a line anywhere in it is `ok    saved the personal access token` with the token and
+     environment status shows (with `--here`, a settings line follows it), and
+     `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" check [--mcp-url <url>]` then exits 0
+     with no `FAIL` line. That is the same token saved again, such as after an admin granted it
+     a permission. If the receipt is there but check fails, the token is saved: don't run the save
+     again. Relay check's `FAIL` line. Only a rejection (HTTP 401 or 403) means Mezmo refuses the
+     token; no answer, or another status, means check couldn't verify it. Otherwise nothing was
+     saved: a `FAIL` line, or `Nothing was saved`, says what to fix. Have them fix it, then run
+     the command again.
+
+If the user pastes a token in the chat anyway, don't use it. Tell them once that it is now in this
+conversation's transcript, sent to the model provider and kept in the local session log, so they
+should delete that token in Mezmo, create a new one and hand it over as above.
 
 ## 4. The ledger and Mezmo MCP: personal access token
 
@@ -125,6 +151,9 @@ then pass it through the clipboard:
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" save-key --kind pat --from-clipboard [--mcp-url <url>] [--here]
 ```
+
+Without a clipboard, leave `--from-clipboard` out for the hidden prompt, or pass a private file
+instead, as step 3 says.
 
 With `--here`, setup also asks Mezmo which account the token belongs to, so a token created with only
 some permissions needs **Personal Access Tokens** read and **Account** read as well. It checks the token
@@ -177,10 +206,13 @@ fix it.
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" set --governance on [--mcp-url <url>]
 ```
 
-Give `set` the same `--mcp-url` as `save-key` when there is one. With `--here`, always give
-`save-key` and `set` this project's MCP URL (the one status shows) as `--mcp-url`, even when you
-kept it, and save the personal access token with `--here` as in section 4: they then follow this
-project's settings, including the account the personal access token step wrote, not this session's.
+Give `set` the same `--mcp-url` as `save-key` when there is one: only a URL the user named. Never
+copy a URL from status or any other output into `--mcp-url`: status shows it without a query or
+fragment, and `save-key --here` would save that in place of the working one. Without `--mcp-url`,
+`save-key` reads this project's settings itself. With `--here`, save the personal access token with
+`--here` as in section 4, and give `set` the `--account` that its `ok    MEZMO_ACCOUNT=` line named,
+an id it prints whole: `set` then follows this project's settings, including that account, not
+this session's.
 It registers an agent for the token, named for this user and machine, with no policy: Mezmo applies
 the account's default policy. The Codex plugin and a rerun reuse that agent. Then it sends a test
 call, and turns governance on only if Mezmo answers it. Otherwise it prints `FAIL`, keeps governance

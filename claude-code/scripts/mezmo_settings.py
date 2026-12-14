@@ -576,6 +576,15 @@ def is_loopback(host: Optional[str]) -> bool:
         return False
 
 
+def shown_url(url: str) -> str:
+    """url for a message: scheme://host[:port]/path, never a user name, password, query or fragment."""
+    try:
+        parts = urlsplit(url.strip())
+        return urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))
+    except ValueError:
+        return "(a URL that can't be read)"
+
+
 def api_base(url: str) -> str:
     """The Mezmo API base for an MCP URL: https://mcp.<rest>/... becomes https://api.<rest>.
 
@@ -587,24 +596,24 @@ def api_base(url: str) -> str:
         host = parts.hostname
         port = parts.port
     except ValueError as error:
-        raise SettingsError(f"the Mezmo MCP URL {url!r} isn't a URL") from error
+        raise SettingsError("the Mezmo MCP URL isn't a URL") from error
     if parts.username or parts.password:
         raise SettingsError("the Mezmo MCP URL must not hold a user name or password")
     if not host:
-        raise SettingsError(f"the Mezmo MCP URL {url!r} has no host")
+        raise SettingsError(f"the Mezmo MCP URL {shown_url(url)!r} has no host")
     if port == 0:
-        raise SettingsError(f"the Mezmo MCP URL {url!r} has port 0")
+        raise SettingsError(f"the Mezmo MCP URL {shown_url(url)!r} has port 0")
     suffix = f":{port}" if port is not None else ""
     if is_loopback(host):
         if parts.scheme not in ("http", "https"):
-            raise SettingsError(f"the Mezmo MCP URL {url!r} must use https://")
+            raise SettingsError(f"the Mezmo MCP URL {shown_url(url)!r} must use https://")
         return urlunsplit((parts.scheme, (f"[{host}]" if ":" in host else host) + suffix, "", "", ""))
     if parts.scheme != "https":
-        raise SettingsError(f"the Mezmo MCP URL {url!r} must use https://")
+        raise SettingsError(f"the Mezmo MCP URL {shown_url(url)!r} must use https://")
     labels = host.lower().split(".")
     if len(labels) < 3 or labels[0] != "mcp" or "" in labels:
         raise SettingsError(
-            f"can't tell the Mezmo API from the MCP URL {url!r}: its host must start with mcp., "
+            f"can't tell the Mezmo API from the MCP URL {shown_url(url)!r}: its host must start with mcp., "
             "such as https://mcp.mezmo.com/mcp"
         )
     return urlunsplit(("https", ".".join(["api", *labels[1:]]) + suffix, "", "", ""))

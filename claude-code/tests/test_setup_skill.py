@@ -20,6 +20,7 @@ class SetupSkillTests(unittest.TestCase):
         pat = self.text[self.text.index("## 4. "):self.text.index("## 5. ")]
         self.assertIn("**User Preferences > Access Tokens**", pat)
         self.assertIn("save-key --kind pat --from-clipboard", pat)
+        self.assertNotIn("save-key --kind pat --key-file", pat)
         governance = self.text[self.text.index("## 5. "):self.text.index("## 6. ")]
         # Governance runs on the personal access token: no second token to ask for.
         self.assertNotIn("Organization > API Keys", governance)
@@ -32,6 +33,50 @@ class SetupSkillTests(unittest.TestCase):
         self.assertIn("even when the user chose only", before_on)
         self.assertIn("save-key --kind pat", before_on)
 
+    def test_no_token_is_ever_taken_from_the_chat(self) -> None:
+        # A token in the chat goes to the model provider, the transcript and the local session log.
+        self.assertNotIn("paste it in the chat", self.text)
+        self.assertNotIn("Write file tool", self.text)
+        self.assertNotIn("then use it", self.text.lower())
+        self.assertIn("Never ask for a token in the chat, and never offer that", self.text)
+        # One pasted anyway is never used: it has already left the machine.
+        pasted = self.text[self.text.index("If the user pastes a token in the chat anyway"):]
+        self.assertIn("don't use it", pasted[:400])
+        self.assertIn("delete that token in Mezmo", pasted[:400])
+
+    def test_the_personal_access_token_is_typed_at_a_hidden_prompt_in_the_users_terminal(self) -> None:
+        step = self.text[self.text.index("**The personal access token without a clipboard"):
+                         self.text.index("## 4. ")]
+        # Claude Code's Bash has no terminal: the script prints the command for the user to run in theirs.
+        self.assertIn("prints a command and exits 3", step)
+        self.assertIn("in a terminal window of their own", step)
+        self.assertIn("hidden prompt", step)
+        # Then status, not the user's word alone, says the token is saved.
+        self.assertIn("Run status (step 3) again", step)
+        # A changed token is saved and checked.
+        self.assertIn("Note the `Personal access token for` line before", step)
+        self.assertIn("A token other than the one noted", step)
+        # The same token saved again, after an admin granted it a permission, is done too: save-key's own success
+        # line names the token status shows, and check proves it works. A failed or cancelled save prints no such
+        # line, and the old token left saved can't pass as done.
+        self.assertNotIn("the same token as before means nothing was saved", step)
+        same = step[step.index("The same token, or none"):]
+        self.assertIn("`ok saved the personal access token`", same)
+        self.assertIn("the token and environment status shows", same)
+        self.assertIn('mezmo_setup.py" check [--mcp-url <url>]', same)
+        self.assertIn("exits 0 with no `FAIL` line", same)
+        self.assertIn("Otherwise nothing was saved", same)
+        # A receipt with a failing check is a saved token Mezmo now refuses: no new save fixes that.
+        self.assertIn("the receipt is there but check fails, the token is saved", same)
+        self.assertIn("don't run the save again", same)
+        # Only a rejection is Mezmo refusing it: no answer, or a server error, verified nothing.
+        self.assertIn("HTTP 401 or 403", same)
+        self.assertIn("couldn't verify it", same)
+        # Only without a clipboard; the clipboard stays the way to give it.
+        handover = self.text[self.text.index("### Pass new tokens through the clipboard"):]
+        self.assertLess(handover.index("--from-clipboard"), handover.index("hidden prompt"))
+        self.assertIn("without `--from-clipboard`", step)
+
     def test_tokens_come_from_the_clipboard_and_no_command_is_offered_to_copy(self) -> None:
         # Copying a command out of the chat would replace the token on the clipboard.
         self.assertIn("Don't show them a command to run or copy", self.text)
@@ -39,11 +84,6 @@ class SetupSkillTests(unittest.TestCase):
         # The fallback makes a fresh private file, never one at a fixed path that could hold something already.
         self.assertIn("create-key-file", self.text)
         self.assertNotIn("install -m 600", self.text)
-
-    def test_a_token_pasted_in_the_chat_is_warned_about_once_and_goes_through_a_file(self) -> None:
-        self.assertIn("If the user pastes a token in the chat anyway, warn once", self.text)
-        self.assertIn("stays in this conversation's transcript", self.text)
-        self.assertIn("delete-key-file", self.text)
 
     def test_an_inherited_account_gets_its_own_token_not_the_shared_one(self) -> None:
         step = self.text[self.text.index("## 4. "):self.text.index("## 5. ")]
@@ -59,7 +99,20 @@ class SetupSkillTests(unittest.TestCase):
         # Another account in the same environment needs no MCP URL.
         self.assertIn("keep the MCP URL already in effect", self.text)
         # ...but its commands still name it, so they follow this project's settings, not the session's.
-        self.assertIn("give `save-key` and `set` the MCP URL status shows as `--mcp-url`", self.text)
+        self.assertIn("give `save-key` and `set` no `--mcp-url`", self.text)
+
+    def test_no_value_setup_prints_is_passed_back_as_an_mcp_url(self) -> None:
+        # Status shows the MCP URL without a query or fragment: passed back, save-key --here would save that instead.
+        import re
+
+        for sentence in re.split(r"(?<=[.:])\s+", self.text):
+            if re.search(r"as `--mcp-url`|`--mcp-url` (from|as)", sentence) and re.search(r"status|printed|output",
+                                                                                       sentence):
+                with self.subTest(sentence=sentence[:80]):
+                    self.assertIn("never", sentence)
+        self.assertIn("never copy a url from status", self.text.lower())
+        # set then follows this project's account by its id, which setup prints whole.
+        self.assertIn("give `set` the `--account` that its `ok MEZMO_ACCOUNT=` line named", self.text)
 
     def test_it_says_what_each_part_needs(self) -> None:
         self.assertIn("Mezmo MCP and governance all use one **personal access token**", self.text)

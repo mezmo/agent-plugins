@@ -254,14 +254,17 @@ class KeyFileTests(unittest.TestCase):
             (ms.GOVERNANCE, (404, "{}"), (401, "{}"), "Organization > API Keys"),
         ):
             with self.subTest(kind=kind):
-                self.write_key()
+                # save-key takes only a token of its kind's shape: sta_ or sts_, then 40 hex digits.
+                token = ("sta_" if kind == ms.PAT else "sts_") + "0123456789abcdef" * 2 + "01234567"
+                self.write_key(token)
                 send = FakeSend(*ok)
                 (code, out, err), saved = self.save(kind, send)
                 self.assertEqual(code, 0, err)
-                self.assertEqual(saved, KEY)
+                self.assertEqual(saved, token)
+                self.assertNotIn(token, out + err)
                 self.assertFalse(self.path.exists())
                 self.assertTrue(send.calls[0]["url"].startswith("https://api.example.test/"))
-                self.write_key()
+                self.write_key(token)
                 (code, out, err), _ = self.save(kind, FakeSend(*rejected), mcp_url="https://mcp.use.dev.mezmo.it/mcp")
                 self.assertEqual(code, 1)
                 self.assertIn(where, out)
@@ -322,7 +325,12 @@ class KeyFileTests(unittest.TestCase):
         self.assertIn("couldn't be deleted", err)
 
     def test_network_failure_cleans_the_private_file(self):
-        (code, out, err), saved = self.save(ms.PAT, FakeSend(error=OSError("offline")))
+        # A token of the shape save-key takes, so the failure is the network's, not the shape check's.
+        self.write_key("sta_" + "0123456789abcdef" * 2 + "01234567")
+        send = FakeSend(error=OSError("offline"))
+        (code, out, err), saved = self.save(ms.PAT, send)
+        self.assertEqual(len(send.calls), 1)
+        self.assertIn("offline", out + err)
         self.assertEqual(code, 1)
         self.assertIsNone(saved)
         self.assertFalse(self.path.exists())
