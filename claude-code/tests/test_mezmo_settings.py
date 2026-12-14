@@ -873,6 +873,21 @@ class CredentialChoiceTests(unittest.TestCase):
         self.assertEqual(config[ms.CREDENTIAL], {mezmo_env.API_HOST: ms.GOVERNANCE})
         self.assertEqual(ms.governance_credential(config, "api.other.example.test"), ms.PAT)
 
+    def test_a_malformed_choice_reads_as_none_recorded(self) -> None:
+        # A hand-edited or damaged config.json: anything but a host mapped to a key kind is no choice.
+        host = mezmo_env.API_HOST
+        for chosen in (None, [], "pat", 0, float("inf"), {host: None}, {host: "PAT"}, {host: ["pat"]},
+                       {host: {"kind": "pat"}}, {1: "pat"}, {None: "pat"}, {"": "pat"}, {host + "x": "pat"},
+                       {"x" * 10000: "pat"}):
+            with self.subTest(chosen=chosen):
+                self.assertIsNone(ms.governance_credential({ms.CREDENTIAL: chosen}, host))
+                # Recording a choice over it keeps only well-formed entries for other hosts.
+                written = ms.with_governance_credential({ms.CREDENTIAL: chosen}, host, ms.GOVERNANCE)
+                self.assertEqual(ms.governance_credential(written, host), ms.GOVERNANCE)
+        for config in (None, {}, {"unreadable": True}, {ms.ON_PAT: "api.example.test"}, {ms.ON_PAT: [None, 3]}):
+            with self.subTest(config=config):
+                self.assertIsNone(ms.governance_credential(config, host))
+
     def test_the_ledger_and_mcp_send_the_personal_access_token_else_the_service_token(self) -> None:
         for pat, service, sent in (("sta_one", "sts_one", "sta_one"), (None, "sts_one", "sts_one"),
                                    ("sta_one", None, "sta_one"), (None, None, None)):
