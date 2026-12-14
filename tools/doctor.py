@@ -1020,10 +1020,11 @@ def claude_ledger(report: Report, state: MezmoSetup) -> bool:
     if not state.ledger:
         report.line("ok", "Claude Code ledger", "off: /mezmo:setup turned it off")
         return False
-    if not state.pat:
-        report.line("warn", "Claude Code ledger", f"on, but no personal access token is saved for {codex_settings.scope_label(state.host or '')}, so nothing is recorded", fix)
+    # The personal access token, else the governance service token: the ledger hook sends either (sd:14195).
+    key = codex_settings.api_key(state.host or "").value or ""
+    if not key:
+        report.line("warn", "Claude Code ledger", f"on, but no personal access token or governance service token is saved for {codex_settings.scope_label(state.host or '')}, so nothing is recorded", fix)
         return False
-    key = codex_settings.saved_key(codex_settings.PAT, state.host or "").value or ""
     check_ledger_batch(report, "Claude Code ledger", state.api + LEDGER_PATH, key, fix)
     return True
 
@@ -1395,10 +1396,11 @@ def check_codex_ledger(report: Report, hooks: Optional[list]) -> None:
         report.line("skip", "Codex ledger", "off: Mezmo is not set up")
     elif not state.ledger:
         report.line("ok", "Codex ledger", "off: setup turned it off")
-    elif not state.pat:
-        report.line("warn", "Codex ledger", f"on, but no personal access token is saved for {state.host}, so nothing is recorded", fix)
+    elif not codex_settings.api_key(state.host or "").value:
+        # The personal access token, else the governance service token: the ledger hook sends either (sd:14195).
+        report.line("warn", "Codex ledger", f"on, but no personal access token or governance service token is saved for {state.host}, so nothing is recorded", fix)
     else:
-        key = codex_settings.saved_key(codex_settings.PAT, state.host or "").value or ""
+        key = codex_settings.api_key(state.host or "").value or ""
         check_ledger_batch(report, "Codex ledger", state.api + LEDGER_PATH, key, fix, failed="warn")
         ledger_last_send(report, "Codex ledger last send", state_folder(CODEX_STATE_DIR), "Codex", fix)
     if hooks is None:

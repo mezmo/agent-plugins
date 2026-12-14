@@ -830,6 +830,61 @@ class ConnectAgentTests(unittest.TestCase):
             self.assertEqual(ms.agent_identity(), ("pat on box", "mezmo-plugins:pat@box"))
 
 
+class CredentialChoiceTests(unittest.TestCase):
+    """The governance credential is a per-host choice setup records; both keys stay usable (sd:14195)."""
+
+    def choose(self, home: str, config: dict) -> tuple:
+        with patch.dict(os.environ, {"HOME": home}):
+            ms._cached_key.cache_clear()
+            ms.write_config({"governance": {mezmo_env.API_HOST: True}, "key_store": ms.KEY_FILE, **config})
+            chosen = ms.governance_key(mezmo_env.API_HOST)
+            return chosen.kind, chosen.key.value, bool(chosen.problem)
+
+    def test_the_recorded_credential_is_sent_whatever_else_is_saved(self) -> None:
+        home = mezmo_env.make_home(pat="sta_one", governance_key="sts_one")
+        on = ms.with_governance_credential({}, mezmo_env.API_HOST, ms.PAT)
+        self.assertEqual(self.choose(home, on), (ms.PAT, "sta_one", False))
+        service = ms.with_governance_credential(on, mezmo_env.API_HOST, ms.GOVERNANCE)
+        self.assertEqual(self.choose(home, service), (ms.GOVERNANCE, "sts_one", False))
+        # No choice recorded: the service token wins while it is saved, as before.
+        self.assertEqual(self.choose(home, {}), (ms.GOVERNANCE, "sts_one", False))
+        # An older setup's list alone still reads as the personal access token.
+        self.assertEqual(self.choose(home, {ms.ON_PAT: [mezmo_env.API_HOST]}), (ms.PAT, "sta_one", False))
+        # Another host's choice changes nothing here.
+        other = ms.with_governance_credential({}, "api.other.example.test", ms.PAT)
+        self.assertEqual(self.choose(home, other), (ms.GOVERNANCE, "sts_one", False))
+
+    def test_a_chosen_key_that_is_missing_blocks_and_never_gives_way_to_the_other(self) -> None:
+        home = mezmo_env.make_home(pat="sta_one", governance_key=None)
+        service = ms.with_governance_credential({}, mezmo_env.API_HOST, ms.GOVERNANCE)
+        kind, value, problem = self.choose(home, service)
+        self.assertEqual((kind, value, problem), (ms.GOVERNANCE, None, True))
+        home = mezmo_env.make_home(pat=None, governance_key="sts_one")
+        kind, value, problem = self.choose(home, ms.with_governance_credential({}, mezmo_env.API_HOST, ms.PAT))
+        self.assertEqual((kind, value, problem), (ms.PAT, None, True))
+
+    def test_the_choice_keeps_the_older_list_in_step(self) -> None:
+        # A 0.12.x plugin reads only governance_on_personal_access_token: it must send the same key.
+        config = {ms.ON_PAT: ["api.other.example.test"]}
+        config = ms.with_governance_credential(config, mezmo_env.API_HOST, ms.PAT)
+        self.assertEqual(config[ms.ON_PAT], ["api.example.test", "api.other.example.test"])
+        config = ms.with_governance_credential(config, mezmo_env.API_HOST, ms.GOVERNANCE)
+        self.assertEqual(config[ms.ON_PAT], ["api.other.example.test"])
+        self.assertEqual(config[ms.CREDENTIAL], {mezmo_env.API_HOST: ms.GOVERNANCE})
+        self.assertEqual(ms.governance_credential(config, "api.other.example.test"), ms.PAT)
+
+    def test_the_ledger_and_mcp_send_the_personal_access_token_else_the_service_token(self) -> None:
+        for pat, service, sent in (("sta_one", "sts_one", "sta_one"), (None, "sts_one", "sts_one"),
+                                   ("sta_one", None, "sta_one"), (None, None, None)):
+            with self.subTest(pat=pat, service=service):
+                home = mezmo_env.make_home(pat=pat, governance_key=service)
+                with patch.dict(os.environ, {"HOME": home}):
+                    ms._cached_key.cache_clear()
+                    self.assertEqual(ms.api_key(mezmo_env.API_HOST).value, sent)
+                    # Per host: another host's keys are never sent here.
+                    self.assertIsNone(ms.api_key("api.other.example.test").value)
+
+
 class GovernanceKeyTests(unittest.TestCase):
     def test_an_older_setups_service_token_wins_else_the_personal_access_token(self) -> None:
         home = mezmo_env.make_home(pat="sta_one", governance_key="sts_old")

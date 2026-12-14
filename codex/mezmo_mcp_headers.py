@@ -51,7 +51,8 @@ def main(argv: list) -> int:
     except mezmo_settings.SettingsError as error:
         print(f"Mezmo: {error}", file=sys.stderr)
         return 1
-    key = mezmo_settings.saved_key(mezmo_settings.PAT, host).value
+    # The personal access token, else the governance service token: the Mezmo MCP takes either.
+    key = mezmo_settings.api_key(host).value
     if not key:
         print(f"Mezmo: {mezmo_settings.missing_key_reason(mezmo_settings.PAT, host)}. Run Mezmo setup.", file=sys.stderr)
         return 1

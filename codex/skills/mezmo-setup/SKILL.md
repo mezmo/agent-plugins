@@ -73,13 +73,14 @@ Tell the user, briefly:
   nothing, and says how to upgrade.
 - **A personal access token**, created in Mezmo under **User Preferences > Access Tokens**. If
   `--status` shows one is already saved for this environment, setup can keep it: add `--keep-key`.
-- **For governance, nothing more.** Setup registers an agent for the personal access token, named for
-  this user and machine, and Mezmo applies the account's default policy. The Claude Code plugin and a
-  rerun reuse that agent. Setup sends a test call and turns governance on only if Mezmo answers it.
-  An older setup's service token (from **Organization > API Keys**) keeps working until a run with
-  `--governance on`, or until Mezmo refuses it; then setup moves governance to the personal access
-  token once the test call passes. The service token stays saved for a plugin not yet updated, and
-  setup prints how to remove it once both plugins are updated.
+- **For governance, either token.** On the personal access token, setup registers an agent for it,
+  named for this user and machine, and Mezmo applies the account's default policy. The Claude Code
+  plugin and a rerun reuse that agent. Setup sends a test call and turns governance on only if Mezmo
+  answers it. A governance service token (from **Organization > API Keys**) is a normal choice too:
+  `--governance-key-file` saves and chooses one. Setup records the choice per environment, keeps it
+  on a rerun, and never removes the other token. `--governance-credential pat` or
+  `--governance-credential service-token` switches; only add it when the user asks to switch. Once
+  Mezmo refuses the service token, a rerun moves governance to the personal access token.
 - **For another Mezmo environment only, its MCP URL**, such as `https://mcp.use.dev.mezmo.it/mcp`:
   add `--mcp-url <url>`. Don't ask for it otherwise.
 

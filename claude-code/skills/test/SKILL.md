@@ -23,8 +23,9 @@ Arguments: $ARGUMENTS
 
 2. Check the saved tokens against Mezmo. It sends the ledger an empty batch, which records
    nothing. With governance on the personal access token, it sends the test call setup sends,
-   which Mezmo Governance records as one decision. An older setup's service token gets a lookup
-   of a random decision, which records nothing; with governance off, a failure there is a warning:
+   which Mezmo Governance records as one decision. With governance on the service token, it gets a
+   lookup of a random decision, which records nothing; with governance off, a failure there is a
+   warning. A service token is a normal choice, not a leftover:
 
    ```bash
    python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" check

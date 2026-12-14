@@ -261,17 +261,24 @@ for its own task list, panes and sessions (`ccd_turn`, `ccd_session` and the lik
 Governance stays off until you turn it on in `/mezmo:setup governance`, and the ledger and Mezmo MCP
 don't need it. Until then the hook lets every call through and sends nothing to Governance.
 
-It uses your personal access token. Setup registers an agent for that token, named for your
-user and machine, with no policy, so Mezmo applies the account's default policy; the Codex
-plugin and a rerun reuse it. Setup then sends a test call and turns governance on only if Mezmo
+It runs on a personal access token or a governance service token, whichever you choose;
+setup records the choice for each environment and keeps the other key saved. With a personal
+access token, setup registers an agent for that token, named for your user and machine, with no
+policy, so Mezmo applies the account's default policy; the Codex plugin and a rerun reuse it. Setup then sends a test call and turns governance on only if Mezmo
 answers it. When it can't, it keeps governance off and says what failed and who can fix it: an
 admin sets a default policy, grants the token `agent:write` and `service_account:read`, or
 deactivates another agent with your instance id; or you create a new token for a deactivated
-agent. A governance service token an older setup saved keeps working until you run
-`/mezmo:setup governance` again, which moves governance to the personal access token once the test
-call passes. The new agent gets the account's default policy, which may differ from the older
-agent's. The service token stays saved, so a Codex plugin not yet updated keeps working; setup
-prints how to remove it once both plugins are updated.
+agent. With a governance service token, setup checks it with a status lookup that records
+nothing, and governance runs on the agent bound to that token's service account.
+
+`set --governance on` keeps the credential governance sends now. With no choice recorded, that is
+the service token while one is saved, else the personal access token, so an update changes nothing.
+`--governance-credential pat` or `--governance-credential service-token` switches; the agent of the
+personal access token gets the account's default policy, which may differ from the service
+token's agent's. Setup never removes either key. A service token Mezmo rejects, or one that can't
+be read, gives way to the personal access token when you name no credential. With no personal
+access token saved, the ledger and the Mezmo MCP send the service token, which setup checks
+against the ledger before saving it.
 
 A Mezmo server older than ai-governance-service 9.18.0 has no agents for a personal access token
 and refuses the registration (`HTTP 400 EINVAL`). There governance runs on a saved governance

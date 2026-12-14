@@ -183,7 +183,9 @@ class KeyFileTests(unittest.TestCase):
                 patch.object(setup_notice, "managed_dir", lambda: home / "managed"):
             code, out, err = self.capture(lambda: setup.main(
                 ["save-key", "--kind", ms.GOVERNANCE, "--from-clipboard", "--mcp-url", "https://mcp.example.test/mcp"],
-                send=FakeSend(404, "{}"), cwd=home))
+                # Governance's status lookup, then the ledger, which a service token alone runs too (sd:14195).
+                send=lambda method, url, *rest: (202, '{"accepted": 0}') if method == "POST" else (404, "{}"),
+                cwd=home))
             saved = ms.saved_key(ms.GOVERNANCE, "api.example.test").value
         self.assertEqual(code, 0, err)
         self.assertEqual(saved, token)

@@ -198,7 +198,7 @@ def _notice(*, cwd: str, environ: Mapping[str, str]) -> Optional[str]:
     chosen = mezmo_settings.governance_key(host) if mezmo_settings.governance_on_for(host) else None
     if chosen is not None and chosen.problem:
         lines.append(NO_GOVERNANCE_KEY.format(reason=chosen.problem))
-    if not mezmo_settings.saved_key(mezmo_settings.PAT, host).value and not (
+    if not mezmo_settings.api_key(host).value and not (
             chosen is not None and chosen.problem and chosen.kind == mezmo_settings.PAT):
         lines.append(NO_PAT.format(host=label))
     scope = old_server_scope(cwd=cwd, environ=environ)

@@ -72,10 +72,17 @@ governance hook the first time it runs in a session before setup.
 
 | Token | Turns on | Where to create it |
 | --- | --- | --- |
-| Personal access token | The [ledger](#ledger) and the [Mezmo MCP](#the-mezmo-mcp). The ledger names you from it | Mezmo, **User Preferences > Access Tokens** |
-| Service token (older setups only) | [Governance](#fail-behavior), in place of the personal access token while it is saved | Mezmo, **Organization > API Keys** |
+| Personal access token | The [ledger](#ledger), the [Mezmo MCP](#the-mezmo-mcp) and [governance](#fail-behavior). The ledger names you from it | Mezmo, **User Preferences > Access Tokens** |
+| Governance service token | [Governance](#fail-behavior), when you choose it. The ledger and the Mezmo MCP take it too | Mezmo, **Organization > API Keys** |
 
-With governance on and no `--governance-key-file`, setup registers an agent for
+Governance runs on either token. Setup records which one for each environment
+and keeps the other saved; it never removes either. A rerun keeps the recorded
+one. With none recorded, that is the service token while one is saved, else
+the personal access token, so an update changes nothing.
+`--governance-credential pat` or `--governance-credential service-token`
+switches, and `--governance-key-file` saves a service token and chooses it.
+
+With governance on the personal access token, setup registers an agent for
 the personal access token, named for your user and machine, with no policy, so
 Mezmo applies the account's default policy. The Claude Code plugin and a rerun
 reuse that agent. Setup then sends a test call and turns governance on only if
@@ -98,13 +105,11 @@ For a demo before LOG-25677 gives every account a default policy,
 allow-all policy with an admin key, as the
 [root README](../README.md#experimental-demo-flags) says. Off by default.
 
-An older setup's governance service token keeps working, with its agent's
-policy, through any rerun that doesn't give `--governance on`. With that flag,
-or once Mezmo refuses the saved service token, setup registers the personal
-access token's agent and, once its test call passes, moves governance to it.
-The new agent gets the account's default policy, which may differ. The
-service token stays saved, so a Claude Code plugin not yet updated keeps
-working; setup prints how to remove it once both plugins are updated.
+The service token keeps its agent's policy through every rerun. Once Mezmo
+refuses it, a rerun that names no credential registers the personal access
+token's agent and, once its test call passes, moves governance to it. The new
+agent gets the account's default policy, which may differ. The service token
+stays saved.
 
 At a terminal it asks for whatever its flags leave out. Without one, as when a
 script runs it, it asks nothing and needs a token from `--key-file` or
@@ -116,7 +121,8 @@ script runs it, it asks nothing and needs a token from `--key-file` or
 | `--key-file PATH` | Read the personal access token from a private file: mode `0600`, not a symlink, in a folder only you can write to, such as your home folder. `python3 mezmo_key_file.py create-key-file` makes an empty one and prints its path |
 | `--keep-key` | Use the personal access token saved for this environment |
 | `--governance on\|off` | Turn Mezmo Governance on or off for this MCP URL's Mezmo environment only; others keep their own setting. Default: as saved, else off. Once Codex setup has run, turning it or the ledger off with no other option only saves that switch: no token prompt, nothing sent to Mezmo, nothing else changed |
-| `--governance-key-file PATH` | Read an older setup's governance service token from a private file |
+| `--governance-key-file PATH` | Read a governance service token from a private file; governance then sends it |
+| `--governance-credential pat\|service-token` | The saved token governance sends for this environment. Default: the one it sends now |
 | `--delete-key-file` | Delete the key files afterwards, on failure too |
 | `--ledger on\|off` | Turn the ledger on or off. Default: as saved, else on |
 | `--no-ledger` | The same as `--ledger off` |

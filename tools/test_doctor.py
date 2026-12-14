@@ -995,9 +995,13 @@ class ClaudeCodeTests(DoctorTestCase):
             # False == 0 in Python; only the number 0 says the ledger took the key.
             ({}, {}, (202, {"accepted": False}), "FAIL", "HTTP 202, not 202 with accepted 0"),
             ({"ledger": False}, {}, None, "ok", "off: /mezmo:setup turned it off"),
-            ({"pat": None}, {}, None, "warn", "no personal access token is saved for"),
+            ({"pat": None, "governance_key": None}, {}, None, "warn",
+             "no personal access token or governance service token is saved for"),
+            # A governance service token alone runs the ledger too (sd:14195).
+            ({"pat": None}, {}, None, "ok", "accepted an empty batch"),
             # The token saved for another host stays there.
-            ({"host": "api.example.test"}, {}, None, "warn", "no personal access token is saved for"),
+            ({"host": "api.example.test"}, {}, None, "warn",
+             "no personal access token or governance service token is saved for"),
             (None, {}, None, "skip", "Mezmo is not set up"),
         ]
         for setup, env, answer, status, words in cases:
@@ -1019,8 +1023,8 @@ class ClaudeCodeTests(DoctorTestCase):
                 ledger = [request for request in self.stub.requests if request["path"] == "/v1/audit/events"]
                 if status in ("ok", "FAIL") and "off" not in words:
                     self.assertEqual([(request["method"], request["body"]) for request in ledger], [("POST", [])])
-                    # The personal access token, not the governance service token.
-                    self.assertEqual(ledger[0]["auth"], f"Token {PAT}")
+                    # The personal access token, else the governance service token.
+                    self.assertEqual(ledger[0]["auth"], f"Token {PAT if (setup or {}).get('pat', PAT) else CANARY}")
                 else:
                     self.assertEqual(ledger, [])
 
@@ -1478,9 +1482,10 @@ class CodexTests(DoctorTestCase):
         self.assertIn("rejected the personal access token (HTTP 401)", line)
         self.assertIn("User Preferences > Access Tokens", line)
 
-        self.set_up_mezmo(pat=None)
+        self.set_up_mezmo(pat=None, governance_key=None)
         self.stub.requests.clear()
-        self.assertIn("no personal access token is saved", self.assertStatus(self.doctor(), "Codex ledger", "warn"))
+        self.assertIn("no personal access token or governance service token is saved",
+                      self.assertStatus(self.doctor(), "Codex ledger", "warn"))
         self.assertIn("no personal access token is saved", self.assertStatus(self.doctor(), "Codex personal access token", "info"))
         self.assertEqual([request for request in self.stub.requests if request["path"] == "/v1/audit/events"], [])
 

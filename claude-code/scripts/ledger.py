@@ -253,7 +253,8 @@ def load_ledger_config() -> Optional[LedgerConfig]:
     except mezmo_settings.SettingsError as error:
         print(f"Mezmo ledger sending is off: {error}", file=sys.stderr)
         return None
-    key = mezmo_settings.saved_key(mezmo_settings.PAT, scope).value
+    # The personal access token, else the governance service token: the ledger takes either.
+    key = mezmo_settings.api_key(scope).value
     if key is None:
         return None
     # The messages name the setting, never its value.

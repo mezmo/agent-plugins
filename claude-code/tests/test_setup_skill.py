@@ -22,9 +22,12 @@ class SetupSkillTests(unittest.TestCase):
         self.assertIn("save-key --kind pat --from-clipboard", pat)
         self.assertNotIn("save-key --kind pat --key-file", pat)
         governance = self.text[self.text.index("## 5. "):self.text.index("## 6. ")]
-        # Governance runs on the personal access token: no second token to ask for.
-        self.assertNotIn("Organization > API Keys", governance)
-        self.assertNotIn("save-key --kind governance", governance)
+        # Governance runs on either token, a normal choice each (sd:14195); setup never removes one.
+        self.assertIn("**Organization > API Keys**", governance)
+        self.assertIn("save-key --kind governance", governance)
+        self.assertIn("--governance-credential pat|service-token", governance)
+        self.assertIn("Setup never removes either key", governance)
+        self.assertNotIn("older setup", governance)
         self.assertIn("set --governance on", governance)
         for fix in ("default policy", "deactivated", "agent:write", "service_account:read", "instance id"):
             self.assertIn(fix, governance)
