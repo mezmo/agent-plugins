@@ -1752,6 +1752,92 @@ class SkillTests(unittest.TestCase):
                 self.assertIn(step, text)
 
 
+class OldServerTests(NonInteractiveCase):
+    """A Mezmo server older than ai-governance-service 9.18.0 has no agents for a personal access token: it
+    answers their registration 400 EINVAL. Governance runs there on a saved service token (sd:14191)."""
+
+    HOST = "api.example.test"
+    URL = "https://mcp.example.test/mcp"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.before = {"ledger": True, "governance": {self.HOST: False}, "key_store": "file"}
+        mezmo_settings.write_config(self.before)
+        mezmo_settings.write_key(mezmo_settings.KEY_FILE, mezmo_settings.PAT, self.HOST, KEY)
+
+    def old_server(self, check: int = 404) -> Any:
+        """Registration refused, a service token's status lookup answered check. Every request goes to HOST."""
+        routes = OneKeyGovernanceTests.api(self, **{
+            "/v3/governance/agent": (400, {"code": "EINVAL", "message": "Bad Request"}),
+            "/governance/workflow/authorize": (check, {})})
+
+        def send(method: str, url: str, key: str, body: Any) -> tuple:
+            self.assertTrue(url.startswith(f"https://{self.HOST}/"), url)
+            return routes(method, url, key, body)
+
+        return send
+
+    def test_on_runs_on_the_saved_service_token(self) -> None:
+        for on_pat in (False, True):
+            with self.subTest(on_pat=on_pat):
+                self.sent.clear()
+                mezmo_settings.write_config(
+                    mezmo_settings.with_governance_on_pat(self.before, self.HOST) if on_pat else self.before)
+                mezmo_settings.write_key(mezmo_settings.KEY_FILE, mezmo_settings.GOVERNANCE, self.HOST, GOVERNANCE_KEY)
+                self.send = self.old_server()
+                code, text = self.main("--keep-key", "--governance", "on", "--mcp-url", self.URL)
+                self.assertEqual(code, 0, text)
+                self.assertIn("predates", text)
+                self.assertIn("9.18.0", text)
+                self.assertNotIn("API URL", text)
+                self.assertTrue(mezmo_settings.governance_on_for(self.HOST))
+                self.assertFalse(mezmo_settings.governance_on_pat(self.config(), self.HOST))
+                chosen = mezmo_settings.governance_key(self.HOST)
+                self.assertEqual((chosen.kind, chosen.key.value, chosen.problem),
+                                 (mezmo_settings.GOVERNANCE, GOVERNANCE_KEY, ""))
+                self.assertEqual([(method, path, key) for method, path, key, _ in self.sent], [
+                    ("POST", "/v1/audit/events", KEY), ("GET", "/v3/auth/token", KEY),
+                    ("POST", "/v3/governance/agent", KEY), ("GET", "/governance/workflow/authorize", GOVERNANCE_KEY)])
+
+    def test_on_with_no_service_token_names_the_cause_and_leaves_governance_off(self) -> None:
+        self.send = self.old_server()
+        code, text = self.main("--keep-key", "--governance", "on", "--mcp-url", self.URL)
+        self.assertEqual(code, 1, text)
+        self.assertIn("9.18.0", text)
+        self.assertIn("--governance-key-file", text)
+        self.assertNotIn("API URL", text)
+        self.assertEqual(self.config(), self.before)
+        self.assertFalse(mezmo_settings.governance_on_for(self.HOST))
+
+    def test_on_with_no_service_token_while_on_saves_nothing(self) -> None:
+        self.before = {**self.before, "governance": {self.HOST: True}}
+        mezmo_settings.write_config(self.before)
+        self.send = self.old_server()
+        code, text = self.main("--keep-key", "--governance", "on", "--mcp-url", self.URL)
+        self.assertEqual(code, 1, text)
+        self.assertIn("9.18.0", text)
+        self.assertIn("Nothing was saved", text)
+        self.assertEqual(self.config(), self.before)
+
+    def test_on_with_a_refused_service_token_leaves_governance_off(self) -> None:
+        mezmo_settings.write_key(mezmo_settings.KEY_FILE, mezmo_settings.GOVERNANCE, self.HOST, GOVERNANCE_KEY)
+        self.send = self.old_server(check=401)
+        code, text = self.main("--keep-key", "--governance", "on", "--mcp-url", self.URL)
+        self.assertEqual(code, 1, text)
+        self.assertIn("9.18.0", text)
+        self.assertIn("HTTP 401", text)
+        self.assertEqual(self.config(), self.before)
+        self.assertFalse(mezmo_settings.governance_on_for(self.HOST))
+
+    def test_a_newer_server_still_registers_on_the_personal_access_token(self) -> None:
+        mezmo_settings.write_key(mezmo_settings.KEY_FILE, mezmo_settings.GOVERNANCE, self.HOST, GOVERNANCE_KEY)
+        self.send = OneKeyGovernanceTests.api(self)
+        code, text = self.main("--keep-key", "--governance", "on", "--mcp-url", self.URL)
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("predates", text)
+        self.assertTrue(mezmo_settings.governance_on_pat(self.config(), self.HOST))
+        self.assertEqual(mezmo_settings.governance_key(self.HOST).kind, mezmo_settings.PAT)
+
 
 if __name__ == "__main__":
     unittest.main()

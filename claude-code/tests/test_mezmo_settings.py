@@ -791,6 +791,25 @@ class ConnectAgentTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("access_token:read", result.detail)
 
+    def test_a_server_too_old_for_user_bound_agents_says_so(self) -> None:
+        # ai-governance-service before 9.18.0 takes only service_account_id: a body naming user_id fails its
+        # schema with 400 EINVAL (sd:14191). The API URL is right, so the message must not blame it.
+        result, mezmo = self.connect(register=(400, {"code": "EINVAL", "message": "Bad Request"}))
+        self.assertFalse(result.ok)
+        self.assertTrue(result.old_server)
+        self.assertIn("9.18.0", result.detail)
+        self.assertIn("governance service token", result.detail)
+        self.assertNotIn("API URL", result.detail)
+        self.assertEqual(len(mezmo.calls), 2)
+        # Without a user id the 400 can be the newer server's own: its message stays, and no fallback is offered.
+        result, _ = self.connect(tokens=(403, {}), register=(400, {"code": "EINVAL"}))
+        self.assertFalse(result.old_server)
+        for answer in ((400, {"code": "EBADREQUEST"}), (500, {"code": "EINVAL"}), (403, {"code": "EINVAL"})):
+            with self.subTest(answer=answer):
+                result, _ = self.connect(register=answer)
+                self.assertFalse(result.ok)
+                self.assertFalse(result.old_server)
+
     def test_a_failed_token_list_is_unknown_not_a_missing_user_id(self) -> None:
         for status in (401, 500):
             with self.subTest(status=status):

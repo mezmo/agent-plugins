@@ -273,6 +273,11 @@ call passes. The new agent gets the account's default policy, which may differ f
 agent's. The service token stays saved, so a Codex plugin not yet updated keeps working; setup
 prints how to remove it once both plugins are updated.
 
+A Mezmo server older than ai-governance-service 9.18.0 has no agents for a personal access token
+and refuses the registration (`HTTP 400 EINVAL`). There governance runs on a saved governance
+service token: setup checks it, turns governance on with it and says why. With none saved, setup
+saves nothing and says to save one with `save-key --kind governance`, or to ask for the upgrade.
+
 For a demo before LOG-25677 gives every account a default policy, `MEZMO_EXPERIMENTAL=admin-default-policy`
 lets setup put the agent on an allow-all policy with an admin key, as the
 [root README](../README.md#experimental-demo-flags) says. Off by default.

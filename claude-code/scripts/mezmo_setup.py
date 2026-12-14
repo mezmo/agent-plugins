@@ -229,21 +229,58 @@ def test_probe() -> dict:
     })
 
 
+class OldServer(SetupError):
+    """Mezmo refused the personal access token's agent: the server predates them (mezmo_settings.OLD_SERVER)."""
+
+    def __init__(self, detail: str, state: str) -> None:
+        super().__init__(f"{detail}: save one with save-key --kind governance and run this again, or ask Mezmo to"
+                         f" upgrade the server. Nothing was saved; {state}.")
+        self.detail, self.state = detail, state
+
+
+def governance_state(host: str) -> str:
+    """Whether governance is on for host, as config.json has it, for a message saying nothing was saved."""
+    return f"Mezmo Governance is still {'on' if ms.governance_on_for(host) else 'off'} for {ms.scope_label(host)}"
+
+
 def connect_agent(key: str, url: str, send: Transport, scope: Optional[str] = None) -> None:
     """Register the agent for the personal access token and run the test call. Raises SetupError, having said what
-    failed and who can fix it, unless Mezmo Governance answered the test call. scope is the key scope (API host,
-    and account) whose governance switch the failure message names; by default url's API host."""
+    failed and who can fix it, unless Mezmo Governance answered the test call; OldServer, having printed nothing,
+    for a server that predates agents for the token. scope is the key scope (API host, and account) whose
+    governance switch the failure message names; by default url's API host."""
     base, host = ms.api_base(url), scope or ms.api_host(url)
     # Nothing is saved on a failure, so governance stays as config.json has it: say which that is.
-    state = f"Mezmo Governance is still {'on' if ms.governance_on_for(host) else 'off'} for {ms.scope_label(host)}"
+    state = governance_state(host)
     try:
         # The admin send only runs for MEZMO_EXPERIMENTAL=admin-default-policy (mezmo_settings.default_policy_bridge).
         result = ms.connect_agent(json_send(key, send), base, test_probe(), lambda admin: json_send(admin, send))
     except OSError as error:
         raise SetupError(f"Couldn't reach Mezmo Governance at {base}: {error}. Nothing was saved; {state}.") from error
+    if result.old_server:
+        raise OldServer(result.detail, state)
     print(("ok    " if result.ok else "FAIL  ") + result.detail)
     if not result.ok:
         raise SetupError(f"Nothing was saved; {state}.")
+
+
+def on_service_token(pat: str, url: str, send: Transport, host: str) -> bool:
+    """Register the personal access token's agent (connect_agent); False once it answered its test call. True when
+    the server predates such agents and the service token saved for host, checked first, can run governance
+    instead. Raises SetupError, nothing saved, for any other failure, and for an old server with no service
+    token saved, or one Mezmo refuses."""
+    try:
+        connect_agent(pat, url, send, host)
+        return False
+    except OldServer as refused:
+        service = ms.saved_key(ms.GOVERNANCE, host).value
+        if not service:
+            raise
+        checked = check_governance(service, ms.api_base(url), send)
+        if not checked.ok:
+            raise SetupError(f"{refused.detail}, and the saved one failed its check: {checked.detail} Nothing was"
+                             f" saved; {refused.state}.") from refused
+        print(f"ok    {checked.detail}")
+        return True
 
 
 # --- settings files ------------------------------------------------------------------------------
@@ -1005,6 +1042,7 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
                 data["ledger"] = args.ledger == "on"
             host = None
             moved_host: Optional[str] = None
+            fallback_host: Optional[str] = None
             if args.governance is not None:
                 # Per environment, like its keys: on for dev changes nothing for prod. Without --mcp-url, the one
                 # this session's hooks check: MEZMO_MCP_URL, else production.
@@ -1046,10 +1084,14 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
                     # Governance runs on the personal access token: on only once its agent answers a test call.
                     # config.json then says so for this host, in the same write as the switch, so the hooks send the
                     # token that was just checked. An older setup's service token stays saved for older plugins.
-                    connect_agent(pat, url, send, host)
+                    # A server too old for the token's agent runs governance on a saved service token instead.
+                    on_pat = not on_service_token(pat, url, send, host)
                     # Read again after the requests, so a change the Codex plugin made meanwhile is kept.
                     data = {**config(), **({} if args.ledger is None else {"ledger": args.ledger == "on"})}
-                    if not ms.governance_on_pat(data, host) and ms.older_service_token(host):
+                    if not on_pat:
+                        fallback_host = host
+                        data = ms.with_governance_on_pat(data, host, False)
+                    elif not ms.governance_on_pat(data, host) and ms.older_service_token(host):
                         moved_host = host
                         data = ms.with_governance_on_pat(data, host)
                 elif args.governance == "on" and host is not None:
@@ -1068,6 +1110,10 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
             ms.write_config(data)
             if moved_host is not None:
                 print(f"ok    {ms.moved_to_pat_note(moved_host)}")
+            if fallback_host is not None:
+                print(f"ok    governance for {ms.scope_label(fallback_host)} runs on the saved governance service"
+                      " token: this Mezmo server predates agents for a personal access token"
+                      " (ai-governance-service 9.18.0)")
             print(f"ok    ledger {'on' if data.get('ledger', True) else 'off'}")
             if host is not None:
                 print(f"ok    governance {args.governance} for {ms.scope_label(host)}; other Mezmo environments and"

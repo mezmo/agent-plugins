@@ -86,6 +86,13 @@ another agent with your instance id; or you create a new token for a
 deactivated agent. While governance runs on the token, a new token must pass
 that test call before setup saves anything.
 
+A Mezmo server older than ai-governance-service 9.18.0 has no agents for a
+personal access token and refuses the registration (`HTTP 400 EINVAL`). There
+governance runs on a saved governance service token: setup checks it, turns
+governance on with it and says why. With none saved, governance stays as it
+was, and setup says to give one with `--governance-key-file`, or to ask for
+the upgrade.
+
 For a demo before LOG-25677 gives every account a default policy,
 `MEZMO_EXPERIMENTAL=admin-default-policy` lets setup put the agent on an
 allow-all policy with an admin key, as the

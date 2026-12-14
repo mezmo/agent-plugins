@@ -186,9 +186,19 @@ def check_ledger(url: str, key: str, send: Http = http) -> None:
     raise SetupError(f"the ledger answered HTTP {status} at {shown_url(url)}, not 202 {{\"accepted\": 0}}")
 
 
+class OldServer(SetupError):
+    """Mezmo refused the personal access token's agent: the server predates them (mezmo_settings.OLD_SERVER)."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(f"{detail}: run setup again with --governance-key-file naming a 0600 file that holds one,"
+                         " or ask Mezmo to upgrade the server")
+        self.detail = detail
+
+
 def connect_agent(api_url: str, key: str, send: Http = http) -> None:
     """Register the agent for the personal access token and run the test call (mezmo_settings.connect_agent).
-    Raises SetupError, saying what failed and who can fix it, unless Mezmo Governance answered the test call."""
+    Raises SetupError, saying what failed and who can fix it, unless Mezmo Governance answered the test call;
+    OldServer for a server that predates agents for the token."""
     import mezmo_governance_hook
 
     def sender(token: str) -> mezmo_settings.JsonSend:
@@ -209,9 +219,40 @@ def connect_agent(api_url: str, key: str, send: Http = http) -> None:
     })
     # sender(admin) only runs for MEZMO_EXPERIMENTAL=admin-default-policy (mezmo_settings.default_policy_bridge).
     result = mezmo_settings.connect_agent(sender(key), api_url, probe, sender)
+    if result.old_server:
+        raise OldServer(result.detail)
     if not result.ok:
         raise SetupError(result.detail)
     print(f"ok    {result.detail}")
+
+
+def agent_or_service_token(api_url: str, host: str, pat: str, send: Http = http) -> Optional[str]:
+    """connect_agent for the personal access token: None once its agent answered the test call. For a server that
+    predates such agents, the service token saved for host, once Mezmo Governance accepted it. Raises SetupError,
+    and OldServer when the old server finds no service token saved."""
+    try:
+        connect_agent(api_url, pat, send)
+        return None
+    except OldServer as refused:
+        return service_token_instead(api_url, host, refused, send)
+
+
+def service_token_instead(api_url: str, host: str, refused: OldServer, send: Http = http) -> str:
+    """The service token saved for host, once Mezmo Governance accepted it, for a server that refused the personal
+    access token's agent as too old for it. Raises refused when none is saved, and SetupError when Mezmo refuses
+    the saved one."""
+    saved = mezmo_settings.saved_key(mezmo_settings.GOVERNANCE, host).value
+    if not saved:
+        raise refused
+    key = check_key(saved)
+    try:
+        check_governance(api_url, key, send)
+    except SetupError as error:
+        raise SetupError(f"{refused.detail}, and the saved one failed its check: {error}") from refused
+    print(f"ok    Mezmo Governance ({host}) accepted the service token")
+    print(f"ok    governance for {host} runs on the saved governance service token: this Mezmo server predates"
+          " agents for a personal access token (ai-governance-service 9.18.0)")
+    return key
 
 
 # --- key stores ---------------------------------------------------------------------------------
@@ -681,7 +722,7 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
     if choices.governance is False and choices.governance_key_file is not None:
         print("warn  --governance off: the --governance-key-file token is not used", file=sys.stderr)
     saved: list = []
-    agent_failure = ""
+    agent_failure, fell_back = "", False
     try:
         if choices.mcp_url:
             mcp_url = check_url(choices.mcp_url, "the MCP URL")
@@ -723,7 +764,10 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
                 governance_key, governance_kept = None, False
         if governance and not governance_key:
             try:
-                connect_agent(base, pat, send)
+                # On a server too old for the token's agent, governance runs on the saved service token:
+                # config.json drops any move to the personal access token below, so the hooks send it.
+                governance_key = agent_or_service_token(base, host, pat, send)
+                governance_kept = fell_back = governance_key is not None
             except (SetupError, OSError) as error:
                 if mezmo_settings.governance_decided(old, host) is True:
                     # On already: saving a token its agent can't use would block every call.
@@ -756,7 +800,7 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
     if choices.governance is not None or ask or mezmo_settings.governance_decided(config, host) is None:
         # This environment's switch only: every other keeps its own.
         config = mezmo_settings.with_governance(config, host, governance)
-    if moved or given:
+    if moved or given or fell_back:
         config = mezmo_settings.with_governance_on_pat(config, host, moved)
     if not pat_kept and isinstance(config.get("accounts"), dict):
         # Codex doesn't look the token's account up: the Claude Code plugin's record of it would be stale.

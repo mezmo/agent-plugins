@@ -900,6 +900,13 @@ NO_DEFAULT_POLICY = (
     " Governance, then run setup again"
 )
 
+# Before ai-governance-service 9.18.0 an agent takes only service_account_id: a body naming user_id fails the
+# schema with 400 EINVAL. A 9.18.0 or later server takes user_id with a personal access token.
+OLD_SERVER = (
+    "This Mezmo server's Governance predates agents for a personal access token (ai-governance-service 9.18.0),"
+    " so governance runs there only on a governance service token"
+)
+
 UNASSIGNED_POLICY = (
     "the agent already registered for this personal access token has no policy, and no default policy"
     " applies to it. An admin must assign it a policy, or set a default"
@@ -920,6 +927,9 @@ class AgentCheck(NamedTuple):
     ok: bool
     # What happened, or what failed and who can fix it. Never holds a key.
     detail: str
+    # Registration was refused because the server has no agents for a personal access token
+    # (OLD_SERVER): governance can run there only on a governance service token.
+    old_server: bool = False
 
 
 def agent_identity() -> Tuple[str, str]:
@@ -1233,6 +1243,9 @@ def _refused(step: str, status: int, code: str, user_id: Optional[str], register
         return AgentCheck(False, detail + (
             "The personal access token lacks the agent:write or service_account:read permission: create one that has"
             f" both ({PAT_WHERE}), or ask an admin for them"))
+    if status == 400 and code == "EINVAL" and user_id:
+        # Sent with the caller's own user id, which a 9.18.0 server takes: only an older one refuses it.
+        return AgentCheck(False, detail + OLD_SERVER, old_server=True)
     if status == 400 and user_id is None:
         return AgentCheck(False, detail + (
             "Mezmo needs your user id, which it lists only for a token with the access_token:read permission: create"
