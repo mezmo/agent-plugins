@@ -61,7 +61,7 @@ Ask them to type:
 ```
 
 Add `--mcp-url <url>` only for an environment they named that differs from status's `MCP URL:` line. You can't run `/mezmo:setup`: only
-the person can type it. When setup asks how to hand over the token, tell the person to pick the private file, and never to paste the token in the chat: a pasted token stays in the conversation's transcript, goes to the model provider and stays in the local session log. Setup checks the token with Mezmo, turns on the ledger, connects
+the person can type it. Setup never takes the token in the chat: tell the person to copy it when setup asks, and setup reads it from the clipboard or prints a command that asks for it at a hidden prompt in their own terminal. A token pasted in the chat stays in the conversation's transcript, goes to the model provider and stays in the local session log. Setup checks the token with Mezmo, turns on the ledger, connects
 the Mezmo MCP and registers a Governance agent for the token. It turns Governance on only after a
 test call passes.
 

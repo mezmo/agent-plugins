@@ -266,7 +266,6 @@ class GetStartedTests(unittest.TestCase):
     def test_the_proof_is_mezmos_decision_on_this_runs_call(self) -> None:
         # A local record proves nothing: status reads the newest saved session file, which may be another session's.
         # Both texts read the decision from Mezmo and tie it to this run by a check word in the command.
-        import subprocess
 
         for name, text in (("skill", self.skill), ("guide", self.guide)):
             with self.subTest(text=name):
@@ -531,36 +530,39 @@ class GetStartedTests(unittest.TestCase):
         # The name is the one the investigate skills hand off to.
         self.assertIn("investigate-error-spike", INVESTIGATE.read_text(encoding="utf-8"))
 
-    PICK_FILE = ("When setup asks how to hand over the token, tell the person to pick the private file, and never to "
-                 "paste the token in the chat: a pasted token stays in the conversation's transcript, goes to the "
-                 "model provider and stays in the local session log.")
+    HAND_OVER = ("Setup never takes the token in the chat: tell the person to copy it when setup asks, and setup "
+                 "reads it from the clipboard or prints a command that asks for it at a hidden prompt in their own "
+                 "terminal. A token pasted in the chat stays in the conversation's transcript, goes to the model "
+                 "provider and stays in the local session log.")
 
-    def test_claude_texts_tell_the_person_to_pick_the_private_file_not_the_chat(self) -> None:
-        # /mezmo:setup still offers the chat (setup/SKILL.md): the texts must not promise private entry, but tell the
-        # person which choice to make, and why.
+    def test_claude_texts_hand_the_token_over_by_clipboard_not_the_chat(self) -> None:
+        # /mezmo:setup reads the token from the clipboard or a hidden prompt and never offers the chat
+        # (setup/SKILL.md): the texts say so, and why, and no longer send the person to a file.
         setup = " ".join((ROOT / "skills" / "setup" / "SKILL.md").read_text(encoding="utf-8").split())
-        self.assertIn("**Or paste it in the chat.**", setup)
-        self.assertIn("**Recommended: fill the file yourself.**", setup)
+        self.assertIn("Never ask for a token in the chat, and never offer that", setup)
+        self.assertIn("--from-clipboard", setup)
+        self.assertIn("a hidden prompt in the user's own terminal", setup)
         guide = " ".join(self.guide[self.guide.index("## Claude Code"):self.guide.index("## Codex")].split())
         for name, text in (("skill", self.skill), ("guide", guide)):
             with self.subTest(text=name):
-                self.assertIn(self.PICK_FILE, text)
+                self.assertIn(self.HAND_OVER, text)
+                self.assertNotIn("pick the private file", text)
         for name, text in (("skill", self.skill), ("guide", self.guide)):
             with self.subTest(promise=name):
                 self.assertNotIn("asks the person for it itself, through a private file", text)
                 self.assertNotIn("Claude Code through a private file", text)
 
     def test_the_guide_says_who_hands_over_the_token_and_that_claude_never_runs_setup(self) -> None:
-        self.assertIn("Codex asks at a prompt that shows nothing. Claude Code offers a private file or the chat, so "
-                      "tell the person to pick the file", self.guide)
+        self.assertIn("Codex asks at a prompt that shows nothing. Claude Code reads it from the clipboard, or from "
+                      "a hidden prompt the person runs in their own terminal", self.guide)
         self.assertIn("In Claude Code `/mezmo:setup` is for the person only: you never run it.", self.guide)
         self.assertIn("registers an agent for it", self.guide)
         # What the guide says matches the code: the file, the hidden prompt, and the agent with no policy.
         setup = " ".join((ROOT / "skills" / "setup" / "SKILL.md").read_text(encoding="utf-8").split())
-        self.assertIn("Pass new tokens through a private file", setup)
+        self.assertIn("Pass new tokens through the clipboard", setup)
         self.assertIn("It registers an agent for the token, named for this user and machine, with no policy", setup)
         codex = (self.REPO / "codex" / "mezmo_setup.py").read_text(encoding="utf-8")
-        self.assertIn("getpass.getpass(", codex)
+        self.assertIn("mezmo_settings.ask_hidden(", codex)
         source = (ROOT / "scripts" / "mezmo_settings.py").read_text(encoding="utf-8")
         self.assertIn('request = {"name": name, "instance_id": instance_id}', source)
         self.assertNotIn('request["policy_id"]', source)
