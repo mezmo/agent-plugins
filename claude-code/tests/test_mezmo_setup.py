@@ -1745,6 +1745,21 @@ class OldServerTests(SetupTestCase):
         self.assertEqual(ms.config_path().read_text(), before)
         self.assertFalse(ms.governance_on_for(self.HOST))
 
+    def test_a_failed_settings_write_after_the_check_saves_nothing_and_a_rerun_finishes(self) -> None:
+        # The switch and the drop from governance_on_personal_access_token go in one write.
+        mezmo_env.save_key(str(self.home), ms.GOVERNANCE, self.SERVICE, self.HOST)
+        ms.write_config(ms.with_governance_on_pat(ms.read_config(), self.HOST))
+        before = ms.config_path().read_text()
+        with patch.object(ms, "write_config", side_effect=OSError("disk full")):
+            code, out, err = self.run_setup("set", "--governance", "on", "--mcp-url", self.URL, send=self.api())
+        self.assertEqual(code, 1, out + err)
+        self.assertEqual(ms.config_path().read_text(), before)
+        self.assertFalse(ms.governance_on_for(self.HOST))
+        code, out, err = self.run_setup("set", "--governance", "on", "--mcp-url", self.URL, send=self.api())
+        self.assertEqual(code, 0, out + err)
+        self.assertTrue(ms.governance_on_for(self.HOST))
+        self.assertEqual(ms.governance_key(self.HOST).kind, ms.GOVERNANCE)
+
     def test_a_newer_server_still_registers_on_the_personal_access_token(self) -> None:
         mezmo_env.save_key(str(self.home), ms.GOVERNANCE, self.SERVICE, self.HOST)
         code, out, err = self.run_setup("set", "--governance", "on", "--mcp-url", self.URL, send=FakeApi())

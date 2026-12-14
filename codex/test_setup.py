@@ -1829,6 +1829,22 @@ class OldServerTests(NonInteractiveCase):
         self.assertEqual(self.config(), self.before)
         self.assertFalse(mezmo_settings.governance_on_for(self.HOST))
 
+    def test_a_failed_settings_write_after_the_check_saves_nothing_and_a_rerun_finishes(self) -> None:
+        # The switch and the drop from governance_on_personal_access_token go in one write.
+        self.before = mezmo_settings.with_governance_on_pat(self.before, self.HOST)
+        mezmo_settings.write_config(self.before)
+        mezmo_settings.write_key(mezmo_settings.KEY_FILE, mezmo_settings.GOVERNANCE, self.HOST, GOVERNANCE_KEY)
+        self.send = self.old_server()
+        with patch.object(mezmo_settings, "write_config", side_effect=OSError("disk full")):
+            code, text = self.main("--keep-key", "--governance", "on", "--mcp-url", self.URL)
+        self.assertEqual(code, 1, text)
+        self.assertEqual(self.config(), self.before)
+        self.assertFalse(mezmo_settings.governance_on_for(self.HOST))
+        code, text = self.main("--keep-key", "--governance", "on", "--mcp-url", self.URL)
+        self.assertEqual(code, 0, text)
+        self.assertTrue(mezmo_settings.governance_on_for(self.HOST))
+        self.assertEqual(mezmo_settings.governance_key(self.HOST).kind, mezmo_settings.GOVERNANCE)
+
     def test_a_newer_server_still_registers_on_the_personal_access_token(self) -> None:
         mezmo_settings.write_key(mezmo_settings.KEY_FILE, mezmo_settings.GOVERNANCE, self.HOST, GOVERNANCE_KEY)
         self.send = OneKeyGovernanceTests.api(self)
