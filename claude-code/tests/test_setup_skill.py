@@ -753,6 +753,19 @@ class InvestigateSkillTests(unittest.TestCase):
                 ):
                     self.assertIn(words, body)
 
+    def test_both_investigate_skills_read_the_investigation_with_get_investigation(self) -> None:
+        # The open reply carries findings_total and no findings; get_investigation pages them.
+        sections = []
+        for path in (INVESTIGATE, CODEX_INVESTIGATE):
+            text = path.read_text(encoding="utf-8")
+            start = text.index("## 2. Read before changing anything")
+            sections.append(text[start:text.index("## 3.", start)])
+        self.assertEqual(sections[0], sections[1])
+        section = " ".join(sections[0].split())
+        for words in ("`findings_total`", "call `get_investigation`", "`findings_next_cursor` as `findings_cursor`"):
+            self.assertIn(words, section)
+        self.assertNotIn("latest findings", section)
+
     def test_both_investigate_skills_take_closing_times_from_the_record(self) -> None:
         # A closing once said its checks ran at 19:45 when the entries said 19:42.
         for path in (INVESTIGATE, CODEX_INVESTIGATE):
