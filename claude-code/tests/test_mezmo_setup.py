@@ -1760,6 +1760,27 @@ class OldServerTests(SetupTestCase):
         self.assertTrue(ms.governance_on_for(self.HOST))
         self.assertEqual(ms.governance_key(self.HOST).kind, ms.GOVERNANCE)
 
+    def test_a_replacement_token_the_old_server_refuses_is_never_saved(self) -> None:
+        # save-key registers a replacement token's agent before writing any key: the refusal leaves the saved
+        # token, the service token and config.json as they were.
+        mezmo_env.save_key(str(self.home), ms.GOVERNANCE, self.SERVICE, self.HOST)
+        ms.write_config(ms.with_governance_on_pat(
+            {"ledger": True, "governance": {self.HOST: True}, "key_store": ms.KEY_FILE}, self.HOST))
+        before = ms.config_path().read_text()
+        settings = self.home / ".claude" / "settings.json"
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(json.dumps({"env": {"MEZMO_MCP_URL": self.URL}}))
+        code, out, err = self.run_setup("save-key", "--kind", "pat", "--key-file",
+                                        ReviewFixTests.key_file(self, NEW_PAT), "--delete-key-file", send=self.api())
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("9.18.0", out + err)
+        self.assertIn("Nothing was saved", err)
+        self.assertNotIn(NEW_PAT, out + err)
+        ms._cached_key.cache_clear()
+        self.assertEqual(ms.saved_key(ms.PAT, self.HOST).value, PAT)
+        self.assertEqual(ms.saved_key(ms.GOVERNANCE, self.HOST).value, self.SERVICE)
+        self.assertEqual(ms.config_path().read_text(), before)
+
     def test_a_newer_server_still_registers_on_the_personal_access_token(self) -> None:
         mezmo_env.save_key(str(self.home), ms.GOVERNANCE, self.SERVICE, self.HOST)
         code, out, err = self.run_setup("set", "--governance", "on", "--mcp-url", self.URL, send=FakeApi())

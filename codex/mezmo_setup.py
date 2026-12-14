@@ -237,6 +237,20 @@ def agent_or_service_token(api_url: str, host: str, pat: str, send: Http = http)
         return service_token_instead(api_url, host, refused, send)
 
 
+def stop_sending_pat(host: str) -> bool:
+    """For the old-server fallback, before setup saves a key: config.json stops sending host's personal access token
+    to governance, so its service token, just accepted, is sent. A crash before the final settings write then leaves
+    governance on that service token, never on a replacement personal access token saved after this, which the server
+    could not register; and the token it replaces is no longer sent, so losing it breaks no governed call. Writes only
+    when config.json, readable, sends the personal access token: otherwise the service token is sent already.
+    True when it wrote."""
+    current = mezmo_settings.read_config() or {}
+    if current.get("unreadable") or not mezmo_settings.governance_on_pat(current, host):
+        return False
+    mezmo_settings.write_config(mezmo_settings.with_governance_on_pat(current, host, False))
+    return True
+
+
 def service_token_instead(api_url: str, host: str, refused: OldServer, send: Http = http) -> str:
     """The service token saved for host, once Mezmo Governance accepted it, for a server that refused the personal
     access token's agent as too old for it. Raises refused when none is saved, and SetupError when Mezmo refuses
@@ -722,7 +736,7 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
     if choices.governance is False and choices.governance_key_file is not None:
         print("warn  --governance off: the --governance-key-file token is not used", file=sys.stderr)
     saved: list = []
-    agent_failure, fell_back = "", False
+    agent_failure, fell_back, stopped_pat = "", False, False
     try:
         if choices.mcp_url:
             mcp_url = check_url(choices.mcp_url, "the MCP URL")
@@ -774,6 +788,10 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
                     raise SetupError(f"{error}. Mezmo Governance is still on for {host}, as before") from error
                 # Off it stays; the ledger and the MCP are still set up. OSError: Mezmo Governance went unreached.
                 agent_failure, governance = str(error), False
+        if fell_back:
+            # Before any key is saved: a replacement token the old server just refused must never be what governance
+            # sends, should a later write fail.
+            stopped_pat = stop_sending_pat(host)
         store = old.get("key_store") if old.get("key_store") in mezmo_settings.KEY_STORES else None
         if not pat_kept:
             store = store_key(mezmo_settings.PAT, host, pat, store, platform)
@@ -788,6 +806,8 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
         given = bool(governance and governance_key and not governance_kept)
     except (SetupError, OSError, subprocess.SubprocessError, mezmo_settings.SettingsError) as error:
         tail = f"Only {saved[0]} was saved; the settings are unchanged" if saved else "Nothing was saved"
+        if stopped_pat:
+            tail += f", except that governance for {host} sends the service token"
         print(f"FAIL  {error}. {tail}.", file=sys.stderr)
         return 1
     # Shared with the Claude Code plugin, which may have changed it while this run waited at a prompt: read again,
@@ -816,7 +836,9 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
     try:
         mezmo_settings.write_config(config)
     except OSError as error:
-        print(f"FAIL  could not save {mezmo_settings.config_path()}: {error}. The previous settings are unchanged.", file=sys.stderr)
+        kept = (f"Governance for {host} sends the service token; the other settings are unchanged" if stopped_pat
+                else "The previous settings are unchanged")
+        print(f"FAIL  could not save {mezmo_settings.config_path()}: {error}. {kept}.", file=sys.stderr)
         return 1
     print(f"saved the keys for {host} in {store_name(config['key_store'])}, and the settings in {mezmo_settings.config_path()}")
     if moved:

@@ -1829,6 +1829,55 @@ class OldServerTests(NonInteractiveCase):
         self.assertEqual(self.config(), self.before)
         self.assertFalse(mezmo_settings.governance_on_for(self.HOST))
 
+    def test_a_replacement_token_is_never_sent_to_governance_when_a_settings_write_fails(self) -> None:
+        # Governance on the saved token, then a replacement: the old server refuses its agent and setup falls back
+        # to the service token. Every settings write in turn fails, the earlier ones passing: the hooks must send
+        # a checked token, never the replacement the server refused, and the original token must not be lost
+        # while governance still sends it.
+        real, store = mezmo_settings.write_config, mezmo_setup.store_key
+        # 1: the write that stops sending the personal access token; 2: the final settings write; 0: the key save.
+        for failing in (1, 0, 2):
+            with self.subTest(failing=failing):
+                self.before = mezmo_settings.with_governance_on_pat(
+                    {"ledger": True, "governance": {self.HOST: True}, "key_store": "file"}, self.HOST)
+                mezmo_settings.write_config(self.before)
+                mezmo_settings.write_key(mezmo_settings.KEY_FILE, mezmo_settings.PAT, self.HOST, KEY)
+                mezmo_settings.write_key(mezmo_settings.KEY_FILE, mezmo_settings.GOVERNANCE, self.HOST,
+                                         GOVERNANCE_KEY)
+                writes: list = []
+
+                def write(data: dict, failing: int = failing) -> None:
+                    writes.append(data)
+                    if len(writes) == failing:
+                        raise OSError("disk full")
+                    real(data)
+
+                def save(*args: Any, failing: int = failing) -> str:
+                    if failing == 0:
+                        raise OSError("keychain locked")
+                    return store(*args)
+
+                self.send = self.old_server()
+                with patch.object(mezmo_settings, "write_config", write), patch.object(mezmo_setup, "store_key", save):
+                    code, text = self.main("--key-file", str(self.key_file(NEW_KEY)), "--delete-key-file",
+                                           "--governance", "on", "--mcp-url", self.URL)
+                self.assertEqual(code, 1, text)
+                self.assertNotIn(NEW_KEY, text)
+                if failing != 1:
+                    self.assertIn("overnance for api.example.test sends the service token", text)
+                mezmo_settings._cached_key.cache_clear()
+                chosen = mezmo_settings.governance_key(self.HOST)
+                self.assertTrue(mezmo_settings.governance_on_for(self.HOST))
+                self.assertIn((chosen.kind, chosen.key.value),
+                              {(mezmo_settings.PAT, KEY), (mezmo_settings.GOVERNANCE, GOVERNANCE_KEY)})
+                # A rerun finishes on the service token.
+                self.send = self.old_server()
+                code, text = self.main("--keep-key", "--governance", "on", "--mcp-url", self.URL)
+                self.assertEqual(code, 0, text)
+                chosen = mezmo_settings.governance_key(self.HOST)
+                self.assertEqual((chosen.kind, chosen.key.value), (mezmo_settings.GOVERNANCE, GOVERNANCE_KEY))
+                self.assertFalse(mezmo_settings.governance_on_pat(self.config(), self.HOST))
+
     def test_a_failed_settings_write_after_the_check_saves_nothing_and_a_rerun_finishes(self) -> None:
         # The switch and the drop from governance_on_personal_access_token go in one write.
         self.before = mezmo_settings.with_governance_on_pat(self.before, self.HOST)
