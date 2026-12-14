@@ -2318,7 +2318,8 @@ class SkillTests(unittest.TestCase):
         self.assertIn("With the ledger off or no MCP entry of setup's, offer none.", step)
         offered = set(re.findall(r"`((?:get|list)_\w+)`", step.split("1. ", 1)[1]))
         # Every tool a try calls is one the MCP entry setup writes turns on; none is a governance tool.
-        self.assertEqual(offered, set(mezmo_setup.MCP_TOOLS))
+        governance = {"list_governance_decision", "get_governance_decision"}
+        self.assertEqual(offered, set(mezmo_setup.MCP_TOOLS) - governance)
         self.assertNotIn("governance_decision", step.split("1. ", 1)[1])
 
     def test_setup_offers_the_read_only_scan(self) -> None:

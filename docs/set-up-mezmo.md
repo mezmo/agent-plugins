@@ -7,9 +7,7 @@ Governance checks.
 Three rules hold throughout:
 
 - **Never ask for a token in the chat, and never put one in a command.**
-  Setup asks the person for the token itself. Codex asks at a prompt
-  that shows nothing. Claude Code offers a private file or the chat, so
-  tell the person to pick the file (see the Claude Code steps). If the
+  Setup asks the person for the token itself. Codex asks at a prompt that shows nothing. Claude Code reads it from the clipboard, or from a hidden prompt the person runs in their own terminal (see the Claude Code steps). If the
   person pastes a token into the chat anyway, tell them to revoke it in
   Mezmo and make a new one.
 - **A call that runs is not proof that Mezmo Governance checked it.** Only
@@ -142,11 +140,7 @@ Needs Python 3.9 or later and Claude Code 2.1.295 or later.
    ```
 
    For another environment, add `--mcp-url <url>`. Claude can't run this
-   command: only the person can. When setup asks how to hand over the
-   token, tell the person to pick the private file, and never to paste
-   the token in the chat: a pasted token stays in the conversation's
-   transcript, goes to the model provider and stays in the local session
-   log. Setup checks the token with Mezmo, turns on the ledger, connects the Mezmo MCP and registers a
+   command: only the person can. Setup never takes the token in the chat: tell the person to copy it when setup asks, and setup reads it from the clipboard or prints a command that asks for it at a hidden prompt in their own terminal. A token pasted in the chat stays in the conversation's transcript, goes to the model provider and stays in the local session log. Setup checks the token with Mezmo, turns on the ledger, connects the Mezmo MCP and registers a
    Governance agent for the token, with no policy of its own. It turns
    Governance on only after a test call passes.
 5. **If setup prints `FAIL`**, relay the line: it names the fix and who
