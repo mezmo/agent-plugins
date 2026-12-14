@@ -85,6 +85,18 @@ Tell the user, briefly:
 
 ## 4. They run setup in their terminal
 
+First show what setup will change, inside the sandbox:
+
+```bash
+python3 "<plugin root>/mezmo_setup.py" --preview
+```
+
+Add `--mcp-url <url>` if they named another environment. It reads only, writes nothing and sends
+nothing. It lists each file and key store entry setup writes, the hooks the plugin brings, and what
+Mezmo records: every tool call with its arguments, under their name, with output kept only for the
+tools on the `Output kept for:` list. Show it as printed and ask whether to go on. If they say no,
+stop: nothing was written.
+
 Check that the setup command exists, inside the sandbox:
 
 ```bash

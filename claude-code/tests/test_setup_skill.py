@@ -162,6 +162,16 @@ class SetupSkillTests(unittest.TestCase):
         named = set(re.findall(r"`([a-z_]+)` ", team.split("(", 1)[1]))
         self.assertLessEqual(named & {"user", "user_id", "person", "email", "agent_id"}, set())
 
+    def test_it_previews_what_setup_changes_and_asks_before_the_first_write(self) -> None:
+        # sd:13381: the preview comes before the first command that writes.
+        preview = self.text.index('mezmo_setup.py" preview [--mcp-url <url>] [--here]')
+        for writer in ('mezmo_setup.py" url ', 'mezmo_setup.py" save-key ', 'mezmo_setup.py" set '):
+            with self.subTest(writer=writer):
+                self.assertLess(preview, self.text.index(writer))
+        step = self.text[preview:self.text.index("## 2. The environment")]
+        self.assertIn("It reads only and writes nothing.", step)
+        self.assertIn("If they say no, stop: nothing was written.", step)
+
     def offered(self, ledger: bool, governance: bool) -> list:
         """The offers the closing yields for a mode: its first three whose switch is on, whatever tools are loaded."""
         on = {"Ledger": ledger, "Governance": governance}

@@ -80,8 +80,10 @@ status.
    session.
 2. **Create a personal access token** in Mezmo under **User Preferences > Access Tokens**, and copy
    it. The ledger, Mezmo MCP and governance all use this one token.
-3. **Run `/mezmo:setup`.** It is the only setup: it reads the token from the clipboard, checks it
-   with Mezmo and saves it, turns the [ledger](#ledger) on, connects [Mezmo MCP](#mezmo-mcp), and
+3. **Run `/mezmo:setup`.** It is the only setup. Before it writes anything, it shows a preview
+   (`mezmo_setup.py preview`, which writes nothing): each file and key store entry it may write,
+   the hooks and MCP server the plugin brings, and what Mezmo records, and asks whether to go on.
+   Then it reads the token from the clipboard, checks it with Mezmo and saves it, turns the [ledger](#ledger) on, connects [Mezmo MCP](#mezmo-mcp), and
    asks whether to turn on [governance](#governance) and [telemetry](#telemetry). Then run
    `/reload-plugins`, or start a new session.
 

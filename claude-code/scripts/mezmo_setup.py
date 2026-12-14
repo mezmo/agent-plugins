@@ -15,6 +15,8 @@ governance go to the Mezmo API derived from it. Production unless MEZMO_MCP_URL 
   status     the MCP URL in effect and where it came from, what is on, which keys are saved, and the
              last governance result and ledger send
   check      ask Mezmo whether it accepts the saved keys; records nothing
+  preview    list every file and key store entry setup may write, the hooks and MCP server the plugin
+             brings, and what Mezmo records; reads only, writes nothing
   remove     delete the settings and this host's keys, and MEZMO_MCP_URL from the user's settings
              (--here: from this directory's)
   scan       list what this machine could send to Mezmo and propose pipeline sources (mezmo_scan.py);
@@ -791,6 +793,68 @@ def remove(here: bool, cwd: pathlib.Path) -> int:
     return 0
 
 
+# --- the preview ---------------------------------------------------------------------------------
+
+PLUGIN_ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+def planned_writes(cwd: pathlib.Path, url: str, scope: str, here: bool, mcp_url_given: bool) -> list:
+    """(where, what) for each place setup may write for url and scope, from the same functions its commands write
+    with: config.json, the key store, the settings files and, for telemetry, claude_code_otel.py's settings file."""
+    store = ms.key_store() or ms.best_store()
+    rows = [(str(ms.config_path()), "the ledger and governance switches, which tools' output is kept and the key"
+                                    " store's name; never a key"),
+            (ms.key_location(store, ms.PAT, scope), f"the personal access token for {ms.scope_label(scope)}"
+             + (", or for the account the token belongs to" if here else ""))]
+    if here:
+        rows.append((str(local_settings_path(cwd)), f"env {ms.MCP_URL_ENV} and {ms.ACCOUNT_ENV}, for this project"
+                                                    " only"))
+    elif mcp_url_given:
+        rows.append((str(user_settings_path()), f"env {ms.MCP_URL_ENV} and {ms.ACCOUNT_ENV}, for every project"))
+    rows.append((str(mc.default_settings_path()), "only if you set up telemetry: env OTEL_* and the ingestion key"))
+    return rows
+
+
+def plugin_parts(url: str) -> list:
+    """The hooks the plugin declares, from its hooks.json, and its MCP server; setup writes neither."""
+    lines = []
+    hooks_file = PLUGIN_ROOT / "hooks" / "hooks.json"
+    try:
+        hooks = json.loads(hooks_file.read_text(encoding="utf-8")).get("hooks") or {}
+    except (OSError, ValueError, AttributeError) as error:
+        return [f"  can't read {hooks_file}: {error}"]
+    scripts: Dict[str, Dict[str, list]] = {}
+    for event, groups in hooks.items():
+        for group in groups if isinstance(groups, list) else []:
+            for hook in group.get("hooks") or [] if isinstance(group, dict) else []:
+                found = re.search(r"scripts/([\w.]+\.py)", str(hook.get("command") or ""))
+                if found:
+                    scripts.setdefault(found.group(1), {}).setdefault(str(group.get("matcher") or ""), []).append(event)
+    for script, matchers in sorted(scripts.items()):
+        for matcher, events in matchers.items():
+            lines.append(f"  hook {script}: {', '.join(events)}" + (f" (matcher {matcher})" if matcher else ""))
+    # The server status reads too (SERVER); its URL is MEZMO_MCP_URL's, as setup resolves it.
+    name = SERVER.rsplit(":", 1)[-1]
+    lines.append(f"  MCP server {name}, at {ms.shown_url(url)}: its token comes from the key store at each connect")
+    return lines
+
+
+def preview(cwd: pathlib.Path, url_override: Optional[str], account_override: Optional[str], here: bool) -> int:
+    """Print what setup may change and what Mezmo records, before any write. Reads only: writes nothing."""
+    url = current_url(url_override, cwd)[0] or ms.PRODUCTION_MCP_URL
+    scope = ms.key_scope(ms.api_host(url), current_account(account_override, cwd))
+    print("Setup has written nothing yet. If you go on, it may write:")
+    for where, what in planned_writes(cwd, url, scope, here, bool(url_override)):
+        print(f"  {where}: {what}")
+    print("The plugin brings its own hooks and MCP server; setup writes none of them, and they send nothing until a"
+          " token is saved:")
+    for line in plugin_parts(url):
+        print(line)
+    for line in ms.privacy_summary(ms.api_base(url), "each Bash and MCP tool call"):
+        print(line)
+    return 0
+
+
 # --- the hidden prompt ---------------------------------------------------------------------------
 
 NEEDS_TERMINAL = 3
@@ -886,6 +950,11 @@ def _parser() -> argparse.ArgumentParser:
         command = sub.add_parser(name, help=text, allow_abbrev=False)
         command.add_argument("--mcp-url", help="for this MCP URL's environment instead of the one the settings files name")
         command.add_argument("--account", help="for this account instead of the one the settings files name ('' for none)")
+    look_first = sub.add_parser("preview", help="List what setup may change and what Mezmo records; writes nothing",
+                                allow_abbrev=False)
+    look_first.add_argument("--mcp-url", help="for this MCP URL's environment instead of the one the settings files name")
+    look_first.add_argument("--account", help="for this account instead of the one the settings files name ('' for none)")
+    look_first.add_argument("--here", action="store_true", help="setup for this directory only (--here)")
     gone = sub.add_parser("remove", help="Delete the settings, this host's keys and MEZMO_MCP_URL")
     gone.add_argument("--here", action="store_true", help="only clear this directory's MEZMO_MCP_URL")
     look = sub.add_parser("scan", help="List what this machine could send to Mezmo; changes nothing", allow_abbrev=False)
@@ -1093,6 +1162,8 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
             return status(claude, cwd, args.mcp_url, args.account)
         if args.command == "check":
             return check(send, cwd, args.mcp_url, args.account)
+        if args.command == "preview":
+            return preview(cwd, args.mcp_url, args.account, args.here)
         if args.command == "remove":
             return remove(args.here, cwd)
         if args.command == "scan":

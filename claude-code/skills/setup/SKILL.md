@@ -40,6 +40,23 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" preflight
 Stop on failure and report the upgrade instruction. Python 3.9+ and Claude Code 2.1.295+ are
 required. If `python3` isn't found, tell the user the plugin needs Python 3.9 or later, and stop.
 
+### Preview what setup changes
+
+Before the first command that writes (`url`, `save-key` or `set`), show the user what setup may
+change and what Mezmo records, once the prerequisites pass:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" preview [--mcp-url <url>] [--here]
+```
+
+Give it the `--mcp-url` and `--here` the arguments name. It reads only and writes nothing. It
+lists each file and key store entry setup may write, the hooks and MCP server the plugin brings,
+and what Mezmo records: every tool call with its arguments, under the user's name, with output
+kept only for the tools on the `Output kept for:` list. Show it as printed, then ask in one
+AskUserQuestion call whether to go on. If they say no, stop: nothing was written. If the user
+picks A different Mezmo account for this project in step 3, run it again with `--here` before
+section 4.
+
 ## 2. The environment, only when the user names one
 
 If the arguments include `--mcp-url <url>`, save it first. With `--here`, it applies only to this

@@ -9,6 +9,7 @@ passes; an older setup's governance service token keeps working instead while it
     python3 mezmo_setup.py --key-file PATH --delete-key-file --governance on
     python3 mezmo_setup.py --mcp-url https://mcp.use.dev.mezmo.it/mcp   # another Mezmo environment
     python3 mezmo_setup.py --status            # what is saved, never a key
+    python3 mezmo_setup.py --preview           # what setup would write and what Mezmo records; writes nothing
     python3 mezmo_setup.py --remove            # delete the settings, this environment's keys and the MCP entry
     python3 mezmo_setup.py --scan [--json]     # what this machine could send to Mezmo; reads only, changes nothing;
                                                # experimental: only when MEZMO_EXPERIMENTAL names scan
@@ -429,13 +430,18 @@ def mcp_taken() -> Optional[str]:
     return None
 
 
+def backup_path(path: Path) -> Path:
+    """Where write_codex_config keeps config.toml as it was."""
+    return path.with_name(path.name + ".mezmo-backup")
+
+
 def write_codex_config(path: Path, old: str, new: str) -> Optional[Path]:
     """Replace config.toml with new, keeping the old text in a backup beside it. Returns the backup."""
     backup = None
     mode = 0o600
     if old:
         mode = path.stat().st_mode & 0o777
-        backup = path.with_name(path.name + ".mezmo-backup")
+        backup = backup_path(path)
         write_private(backup, old)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     write_private(path, new)
@@ -847,6 +853,61 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
     return code
 
 
+def planned_writes(mcp_url: str, host: str, platform: Optional[str] = None) -> List[Tuple[str, str]]:
+    """(where, what) for each place setup writes for mcp_url's host, from the same functions setup writes with."""
+    old = mezmo_settings.read_config() or {}
+    store = old.get("key_store") if old.get("key_store") in mezmo_settings.KEY_STORES else \
+        mezmo_settings.best_store(platform or sys.platform)
+    codex_config = codex_config_path()
+    real, text = read_codex_config()
+    linked = f" (a link: setup writes {real})" if real != Path(os.path.abspath(codex_config)) else ""
+    rows = [
+        (str(mezmo_settings.config_path()), "the ledger and governance switches, which tools' output is kept and the"
+                                            " key store's name, shared with the Claude Code plugin; never a key"),
+        (mezmo_settings.key_location(store, mezmo_settings.PAT, host), f"the personal access token for {host}"),
+        (str(codex_config), f"the [mcp_servers.mezmo] table: {shown_url(mcp_url)}, with only "
+                            f"{' and '.join(MCP_TOOLS)} turned on, run without asking{linked}"),
+    ]
+    if text:
+        rows.append((str(backup_path(codex_config)), "config.toml as it was, before setup changes it"))
+    rows.append((str(mezmo_settings.codex_env_path()), f"the line {mezmo_settings.CODEX_HELPER_GRANT}=1, so the MCP"
+                                                       " header helper may read the token"))
+    rows += [(str(helper_dir() / name), "a copy of the MCP header helper Codex runs") for name in HELPER_FILES]
+    rows.append((str(mezmo_settings.launcher_path()), "a command that runs this setup again"))
+    return rows
+
+
+def plugin_hooks() -> List[str]:
+    """The hooks the plugin declares, which setup never writes, from its own hooks.json."""
+    path = Path(__file__).resolve().parent / "hooks" / "hooks.json"
+    try:
+        hooks = json.loads(path.read_text(encoding="utf-8")).get("hooks") or {}
+    except (OSError, ValueError, AttributeError) as error:
+        return [f"  can't read {path}: {error}"]
+    lines = []
+    for event, groups in hooks.items():
+        for group in groups if isinstance(groups, list) else []:
+            for hook in group.get("hooks") or [] if isinstance(group, dict) else []:
+                lines.append(f"  hook {event}: {hook.get('statusMessage') or hook.get('command')}")
+    return lines
+
+
+def preview(mcp_url: Optional[str]) -> int:
+    """Print what setup would change and what Mezmo records. Reads only: writes nothing and sends nothing."""
+    url = check_url(mcp_url, "the MCP URL") if mcp_url else current_mcp_url()
+    host = mezmo_settings.api_host(url)
+    print("Setup has written nothing yet. When you run it, it writes:")
+    for where, what in planned_writes(url, host):
+        print(f"  {where}: {what}")
+    print("The plugin brings its own hooks; setup writes none of them, and Codex runs them only once you trust them"
+          " in /hooks:")
+    for line in plugin_hooks():
+        print(line)
+    for line in mezmo_settings.privacy_summary(mezmo_settings.api_base(url), "each tool call"):
+        print(line)
+    return 0
+
+
 def older_token_line(config: dict, host: str) -> str:
     """What becomes of an older setup's service token for host, for status."""
     if mezmo_settings.governance_on_pat(config, host):
@@ -999,6 +1060,8 @@ def main(argv: Optional[list] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     parser.add_argument("--remove", action="store_true", help="delete the settings, this environment's keys and the MCP entry")
     parser.add_argument("--status", action="store_true", help="show what is saved, never a key")
+    parser.add_argument("--preview", action="store_true",
+                        help="list what setup would write and what Mezmo records; writes nothing")
     parser.add_argument("--scan", action="store_true",
                         help="list what this machine could send to Mezmo and propose pipeline sources; changes nothing")
     parser.add_argument("--json", action="store_true", help="with --scan, print the result as JSON")
@@ -1024,9 +1087,9 @@ def main(argv: Optional[list] = None) -> int:
     )
     args = parser.parse_args(argv)
     files = [path for path in (args.key_file, args.governance_key_file) if path is not None]
-    if (args.scan or args.remove or args.status) and (files or args.delete_key_file):
+    if (args.scan or args.remove or args.status or args.preview) and (files or args.delete_key_file):
         # Refused here, before the try: its finally deletes the key files, which these never read or save.
-        parser.error("--scan, --remove and --status take no key file: leave out --key-file,"
+        parser.error("--scan, --remove, --status and --preview take no key file: leave out --key-file,"
                      " --governance-key-file and --delete-key-file")
     try:
         if args.delete_key_file and not files:
@@ -1043,6 +1106,8 @@ def main(argv: Optional[list] = None) -> int:
             return remove()
         if args.status:
             return status()
+        if args.preview:
+            return preview(args.mcp_url)
         governance = None if args.governance is None else args.governance == "on"
         ledger = False if args.no_ledger else None if args.ledger is None else args.ledger == "on"
         choices = Choices(args.mcp_url, args.key_file, args.keep_key, governance, args.governance_key_file,

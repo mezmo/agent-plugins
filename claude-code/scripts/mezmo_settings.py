@@ -639,6 +639,28 @@ def keychain_account(kind: str, host: str) -> str:
     return f"{host} {kind}"
 
 
+def key_location(store: str, kind: str, host: str) -> str:
+    """Where write_key puts a key in store, for the setup preview: a file's path, else the store's entry."""
+    if store == KEY_FILE:
+        return str(key_path(kind, host))
+    where = "the macOS Keychain" if store == KEYCHAIN else "the desktop keyring (secret-tool)"
+    return f"{where}, service {KEYCHAIN_SERVICE!r}, account {keychain_account(kind, host)!r}"
+
+
+def privacy_summary(api: str, governed: str) -> List[str]:
+    """What Mezmo records once setup is done, for the preview both setups print before any write (sd:13381).
+    governed: the calls governance checks, in words. Plain words, never a key."""
+    return [
+        "What Mezmo records:",
+        "  The ledger, while it is on: every tool call, with its arguments, as the person the token belongs"
+        f" to, sent to {api}{LEDGER_PATH}.",
+        f"  {keep_output_line()}.",
+        f"  Governance, only if you turn it on: {governed}, with its arguments, goes to Mezmo Governance at {api}"
+        f" before it runs. Setup registers an agent named {agent_identity()[0]!r} and sends it one test call.",
+        "  Checking the token sends an empty ledger batch, so nothing is recorded.",
+    ]
+
+
 def keychain_command(action: str, kind: str, host: str) -> list:
     return ["security", action, "-s", KEYCHAIN_SERVICE, "-a", keychain_account(kind, host)]
 

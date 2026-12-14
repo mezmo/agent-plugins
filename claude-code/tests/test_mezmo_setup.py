@@ -1370,6 +1370,69 @@ class OneKeyGovernanceTests(SetupTestCase):
         self.assertFalse(ms.governance_on_for("api.mezmo.com"))
 
 
+class PreviewTests(SetupTestCase):
+    """sd:13381: preview lists every place setup then writes, from the same functions, and writes nothing itself."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        store = patch.object(ms, "best_store", lambda platform=None: ms.KEY_FILE)
+        store.start()
+        self.addCleanup(store.stop)
+
+    def files(self) -> dict:
+        return {path: path.read_bytes() for path in self.home.rglob("*") if path.is_file()}
+
+    def written_after(self, before: dict) -> list:
+        return sorted(str(path) for path, data in self.files().items() if before.get(path) != data)
+
+    def preview(self, *argv: str) -> str:
+        before = self.files()
+        code, out, err = self.run_setup("preview", *argv)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.files(), before, "preview wrote a file")
+        return out
+
+    def test_every_file_a_user_wide_setup_writes_is_in_its_preview(self) -> None:
+        out = self.preview("--mcp-url", DEV)
+        before = self.files()
+        api = FakeApi()
+        key = ReviewFixTests.key_file(self, PAT)
+        for argv in (("url", "--mcp-url", DEV),
+                     ("save-key", "--kind", "pat", "--key-file", key, "--delete-key-file", "--mcp-url", DEV),
+                     ("set", "--ledger", "on", "--governance", "on", "--mcp-url", DEV)):
+            code, step_out, err = self.run_setup(*argv, send=api)
+            self.assertEqual(code, 0, step_out + err)
+        written = self.written_after(before)
+        self.assertGreaterEqual(len(written), 3, written)
+        for path in written:
+            self.assertIn(path, out)
+        self.assertNotIn(PAT, out)
+
+    def test_every_file_a_here_setup_writes_is_in_its_preview(self) -> None:
+        out = self.preview("--here")
+        before = self.files()
+        key = ReviewFixTests.key_file(self, PAT)
+        code, step_out, err = self.run_setup("save-key", "--kind", "pat", "--key-file", key, "--delete-key-file",
+                                             "--here", send=FakeSend((202, '{"accepted": 0}')))
+        self.assertEqual(code, 0, step_out + err)
+        written = self.written_after(before)
+        self.assertIn(str(self.cwd / ".claude" / "settings.local.json"), written)
+        for path in written:
+            # The token's own account, which only the save finds: the preview names the environment's key folder.
+            self.assertIn(path.split("#", 1)[0], out)
+
+    def test_it_names_the_plugins_hooks_and_mcp_server_and_what_mezmo_records(self) -> None:
+        out = self.preview()
+        for part in ("hook governance_hook.py: PreToolUse", "hook ledger_hook.py: PreToolUse",
+                     "MCP server mezmo, at https://mcp.mezmo.com/mcp", "setup writes none of them",
+                     "every tool call, with its arguments, as the person the token belongs to",
+                     "Output kept for: mezmo (the default); every other call is recorded without its output",
+                     "Governance, only if you turn it on: each Bash and MCP tool call",
+                     "Setup has written nothing yet"):
+            with self.subTest(part=part):
+                self.assertIn(part, out)
+
+
 class RemoveTests(SetupTestCase):
     def test_remove_deletes_the_settings_and_this_hosts_keys(self) -> None:
         mezmo_env.write_settings(str(self.home), governance=True, ledger=True, pat="sta", governance_key="sts",

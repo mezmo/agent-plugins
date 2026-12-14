@@ -696,6 +696,40 @@ class NonInteractiveTests(NonInteractiveCase):
         self.assertIn("User Preferences > Access Tokens", result.stderr)
 
 
+class PreviewTests(NonInteractiveCase):
+    """sd:13381: --preview lists every place setup then writes, from the same functions, and writes nothing."""
+
+    def files(self) -> dict:
+        root = self.dir.parent
+        return {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+    def test_every_file_setup_writes_is_in_the_preview_which_writes_nothing(self) -> None:
+        self.codex.mkdir()
+        (self.codex / "config.toml").write_text('model = "o3"\n', encoding="utf-8")
+        before = self.files()
+        code, preview = self.main("--preview", "--mcp-url", DEV_MCP)
+        self.assertEqual(code, 0, preview)
+        self.assertEqual(self.files(), before, "the preview wrote a file")
+        self.assertEqual(self.sent, [], "the preview sent a request")
+        code, text = self.main("--key-file", str(self.key_file()), "--delete-key-file", "--mcp-url", DEV_MCP)
+        self.assertEqual(code, 0, text)
+        written = sorted(str(path) for path, data in self.files().items() if before.get(path) != data)
+        self.assertGreaterEqual(len(written), 6, written)
+        for path in written:
+            self.assertIn(path, preview)
+        for part in ("Setup has written nothing yet", "hook PreToolUse: Checking Mezmo Governance",
+                     "setup writes none of them", "as the person the token belongs to",
+                     "Output kept for: mezmo (the default)", "Governance, only if you turn it on: each tool call",
+                     "with only get_ledger_investigation and list_ledger_entries turned on"):
+            with self.subTest(part=part):
+                self.assertIn(part, preview)
+
+    def test_the_preview_takes_no_key_file(self) -> None:
+        with self.assertRaises(SystemExit):
+            with redirect_stderr(StringIO()):
+                mezmo_setup.main(["--preview", "--key-file", str(self.key_file())])
+
+
 class ReviewFixTests(NonInteractiveCase):
     """What the independent review found, kept found."""
 
@@ -1731,6 +1765,15 @@ class SkillTests(unittest.TestCase):
                      "\"Who changed", "`truncated`"):
             with self.subTest(part=part):
                 self.assertIn(part, team)
+
+    def test_it_previews_what_setup_changes_before_handing_over_the_command(self) -> None:
+        # sd:13381: the preview runs in the sandbox, and the person agrees before they run setup.
+        text = " ".join(self.skills()["mezmo-setup"].split())
+        preview = text.index('python3 "<plugin root>/mezmo_setup.py" --preview')
+        self.assertLess(preview, text.index("~/.mezmo/bin/mezmo-setup ```"))
+        step = text[preview:text.index("Check that the setup command exists")]
+        self.assertIn("It reads only, writes nothing and sends nothing.", step)
+        self.assertIn("If they say no, stop: nothing was written.", step)
 
     def test_setup_offers_the_read_only_scan(self) -> None:
         text = " ".join(self.skills()["mezmo-setup"].split())
