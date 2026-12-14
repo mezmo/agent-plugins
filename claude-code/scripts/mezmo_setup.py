@@ -822,7 +822,8 @@ def plugin_parts(url: str) -> list:
     try:
         hooks = json.loads(hooks_file.read_text(encoding="utf-8")).get("hooks") or {}
     except (OSError, ValueError, AttributeError) as error:
-        return [f"  can't read {hooks_file}: {error}"]
+        lines.append(f"  can't read {hooks_file}: {error}")
+        hooks = {}
     scripts: Dict[str, Dict[str, list]] = {}
     for event, groups in hooks.items():
         for group in groups if isinstance(groups, list) else []:

@@ -724,6 +724,13 @@ class PreviewTests(NonInteractiveCase):
             with self.subTest(part=part):
                 self.assertIn(part, preview)
 
+    def test_an_unreadable_hooks_file_is_named_and_the_rest_still_shows(self) -> None:
+        broken = self.dir.parent / "hooks.json"
+        broken.write_text("{not json", encoding="utf-8")
+        self.assertEqual(len(mezmo_setup.plugin_hooks(broken)), 1)
+        self.assertIn(f"can't read {broken}", mezmo_setup.plugin_hooks(broken)[0])
+        self.assertIn("can't read", mezmo_setup.plugin_hooks(self.dir.parent / "missing.json")[0])
+
     def test_the_preview_takes_no_key_file(self) -> None:
         with self.assertRaises(SystemExit):
             with redirect_stderr(StringIO()):

@@ -1421,6 +1421,16 @@ class PreviewTests(SetupTestCase):
             # The token's own account, which only the save finds: the preview names the environment's key folder.
             self.assertIn(path.split("#", 1)[0], out)
 
+    def test_an_unreadable_hooks_file_is_named_and_the_rest_still_shows(self) -> None:
+        root = self.home / "plugin"
+        (root / "hooks").mkdir(parents=True)
+        (root / "hooks" / "hooks.json").write_text("{not json")
+        with patch.object(setup, "PLUGIN_ROOT", root):
+            out = self.preview()
+        self.assertIn(f"can't read {root / 'hooks' / 'hooks.json'}", out)
+        self.assertIn("MCP server mezmo, at https://mcp.mezmo.com/mcp", out)
+        self.assertIn("What Mezmo records:", out)
+
     def test_it_names_the_plugins_hooks_and_mcp_server_and_what_mezmo_records(self) -> None:
         out = self.preview()
         for part in ("hook governance_hook.py: PreToolUse", "hook ledger_hook.py: PreToolUse",

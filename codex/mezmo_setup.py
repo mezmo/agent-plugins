@@ -877,9 +877,11 @@ def planned_writes(mcp_url: str, host: str, platform: Optional[str] = None) -> L
     return rows
 
 
-def plugin_hooks() -> List[str]:
+HOOKS_FILE = Path(__file__).resolve().parent / "hooks" / "hooks.json"
+
+
+def plugin_hooks(path: Path = HOOKS_FILE) -> List[str]:
     """The hooks the plugin declares, which setup never writes, from its own hooks.json."""
-    path = Path(__file__).resolve().parent / "hooks" / "hooks.json"
     try:
         hooks = json.loads(path.read_text(encoding="utf-8")).get("hooks") or {}
     except (OSError, ValueError, AttributeError) as error:
