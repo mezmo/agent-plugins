@@ -237,17 +237,24 @@ def agent_or_service_token(api_url: str, host: str, pat: str, send: Http = http)
         return service_token_instead(api_url, host, refused, send)
 
 
-def stop_sending_pat(host: str) -> bool:
+def stop_sending_pat(host: str, old: dict) -> bool:
     """For the old-server fallback, before setup saves a key: config.json stops sending host's personal access token
     to governance, so its service token, just accepted, is sent. A crash before the final settings write then leaves
     governance on that service token, never on a replacement personal access token saved after this, which the server
-    could not register; and the token it replaces is no longer sent, so losing it breaks no governed call. Writes only
-    when config.json, readable, sends the personal access token: otherwise the service token is sent already.
-    True when it wrote."""
-    current = mezmo_settings.read_config() or {}
-    if current.get("unreadable") or not mezmo_settings.governance_on_pat(current, host):
+    could not register; and the token it replaces is no longer sent, so losing it breaks no governed call. True when
+    it wrote, False when config.json, read now, sends the service token already. Raises SetupError, having written
+    nothing, when that can't be confirmed: config.json can't be read, is gone though old, read at the start, sent
+    the personal access token, or the write fails. No key may be saved then."""
+    current = mezmo_settings.read_config()
+    stop = f"Mezmo Governance for {host} still sends the personal access token saved before; setup saved no key"
+    if (current or {}).get("unreadable") or (current is None and mezmo_settings.governance_on_pat(old, host)):
+        raise SetupError(f"{mezmo_settings.config_path()} can't be read. {stop}")
+    if not mezmo_settings.governance_on_pat(current, host):
         return False
-    mezmo_settings.write_config(mezmo_settings.with_governance_on_pat(current, host, False))
+    try:
+        mezmo_settings.write_config(mezmo_settings.with_governance_on_pat(current or {}, host, False))
+    except OSError as error:
+        raise SetupError(f"could not save {mezmo_settings.config_path()}: {error}; {stop}") from error
     return True
 
 
@@ -791,7 +798,7 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
         if fell_back:
             # Before any key is saved: a replacement token the old server just refused must never be what governance
             # sends, should a later write fail.
-            stopped_pat = stop_sending_pat(host)
+            stopped_pat = stop_sending_pat(host, old)
         store = old.get("key_store") if old.get("key_store") in mezmo_settings.KEY_STORES else None
         if not pat_kept:
             store = store_key(mezmo_settings.PAT, host, pat, store, platform)

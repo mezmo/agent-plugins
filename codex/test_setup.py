@@ -1878,6 +1878,46 @@ class OldServerTests(NonInteractiveCase):
                 self.assertEqual((chosen.kind, chosen.key.value), (mezmo_settings.GOVERNANCE, GOVERNANCE_KEY))
                 self.assertFalse(mezmo_settings.governance_on_pat(self.config(), self.HOST))
 
+    def test_settings_unreadable_after_the_check_save_no_key(self) -> None:
+        # Settings I/O fails from the service token's check on: config.json reads as unreadable, or is gone, and
+        # every write fails. Once it reads again, it still sends the personal access token, so no replacement may
+        # be saved.
+        for how in ("unreadable", "gone"):
+            with self.subTest(how=how):
+                self.before = mezmo_settings.with_governance_on_pat(
+                    {"ledger": True, "governance": {self.HOST: True}, "key_store": "file"}, self.HOST)
+                mezmo_settings.write_config(self.before)
+                mezmo_settings.write_key(mezmo_settings.KEY_FILE, mezmo_settings.PAT, self.HOST, KEY)
+                mezmo_settings.write_key(mezmo_settings.KEY_FILE, mezmo_settings.GOVERNANCE, self.HOST,
+                                         GOVERNANCE_KEY)
+                path = mezmo_settings.config_path()
+                saved = path.read_text(encoding="utf-8")
+                routes = self.old_server()
+
+                def send(method: str, url: str, key: str, body: Any, how: str = how, routes: Any = routes) -> tuple:
+                    if key == GOVERNANCE_KEY:
+                        if how == "gone":
+                            path.unlink()
+                        else:
+                            path.write_text("{not json", encoding="utf-8")
+                    return routes(method, url, key, body)
+
+                def write(data: dict) -> None:
+                    raise OSError("disk full")
+
+                self.send = send
+                with patch.object(mezmo_settings, "write_config", write):
+                    code, text = self.main("--key-file", str(self.key_file(NEW_KEY)), "--delete-key-file",
+                                           "--governance", "on", "--mcp-url", self.URL)
+                self.assertEqual(code, 1, text)
+                self.assertIn("Nothing was saved", text)
+                self.assertIn("still sends the personal access token saved before", text)
+                path.write_text(saved, encoding="utf-8")
+                mezmo_settings._cached_key.cache_clear()
+                self.assertEqual(mezmo_settings.saved_key(mezmo_settings.PAT, self.HOST).value, KEY)
+                chosen = mezmo_settings.governance_key(self.HOST)
+                self.assertEqual((chosen.kind, chosen.key.value), (mezmo_settings.PAT, KEY))
+
     def test_a_failed_settings_write_after_the_check_saves_nothing_and_a_rerun_finishes(self) -> None:
         # The switch and the drop from governance_on_personal_access_token go in one write.
         self.before = mezmo_settings.with_governance_on_pat(self.before, self.HOST)
