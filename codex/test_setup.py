@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import inspect
+import itertools
 import json
 import os
 import re
@@ -766,6 +767,203 @@ class NonInteractiveTests(NonInteractiveCase):
         self.assertIn("User Preferences > Access Tokens", result.stderr)
 
 
+class PreviewTests(NonInteractiveCase):
+    """sd:13381: --preview lists every place setup then writes, from the same functions, and writes nothing."""
+
+    def files(self) -> dict:
+        root = self.dir.parent
+        return {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+    def test_every_file_setup_writes_is_in_the_preview_which_writes_nothing(self) -> None:
+        self.codex.mkdir()
+        (self.codex / "config.toml").write_text('model = "o3"\n', encoding="utf-8")
+        before = self.files()
+        code, preview = self.main("--preview", "--mcp-url", DEV_MCP)
+        self.assertEqual(code, 0, preview)
+        self.assertEqual(self.files(), before, "the preview wrote a file")
+        self.assertEqual(self.sent, [], "the preview sent a request")
+        code, text = self.main("--key-file", str(self.key_file()), "--delete-key-file", "--mcp-url", DEV_MCP)
+        self.assertEqual(code, 0, text)
+        written = sorted(str(path) for path, data in self.files().items() if before.get(path) != data)
+        self.assertGreaterEqual(len(written), 6, written)
+        for path in written:
+            self.assertIn(path, preview)
+        for part in ("Setup has written nothing yet", "hook PreToolUse: Checking Mezmo Governance",
+                     "setup writes none of them", "as the person the token belongs to",
+                     "Output kept for: mezmo (the default)", "Governance, only if you turn it on: each tool call",
+                     "In an investigation you join, what the agent writes between its calls",
+                     "with only get_ledger_investigation and list_ledger_entries turned on"):
+            with self.subTest(part=part):
+                self.assertIn(part, preview)
+
+    def test_the_preview_refuses_every_option_that_writes_or_another_mode(self) -> None:
+        # A read-only mode with a writing flag: --remove ran before --preview and deleted the keys.
+        self.assertEqual(self.main("--key-file", str(self.key_file()), "--delete-key-file")[0], 0)
+        key = self.key_file()
+        before = self.files()
+        # A remove that ran would exit 99, not argparse's 2.
+        with patch.object(mezmo_setup, "remove", side_effect=SystemExit(99)):
+            for argv in (("--remove",), ("--status",), ("--scan",), ("--json",), ("--key-file", str(key)),
+                         ("--governance-key-file", str(key)), ("--delete-key-file",)):
+                for order in (("--preview", *argv), (*argv, "--preview")):
+                    with self.subTest(argv=order), self.assertRaises(SystemExit) as raised, \
+                            redirect_stderr(StringIO()), redirect_stdout(StringIO()):
+                        mezmo_setup.main(list(order))
+                    self.assertEqual(raised.exception.code, 2)
+        self.assertEqual(self.files(), before)
+        self.assertTrue(key.exists())
+        # Setup's other inputs, which write nothing themselves, are the preview's too.
+        for argv in (("--keep-output-for", "mezmo,Bash"), ("--ledger", "off"), ("--no-ledger",), ("--governance", "on"),
+                     ("--keep-key",), ("--replace-mcp",), ("--skip-codex-check",), ("--mcp-url", DEV_MCP)):
+            with self.subTest(argv=argv):
+                self.assertEqual(self.main("--preview", *argv)[0], 0)
+        self.assertEqual(self.files(), before)
+
+    def test_a_preview_url_that_cannot_be_one_fails_plainly(self) -> None:
+        for url in ("ftp://mcp.example.test/mcp", "https://[::1", "https://example.test/mcp"):
+            with self.subTest(url=url):
+                code, text = self.main("--preview", "--mcp-url", url)
+                self.assertEqual(code, 1, text)
+                self.assertIn("FAIL", text)
+                self.assertNotIn("Traceback", text)
+
+    def test_the_preview_lists_what_setup_then_writes_for_every_input(self) -> None:
+        # For each input, the files, key entries and output kept the preview names are what setup then writes; a
+        # refused keychain falls back to a file.
+        for mcp_url, keep, ledger, toml, store in itertools.product(
+                (None, DEV_MCP), (None, "mezmo,Bash", ""), ((), ("--ledger", "off")), (False, True),
+                (mezmo_settings.KEY_FILE, mezmo_settings.KEYCHAIN, "refused")):
+            with self.subTest(mcp_url=mcp_url, keep=keep, ledger=ledger, toml=toml, store=store):
+                self.setUp()
+                if toml:
+                    self.codex.mkdir()
+                    (self.codex / "config.toml").write_text('model = "o3"\n', encoding="utf-8")
+                keys: list = []
+                real_write = mezmo_settings.write_key
+
+                def write_key(where, kind, host, value, real_write=real_write, keys=keys, store=store):  # type: ignore[no-untyped-def]
+                    if where != mezmo_settings.KEY_FILE and store == "refused":
+                        raise mezmo_settings.SettingsError("the keychain is locked")
+                    keys.append(mezmo_settings.key_location(where, kind, host))
+                    if where == mezmo_settings.KEY_FILE:
+                        real_write(where, kind, host, value)
+                best = mezmo_settings.KEY_FILE if store == mezmo_settings.KEY_FILE else mezmo_settings.KEYCHAIN
+                given = (("--mcp-url", mcp_url) if mcp_url else ()) + ledger \
+                    + (("--keep-output-for", keep) if keep is not None else ())
+                with patch.object(mezmo_settings, "best_store", lambda platform=None, best=best: best), \
+                        patch.object(mezmo_settings, "write_key", write_key):
+                    before = self.files()
+                    code, preview = self.main("--preview", *given)
+                    self.assertEqual(code, 0, preview)
+                    self.assertEqual(self.files(), before, "the preview wrote a file")
+                    self.assertEqual(self.sent, [], "the preview sent a request")
+                    code, text = self.main("--key-file", str(self.key_file()), "--delete-key-file", *given)
+                    self.assertEqual(code, 0, text)
+                for path, data in self.files().items():
+                    if before.get(path) != data:
+                        self.assertIn(str(path), preview)
+                self.assertEqual(len(keys), 1, keys)
+                self.assertIn(keys[0], preview)
+                self.assertIn(mezmo_settings.keep_output_line(), preview)
+
+    def test_an_unreadable_hooks_file_is_named_and_the_rest_still_shows(self) -> None:
+        broken = self.dir.parent / "hooks.json"
+        broken.write_text("{not json", encoding="utf-8")
+        self.assertEqual(len(mezmo_setup.plugin_hooks(broken)), 1)
+        self.assertIn(f"can't read {broken}", mezmo_setup.plugin_hooks(broken)[0])
+        self.assertIn("can't read", mezmo_setup.plugin_hooks(self.dir.parent / "missing.json")[0])
+
+    def written_since(self, before: dict) -> list:
+        """Files changed since before, by the path written: a link is written through its target."""
+        return sorted(str(path) for path, data in self.files().items()
+                      if before.get(path) != data and not path.is_symlink())
+
+    def test_a_switch_only_run_previews_only_its_switch_write(self) -> None:
+        # Setup's switch_off writes config.json alone once Codex is set up: the preview says so, not a full install.
+        self.assertEqual(self.main("--key-file", str(self.key_file()), "--delete-key-file")[0], 0)
+        for argv in (("--governance", "off"), ("--ledger", "off"), ("--governance", "off", "--ledger", "off")):
+            with self.subTest(argv=argv):
+                before = self.files()
+                code, preview = self.main("--preview", *argv)
+                self.assertEqual(code, 0, preview)
+                self.assertEqual(self.files(), before)
+                code, text = self.main(*argv)
+                self.assertEqual(code, 0, text)
+                written = self.written_since(before)
+                # Unchanged when the switch was off already: never any file but config.json.
+                self.assertLessEqual(set(written), {str(mezmo_settings.config_path())})
+                listed = [line for line in preview.splitlines() if line.startswith("  /")]
+                self.assertEqual(len(listed), 1, listed)
+                self.assertIn("the keys, the MCP entry, the helper and the launcher stay as they are", listed[0])
+
+    def test_linked_codex_files_are_previewed_where_setup_writes_them(self) -> None:
+        # A dotfiles link: write_codex_config and write_grant write the link's target, the backup beside it.
+        dotfiles = self.dir.parent / "dotfiles"
+        dotfiles.mkdir()
+        (dotfiles / "config.toml").write_text('model = "o3"\n', encoding="utf-8")
+        (dotfiles / ".env").write_text("OTHER=1\n", encoding="utf-8")
+        self.codex.mkdir()
+        (self.codex / "config.toml").symlink_to(dotfiles / "config.toml")
+        (self.codex / ".env").symlink_to(dotfiles / ".env")
+        self.assertEqual(mezmo_settings.codex_env_path(), self.codex / ".env")
+        before = self.files()
+        code, preview = self.main("--preview")
+        self.assertEqual(code, 0, preview)
+        code, text = self.main("--key-file", str(self.key_file()), "--delete-key-file")
+        self.assertEqual(code, 0, text)
+        written = self.written_since(before)
+        self.assertIn(str(dotfiles / "config.toml.mezmo-backup"), written)
+        for path in written:
+            with self.subTest(path=path):
+                self.assertIn(path, preview)
+
+    def test_a_service_tokens_key_file_is_in_the_preview(self) -> None:
+        # --governance-key-file saves a second key: the preview names where, though it takes no key file itself.
+        before = self.files()
+        code, preview = self.main("--preview", "--governance", "on")
+        self.assertEqual(code, 0, preview)
+        code, text = self.main("--key-file", str(self.key_file()), "--governance", "on",
+                               "--governance-key-file", str(self.key_file(GOVERNANCE_KEY)), "--delete-key-file")
+        self.assertEqual(code, 0, text)
+        governance = str(mezmo_settings.key_path(mezmo_settings.GOVERNANCE, PRODUCTION_HOST))
+        self.assertIn(governance, self.written_since(before))
+        for path in self.written_since(before):
+            with self.subTest(path=path):
+                self.assertIn(path, preview)
+
+    def test_hook_records_of_another_shape_leave_the_preview_whole(self) -> None:
+        path = self.dir.parent / "hooks.json"
+        for hooks in ([], {"PreToolUse": [{"hooks": {"command": "x"}}]}, {"PreToolUse": [{"hooks": ["x", None]}]},
+                      {"PreToolUse": [{"hooks": [{"statusMessage": "Checking"}, 7]}]}):
+            with self.subTest(hooks=hooks):
+                path.write_text(json.dumps({"hooks": hooks}), encoding="utf-8")
+                lines = mezmo_setup.plugin_hooks(path)
+                self.assertTrue(all(line.startswith("  ") for line in lines), lines)
+
+    def test_an_unreadable_settings_file_fails_the_preview_as_it_fails_setup(self) -> None:
+        self.codex.mkdir()
+        for name, make in (("config.toml", lambda path: path.mkdir()),
+                           ("config.toml", lambda path: path.write_bytes(b"model = \"\xff\"\n")),
+                           ("config.json", lambda path: path.write_text("{broken", encoding="utf-8"))):
+            with self.subTest(name=name):
+                self.setUp()
+                self.codex.mkdir(exist_ok=True)
+                folder = self.codex if name == "config.toml" else self.dir
+                folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+                make(folder / name)
+                for argv in ((), ("--mcp-url", DEV_MCP)):
+                    code, text = self.main("--preview", *argv)
+                    self.assertEqual(code, 1, text)
+                    self.assertIn("FAIL", text)
+                    self.assertIn("Nothing was written", text)
+                    self.assertNotIn("Traceback", text)
+
+    def test_the_preview_takes_no_key_file(self) -> None:
+        with self.assertRaises(SystemExit):
+            with redirect_stderr(StringIO()):
+                mezmo_setup.main(["--preview", "--key-file", str(self.key_file())])
+
+
 class ReviewFixTests(NonInteractiveCase):
     """What the independent review found, kept found."""
 
@@ -995,6 +1193,34 @@ class OneKeyGovernanceTests(NonInteractiveCase):
         self.assertEqual(self.config()["governance"], {PRODUCTION_HOST: False})
         self.assertEqual(mezmo_settings.saved_key(mezmo_settings.PAT, PRODUCTION_HOST).value, KEY)
         self.assert_no_token_written()
+
+    def test_a_failure_only_an_admin_can_fix_says_what_to_ask_for_and_drafts_the_message(self) -> None:
+        # sd:13382: no default policy, an agent with no policy, or a 403 on registering the agent.
+        name = mezmo_settings.agent_identity()[0]
+        cases = (
+            ({"/v3/governance/agent": (400, {"code": "ENODEFAULTPOLICY"})}, "a default policy for agents, or a"
+             " policy for this agent"),
+            ({"/v3/governance/agent": (409, {}), "/governance/workflow/authorize": (403, {"code": "EPOLICYUNASSIGNED"})},
+             "a policy for this agent, or a default policy for agents"),
+        )
+        only = "Only a Mezmo admin can fix this: ask them for "
+        # The token's own permissions, or the user's: a new token can fix it, else an admin.
+        cases = tuple((answers, only + ask) for answers, ask in cases) + (
+            ({"/v3/governance/agent": (403, {})}, "A token created with the agent:write and service_account:read"
+             " permissions fixes this; if your user can't give a token those, ask a Mezmo admin for them."),)
+        for answers, ask in cases:
+            with self.subTest(ask=ask):
+                self.send = self.api(**answers)
+                code, text = self.main("--key-file", str(self.key_file()), "--delete-key-file", "--governance", "on")
+                self.assertEqual(code, 1, text)
+                self.assertIn(ask, text)
+                draft = text[text.index("A message you can send them:"):]
+                self.assertIn(repr(name), draft)
+                self.assertIn("Mezmo account: api.mezmo.com", draft)
+                # After the FAIL line it explains.
+                self.assertLess(text.index("FAIL"), text.index(ask))
+                self.assertNotIn("Traceback", text)
+                self.assert_no_token_written()
 
     def test_admin_default_policy_puts_the_agent_on_an_allow_all_policy_with_the_admin_key(self) -> None:
         # MEZMO_EXPERIMENTAL=admin-default-policy, a bridge until LOG-25677 (mezmo_settings.default_policy_bridge).
@@ -2388,6 +2614,46 @@ class SkillTests(unittest.TestCase):
         governance = {"list_governance_decision", "get_governance_decision"}
         self.assertEqual(offered, set(mezmo_setup.MCP_TOOLS) - governance)
         self.assertNotIn("governance_decision", step.split("1. ", 1)[1])
+
+    def test_the_team_view_groups_one_services_entries_by_person_and_agent(self) -> None:
+        # sd:13372: list_ledger_entries has no person, user or agent filter (mcp-service
+        # crates/mcp-service/src/tools/ledger.rs:46-61), so the agent groups the entries itself.
+        text = " ".join(self.skills()["mezmo-setup"].split())
+        step = text[text.index("## 8. Offer a first try"):]
+        team = step[step.index("1. \"What did my team's agents"):step.index(" 2. ")]
+        for part in ("`target`", "`from_time`", "`utc_offset`", "`limit`", "takes no person or agent filter",
+                     "group its `entries` by `person.name` and `agent` yourself", "`access` is `write`",
+                     "\"Who changed", "`truncated`"):
+            with self.subTest(part=part):
+                self.assertIn(part, team)
+
+    def test_who_changed_counts_only_the_writes_that_ran(self) -> None:
+        # The ledger keeps access=write on a denied or not-run call (mezmo_ledger_hook.py:1114-1123, 1142), and
+        # each entry carries an outcome (mcp-service crates/mcp-service/src/tools/ledger.rs:63-76).
+        text = " ".join(self.skills()["mezmo-setup"].split())
+        step = text[text.index("## 8. Offer a first try"):]
+        team = step[step.index("1. \"What did my team's agents"):step.index(" 2. ")]
+        for part in ("Give each entry its `outcome`", "`access` is `write` and whose `outcome` is `ran`",
+                     "`not_run` (denied, or held and never run) or `failed`", "`decision.status`, never as a change",
+                     "`no_result`, `running` or `unconfirmed` as not confirmed"):
+            with self.subTest(part=part):
+                self.assertIn(part, team)
+        self.assertNotIn("keep the entries whose `access` is `write`.", team)
+        readme = " ".join((ADAPTER_DIR / "README.md").read_text(encoding="utf-8").split())
+        self.assertIn("it counts only `write` calls that ran: a denied, failed or not-run write shows as that, not"
+                      " as a change.", readme)
+
+    def test_it_previews_what_setup_changes_before_handing_over_the_command(self) -> None:
+        # sd:13381: the preview runs in the sandbox, and the person agrees before they run setup.
+        text = " ".join(self.skills()["mezmo-setup"].split())
+        preview = text.index('python3 "<plugin root>/mezmo_setup.py" --preview')
+        self.assertLess(preview, text.index("~/.mezmo/bin/mezmo-setup ```"))
+        step = text[preview:text.index("Check that the setup command exists")]
+        self.assertIn("It reads only, writes nothing and sends nothing.", step)
+        # The inputs the setup command then takes, so the output kept it shows is what that command saves.
+        self.assertIn("Give it the same options as the setup command below", step)
+        self.assertIn("`--keep-output-for`", step)
+        self.assertIn("If they say no, stop: nothing was written.", step)
 
     def test_setup_offers_the_read_only_scan(self) -> None:
         text = " ".join(self.skills()["mezmo-setup"].split())

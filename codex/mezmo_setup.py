@@ -9,6 +9,7 @@ passes, or on a governance service token: setup records which one per environmen
     python3 mezmo_setup.py --key-file PATH --delete-key-file --governance on
     python3 mezmo_setup.py --mcp-url https://mcp.use.dev.mezmo.it/mcp   # another Mezmo environment
     python3 mezmo_setup.py --status            # what is saved, never a key
+    python3 mezmo_setup.py --preview           # what setup would write and what Mezmo records; writes nothing
     python3 mezmo_setup.py --remove            # delete the settings, this environment's keys and the MCP entry
     python3 mezmo_setup.py --scan [--json]     # what this machine could send to Mezmo; reads only, changes nothing;
                                                # experimental: only when MEZMO_EXPERIMENTAL names scan
@@ -85,6 +86,14 @@ Http = Callable[[str, str, str, Optional[bytes]], Tuple[int, Any]]
 
 class SetupError(Exception):
     pass
+
+
+class AdminNeeded(SetupError):
+    """A governance failure only a Mezmo admin can fix: lines says what to ask for, and a message to send them."""
+
+    def __init__(self, detail: str, lines: List[str]) -> None:
+        super().__init__(detail)
+        self.lines = lines
 
 
 class RefuseRedirect(HTTPRedirectHandler):
@@ -204,10 +213,11 @@ class OldServer(SetupError):
         self.detail = detail
 
 
-def connect_agent(api_url: str, key: str, send: Http = http) -> None:
+def connect_agent(api_url: str, key: str, send: Http = http, host: str = "") -> None:
     """Register the agent for the personal access token and run the test call (mezmo_settings.connect_agent).
-    Raises SetupError, saying what failed and who can fix it, unless Mezmo Governance answered the test call;
-    OldServer for a server that predates agents for the token."""
+    Raises SetupError, saying what failed and who can fix it, unless Mezmo Governance answered the test call:
+    OldServer for a server that predates agents for the token, and AdminNeeded, with a message for an admin naming
+    host's account, when only an admin can fix it."""
     import mezmo_governance_hook
 
     def sender(token: str) -> mezmo_settings.JsonSend:
@@ -231,7 +241,8 @@ def connect_agent(api_url: str, key: str, send: Http = http) -> None:
     if result.old_server:
         raise OldServer(result.detail)
     if not result.ok:
-        raise SetupError(result.detail)
+        lines = mezmo_settings.admin_request(result, mezmo_settings.scope_label(host) if host else api_url)
+        raise AdminNeeded(result.detail, lines) if lines else SetupError(result.detail)
     print(f"ok    {result.detail}")
 
 
@@ -321,7 +332,7 @@ def agent_or_service_token(api_url: str, host: str, pat: str, send: Http = http,
     False (the personal access token was asked for). Raises SetupError, and OldServer when the old server finds no
     service token saved or may not use it."""
     try:
-        connect_agent(api_url, pat, send)
+        connect_agent(api_url, pat, send, host)
         return None
     except OldServer as refused:
         if not fallback:
@@ -597,13 +608,18 @@ def mcp_taken() -> Optional[str]:
     return None
 
 
+def backup_path(path: Path) -> Path:
+    """Where write_codex_config keeps config.toml as it was."""
+    return path.with_name(path.name + ".mezmo-backup")
+
+
 def write_codex_config(path: Path, old: str, new: str) -> Optional[Path]:
     """Replace config.toml with new, keeping the old text in a backup beside it. Returns the backup."""
     backup = None
     mode = 0o600
     if old:
         mode = path.stat().st_mode & 0o777
-        backup = path.with_name(path.name + ".mezmo-backup")
+        backup = backup_path(path)
         write_private(backup, old)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     write_private(path, new)
@@ -943,6 +959,8 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
     saved: list = []
     # early: what the settings already say, for a failure after a write that had to come before a key's.
     agent_failure, fell_back, early = "", False, ""
+    # What to ask a Mezmo admin for, printed after the FAIL line it explains.
+    admin_lines: List[str] = []
     try:
         if choices.mcp_url:
             mcp_url = check_url(choices.mcp_url, "the MCP URL")
@@ -1014,6 +1032,7 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
                     base, host, pat, send, fallback=choices.governance_credential != mezmo_settings.PAT)
                 governance_kept = fell_back = governance_key is not None
             except (SetupError, OSError) as error:
+                admin_lines = list(getattr(error, "lines", []))
                 if choices.governance_credential:
                     # An explicit choice is all or nothing: no key is saved until it passed (sd:14195).
                     raise SetupError(str(error)) from error
@@ -1056,6 +1075,8 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
         if early:
             tail += f", except that {early}"
         print(f"FAIL  {error}. {tail}.", file=sys.stderr)
+        for line in admin_lines:
+            print(line, file=sys.stderr)
         return 1
     # Shared with the Claude Code plugin, which may have changed it while this run waited at a prompt: read again,
     # and change only what this run was told or asked.
@@ -1073,12 +1094,7 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
         # Codex doesn't look the token's account up: the Claude Code plugin's record of it would be stale.
         config["accounts"] = {scope: found for scope, found in config["accounts"].items()
                               if mezmo_settings.governance_host(str(scope)) != mezmo_settings.governance_host(host)}
-    if choices.keep_output_for is not None:
-        listed = mezmo_settings.parse_keep_output_for(choices.keep_output_for)
-        if listed is None:
-            config.pop("keep_output_for", None)
-        else:
-            config["keep_output_for"] = listed
+    config = mezmo_settings.with_keep_output_for(config, choices.keep_output_for)
     ledger, governance = config["ledger"] is not False, mezmo_settings.governance_decided(config, host) is True
     try:
         mezmo_settings.write_config(config)
@@ -1136,12 +1152,116 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
             print(f"      the previous config.toml is in {backup}")
     if agent_failure:
         print(f"FAIL  {agent_failure}.", file=sys.stderr)
+        for line in admin_lines:
+            print(line, file=sys.stderr)
         code = 1
     print("next: quit Codex completely and start it again, run /hooks, and trust the five Mezmo hooks")
     if mcp_changed:
         # Codex reads .env only when its process starts, and an app or IDE extension keeps running across sessions.
         print(f"{NEW_SESSION}: the app, the IDE extension and every codex, since it reads .env only when it starts")
     return code
+
+
+def planned_writes(mcp_url: str, host: str, platform: Optional[str] = None) -> List[Tuple[str, str]]:
+    """(where, what) for each place setup writes for mcp_url's host, from the same functions setup writes with."""
+    old = mezmo_settings.read_config() or {}
+    recorded = old.get("key_store") if old.get("key_store") in mezmo_settings.KEY_STORES else None
+    best = mezmo_settings.best_store(platform or sys.platform)
+    codex_config = codex_config_path()
+    real, text = read_codex_config()
+    linked = f" (a link: setup writes {real})" if real != Path(os.path.abspath(codex_config)) else ""
+    rows = [
+        (str(mezmo_settings.config_path()), "the ledger and governance switches, which tools' output is kept and the"
+                                            " key store's name, shared with the Claude Code plugin; never a key"),
+        *((where, f"the personal access token for {host}" if not index
+           else f"the same token instead, only if {store_name(recorded or best)} refuses it")
+          for index, where in enumerate(mezmo_settings.planned_key_locations(recorded, best, mezmo_settings.PAT, host))),
+        *((where, "only if you give setup a service token (--governance-key-file): that token, beside the personal"
+                  " access token")
+          for where in mezmo_settings.planned_key_locations(recorded, best, mezmo_settings.GOVERNANCE, host)),
+        (str(codex_config), f"the [mcp_servers.mezmo] table: {shown_url(mcp_url)}, with only "
+                            f"{' and '.join(MCP_TOOLS)} turned on, run without asking{linked}"),
+    ]
+    if text:
+        # write_codex_config keeps the backup beside the file it writes: a link's target.
+        rows.append((str(backup_path(real)), "config.toml as it was, before setup changes it"))
+    env = mezmo_settings.codex_env_path()
+    env_real = Path(os.path.realpath(env))  # write_grant writes a link's target
+    env_linked = f" (a link: setup writes {env_real})" if env_real != Path(os.path.abspath(env)) else ""
+    rows.append((str(env), f"the line {mezmo_settings.CODEX_HELPER_GRANT}=1, so the MCP header helper may read the"
+                           f" token{env_linked}"))
+    rows += [(str(helper_dir() / name), "a copy of the MCP header helper Codex runs") for name in HELPER_FILES]
+    rows.append((str(mezmo_settings.launcher_path()), "a command that runs this setup again"))
+    return rows
+
+
+HOOKS_FILE = Path(__file__).resolve().parent / "hooks" / "hooks.json"
+
+
+def plugin_hooks(path: Path = HOOKS_FILE) -> List[str]:
+    """The hooks the plugin declares, which setup never writes, from its own hooks.json."""
+    try:
+        hooks = json.loads(path.read_text(encoding="utf-8")).get("hooks") or {}
+        if not isinstance(hooks, dict):
+            raise ValueError("its hooks aren't an object")
+    except (OSError, ValueError, AttributeError) as error:
+        return [f"  can't read {path}: {error}"]
+    lines = []
+    for event, groups in hooks.items():
+        # A record of another shape is skipped, not a crash: the preview still shows the rest.
+        for group in groups if isinstance(groups, list) else []:
+            listed = group.get("hooks") if isinstance(group, dict) else None
+            for hook in listed if isinstance(listed, list) else []:
+                if isinstance(hook, dict):
+                    lines.append(f"  hook {event}: {hook.get('statusMessage') or hook.get('command')}")
+    return lines
+
+
+def switch_writes(choices: "Choices") -> List[Tuple[str, str]]:
+    """What switch_off writes: config.json's switches, and nothing else."""
+    turned = []
+    if choices.governance is False:
+        host = mezmo_settings.client_api_host(mezmo_settings.CODEX)
+        turned.append(f"Mezmo Governance off for {host}" if host else "Mezmo Governance off for every environment")
+    if choices.ledger is False:
+        turned.append("the ledger off")
+    return [(str(mezmo_settings.config_path()), f"only {' and '.join(turned)}; the keys, the MCP entry, the helper"
+                                                " and the launcher stay as they are")]
+
+
+def preview(choices: "Choices") -> int:
+    """Print what setup would change and what Mezmo records, for the inputs setup then takes (--mcp-url,
+    --keep-output-for, --ledger and --governance). Reads only: writes nothing and sends nothing."""
+    old = mezmo_settings.read_config() or {}
+    if old.get("unreadable"):
+        # As setup stops: it never replaces a config.json it can't read.
+        print(f"FAIL  {mezmo_settings.config_path()} can't be read. Fix or delete it, then run setup again."
+              " Nothing was written.", file=sys.stderr)
+        return 1
+    try:
+        url = check_url(choices.mcp_url, "the MCP URL") if choices.mcp_url else current_mcp_url()
+        host = mezmo_settings.api_host(url)
+        # As setup decides: a run that only turns switches off writes config.json and nothing else.
+        rows = switch_writes(choices) if old and switches_off_only(choices) and codex_set_up() \
+            else planned_writes(url, host)
+    except (SetupError, mezmo_settings.SettingsError) as error:
+        print(f"FAIL  {error}. Nothing was written.", file=sys.stderr)
+        return 1
+    # config.json as setup then leaves it: the output kept is what the ledger records.
+    planned = mezmo_settings.with_keep_output_for(old, choices.keep_output_for)
+    print("Setup has written nothing yet. When you run it, it writes:")
+    for where, what in rows:
+        print(f"  {where}: {what}")
+    print("The plugin brings its own hooks; setup writes none of them, and Codex runs them only once you trust them"
+          " in /hooks:")
+    for line in plugin_hooks():
+        print(line)
+    for line in mezmo_settings.privacy_summary(mezmo_settings.api_base(url), "each tool call", planned,
+                                               choices.governance):
+        print(line)
+    if choices.ledger is False:
+        print("  The ledger is off, as you asked: none of the ledger's records are sent.")
+    return 0
 
 
 def status(platform: Optional[str] = None, named_url: Optional[str] = None) -> int:
@@ -1299,9 +1419,13 @@ def remove() -> int:
 def main(argv: Optional[list] = None) -> int:
     # No abbreviations: --key must never be read as --key-file, or any other option.
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
-    parser.add_argument("--remove", action="store_true", help="delete the settings, this environment's keys and the MCP entry")
-    parser.add_argument("--status", action="store_true", help="show what is saved, never a key")
-    parser.add_argument("--scan", action="store_true",
+    # One mode at a time: --remove with --preview, a read-only mode, ran remove.
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--remove", action="store_true", help="delete the settings, this environment's keys and the MCP entry")
+    mode.add_argument("--status", action="store_true", help="show what is saved, never a key")
+    mode.add_argument("--preview", action="store_true",
+                      help="list what setup would write and what Mezmo records; writes nothing")
+    mode.add_argument("--scan", action="store_true",
                         help="list what this machine could send to Mezmo and propose pipeline sources; changes nothing")
     parser.add_argument("--json", action="store_true", help="with --scan, print the result as JSON")
     parser.add_argument("--ledger", choices=("on", "off"), help="turn the ledger on or off (default: as saved, else on)")
@@ -1329,9 +1453,9 @@ def main(argv: Optional[list] = None) -> int:
     )
     args = parser.parse_args(argv)
     files = [path for path in (args.key_file, args.governance_key_file) if path is not None]
-    if (args.scan or args.remove or args.status) and (files or args.delete_key_file):
+    if (args.scan or args.remove or args.status or args.preview) and (files or args.delete_key_file):
         # Refused here, before the try: its finally deletes the key files, which these never read or save.
-        parser.error("--scan, --remove and --status take no key file: leave out --key-file,"
+        parser.error("--scan, --remove, --status and --preview take no key file: leave out --key-file,"
                      " --governance-key-file and --delete-key-file")
     if args.governance_credential and args.governance_key_file is not None:
         parser.error("--governance-key-file chooses the service token: leave out --governance-credential")
@@ -1355,6 +1479,8 @@ def main(argv: Optional[list] = None) -> int:
         choices = Choices(args.mcp_url, args.key_file, args.keep_key, governance, args.governance_key_file,
                           args.replace_mcp, ledger, args.keep_output_for, args.skip_codex_check,
                           CREDENTIAL_FLAG.get(args.governance_credential or ""))
+        if args.preview:
+            return preview(choices)
         return setup(choices=choices)
     except (EOFError, KeyboardInterrupt):
         print("\nstopped; nothing was saved", file=sys.stderr)

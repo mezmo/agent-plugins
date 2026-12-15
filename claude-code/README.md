@@ -82,8 +82,11 @@ status.
    it. The ledger, Mezmo MCP and governance all use this one token.
    For someone with no Mezmo account, setup can give a signup link first, with
    `MEZMO_EXPERIMENTAL=signup-link` ([experimental](../README.md#experimental-demo-flags)).
-3. **Run `/mezmo:setup`.** It is the only setup: it reads the token from the clipboard, checks it
-   with Mezmo and saves it, turns the [ledger](#ledger) on, connects [Mezmo MCP](#mezmo-mcp), and
+3. **Run `/mezmo:setup`.** It is the only setup. Before it writes anything, it shows a preview
+   (`mezmo_setup.py preview`, which writes nothing and takes the same `--mcp-url`, `--here` and
+   `--keep-output-for` as the commands after it): each file and key store entry it may write,
+   the telemetry settings, their backup and `./mezmo-managed-settings.json` included, the hooks and MCP server the plugin brings, and what Mezmo records, and asks whether to go on.
+   Then it reads the token from the clipboard, checks it with Mezmo and saves it, turns the [ledger](#ledger) on, connects [Mezmo MCP](#mezmo-mcp), and
    asks whether to turn on [governance](#governance) and [telemetry](#telemetry). Then run
    `/reload-plugins`, or start a new session.
 
@@ -95,6 +98,11 @@ status.
    as `Ledger: last send 16:14:40 UTC to api.mezmo.com, HTTP 202, 2 events`, whether the
    `mezmo` MCP server connects, and this session's id (from `CLAUDE_CODE_SESSION_ID`), which
    Claude passes to `list_ledger_entries` to read back its own calls.
+   Ask "what did my team's agents do on `checkout/prod` today?" or "who changed
+   `checkout/prod`?": Claude reads that service's ledger entries for everyone in the account and
+   groups them by person and agent itself, since `list_ledger_entries` has no person filter.
+   A change is a write call that ran: a denied, failed or not-run write shows as that, not as a
+   change.
    Each environment's URLs: [URLs for each Mezmo environment](../README.md#urls-for-each-mezmo-environment).
 5. **Investigate**: ask Claude to investigate an incident. It joins the incident's
    [investigation](#investigations) and reads the ledger first, so it sees what other agents and
@@ -271,7 +279,10 @@ Mezmo applies the account's default policy; the Codex plugin and a rerun reuse i
 sends a test call and turns governance on only if Mezmo answers it. When it can't, it keeps
 governance off and says what failed and who can fix it: an admin sets a default policy, grants
 the token `agent:write` and `service_account:read`, or deactivates another agent with your
-instance id; or you create a new token for a deactivated agent. With a service key, setup checks
+instance id; or you create a new token for a deactivated agent. When only an admin can fix it,
+such as a missing default policy for agents or a policy for this agent, setup says what to ask
+for and prints a short message to send your admin, naming the account and the agent and never a
+key. With a service key, setup checks
 it with a status lookup that records nothing, and governance runs on the agent bound to that
 key's service account.
 

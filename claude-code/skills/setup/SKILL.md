@@ -40,6 +40,25 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" preflight
 Stop on failure and report the upgrade instruction. Python 3.9+ and Claude Code 2.1.295+ are
 required. If `python3` isn't found, tell the user the plugin needs Python 3.9 or later, and stop.
 
+### Preview what setup changes
+
+Before the first command that writes (`url`, `save-key` or `set`), show the user what setup may
+change and what Mezmo records, once the prerequisites pass:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" preview [--mcp-url <url>] [--here] [--keep-output-for <list>] [--governance on]
+```
+
+Give it the `--mcp-url` and `--here` the arguments name, and the `--keep-output-for` and
+`--governance on` the later commands get once the user chose them: it takes the inputs those
+commands take, never a token or a key file. It reads only and writes nothing. It
+lists each file and key store entry setup may write, the hooks and MCP server the plugin brings,
+and what Mezmo records: every tool call with its arguments, under the user's name, with output
+kept only for the tools on the `Output kept for:` list. Show it as printed, then ask in one
+AskUserQuestion call whether to go on. If they say no, stop: nothing was written. If the user
+picks A different Mezmo account for this project in step 3, run it again with `--here` before
+section 4.
+
 ## 2. The environment, only when the user names one
 
 If the arguments include `--mcp-url <url>`, save it first. With `--here`, it applies only to this
@@ -181,9 +200,11 @@ list: `mezmo` for the Mezmo MCP server, a Claude Code tool (`Bash`) or a pattern
 name (`mcp__github__*`; another plugin's server is `mcp__plugin_<plugin>_<server>__*`). Read,
 Edit, Grep, WebFetch and the like never send output, listed or not. Keep `mezmo` in
 it unless they say otherwise. Before saving, tell them that whatever those tools print is then
-stored in the ledger and that this is their responsibility, and get a yes:
+stored in the ledger and that this is their responsibility. Show what the ledger then keeps by
+running the preview again with the same list, and get a yes:
 
 ```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" preview --keep-output-for "mezmo,Bash"
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" set --keep-output-for "mezmo,Bash"
 ```
 
@@ -238,10 +259,18 @@ the account's default policy. The Codex plugin and a rerun reuse that agent. The
 call, and turns governance on only if Mezmo answers it. Otherwise it prints `FAIL`, keeps governance
 off and exits 1. Relay what it names, and who can fix it:
 
-- No default policy: an admin sets one in Mezmo Governance, then the user runs setup again.
+- No default policy, or the agent setup found already registered has no policy: an admin assigns
+  this agent a policy, or sets a default policy for agents, in Mezmo Governance; then the user runs
+  setup again.
 - The agent is deactivated: the user creates a new personal access token and saves it.
 - The token lacks a permission it names (`agent:write`, `service_account:read`,
   `access_token:read`): an admin grants it, or the user makes a token that has it.
+
+When only an admin can fix it, setup prints `Only a Mezmo admin can fix this: ask them for`
+what is missing (a default policy for agents, or a policy for this agent), then a short message
+the user can send their admin. For the two permissions it says a new token that has them fixes
+it, and drafts the message for when the user's own role can't give a token those. It names the account and the agent, never a
+key. Show the user both, as printed, and offer no workaround.
 - Another active agent has this user and machine's instance id: an admin deactivates it.
 
 While governance runs on the token, `save-key --kind pat` registers and tests a new token before it
@@ -359,8 +388,15 @@ what setup turned on, not by which tools are loaded: the Mezmo MCP connects only
 so a new setup has none of them yet. Take the first three whose switch is on, in this order. If the
 MCP is not connected yet, say "After you reload, try:" before them.
 
-1. Ledger on: "What did my team's agents do on `<service/env>` in the last 24 hours?"
-   (`list_ledger_entries` with `target`; each entry names the person.) Ask for the service.
+1. Ledger on: "What did my team's agents do on `<service/env>` today?" (`list_ledger_entries` with
+   `target` `<service/env>`, `from_time` the start of today, `utc_offset` from `date +%z` and `limit`
+   500. It reads one service's calls by everyone in the account, and takes no person or agent filter,
+   so group its `entries` by `person.name` and `agent` yourself, with no person for a headless run.
+   Give each entry its `outcome`. "Who changed `<service/env>`?" is the same call: count as a change
+   only an entry whose `access` is `write` and whose `outcome` is `ran`. Show a write whose `outcome`
+   is `not_run` (denied, or held and never run) or `failed` as that, with its `decision.status`, never
+   as a change; and one that is `no_result`, `running` or `unconfirmed` as not confirmed. Say so when
+   `truncated` is true.) Ask for the service.
 2. Governance on: "Explain the last Governance decision and which role can approve it."
    (`list_governance_decision`, then `get_governance_decision`: its `approver_role_id`.)
 3. Ledger on: "What did I do in this session?" (`list_ledger_entries` with this session's id from

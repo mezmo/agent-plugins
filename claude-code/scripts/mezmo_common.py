@@ -275,6 +275,13 @@ def key_file_main(argv: Optional[Sequence[str]] = None) -> int:
         return 1
 
 
+def planned_key_file() -> str:
+    """Where create-key-file makes its file, for the setup preview: a new private folder in the temp folder.
+    key_file_main stays byte-identical to codex's copy, so the name is written out here; a preview test checks
+    it against the file create-key-file makes."""
+    return str(pathlib.Path(tempfile.gettempdir()) / "mezmo-key-<random>" / "key")
+
+
 def resolve_key(explicit: Optional[str], environ: Mapping[str, str] = os.environ) -> Optional[str]:
     """An explicit --key, else MEZMO_INGESTION_KEY."""
     return explicit or environ.get(KEY_ENV_VAR) or None

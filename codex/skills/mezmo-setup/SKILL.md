@@ -107,6 +107,19 @@ Tell the user, briefly:
 
 ## 4. They run setup in their terminal
 
+First show what setup will change, inside the sandbox:
+
+```bash
+python3 "<plugin root>/mezmo_setup.py" --preview
+```
+
+Give it the same options as the setup command below (`--mcp-url`, `--ledger off`, `--governance`,
+`--keep-output-for`): what it shows is what that command writes. It takes no key file, and refuses
+`--remove`, `--status` and `--scan`. It reads only, writes nothing and sends nothing. It lists each file and key store entry setup writes, the hooks the plugin brings, and what
+Mezmo records: every tool call with its arguments, under their name, with output kept only for the
+tools on the `Output kept for:` list. Show it as printed and ask whether to go on. If they say no,
+stop: nothing was written.
+
 Check that the setup command exists, inside the sandbox:
 
 ```bash
@@ -150,8 +163,13 @@ check passes. If the governance test call fails, setup saves the rest with gover
 - The agent is deactivated: they create a new personal access token and run setup again.
 - The token lacks a permission it names (`agent:write`, `service_account:read`,
   `access_token:read`): an admin grants it, or they make a token that has it.
-- Another active agent has this user and machine's instance id: an admin deactivates it. The ledger switch is shared with the Claude Code plugin on this
-machine. Governance is on or off per Mezmo environment, and applies to Claude Code wherever it uses
+- Another active agent has this user and machine's instance id: an admin deactivates it.
+
+When only an admin can fix it, setup prints `Only a Mezmo admin can fix this: ask them for`
+what is missing, then a short message they can send their admin (for the two permissions, a new
+token that has them fixes it first), naming the account and the
+agent and never a key. If they pasted it to you, help them send it as is. The ledger switch is
+shared with the Claude Code plugin on this machine. Governance is on or off per Mezmo environment, and applies to Claude Code wherever it uses
 the same one. Ask them to tell you when
 it's done, and what it printed if it failed.
 
@@ -248,8 +266,15 @@ so offer a try only when `--status` shows the ledger on and the Codex MCP line s
 entry (not `not set up` or `(not written by setup)`), and never a governance one. End with up to
 two numbered one-line offers; the person picks one or none:
 
-1. "What did my team's agents do on `<service/env>` in the last 24 hours?" (`list_ledger_entries`
-   with `target`; each entry names the person.) Ask for the service.
+1. "What did my team's agents do on `<service/env>` today?" (`list_ledger_entries` with `target`
+   `<service/env>`, `from_time` the start of today, `utc_offset` from `date +%z` and `limit` 500. It
+   reads one service's calls by everyone in the account, and takes no person or agent filter, so
+   group its `entries` by `person.name` and `agent` yourself, with no person for a headless run.
+   Give each entry its `outcome`. "Who changed `<service/env>`?" is the same call: count as a change
+   only an entry whose `access` is `write` and whose `outcome` is `ran`. Show a write whose `outcome`
+   is `not_run` (denied, or held and never run) or `failed` as that, with its `decision.status`, never
+   as a change; and one that is `no_result`, `running` or `unconfirmed` as not confirmed. Say so when
+   `truncated` is true.) Ask for the service.
 2. "Catch up on an incident." (`get_ledger_investigation` with its PagerDuty, Jira or Slack key.)
 
 With the ledger off or no MCP entry of setup's, offer none.

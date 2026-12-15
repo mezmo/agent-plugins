@@ -146,9 +146,10 @@ def read_config() -> Optional[dict]:
 DEFAULT_KEEP_OUTPUT_FOR = ("mezmo",)
 
 
-def keep_output_for() -> tuple:
-    """The tools whose output the ledger records, as setup saved them, else the Mezmo MCP server's."""
-    saved = (read_config() or {}).get("keep_output_for")
+def keep_output_for(config: Optional[dict] = None) -> tuple:
+    """The tools whose output the ledger records, as setup saved them in config (by default config.json's), else the
+    Mezmo MCP server's."""
+    saved = ((read_config() if config is None else config) or {}).get("keep_output_for")
     if _valid_keep_output_for(saved):
         return tuple(dict.fromkeys(entry.strip() for entry in saved if entry.strip()))
     return DEFAULT_KEEP_OUTPUT_FOR
@@ -185,15 +186,27 @@ def parse_keep_output_for(text: str) -> Optional[list]:
     return list(dict.fromkeys(entry.strip() for entry in text.split(",") if entry.strip()))
 
 
+def with_keep_output_for(config: dict, text: Optional[str]) -> dict:
+    """config with setup's --keep-output-for applied, as both setups save it and both previews show it: None leaves
+    it as it is, 'default' drops the saved list."""
+    if text is None:
+        return dict(config)
+    listed = parse_keep_output_for(text)
+    rest = {name: value for name, value in config.items() if name != "keep_output_for"}
+    return rest if listed is None else {**rest, "keep_output_for": listed}
+
+
 def keeps_outside_default() -> bool:
     return any(entry.lower() not in DEFAULT_KEEP_OUTPUT_FOR for entry in keep_output_for())
 
 
-def keep_output_line() -> str:
-    saved = (read_config() or {}).get("keep_output_for")
+def keep_output_line(config: Optional[dict] = None) -> str:
+    """The output kept, in words, as config (by default config.json's) has it."""
+    config = (read_config() if config is None else config) or {}
+    saved = config.get("keep_output_for")
     ignored = "" if saved is None or _valid_keep_output_for(saved) else (
         f" (keep_output_for in {config_path()} is not a list of names, so it is ignored)")
-    listed = keep_output_for()
+    listed = keep_output_for(config)
     if not listed:
         return "Output kept for: no tool, not even the Mezmo MCP server's (every call is recorded without its output)"
     default = " (the default)" if listed == DEFAULT_KEEP_OUTPUT_FOR else ""
@@ -705,6 +718,45 @@ def keychain_account(kind: str, host: str) -> str:
     return f"{host} {kind}"
 
 
+def key_location(store: str, kind: str, host: str) -> str:
+    """Where write_key puts a key in store, for the setup preview: a file's path, else the store's entry."""
+    if store == KEY_FILE:
+        return str(key_path(kind, host))
+    where = "the macOS Keychain" if store == KEYCHAIN else "the desktop keyring (secret-tool)"
+    return f"{where}, service {KEYCHAIN_SERVICE!r}, account {keychain_account(kind, host)!r}"
+
+
+def planned_key_locations(recorded: Optional[str], best: str, kind: str, host: str) -> List[str]:
+    """Where saving a key puts it, for the preview, as both setups save it: the store config.json names (recorded),
+    else the best one this machine has and, if that one refuses the key, the private file they fall back to."""
+    store = recorded or best
+    found = [key_location(store, kind, host)]
+    if not recorded and store != KEY_FILE:
+        found.append(key_location(KEY_FILE, kind, host))
+    return found
+
+
+def privacy_summary(api: str, governed: str, config: Optional[dict] = None,
+                    governance: Optional[bool] = None) -> List[str]:
+    """What Mezmo records once setup is done, for the preview both setups print before any write (sd:13381).
+    governed: the calls governance checks, in words. config: config.json as setup will leave it, for the output
+    kept. governance: as the person asked, None when not asked. Plain words, never a key."""
+    checks = (f"{governed}, with its arguments, goes to Mezmo Governance at {api} before it runs. Setup registers an"
+              f" agent named {agent_identity()[0]!r} and sends it one test call.")
+    return [
+        "What Mezmo records:",
+        "  The ledger, while it is on: every tool call, with its arguments, as the person the token belongs"
+        f" to, sent to {api}{LEDGER_PATH}.",
+        f"  {keep_output_line(config)}.",
+        "  In an investigation you join, what the agent writes between its calls too, in its own words, as the"
+        " investigation's steps.",
+        ("  Governance stays off: no call goes to Mezmo Governance." if governance is False
+         else f"  Governance, which you turn on: {checks}" if governance
+         else f"  Governance, only if you turn it on: {checks}"),
+        "  Checking the token sends an empty ledger batch, so nothing is recorded.",
+    ]
+
+
 def keychain_command(action: str, kind: str, host: str) -> list:
     return ["security", action, "-s", KEYCHAIN_SERVICE, "-a", keychain_account(kind, host)]
 
@@ -1087,13 +1139,49 @@ BRIDGE = "[experimental: admin-default-policy]"
 JsonSend = Callable[[str, str, Optional[dict]], Tuple[int, dict]]
 
 
+# What only a Mezmo admin can give when governance setup stops (sd:13382), as admin_request names it.
+ASK_DEFAULT_POLICY = "a default policy for agents, or a policy for this agent"
+ASK_AGENT_POLICY = "a policy for this agent, or a default policy for agents"
+ASK_PERMISSION = "the agent:write and service_account:read permissions"
+ADMIN_ASKS = {
+    ASK_DEFAULT_POLICY: ("the account has no default policy for agents",
+                         "set a default policy for agents in Mezmo Governance, or assign my agent a policy"),
+    ASK_AGENT_POLICY: ("my agent has no policy and no default policy applies to it",
+                       "assign my agent a policy in Mezmo Governance, or set a default policy for agents"),
+    ASK_PERMISSION: ("my user lacks the agent:write or service_account:read permission",
+                     "grant my user the agent:write and service_account:read permissions"),
+}
+# The first line admin_request prints, by ask: a token's own permissions the person can fix with a new token.
+ADMIN_LEAD = {
+    ASK_PERMISSION: "A token created with the agent:write and service_account:read permissions fixes this; if your"
+                    " user can't give a token those, ask a Mezmo admin for them.",
+}
+
+
 class AgentCheck(NamedTuple):
     ok: bool
     # What happened, or what failed and who can fix it. Never holds a key.
     detail: str
+    # One of ADMIN_ASKS when only a Mezmo admin can fix the failure, else "".
+    admin_ask: str = ""
     # Registration was refused because the server has no agents for a personal access token
     # (OLD_SERVER): governance can run there only on a governance service token.
     old_server: bool = False
+
+
+def admin_request(check: AgentCheck, account: str) -> List[str]:
+    """What to ask a Mezmo admin for, then a short message the person can send them, naming the account and this
+    machine's agent and never a key. [] when the failure needs no admin."""
+    if check.ok or check.admin_ask not in ADMIN_ASKS:
+        return []
+    name, instance_id = agent_identity()
+    why, give = ADMIN_ASKS[check.admin_ask]
+    lead = ADMIN_LEAD.get(check.admin_ask) or f"Only a Mezmo admin can fix this: ask them for {check.admin_ask}."
+    return [
+        f"{lead} A message you can send them:",
+        f"  I'm setting up Mezmo Governance for my coding agent {name!r} (instance id {instance_id}; Mezmo account:"
+        f" {account}), and setup stopped because {why}. Could you {give}? I'll run setup again after.",
+    ]
 
 
 def agent_identity() -> Tuple[str, str]:
@@ -1131,7 +1219,7 @@ def connect_agent(send: JsonSend, base: str, probe: dict, admin: Optional[Callab
         return _refused("registering the agent", status, code, user_id)
     registered = status != 409
     if code == "ENODEFAULTPOLICY":
-        result = AgentCheck(False, NO_DEFAULT_POLICY)
+        result = AgentCheck(False, NO_DEFAULT_POLICY, ASK_DEFAULT_POLICY)
     else:
         result = probe_agent(send, base, probe, registered, instance_id)
     # experimental_preflight above passed, so this read raises nothing.
@@ -1164,9 +1252,9 @@ def probe_agent(send: JsonSend, base: str, probe: dict, registered: Optional[boo
             "the agent for this personal access token was deactivated in Mezmo Governance. A new token is needed:"
             f" {PAT_WHERE}, then run setup again with it"))
     if code == "ENODEFAULTPOLICY" or (code == "EPOLICYUNASSIGNED" and registered):
-        return AgentCheck(False, NO_DEFAULT_POLICY)
+        return AgentCheck(False, NO_DEFAULT_POLICY, ASK_DEFAULT_POLICY)
     if code == "EPOLICYUNASSIGNED":
-        return AgentCheck(False, UNASSIGNED_POLICY)
+        return AgentCheck(False, UNASSIGNED_POLICY, ASK_AGENT_POLICY)
     if code == "ENOAGENT" and registered is False:
         return AgentCheck(False, (
             f"another active agent already has the instance id {instance_id!r}. An admin"
@@ -1388,7 +1476,7 @@ def _refused(step: str, status: int, code: str, user_id: Optional[str], register
     if status == 403:
         return AgentCheck(False, detail + (
             "The personal access token lacks the agent:write or service_account:read permission: create one that has"
-            f" both ({PAT_WHERE}), or ask an admin for them"))
+            f" both ({PAT_WHERE}), or ask an admin for them"), ASK_PERMISSION)
     if status == 400 and code == "EINVAL" and user_id:
         # Sent with the caller's own user id, which a 9.18.0 server takes: only an older one refuses it.
         return AgentCheck(False, detail + OLD_SERVER, old_server=True)

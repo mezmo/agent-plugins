@@ -3,9 +3,11 @@
 import contextlib
 import hashlib
 import io
+import itertools
 import json
 import os
 import pathlib
+import re
 import shlex
 import sys
 import subprocess
@@ -1028,6 +1030,59 @@ class OneKeyGovernanceTests(SetupTestCase):
                 self.assertFalse(ms.governance_on_for("api.mezmo.com"))
                 self.assert_no_token_written_or_shown(out, err)
 
+    def test_a_failure_only_an_admin_can_fix_says_what_to_ask_for_and_drafts_the_message(self) -> None:
+        # sd:13382: no default policy, an agent with no policy, or a 403 on registering the agent.
+        name = ms.agent_identity()[0]
+        only = "Only a Mezmo admin can fix this: ask them for "
+        cases = (
+            ({"/v3/governance/agent": (400, {"code": "ENODEFAULTPOLICY"})}, only + "a default policy for agents, or a"
+             " policy for this agent", "set a default policy for agents in Mezmo Governance"),
+            ({"/governance/workflow/authorize": (403, {"code": "EPOLICYUNASSIGNED"})}, only + "a default policy for agents",
+             "the account has no default policy for agents"),
+            ({"/v3/governance/agent": (409, {}), "/governance/workflow/authorize": (403, {"code": "EPOLICYUNASSIGNED"})},
+             only + "a policy for this agent, or a default policy for agents", "assign my agent a policy"),
+            # The token's own permissions, or the user's: a new token can fix it, else an admin.
+            ({"/v3/governance/agent": (403, {})}, "A token created with the agent:write and service_account:read"
+             " permissions fixes this; if your user can't give a token those, ask a Mezmo admin for them.",
+             "grant my user the agent:write and service_account:read permissions"),
+        )
+        for answers, ask, message in cases:
+            with self.subTest(ask=ask, answers=answers):
+                code, out, err = self.run_setup("set", "--governance", "on", send=FakeApi(**answers))
+                self.assertEqual(code, 1, out)
+                self.assertIn(ask, out)
+                self.assertIn("A message you can send them:", out)
+                draft = out[out.index("A message you can send them:"):]
+                self.assertIn(message, draft)
+                self.assertIn(repr(name), draft)
+                self.assertIn("Mezmo account: api.mezmo.com", draft)
+                self.assertNotIn("Traceback", err)
+                self.assertFalse(ms.governance_on_for("api.mezmo.com"))
+                self.assert_no_token_written_or_shown(out, err)
+        # A failure the person fixes alone drafts nothing.
+        code, out, _ = self.run_setup(
+            "set", "--governance", "on", send=FakeApi(**{"/governance/workflow/authorize": (403, {"code": "EAGENTINACTIVE"})}))
+        self.assertEqual(code, 1)
+        self.assertNotIn("A message you can send them", out)
+
+    def test_a_new_tokens_admin_ask_names_its_own_account_not_the_saved_one(self) -> None:
+        # A token for account B replaces account A's on the same host: the ask is for B, which config.json names
+        # only once the save is done.
+        ms.write_config({**ms.read_config(), "governance": {"api.mezmo.com": True},
+                         "accounts": {"api.mezmo.com": {"account": "accta", "company": "Old Co"}}})
+        token_id = "5f1e2d3c4b5a69788796a5b4"
+        api = FakeApi(**{
+            "/v3/auth/token": (200, {"data": [{"account_id": token_id, "user_id": "64f1c2e5a1b2c3d4e5f6a7b8"}]}),
+            f"/v3/auth/account/{token_id}": (200, {"data": {"account": "acctb", "company": "New Co"}}),
+            "/v3/governance/agent": (400, {"code": "ENODEFAULTPOLICY"})})
+        code, out, err = self.run_setup("save-key", "--kind", "pat", "--key-file",
+                                        ReviewFixTests.key_file(self, NEW_PAT), "--delete-key-file", send=api)
+        self.assertEqual(code, 1, out + err)
+        draft = out[out.index("A message you can send them:"):]
+        self.assertIn("Mezmo account: acctb (New Co) on api.mezmo.com", draft)
+        self.assertNotIn("accta", draft)
+        self.assert_no_token_written_or_shown(out, err)
+
     def test_admin_default_policy_puts_the_agent_on_an_allow_all_policy_with_the_admin_key(self) -> None:
         # MEZMO_EXPERIMENTAL=admin-default-policy, a bridge until LOG-25677 (mezmo_settings.default_policy_bridge).
         admin = "canary-admin-key-8c03f1"
@@ -1418,6 +1473,218 @@ class OneKeyGovernanceTests(SetupTestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("save-key --kind pat", err)
         self.assertFalse(ms.governance_on_for("api.mezmo.com"))
+
+
+class PreviewTests(SetupTestCase):
+    """sd:13381: preview lists every place setup then writes, from the same functions, and writes nothing itself."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        store = patch.object(ms, "best_store", lambda platform=None: ms.KEY_FILE)
+        store.start()
+        self.addCleanup(store.stop)
+
+    def files(self) -> dict:
+        return {path: path.read_bytes() for path in self.home.rglob("*") if path.is_file()}
+
+    def written_after(self, before: dict) -> list:
+        return sorted(str(path) for path, data in self.files().items() if before.get(path) != data)
+
+    def preview(self, *argv: str) -> str:
+        before = self.files()
+        code, out, err = self.run_setup("preview", *argv)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.files(), before, "preview wrote a file")
+        return out
+
+    def test_every_file_a_user_wide_setup_writes_is_in_its_preview(self) -> None:
+        out = self.preview("--mcp-url", DEV)
+        before = self.files()
+        api = FakeApi()
+        key = ReviewFixTests.key_file(self, PAT)
+        for argv in (("url", "--mcp-url", DEV),
+                     ("save-key", "--kind", "pat", "--key-file", key, "--delete-key-file", "--mcp-url", DEV),
+                     ("set", "--ledger", "on", "--governance", "on", "--mcp-url", DEV)):
+            code, step_out, err = self.run_setup(*argv, send=api)
+            self.assertEqual(code, 0, step_out + err)
+        written = self.written_after(before)
+        self.assertGreaterEqual(len(written), 3, written)
+        for path in written:
+            self.assertIn(path, out)
+        self.assertNotIn(PAT, out)
+
+    def test_every_file_a_here_setup_writes_is_in_its_preview(self) -> None:
+        out = self.preview("--here")
+        before = self.files()
+        key = ReviewFixTests.key_file(self, PAT)
+        code, step_out, err = self.run_setup("save-key", "--kind", "pat", "--key-file", key, "--delete-key-file",
+                                             "--here", send=FakeSend((202, '{"accepted": 0}')))
+        self.assertEqual(code, 0, step_out + err)
+        written = self.written_after(before)
+        self.assertIn(str(self.cwd / ".claude" / "settings.local.json"), written)
+        for path in written:
+            # The token's own account, which only the save finds: the preview names the environment's key folder.
+            self.assertIn(path.split("#", 1)[0], out)
+
+    def test_the_preview_takes_no_option_that_writes(self) -> None:
+        # A subcommand: no other command's option, the writing ones included, gets in.
+        key = ReviewFixTests.key_file(self, PAT)
+        before = self.files()
+        for argv in (("--key-file", key), ("--from-clipboard",), ("--delete-key-file",), ("--default",),
+                     ("--kind", "pat"), ("--apply",), ("--source", "http"), ("--json",)):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit) as raised, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                setup.main(["preview", *argv], send=FakeSend(), cwd=self.cwd)
+            self.assertEqual(raised.exception.code, 2)
+        self.assertEqual(self.files(), before)
+        self.assertTrue(pathlib.Path(key).exists())
+
+    def test_the_preview_lists_what_setup_then_writes_for_every_input(self) -> None:
+        # For each input the skill passes on, the files, key entries and output kept the preview names are what
+        # setup then writes. A changed environment drops the saved account; a refused keychain falls back to a file.
+        token_id = "5f1e2d3c4b5a69788796a5b4"
+        for mcp_url, here, keep, account, store in itertools.product(
+                (None, DEV), (False, True), (None, "mezmo,Bash", ""), (None, "accta"),
+                (ms.KEY_FILE, ms.KEYCHAIN, "refused")):
+            with self.subTest(mcp_url=mcp_url, here=here, keep=keep, account=account, store=store):
+                self.setUp()
+                if account:
+                    path = self.home / ".claude" / "settings.json"
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(json.dumps({"env": {ms.ACCOUNT_ENV: account}}))
+                keys: list = []
+                real_write = ms.write_key
+
+                def write_key(where, kind, host, value, real_write=real_write, keys=keys, store=store):  # type: ignore[no-untyped-def]
+                    if where != ms.KEY_FILE and store == "refused":
+                        raise ms.SettingsError("the keychain is locked")
+                    keys.append(ms.key_location(where, kind, host))
+                    if where == ms.KEY_FILE:
+                        real_write(where, kind, host, value)
+                best = ms.KEY_FILE if store == ms.KEY_FILE else ms.KEYCHAIN
+                api = FakeApi(**{
+                    "/v3/auth/token": (200, {"data": [{"account_id": token_id, "user_id": "64f1c2e5a1b2c3d4e5f6a7b8"}]}),
+                    f"/v3/auth/account/{token_id}": (200, {"data": {"account": account or "acctb", "company": "Co"}})})
+                given = ("--mcp-url", mcp_url) if mcp_url else ()
+                where = ("--here",) if here else ()
+                kept = ("--keep-output-for", keep) if keep is not None else ()
+                with patch.object(ms, "best_store", lambda platform=None, best=best: best), \
+                        patch.object(ms, "write_key", write_key):
+                    out = self.preview(*given, *where, *kept)
+                    before = self.files()
+                    steps = ([("url", *given, *where)] if mcp_url else []) + [
+                        ("save-key", "--kind", "pat", "--key-file", ReviewFixTests.key_file(self, PAT),
+                         "--delete-key-file", *given, *where),
+                        ("set", "--ledger", "on", *kept)]
+                    for argv in steps:
+                        code, step_out, err = self.run_setup(*argv, send=api)
+                        self.assertEqual(code, 0, f"{argv}: {step_out}{err}")
+                # The token's own account, which only the save finds, is a placeholder in a --here preview.
+                found = f"#{account or 'acctb'}"
+                shown = out.replace(f"#{setup.TOKENS_ACCOUNT}", found)
+                for path in self.written_after(before):
+                    self.assertIn(path, shown)
+                self.assertEqual(len(keys), 1, keys)
+                self.assertIn(keys[0], shown)
+                self.assertIn(ms.keep_output_line(), out)
+
+    def test_the_preview_lists_what_each_telemetry_step_writes(self) -> None:
+        # The skill's telemetry steps run claude_code_otel.py: Just me writes the user settings, through a dotfiles
+        # link, and a timestamped backup beside them; My organization writes ./mezmo-managed-settings.json, which
+        # holds the ingestion key. Every file either writes is in the preview, for each state the settings are in.
+        import claude_code_otel
+        self.addCleanup(os.chdir, os.getcwd())
+        command = {"configure": ["configure"],
+                   "managed": ["managed", "--output", f"./{claude_code_otel.MANAGED_OUTPUT}"]}
+        for step, existing, linked in itertools.product(command, (False, True), (False, True)):
+            with self.subTest(step=step, existing=existing, linked=linked):
+                self.setUp()
+                os.chdir(self.cwd)
+                settings = self.home / ".claude" / "settings.json"
+                real = self.home / "dotfiles" / "settings.json" if linked else settings
+                real.parent.mkdir(parents=True, exist_ok=True)
+                settings.parent.mkdir(parents=True, exist_ok=True)
+                if existing:
+                    real.write_text("{}\n")
+                if linked:
+                    settings.symlink_to(real)
+                out = self.preview()
+                before = self.files()
+                environ = dict(os.environ, MEZMO_INGESTION_KEY="0123456789abcdef0123456789abcdef")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(claude_code_otel.main(command[step], environ=environ), 0)
+                written = [path for path in self.written_after(before) if not pathlib.Path(path).is_symlink()]
+                self.assertTrue(written)
+                listed = {os.path.realpath(line[2:].split(": ", 1)[0]) for line in out.splitlines()
+                          if line.startswith("  /")}
+                for path in written:
+                    shown = path.split(".mezmo-backup-")[0] + ".mezmo-backup-<UTC time>" \
+                        if ".mezmo-backup-" in path else path
+                    self.assertIn(os.path.realpath(shown), listed)
+
+    def test_the_preview_lists_the_private_key_file_and_a_first_pipelines_key(self) -> None:
+        # The skill's private-file fallback makes a file in a new temp folder; a first pipeline saves its source's
+        # access key in the key store setup chose.
+        import mezmo_common
+        import mezmo_pipeline
+        temp = self.home / "tmp"
+        temp.mkdir()
+        with patch.object(tempfile, "tempdir", str(temp)):
+            out = self.preview()
+            made = io.StringIO()
+            with contextlib.redirect_stdout(made):
+                self.assertEqual(mezmo_common.key_file_main(["create-key-file"]), 0)
+        self.assertIn(f"  {re.sub(r'mezmo-key-[^/]+', 'mezmo-key-<random>', made.getvalue().strip())}: ", out)
+        key = ReviewFixTests.key_file(self, PAT)
+        code, step_out, err = self.run_setup("save-key", "--kind", "pat", "--key-file", key, "--delete-key-file",
+                                             send=FakeApi())
+        self.assertEqual(code, 0, step_out + err)
+        saved: list = []
+
+        def apply(built, send, raw, base, ingest, save, out):  # type: ignore[no-untyped-def]
+            save(mezmo_pipeline.KEY_KIND.format("route-1"), "pipeline-key")
+            return 0
+        with patch.object(mezmo_pipeline, "apply", apply), patch.dict(os.environ, MEZMO_EXPERIMENTAL="first-pipeline"), \
+                patch.object(ms, "write_key", lambda store, kind, host, value: saved.append(
+                    ms.key_location(store, kind, host))):
+            code, step_out, err = self.run_setup("first-pipeline", "--source", "http", "--apply", send=FakeApi())
+        self.assertEqual(code, 0, step_out + err)
+        self.assertEqual(len(saved), 1, saved)
+        self.assertIn(f"  {saved[0].replace('route-1', '<route id>')}: ", out)
+
+    def test_hook_records_of_another_shape_leave_the_preview_whole(self) -> None:
+        root = self.home / "plugin"
+        (root / "hooks").mkdir(parents=True)
+        for hooks in ([], {"PreToolUse": [{"hooks": {"command": "x"}}]}, {"PreToolUse": [{"hooks": ["x", None]}]},
+                      {"PreToolUse": [{"matcher": "Bash", "hooks": [{"command": "scripts/ledger_hook.py"}, 7]}]}):
+            with self.subTest(hooks=hooks):
+                (root / "hooks" / "hooks.json").write_text(json.dumps({"hooks": hooks}))
+                with patch.object(setup, "PLUGIN_ROOT", root):
+                    out = self.preview()
+                self.assertIn("MCP server mezmo, at https://mcp.mezmo.com/mcp", out)
+                self.assertIn("What Mezmo records:", out)
+
+    def test_an_unreadable_hooks_file_is_named_and_the_rest_still_shows(self) -> None:
+        root = self.home / "plugin"
+        (root / "hooks").mkdir(parents=True)
+        (root / "hooks" / "hooks.json").write_text("{not json")
+        with patch.object(setup, "PLUGIN_ROOT", root):
+            out = self.preview()
+        self.assertIn(f"can't read {root / 'hooks' / 'hooks.json'}", out)
+        self.assertIn("MCP server mezmo, at https://mcp.mezmo.com/mcp", out)
+        self.assertIn("What Mezmo records:", out)
+
+    def test_it_names_the_plugins_hooks_and_mcp_server_and_what_mezmo_records(self) -> None:
+        out = self.preview()
+        for part in ("hook governance_hook.py: PreToolUse", "hook ledger_hook.py: PreToolUse",
+                     "MCP server mezmo, at https://mcp.mezmo.com/mcp", "setup writes none of them",
+                     "every tool call, with its arguments, as the person the token belongs to",
+                     "Output kept for: mezmo (the default); every other call is recorded without its output",
+                     "Governance, only if you turn it on: each Bash and MCP tool call",
+                     "In an investigation you join, what the agent writes between its calls",
+                     "Setup has written nothing yet"):
+            with self.subTest(part=part):
+                self.assertIn(part, out)
 
 
 class RemoveTests(SetupTestCase):
