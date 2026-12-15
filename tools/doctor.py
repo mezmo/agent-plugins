@@ -1317,6 +1317,18 @@ def check_codex_plugin(report: Report, plugins: list, hooks: Optional[list], why
     trust_fix = "start codex, run /hooks, and trust all five Mezmo hooks"
     for plugin in plugins:
         report.line("ok", "Codex plugin", f"{plugin} is installed")
+    old = [plugin for plugin in plugins if plugin.startswith("mezmo-governance@")]
+    for plugin in old:
+        # Renamed to mezmo in 0.14.0. Codex keeps the old one, hooks and all, and never says it gets no more updates.
+        # It goes last, so its governance hook runs until the new one is trusted.
+        new, remove = f"mezmo@{plugin.partition('@')[2]}", f"codex plugin remove {plugin}"
+        if len(old) < len(plugins):
+            report.line("warn", "Codex plugin name", f"{plugin}, the plugin's old name, is installed beside the new one,"
+                        " so every Mezmo hook runs twice", f"trust all five hooks of {new} in /hooks, then run {remove}")
+        else:
+            report.line("warn", "Codex plugin name", f"{plugin} is the plugin's old name and gets no updates",
+                        f"run codex plugin marketplace upgrade {new.partition('@')[2]}, then codex plugin add {new}, start"
+                        f" codex and trust all five hooks of {new} in /hooks, then run {remove}")
     if hooks is None:
         report.line("info", "Codex plugin trust", f"not checked: {why}", trust_fix)
         return smokes
@@ -1340,7 +1352,7 @@ def check_codex(report: Report, version: Optional[tuple]) -> Optional[list]:
     path = codex_dir() / "hooks.json"
     found = mezmo_handlers(as_dict(as_dict(read_json(path)).get("hooks")).get("PreToolUse"))
     config = read_text(codex_dir() / "config.toml") or ""
-    plugins = re.findall(r'^\[plugins\."(mezmo-governance@[^"]+)"\][ \t]*$', config, re.M)
+    plugins = re.findall(r'^\[plugins\."(mezmo(?:-governance)?@[^"]+)"\][ \t]*$', config, re.M)
     if not found and not plugins:
         return None
     features = toml_table(config, "features") or ""

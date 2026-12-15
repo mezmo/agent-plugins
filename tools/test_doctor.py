@@ -1751,23 +1751,25 @@ class CodexTests(DoctorTestCase):
 class CodexPluginTests(DoctorTestCase):
     """The native plugin: `codex app-server` hooks/list answers for trust, as Codex 0.163.0 did live."""
 
-    def install(self, trust: str = "trusted", enabled: bool = True, listed: bool = True, server: str = "") -> None:
-        folder = self.home / ".codex/plugins/cache/mezmo/mezmo-governance/0.2.0"
+    def install(self, trust: str = "trusted", enabled: bool = True, listed: bool = True, server: str = "",
+                name: str = "mezmo", also: str = "") -> None:
+        folder = self.home / ".codex/plugins/cache/mezmo" / name / "0.2.0"
         shutil.copytree(REPO / "codex", folder, dirs_exist_ok=True)
-        self.write(".codex/config.toml", '[plugins."mezmo-governance@mezmo"]\nenabled = true\n')
-        key = "mezmo-governance@mezmo:hooks/hooks.json"
+        self.write(".codex/config.toml", "".join(f'[plugins."{each}@mezmo"]\nenabled = true\n' for each in (name, also) if each))
+        plugin = f"{name}@mezmo"
+        key = f"{plugin}:hooks/hooks.json"
         # The second handler of each group is the ledger hook, which governs nothing: untrusted here, it must fail no check.
         hooks = [
-            {"key": f"{key}:pre_tool_use:0:0", "eventName": "preToolUse", "pluginId": "mezmo-governance@mezmo",
+            {"key": f"{key}:pre_tool_use:0:0", "eventName": "preToolUse", "pluginId": plugin,
              "command": f'python3 "{folder}/mezmo_governance_hook.py" || {{ exit 2; }}',
              "enabled": enabled, "currentHash": "sha256:aa", "trustStatus": trust},
-            {"key": f"{key}:pre_tool_use:0:1", "eventName": "preToolUse", "pluginId": "mezmo-governance@mezmo",
+            {"key": f"{key}:pre_tool_use:0:1", "eventName": "preToolUse", "pluginId": plugin,
              "command": f'python3 "{folder}/mezmo_ledger_hook.py" || true',
              "enabled": True, "currentHash": "sha256:cc", "trustStatus": "untrusted"},
-            {"key": f"{key}:post_tool_use:0:0", "eventName": "postToolUse", "pluginId": "mezmo-governance@mezmo",
+            {"key": f"{key}:post_tool_use:0:0", "eventName": "postToolUse", "pluginId": plugin,
              "command": f'python3 "{folder}/mezmo_governance_hook.py"',
              "enabled": True, "currentHash": "sha256:bb", "trustStatus": "untrusted"},
-            {"key": f"{key}:post_tool_use:0:1", "eventName": "postToolUse", "pluginId": "mezmo-governance@mezmo",
+            {"key": f"{key}:post_tool_use:0:1", "eventName": "postToolUse", "pluginId": plugin,
              "command": f'python3 "{folder}/mezmo_ledger_hook.py" || true',
              "enabled": True, "currentHash": "sha256:dd", "trustStatus": "untrusted"},
         ]
@@ -1782,7 +1784,7 @@ class CodexPluginTests(DoctorTestCase):
                 result = self.doctor()
 
                 self.assertEqual(result.returncode, 0, result.stdout)
-                self.assertIn("mezmo-governance@mezmo is installed", self.assertStatus(result, "Codex plugin", "ok"))
+                self.assertIn("mezmo@mezmo is installed", self.assertStatus(result, "Codex plugin", "ok"))
                 self.assertIn(f"hook is {trust}", self.assertStatus(result, "Codex plugin trust", "ok"))
                 self.assertStatus(result, "Codex smoke", "ok")
                 self.assertNotIn("not installed", result.stdout)
@@ -1790,6 +1792,34 @@ class CodexPluginTests(DoctorTestCase):
                 self.assertEqual([call[1].get("method") for call in calls], ["initialize", "initialized", "hooks/list"])
                 self.assertEqual(calls[0][0], ["app-server"])
                 self.calls.unlink()
+
+    def test_the_old_plugin_name_says_how_to_move_without_a_gap_in_governance(self) -> None:
+        # Codex keeps the old plugin and its hooks after the rename, at its last version, and says nothing.
+        self.install(name="mezmo-governance")
+
+        result = self.doctor()
+
+        line = self.assertStatus(result, "Codex plugin name", "warn")
+        self.assertIn("mezmo-governance@mezmo is the plugin's old name and gets no updates", line)
+        steps = ("codex plugin marketplace upgrade mezmo", "codex plugin add mezmo@mezmo", "/hooks",
+                 "codex plugin remove mezmo-governance@mezmo")
+        places = [line.index(step) for step in steps]
+        self.assertEqual(places, sorted(places), line)
+        self.assertIn("hook is trusted", self.assertStatus(result, "Codex plugin trust", "ok"))
+
+    def test_both_plugin_names_at_once_say_the_hooks_run_twice(self) -> None:
+        self.install(also="mezmo-governance")
+
+        line = self.assertStatus(self.doctor(), "Codex plugin name", "warn")
+
+        self.assertIn("every Mezmo hook runs twice", line)
+        self.assertIn("codex plugin remove mezmo-governance@mezmo", line)
+        self.assertNotIn("codex plugin add", line)
+
+    def test_the_new_plugin_name_alone_warns_of_nothing(self) -> None:
+        self.install()
+
+        self.assertEqual(self.lines(self.doctor(), "Codex plugin name"), [])
 
     def test_an_untrusted_changed_off_or_missing_hook_fails(self) -> None:
         cases = [

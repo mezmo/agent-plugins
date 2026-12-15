@@ -124,10 +124,10 @@ chosen or recorded, else a saved service key before the personal access token), 
 and when the other one takes over. Show it as printed and ask whether to go on. If they say no,
 stop: nothing was written.
 
-Check that the setup command exists, inside the sandbox:
+Check that the setup command exists and finds this plugin, inside the sandbox:
 
 ```bash
-test -x ~/.mezmo/bin/mezmo-setup && echo ok
+grep -qsF '"cache" / "mezmo" / "mezmo")' ~/.mezmo/bin/mezmo-setup && echo ok
 ```
 
 If it prints `ok`, ask the user to run this in a terminal, outside Codex:
@@ -138,9 +138,9 @@ If it prints `ok`, ask the user to run this in a terminal, outside Codex:
 
 For another Mezmo environment, add `--mcp-url <url>` to that command.
 
-If it doesn't exist yet, give them `python3 "<plugin root>/mezmo_setup.py"` with `<plugin root>`
-written out: the one time you show the path. Once setup saves, `~/.mezmo/bin/mezmo-setup` exists
-for next time.
+If it prints nothing, the command doesn't exist yet or looks for the plugin's old name,
+`mezmo-governance`. Give them `python3 "<plugin root>/mezmo_setup.py"` with `<plugin root>` written
+out: the one time you show the path. Once setup saves, `~/.mezmo/bin/mezmo-setup` works for next time.
 
 Add `--ledger off` if they want the ledger off (`--ledger on` turns it back on; otherwise it stays as saved), `--keep-key` to keep a saved token, `--governance on`
 or `--governance off` if they said, `--mcp-url <url>` only for another environment they named, and

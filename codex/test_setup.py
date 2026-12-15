@@ -728,11 +728,37 @@ class NonInteractiveTests(NonInteractiveCase):
             return result.stdout
 
         self.assertIn("MCP URL:", run("--status"))
-        cache = self.codex / "plugins" / "cache" / "mezmo" / "mezmo-governance"
+        cache = self.codex / "plugins" / "cache" / "mezmo" / "mezmo"
         for version in ("0.9.1", "0.10.0", "0.7.0"):
             (cache / version).mkdir(parents=True)
             (cache / version / "mezmo_setup.py").write_text(f"import sys\nprint({version!r}, sys.argv[1:])\n", encoding="utf-8")
         self.assertEqual(run("--status"), "0.10.0 ['--status']\n")
+
+    def test_the_skill_tells_a_launcher_for_the_old_plugin_name_from_this_one(self) -> None:
+        # The old name's launcher outlives its plugin, so the skill must not hand it over.
+        skill = (ADAPTER_DIR / "skills" / "mezmo-setup" / "SKILL.md").read_text(encoding="utf-8")
+        (check,) = [line for line in skill.splitlines() if line.endswith("mezmo-setup && echo ok")]
+        launcher = mezmo_settings.install_launcher()
+        check = check.replace("~/.mezmo/bin/mezmo-setup", str(launcher))
+
+        def ok() -> str:
+            return REAL_RUN(["sh", "-c", check], capture_output=True, text=True, timeout=30, check=False).stdout
+
+        self.assertEqual(ok(), "ok\n")
+        new = launcher.read_text(encoding="utf-8")
+        old = new.replace('"mezmo" / "mezmo")', '"mezmo" / "mezmo-governance")')
+        self.assertNotEqual(old, new)
+        launcher.write_text(old, encoding="utf-8")
+        self.assertEqual(ok(), "")
+        launcher.unlink()
+        self.assertEqual(ok(), "")
+
+    def test_the_plugin_has_the_claude_code_plugins_name(self) -> None:
+        root = ADAPTER_DIR.parent
+        names = {json.loads((root / path).read_text(encoding="utf-8"))["name"]
+                 for path in ("codex/.codex-plugin/plugin.json", "claude-code/.claude-plugin/plugin.json")}
+        (listed,) = json.loads((root / ".agents/plugins/marketplace.json").read_text(encoding="utf-8"))["plugins"]
+        self.assertEqual(names | {listed["name"]}, {"mezmo"})
 
     def test_the_helper_prints_the_header_for_the_entrys_host_as_codex_runs_it(self) -> None:
         if os.name == "nt":

@@ -183,7 +183,7 @@ Needs Codex 0.174.0 or later.
 
    ```bash
    codex plugin marketplace add mezmo/agent-plugins
-   codex plugin add mezmo-governance@mezmo
+   codex plugin add mezmo@mezmo
    ```
 
    Then the person starts Codex again.
