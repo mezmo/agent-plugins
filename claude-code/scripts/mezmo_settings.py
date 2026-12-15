@@ -1687,10 +1687,10 @@ def version(path):
 
 
 home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
-found = sorted((home / "plugins" / "cache" / "mezmo" / "mezmo-governance").glob("*/mezmo_setup.py"), key=version)
+found = sorted((home / "plugins" / "cache" / "mezmo" / "mezmo").glob("*/mezmo_setup.py"), key=version)
 setup = found[-1] if found else Path(INSTALLED)
 if not setup.is_file():
-    sys.exit("mezmo-setup: no Mezmo plugin for Codex is installed: run codex plugin add mezmo-governance@mezmo")
+    sys.exit("mezmo-setup: no Mezmo plugin for Codex is installed: run codex plugin add mezmo@mezmo")
 os.execv(sys.executable, [sys.executable, str(setup), *sys.argv[1:]])
 '''
 

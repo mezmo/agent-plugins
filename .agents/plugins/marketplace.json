@@ -5,7 +5,7 @@
   },
   "plugins": [
     {
-      "name": "mezmo-governance",
+      "name": "mezmo",
       "source": "./codex",
       "description": "Keep a shared activity record across agents, draw on memory of past investigations when Codex works an incident, and optionally govern Codex's local tool calls with your Mezmo policies."
     }

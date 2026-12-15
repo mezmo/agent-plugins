@@ -529,7 +529,7 @@ class GetStartedTests(unittest.TestCase):
         commands = {
             "claude-code": ("claude plugin marketplace add mezmo/agent-plugins", "claude plugin install mezmo@mezmo",
                             "/plugin marketplace add mezmo/agent-plugins", "/plugin install mezmo@mezmo"),
-            "codex": ("codex plugin marketplace add mezmo/agent-plugins", "codex plugin add mezmo-governance@mezmo"),
+            "codex": ("codex plugin marketplace add mezmo/agent-plugins", "codex plugin add mezmo@mezmo"),
         }
         for plugin, lines in commands.items():
             readme = (self.REPO / plugin / "README.md").read_text(encoding="utf-8")

@@ -22,7 +22,7 @@ Mezmo needs Codex 0.174.0 or later (`brew upgrade --cask codex` or
 [The Mezmo MCP](#the-mezmo-mcp) for why.
 
 1. `codex plugin marketplace add mezmo/agent-plugins`
-2. `codex plugin add mezmo-governance@mezmo`
+2. `codex plugin add mezmo@mezmo`
 3. Start `codex` as usual, in the default sandbox. Until Mezmo is set up,
    the hooks let every call run and record nothing, and Codex warns once a
    session "Mezmo isn't set up" (once the hooks are trusted, step 5).
@@ -52,7 +52,7 @@ Mezmo needs Codex 0.174.0 or later (`brew upgrade --cask codex` or
 
 Codex picks a plugin's skill when your request matches it. To name one
 yourself, type `$` and pick it, or run `/skills`: Codex lists them as
-`mezmo-governance:mezmo-setup` and `mezmo-governance:mezmo-investigate`. For the [file install](#install), which has no skills, see
+`mezmo:mezmo-setup` and `mezmo:mezmo-investigate`. For the [file install](#install), which has no skills, see
 [Setup](#setup) and [Incident investigations](#incident-investigations).
 
 ## Setup
@@ -416,7 +416,7 @@ ledger handler shares the group, so a narrower `matcher` also narrows what the
 
 ```bash
 codex plugin marketplace add mezmo/agent-plugins
-codex plugin add mezmo-governance@mezmo
+codex plugin add mezmo@mezmo
 ```
 
 Then start Codex and ask it to "set up Mezmo", or run
@@ -428,6 +428,22 @@ trust; `smoke` checks only the file install. For a headless setup, see
 [Codex CLI, Copilot CLI and Droid](../README.md#codex-cli-copilot-cli-and-droid).
 
 ### Upgrading
+
+**The plugin was `mezmo-governance` before 0.14.0; it is now `mezmo`.** Codex
+does not move you: the old one keeps running at its last version, gets no
+updates, and Codex doesn't say so (seen on 0.177.4). Move in this order, so a
+governance hook runs the whole time:
+
+1. `codex plugin marketplace upgrade mezmo`, then
+   `codex plugin add mezmo@mezmo`.
+2. Start `codex`, run `/hooks`, and trust all five hooks of `mezmo@mezmo`.
+   Until you remove the old plugin, every Mezmo hook runs twice.
+3. `codex plugin remove mezmo-governance@mezmo`.
+4. Ask Codex to "set up Mezmo", and run the command it gives you. Your saved
+   tokens and settings stay; setup rewrites `~/.mezmo/bin/mezmo-setup`, which
+   still looks for the old plugin.
+
+`./mezmo-governance doctor codex` warns while the old plugin is installed.
 
 A version without the ledger hook registered two hook entries; this one
 registers four. What follows about trust was read from the Codex 0.167.0
