@@ -42,8 +42,9 @@ Ask first: **"Do you already have a Mezmo account?"** Never assume the person ne
 never skip the question. Both answers lead to the same token and setup steps.
 
 - **An existing account:** the person signs in to the Mezmo web app. If status in step 1 shows a
-  `Governance service token for <host>, from an older setup` line, setup moves Governance to the
-  personal access token.
+  `Governance for <host> sends: the governance service token` line, setup keeps it there. It
+  switches to the personal access token only when the person asks for that, or when Mezmo refuses
+  the service token.
 - **A new account:** the person signs up at https://www.mezmo.com/platform/governance and verifies
   their email. If colleagues already use Mezmo, they ask them for an invite rather than start a new
   account.

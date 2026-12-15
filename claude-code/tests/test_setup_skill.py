@@ -480,8 +480,12 @@ class GetStartedTests(unittest.TestCase):
                 self.assertLess(account.index(self.QUESTION), min(existing, new))
                 self.assertLess(max(existing, new), token)
                 self.assertIn("signs in to the Mezmo web app", account[existing:new])
-                self.assertIn("governance service token for", account[existing:new].lower())
-                self.assertIn("setup moves Governance to the personal access token", account[existing:new])
+                # Setup keeps a saved service token for Governance (sd:14195): a switch or a refusal moves it.
+                self.assertIn("`Governance for <host> sends: the governance service token`", account[existing:new])
+                self.assertIn("setup keeps it there", account[existing:new])
+                self.assertIn("only when the person asks for that, or when Mezmo refuses the service token",
+                              account[existing:new])
+                self.assertNotIn("older setup", account)
                 self.assertIn("verifies their email", account[new:token])
                 self.assertIn("ask them for an invite rather than start a new account", account[new:token])
                 # Setup registers a new agent with no policy of its own, so an existing account's policy does not
@@ -489,10 +493,10 @@ class GetStartedTests(unittest.TestCase):
                 self.assertNotIn("already has a Governance policy", text)
                 self.assertIn("a Mezmo admin sets one in Mezmo Governance, or assigns the agent a policy if it is already registered", text)
                 self.assertIn("This holds for an existing account too.", text)
-        # The older-setup line the skill points at is the one status prints.
+        # The line both texts point at is the one status prints.
         source = (ROOT / "scripts" / "mezmo_setup.py").read_text(encoding="utf-8")
-        self.assertIn('f"Governance service token for {label}, from an older setup: {shown}"', source)
-        self.assertIn("`Governance service token for <host>, from an older setup`", self.skill)
+        self.assertIn('f"Governance for {label} sends: {what}"', source)
+        self.assertIn('"the governance service token"', source)
         # Both agents' sections reach the token through the question.
         for agent in ("## Claude Code", "## Codex"):
             section = self.guide[self.guide.index(agent):]
@@ -560,7 +564,8 @@ class GetStartedTests(unittest.TestCase):
         # What the guide says matches the code: the file, the hidden prompt, and the agent with no policy.
         setup = " ".join((ROOT / "skills" / "setup" / "SKILL.md").read_text(encoding="utf-8").split())
         self.assertIn("Pass new tokens through the clipboard", setup)
-        self.assertIn("It registers an agent for the token, named for this user and machine, with no policy", setup)
+        self.assertIn("On the personal access token, it registers an agent for the token, named for this user and"
+                      " machine, with no policy", setup)
         codex = (self.REPO / "codex" / "mezmo_setup.py").read_text(encoding="utf-8")
         self.assertIn("mezmo_settings.ask_hidden(", codex)
         source = (ROOT / "scripts" / "mezmo_settings.py").read_text(encoding="utf-8")
