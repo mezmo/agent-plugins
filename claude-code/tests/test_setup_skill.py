@@ -539,6 +539,11 @@ class GetStartedTests(unittest.TestCase):
                     self.assertIn(line, readme)
         self.assertIn("/mezmo:setup governance", self.guide)
         self.assertIn("~/.mezmo/bin/mezmo-setup --governance on", self.guide)
+        # The old Codex plugin has the skill too, and its saved command stops working once that plugin is gone.
+        codex = " ".join(self.guide[self.guide.index("## Codex"):self.guide.index("## Other agent")].split())
+        self.assertIn("If `codex plugin list` shows `mezmo-governance@mezmo`, the plugin's old name", codex)
+        self.assertIn("tree/main/codex#upgrading", codex)
+        self.assertIn("If that file doesn't exist yet, or the old plugin wrote it, the `mezmo-setup` skill gives", codex)
         self.assertIn("Don't run setup yourself.", self.guide)
         self.assertIn("echo mezmo-check-<nonce>", self.guide)
 

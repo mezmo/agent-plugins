@@ -186,6 +186,10 @@ Needs Codex 0.174.0 or later.
    codex plugin add mezmo@mezmo
    ```
 
+   If `codex plugin list` shows `mezmo-governance@mezmo`, the plugin's old
+   name, move to the new one first, even though Codex has the skill:
+   [Upgrading](https://github.com/mezmo/agent-plugins/tree/main/codex#upgrading).
+
    Then the person starts Codex again.
 2. **The account and the token**, as in section 2: ask the account
    question first.
@@ -197,8 +201,9 @@ Needs Codex 0.174.0 or later.
    ```
 
    For another environment, add `--mcp-url <url>`. If that file doesn't
-   exist yet, the `mezmo-setup` skill gives the first-run command. Setup
-   asks for the token at a prompt that shows nothing.
+   exist yet, or the old plugin wrote it, the `mezmo-setup` skill gives the
+   first-run command. Setup asks for the token at a prompt that shows
+   nothing.
 4. **If setup prints `FAIL`**, relay the line: it names the fix and who
    makes it. With no default policy, a Mezmo admin sets one in Mezmo
    Governance, or assigns the agent a policy if it is already
