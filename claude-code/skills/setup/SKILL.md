@@ -46,15 +46,18 @@ Before the first command that writes (`url`, `save-key` or `set`), show the user
 change and what Mezmo records, once the prerequisites pass:
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" preview [--mcp-url <url>] [--here] [--keep-output-for <list>] [--governance on]
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" preview [--mcp-url <url>] [--here] [--keep-output-for <list>] [--governance on] [--governance-credential pat|service-token]
 ```
 
-Give it the `--mcp-url` and `--here` the arguments name, and the `--keep-output-for` and
-`--governance on` the later commands get once the user chose them: it takes the inputs those
-commands take, never a token or a key file. It reads only and writes nothing. It
+Give it the `--mcp-url` and `--here` the arguments name, and the `--keep-output-for`,
+`--governance on` and `--governance-credential` the later commands get once the user chose them: it
+takes the inputs those commands take, never a token or a key file. Like `set`, it refuses
+`--governance-credential` without `--governance on`. It reads only and writes nothing. It
 lists each file and key store entry setup may write, the hooks and MCP server the plugin brings,
 and what Mezmo records: every tool call with its arguments, under the user's name, with output
-kept only for the tools on the `Output kept for:` list. Show it as printed, then ask in one
+kept only for the tools on the `Output kept for:` list. Its Governance line says which key
+governance sends (the one chosen or recorded, else a saved service key before the personal access
+token), how setup checks that key, and when the other one takes over. Show it as printed, then ask in one
 AskUserQuestion call whether to go on. If they say no, stop: nothing was written. If the user
 picks A different Mezmo account for this project in step 3, run it again with `--here` before
 section 4.
@@ -266,13 +269,13 @@ off and exits 1. Relay what it names, and who can fix it:
 - The agent is deactivated: the user creates a new personal access token and saves it.
 - The token lacks a permission it names (`agent:write`, `service_account:read`,
   `access_token:read`): an admin grants it, or the user makes a token that has it.
+- Another active agent has this user and machine's instance id: an admin deactivates it.
 
 When only an admin can fix it, setup prints `Only a Mezmo admin can fix this: ask them for`
 what is missing (a default policy for agents, or a policy for this agent), then a short message
 the user can send their admin. For the two permissions it says a new token that has them fixes
 it, and drafts the message for when the user's own role can't give a token those. It names the account and the agent, never a
 key. Show the user both, as printed, and offer no workaround.
-- Another active agent has this user and machine's instance id: an admin deactivates it.
 
 While governance runs on the token, `save-key --kind pat` registers and tests a new token before it
 saves it. On the service token, `set` checks it with a status lookup that records nothing.

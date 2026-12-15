@@ -986,6 +986,11 @@ def revoked_service_token_api() -> FakeApi:
     return FakeApi(**{"/governance/workflow/authorize": (401, {})}, post_authorize=(200, {"approved": True}))
 
 
+def both_keys_api(**answers) -> FakeApi:  # type: ignore[no-untyped-def]
+    """FakeApi where governance takes either key: the status lookup answers 404 (GET), the test call passes (POST)."""
+    return FakeApi(**{"/governance/workflow/authorize": (404, {}), **answers}, post_authorize=(200, {"approved": True}))
+
+
 class OneKeyGovernanceTests(SetupTestCase):
     """Governance on the personal access token: setup registers its agent and turns governance on only once the
     agent answers a test call."""
@@ -1756,6 +1761,86 @@ class PreviewTests(SetupTestCase):
             with self.subTest(governance=governance, given=given):
                 ms.write_config({"ledger": True, "governance": governance})
                 self.assertIn(shown, self.preview(*given))
+
+    def test_the_preview_names_the_credential_set_then_sends(self) -> None:
+        # sd:13372 on sd:14195: either key runs governance. The preview states the choice set then makes: the named
+        # key, else the recorded one, else a saved service token; how it is checked; and when the other takes over.
+        host, service = "api.mezmo.com", token("preview_service_canary", "sts")
+        rule = "It sends the governance service token if one is saved or given, else the personal access token."
+        pat_recorded = "It sends the personal access token, as setup recorded."
+        service_recorded = "It sends the governance service token, as setup recorded."
+        takes_over = "If Mezmo refuses a saved service token (HTTP 401 or 403), setup with governance on moves to a saved"
+        old_server = "On a Mezmo server too old for that agent, a saved service token runs governance instead."
+        too_old = {"/v3/governance/agent": (400, {"code": "EINVAL", "message": "Bad Request"})}
+        both, pat, sts = (ms.PAT, ms.GOVERNANCE), (ms.PAT,), (ms.GOVERNANCE,)
+        for recorded, saved, named, api, shown, sent in (
+                (None, both, None, both_keys_api(), (rule, takes_over, old_server), ms.GOVERNANCE),
+                (None, pat, None, both_keys_api(), (rule,), ms.PAT),
+                (None, sts, None, both_keys_api(), (rule,), ms.GOVERNANCE),
+                (None, both, None, revoked_service_token_api(), (rule, takes_over), ms.PAT),
+                (ms.PAT, both, None, both_keys_api(), (pat_recorded, old_server), ms.PAT),
+                (ms.PAT, both, None, both_keys_api(**too_old), (pat_recorded, old_server), ms.GOVERNANCE),
+                (ms.PAT, sts, None, both_keys_api(), (pat_recorded, "If it is no longer saved, setup stops"), None),
+                (ms.GOVERNANCE, both, None, both_keys_api(), (service_recorded, takes_over), ms.GOVERNANCE),
+                (ms.GOVERNANCE, pat, None, both_keys_api(), (service_recorded, "If it is no longer saved, setup stops"), None),
+                (ms.GOVERNANCE, both, "pat", both_keys_api(), ("It sends the personal access token, as you chose.",), ms.PAT),
+                (ms.PAT, both, "service-token", both_keys_api(),
+                 ("It sends the governance service token, as you chose.",), ms.GOVERNANCE),
+                (None, both, "pat", both_keys_api(**too_old), ("setup stops rather than send the other token",), None),
+                (None, both, "service-token", revoked_service_token_api(),
+                 ("setup stops rather than send the other token",), None)):
+            with self.subTest(recorded=recorded, saved=saved, named=named, sent=sent):
+                self.setUp()
+                data = {"ledger": True, "governance": {host: False}, "key_store": ms.KEY_FILE}
+                ms.write_config(ms.with_governance_credential(data, host, recorded) if recorded else data)
+                for kind in saved:
+                    mezmo_env.save_key(str(self.home), kind, PAT if kind == ms.PAT else service, host)
+                given = ("--governance", "on") + (("--governance-credential", named) if named else ())
+                out = self.preview(*given)
+                for part in shown:
+                    self.assertIn(part, out)
+                if named:
+                    self.assertNotIn(takes_over, out)
+                    self.assertNotIn(old_server, out)
+                code, step_out, err = self.run_setup("set", *given, send=api)
+                self.assertEqual(code, 0 if sent else 1, step_out + err)
+                self.assertEqual(ms.governance_on_for(host), sent is not None)
+                if sent:
+                    self.assertEqual(ms.governance_key(host).kind, sent)
+                if ("POST", "/v3/governance/agent") in api.paths():
+                    self.assertIn("registers an agent named", out)
+                for secret in (PAT, service):
+                    self.assertNotIn(secret, out)
+
+    def test_a_here_preview_claims_no_recorded_choice_for_an_account_it_does_not_know(self) -> None:
+        # The token's own account is found by the save: it may have a recorded choice.
+        data = {"ledger": True, "governance": {"api.mezmo.com#accta": True}}
+        ms.write_config(ms.with_governance_credential(data, "api.mezmo.com#accta", ms.PAT))
+        self.assertIn("It sends the token setup recorded for the token's own account, if any; else the governance"
+                      " service token if one is saved or given, else the personal access token.",
+                      self.preview("--here", "--governance", "on"))
+
+    def test_the_preview_refuses_a_credential_without_governance_on_as_set_does(self) -> None:
+        for given in ((), ("--governance", "off")):
+            with self.subTest(given=given):
+                argv = (*given, "--governance-credential", "pat")
+                code, out, err = self.run_setup("preview", *argv)
+                self.assertEqual((code, out), (1, ""))
+                self.assertEqual(err, self.run_setup("set", *argv)[2])
+                self.assertIn("--governance-credential goes with --governance on", err)
+
+    def test_the_preview_lists_where_a_service_token_is_saved(self) -> None:
+        # save-key --kind governance saves it, beside the personal access token or alone.
+        out = self.preview()
+        before = self.files()
+        key = ReviewFixTests.key_file(self, token("preview_service_canary", "sts"))
+        code, step_out, err = self.run_setup("save-key", "--kind", "governance", "--key-file", key,
+                                             "--delete-key-file", send=both_keys_api())
+        self.assertEqual(code, 0, step_out + err)
+        self.assertIn(str(ms.key_path(ms.GOVERNANCE, "api.mezmo.com")), self.written_after(before))
+        for path in self.written_after(before):
+            self.assertIn(path, out)
+        self.assertIn("with a service token alone, its service account", out)
 
     def test_hook_records_of_another_shape_leave_the_preview_whole(self) -> None:
         root = self.home / "plugin"

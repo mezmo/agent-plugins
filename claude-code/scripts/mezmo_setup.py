@@ -318,6 +318,12 @@ def account_label(scope: str, owner: Optional[Tuple[Optional[str], str]] = None)
 CREDENTIAL_FLAG = {"pat": ms.PAT, "service-token": ms.GOVERNANCE}
 
 
+def refuse_credential_without_governance(args: argparse.Namespace) -> None:
+    """Stop set, and the preview of it, when --governance-credential comes without --governance on."""
+    if args.governance_credential and args.governance != "on":
+        raise SetupError("--governance-credential goes with --governance on. Nothing was changed.")
+
+
 def governance_credential_on(asked: Optional[str], url: str, send: Transport, host: str) -> Tuple[str, bool]:
     """(kind, fell back): the saved key governance runs on for host once set --governance on saves, checked. asked
     is the kind --governance-credential names, else the one governance sends now (ms.governance_key): the recorded
@@ -1093,8 +1099,7 @@ def switch_target(args: argparse.Namespace, cwd: pathlib.Path) -> Tuple[str, Opt
 PLUGIN_ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
-# In a --here preview, for the account only the save finds: the token's own.
-TOKENS_ACCOUNT = "<its own account>"
+TOKENS_ACCOUNT = ms.TOKENS_ACCOUNT
 
 
 def planned_scope(cwd: pathlib.Path, url: str, url_given: bool, account_override: Optional[str], here: bool) -> str:
@@ -1155,6 +1160,9 @@ def planned_writes(cwd: pathlib.Path, url: str, scope: str, here: bool, mcp_url_
     for index, where in enumerate(ms.planned_key_locations(recorded, ms.best_store(), ms.PAT, scope)):
         rows.append((where, f"the personal access token for {ms.scope_label(scope)}" if not index
                      else f"the same token instead, only if {recorded or ms.best_store()} refuses it"))
+    rows.extend((where, "only if you save a governance service token: that token, beside the personal access token or"
+                        " alone")
+                for where in ms.planned_key_locations(recorded, ms.best_store(), ms.GOVERNANCE, scope))
     if here:
         rows.append((str(local_settings_path(cwd)), f"env {ms.MCP_URL_ENV} and {ms.ACCOUNT_ENV}, for this project"
                                                     " only"))
@@ -1217,7 +1225,9 @@ def plugin_parts(url: str) -> list:
 
 def preview(cwd: pathlib.Path, args: argparse.Namespace) -> int:
     """Print what setup may change and what Mezmo records, before any write, for the inputs setup's commands then
-    take (args: --mcp-url, --account, --here, --keep-output-for, --ledger and --governance). Writes nothing."""
+    take (args: --mcp-url, --account, --here, --keep-output-for, --ledger, --governance and
+    --governance-credential). Writes nothing."""
+    refuse_credential_without_governance(args)
     url_override, here = args.mcp_url, args.here
     url = current_url(url_override, cwd)[0] or ms.PRODUCTION_MCP_URL
     # config.json as set then leaves it: the output kept is what the ledger records. Governance not asked for stays
@@ -1251,7 +1261,7 @@ def preview(cwd: pathlib.Path, args: argparse.Namespace) -> int:
     for line in plugin_parts(url):
         print(line)
     for line in ms.privacy_summary(api, "each Bash and MCP tool call", planned, governance, governed, switches,
-                                   accounts_on):
+                                   accounts_on, CREDENTIAL_FLAG.get(args.governance_credential or "")):
         print(line)
     if args.ledger == "off":
         print("  The ledger is off, as you asked: none of the ledger's records are sent.")
@@ -1363,6 +1373,7 @@ def _parser() -> argparse.ArgumentParser:
     # set's inputs, so the preview shows what set then saves; never a key or a key file.
     look_first.add_argument("--ledger", choices=("on", "off"))
     look_first.add_argument("--governance", choices=("on", "off"))
+    look_first.add_argument("--governance-credential", choices=tuple(CREDENTIAL_FLAG), help="as set takes it")
     look_first.add_argument("--keep-output-for", metavar="TOOLS", help="as set takes it")
     gone = sub.add_parser("remove", help="Delete the settings, this host's keys and MEZMO_MCP_URL")
     gone.add_argument("--here", action="store_true", help="only clear this directory's MEZMO_MCP_URL")
@@ -1465,8 +1476,7 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
             host = None
             changed: Optional[Tuple[str, str]] = None
             fallback_host: Optional[str] = None
-            if args.governance_credential and args.governance != "on":
-                raise SetupError("--governance-credential goes with --governance on. Nothing was changed.")
+            refuse_credential_without_governance(args)
             if args.governance is not None:
                 url, host = switch_target(args, cwd)
                 if args.governance == "on" and not args.mcp_url and args.account is None:

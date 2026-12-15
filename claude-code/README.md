@@ -83,9 +83,9 @@ status.
    For someone with no Mezmo account, setup can give a signup link first, with
    `MEZMO_EXPERIMENTAL=signup-link` ([experimental](../README.md#experimental-demo-flags)).
 3. **Run `/mezmo:setup`.** It is the only setup. Before it writes anything, it shows a preview
-   (`mezmo_setup.py preview`, which writes nothing and takes the same `--mcp-url`, `--here` and
-   `--keep-output-for` as the commands after it): each file and key store entry it may write,
-   the telemetry settings, their backup and `./mezmo-managed-settings.json` included, the hooks and MCP server the plugin brings, and what Mezmo records, and asks whether to go on.
+   (`mezmo_setup.py preview`, which writes nothing and takes the same `--mcp-url`, `--here`,
+   `--keep-output-for`, `--governance` and `--governance-credential` as the commands after it): each file and key store entry it may write,
+   the telemetry settings, their backup and `./mezmo-managed-settings.json` included, the hooks and MCP server the plugin brings, what Mezmo records and [which token governance sends](#which-token-governance-uses), and asks whether to go on.
    Then it reads the token from the clipboard, checks it with Mezmo and saves it, turns the [ledger](#ledger) on, connects [Mezmo MCP](#mezmo-mcp), and
    asks whether to turn on [governance](#governance) and [telemetry](#telemetry). Then run
    `/reload-plugins`, or start a new session.

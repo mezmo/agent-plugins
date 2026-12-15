@@ -215,7 +215,7 @@ class SetupSkillTests(unittest.TestCase):
         # The output kept is what the preview shows: the same list goes to the preview, then to set.
         preview = self.text.index('mezmo_setup.py" preview --keep-output-for "mezmo,Bash"')
         self.assertLess(preview, self.text.index('mezmo_setup.py" set --keep-output-for "mezmo,Bash"'))
-        self.assertIn("[--keep-output-for <list>] [--governance on]", self.text)
+        self.assertIn("[--keep-output-for <list>] [--governance on] [--governance-credential pat|service-token]", self.text)
 
     def offered(self, ledger: bool, governance: bool) -> list:
         """The offers the closing yields for a mode: its first three whose switch is on, whatever tools are loaded."""
