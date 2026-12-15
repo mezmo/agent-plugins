@@ -755,6 +755,24 @@ def current_mcp_url() -> str:
     return mezmo_settings.mcp_url(mezmo_settings.CODEX).value or mezmo_settings.PRODUCTION_MCP_URL
 
 
+def setup_target(choices: Choices) -> Tuple[str, str, str]:
+    """(the MCP URL setup sets up, its API base, its API host), which the preview shares: --mcp-url, else Codex's own
+    entry, else, with --replace-mcp and an entry that can't be read, production's."""
+    if choices.mcp_url:
+        url = check_url(choices.mcp_url, "the MCP URL")
+    else:
+        try:
+            url = current_mcp_url()
+        except mezmo_settings.SettingsError as error:
+            if not choices.replace_mcp:
+                raise SetupError(f"{error}. Give --mcp-url, or --replace-mcp to replace that entry") from error
+            url = mezmo_settings.PRODUCTION_MCP_URL
+    try:
+        return url, mezmo_settings.api_base(url), mezmo_settings.api_host(url)
+    except mezmo_settings.SettingsError as error:
+        raise SetupError(str(error)) from error
+
+
 KEY_NAME = {mezmo_settings.PAT: "personal access token", mezmo_settings.GOVERNANCE: "governance service token"}
 
 # Both ways to give setup a key, for a run that has neither.
@@ -908,6 +926,13 @@ def switches_off_only(choices: Choices) -> bool:
         and choices.keep_output_for is None and choices.governance_credential is None
 
 
+def switch_only(old: dict, choices: Choices) -> bool:
+    """Whether setup saves only the switches, which the preview shares. Only once Codex is set up: a first setup told
+    --governance off still asks for the token and saves everything, even when the Claude Code plugin already wrote the
+    shared config.json."""
+    return bool(old) and switches_off_only(choices) and codex_set_up()
+
+
 def switch_off(old: dict, choices: Choices) -> int:
     """Save only the switches; the keys, the MCP entry and the launcher stay as they are."""
     config = dict(old)
@@ -942,9 +967,7 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
         print(f"FAIL  {mezmo_settings.config_path()} can't be read. Fix or delete it, then run setup again."
               " Nothing was saved.", file=sys.stderr)
         return 1
-    # Only once Codex is set up: a first setup told --governance off still asks for the token and saves everything,
-    # even when the Claude Code plugin already wrote the shared config.json.
-    if old and ledger is None and switches_off_only(choices) and codex_set_up():
+    if ledger is None and switch_only(old, choices):
         return switch_off(old, choices)
     try:
         if not choices.skip_codex_check:
@@ -962,19 +985,7 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
     # What to ask a Mezmo admin for, printed after the FAIL line it explains.
     admin_lines: List[str] = []
     try:
-        if choices.mcp_url:
-            mcp_url = check_url(choices.mcp_url, "the MCP URL")
-        else:
-            try:
-                mcp_url = current_mcp_url()
-            except mezmo_settings.SettingsError as error:
-                if not choices.replace_mcp:
-                    raise SetupError(f"{error}. Give --mcp-url, or --replace-mcp to replace that entry") from error
-                mcp_url = mezmo_settings.PRODUCTION_MCP_URL
-        try:
-            base, host = mezmo_settings.api_base(mcp_url), mezmo_settings.api_host(mcp_url)
-        except mezmo_settings.SettingsError as error:
-            raise SetupError(str(error)) from error
+        mcp_url, base, host = setup_target(choices)
         taken = mcp_taken() if not choices.replace_mcp else None
         if taken:
             print(
@@ -1217,16 +1228,11 @@ def plugin_hooks(path: Path = HOOKS_FILE) -> List[str]:
     return lines
 
 
-def switch_writes(choices: "Choices") -> List[Tuple[str, str]]:
-    """What switch_off writes: config.json's switches, and nothing else."""
-    turned = []
-    if choices.governance is False:
-        host = mezmo_settings.client_api_host(mezmo_settings.CODEX)
-        turned.append(f"Mezmo Governance off for {host}" if host else "Mezmo Governance off for every environment")
-    if choices.ledger is False:
-        turned.append("the ledger off")
-    return [(str(mezmo_settings.config_path()), f"only {' and '.join(turned)}; the keys, the MCP entry, the helper"
-                                                " and the launcher stay as they are")]
+def switch_writes(choices: "Choices", host: Optional[str]) -> List[Tuple[str, str]]:
+    """What switch_off writes: config.json's switches, and nothing else. host: as switch_off finds it."""
+    turned = mezmo_settings.switched_off(host, choices.governance is False, choices.ledger is False)
+    return [(str(mezmo_settings.config_path()), f"only {turned}; the keys, the MCP entry, the helper and the launcher"
+                                                " stay as they are")]
 
 
 def preview(choices: "Choices") -> int:
@@ -1238,16 +1244,27 @@ def preview(choices: "Choices") -> int:
         print(f"FAIL  {mezmo_settings.config_path()} can't be read. Fix or delete it, then run setup again."
               " Nothing was written.", file=sys.stderr)
         return 1
+    switches = switch_only(old, choices)
+    api: Optional[str] = None
     try:
-        url = check_url(choices.mcp_url, "the MCP URL") if choices.mcp_url else current_mcp_url()
-        host = mezmo_settings.api_host(url)
-        # As setup decides: a run that only turns switches off writes config.json and nothing else.
-        rows = switch_writes(choices) if old and switches_off_only(choices) and codex_set_up() \
-            else planned_writes(url, host)
+        if switches:
+            # As switch_off: it writes config.json alone and needs no URL. host None: one that leads to no environment.
+            host = mezmo_settings.client_api_host(mezmo_settings.CODEX)
+            api = mezmo_settings.api_base(current_mcp_url()) if host else None
+            rows = switch_writes(choices, host)
+        else:
+            url, api, host = setup_target(choices)
+            taken = mcp_taken() if not choices.replace_mcp else None
+            if taken:
+                print(f"FAIL  {taken}. Nothing was written. Remove it, or give --replace-mcp to replace it (config.toml"
+                      " is backed up first).", file=sys.stderr)
+                return EXIT_MCP_TAKEN
+            rows = planned_writes(url, host)
     except (SetupError, mezmo_settings.SettingsError) as error:
         print(f"FAIL  {error}. Nothing was written.", file=sys.stderr)
         return 1
-    # config.json as setup then leaves it: the output kept is what the ledger records.
+    # config.json as setup then leaves it: the output kept is what the ledger records. Governance not asked for stays
+    # as saved.
     planned = mezmo_settings.with_keep_output_for(old, choices.keep_output_for)
     print("Setup has written nothing yet. When you run it, it writes:")
     for where, what in rows:
@@ -1256,8 +1273,7 @@ def preview(choices: "Choices") -> int:
           " in /hooks:")
     for line in plugin_hooks():
         print(line)
-    for line in mezmo_settings.privacy_summary(mezmo_settings.api_base(url), "each tool call", planned,
-                                               choices.governance):
+    for line in mezmo_settings.privacy_summary(api, "each tool call", planned, choices.governance, host, switches):
         print(line)
     if choices.ledger is False:
         print("  The ledger is off, as you asked: none of the ledger's records are sent.")

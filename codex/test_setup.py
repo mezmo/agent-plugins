@@ -958,6 +958,111 @@ class PreviewTests(NonInteractiveCase):
                     self.assertIn("Nothing was written", text)
                     self.assertNotIn("Traceback", text)
 
+    def set_up_with_url(self, url: str, governance: object) -> None:
+        """Codex set up, then its own mezmo entry's url changed to one that may lead to no Mezmo environment."""
+        self.assertEqual(self.main("--key-file", str(self.key_file()), "--delete-key-file")[0], 0)
+        path = self.codex / "config.toml"
+        path.write_text(re.sub(r'(?m)^url = ".*"$', f'url = "{url}"', self.codex_config()), encoding="utf-8")
+        mezmo_settings.write_config({**self.config(), "governance": governance})
+
+    def test_replace_mcp_previews_the_url_setup_then_uses(self) -> None:
+        # sd:14257: a server started with a command has no url. Setup replaces it with production's; so does the
+        # preview, which names every file setup then writes.
+        for entry in ('command = "npx"\n', 'url = ""\n'):
+            with self.subTest(entry=entry):
+                self.setUp()
+                self.codex.mkdir()
+                (self.codex / "config.toml").write_text("[mcp_servers.mezmo]\n" + entry, encoding="utf-8")
+                before = self.files()
+                code, preview = self.main("--preview", "--replace-mcp")
+                self.assertEqual(code, 0, preview)
+                self.assertEqual(self.files(), before, "the preview wrote a file")
+                code, text = self.main("--key-file", str(self.key_file()), "--delete-key-file", "--replace-mcp")
+                self.assertEqual(code, 0, text)
+                self.assertIn(f'url = "{mezmo_settings.PRODUCTION_MCP_URL}"', self.codex_config())
+                self.assertIn(f"table: {mezmo_settings.PRODUCTION_MCP_URL}", preview)
+                for path in self.written_since(before):
+                    self.assertIn(path, preview)
+
+    def test_the_preview_stops_where_setup_stops_for_a_server_it_did_not_write(self) -> None:
+        for entry, given in itertools.product(
+                ('command = "npx"', 'url = "https://mcp.mezmo.com/mcp"', 'url = "https://example.test/mcp"'),
+                ((), ("--mcp-url", DEV_MCP), ("--governance", "off"), ("--replace-mcp",))):
+            with self.subTest(entry=entry, given=given):
+                self.setUp()
+                self.codex.mkdir()
+                (self.codex / "config.toml").write_text(f"[mcp_servers.mezmo]\n{entry}\n", encoding="utf-8")
+                before = self.files()
+                previewed, preview = self.main("--preview", *given)
+                self.assertEqual(self.files(), before, "the preview wrote a file")
+                code, text = self.main("--key-file", str(self.key_file()), "--delete-key-file", *given)
+                self.assertEqual(previewed, code, preview + text)
+                if code:
+                    self.assertIn("Nothing was written", preview)
+
+    def test_governance_off_with_an_unusable_url_previews_off_for_every_environment(self) -> None:
+        # sd:14257: setup's switch-only run needs no URL. With one that leads to no Mezmo environment it turns
+        # governance off for every environment: the preview says that, not an error.
+        for url in ("https://example.test/mcp", "http://mcp.mezmo.com/mcp", ""):
+            with self.subTest(url=url):
+                self.setUp()
+                self.set_up_with_url(url, {PRODUCTION_HOST: True, DEV_HOST: True})
+                before = self.files()
+                code, preview = self.main("--preview", "--governance", "off")
+                self.assertEqual(code, 0, preview)
+                self.assertEqual(self.files(), before, "the preview wrote a file")
+                self.assertIn("only Mezmo Governance off for every environment", preview)
+                self.assertIn("Governance is off for every environment, as you asked", preview)
+                self.assertNotIn("None", preview)
+                code, text = self.main("--governance", "off")
+                self.assertEqual(code, 0, text)
+                self.assertIn("Mezmo Governance is off for every environment", text)
+                self.assertEqual(self.config()["governance"], {PRODUCTION_HOST: False, DEV_HOST: False})
+                self.assertEqual(self.written_since(before), [str(mezmo_settings.config_path())])
+
+    def test_the_ledger_off_with_an_unusable_url_previews_the_governance_that_stays(self) -> None:
+        # Governance on for any environment blocks each call while the URL names none (governance_on_for).
+        for governance, shown in (({PRODUCTION_HOST: True}, "Governance stays on, as saved, and blocks each tool call"),
+                                  ({PRODUCTION_HOST: False}, "Governance, only if you turn it on")):
+            with self.subTest(governance=governance):
+                self.setUp()
+                self.set_up_with_url("https://example.test/mcp", governance)
+                code, preview = self.main("--preview", "--ledger", "off")
+                self.assertEqual(code, 0, preview)
+                self.assertIn(shown, preview)
+                self.assertNotIn("None", preview)
+                self.assertEqual(self.main("--ledger", "off")[0], 0)
+                self.assertEqual(self.config()["governance"], governance)
+                self.assertEqual(mezmo_settings.governance_enabled(mezmo_settings.CODEX), governance[PRODUCTION_HOST])
+
+    def test_the_preview_says_governance_stays_on_when_it_is_saved_on(self) -> None:
+        # sd:14257: with no --governance, setup keeps what is saved for this environment, "*" included.
+        on, off = "Governance stays on, as saved, unless you turn it off: each tool call", \
+            "Governance, only if you turn it on: each tool call"
+        for governance, given, shown in (
+                ({PRODUCTION_HOST: True}, (), on), ({PRODUCTION_HOST: True}, ("--ledger", "off"), on), (True, (), on),
+                ({PRODUCTION_HOST: True}, ("--mcp-url", DEV_MCP), off), ({DEV_HOST: True}, (), off),
+                ({PRODUCTION_HOST: False, "*": True}, (), off), ({DEV_HOST: True}, ("--mcp-url", DEV_MCP), on),
+                ({PRODUCTION_HOST: True}, ("--governance", "off"), f"Governance is off for {PRODUCTION_HOST}, as you asked")):
+            with self.subTest(governance=governance, given=given):
+                self.setUp()
+                self.set_up_with_url(mezmo_settings.PRODUCTION_MCP_URL, governance)
+                code, preview = self.main("--preview", *given)
+                self.assertEqual(code, 0, preview)
+                self.assertEqual(preview.count(" Governance, ") + preview.count(" Governance stays")
+                                 + preview.count(" Governance is off"), 1, preview)
+                self.assertIn(shown, preview)
+
+    def test_a_switch_only_preview_names_no_check_setup_does_not_make(self) -> None:
+        self.set_up_with_url(mezmo_settings.PRODUCTION_MCP_URL, {PRODUCTION_HOST: True})
+        code, preview = self.main("--preview", "--ledger", "off")
+        self.assertEqual(code, 0, preview)
+        self.assertNotIn("test call", preview)
+        self.assertNotIn("Checking the token", preview)
+        self.sent.clear()
+        self.assertEqual(self.main("--ledger", "off")[0], 0)
+        self.assertEqual(self.sent, [])
+
     def test_the_preview_takes_no_key_file(self) -> None:
         with self.assertRaises(SystemExit):
             with redirect_stderr(StringIO()):
@@ -2657,6 +2762,8 @@ class SkillTests(unittest.TestCase):
         # The inputs the setup command then takes, so the output kept it shows is what that command saves.
         self.assertIn("Give it the same options as the setup command below", step)
         self.assertIn("`--keep-output-for`", step)
+        # Without it, the preview stops at a server setup did not write, as setup does.
+        self.assertIn("`--replace-mcp`", step)
         self.assertIn("If they say no, stop: nothing was written.", step)
 
     def test_setup_offers_the_read_only_scan(self) -> None:
