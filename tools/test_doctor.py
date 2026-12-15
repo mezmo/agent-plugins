@@ -1030,6 +1030,23 @@ class ClaudeCodeTests(DoctorTestCase):
                 else:
                     self.assertEqual(ledger, [])
 
+    def test_the_ledger_names_an_unreadable_key_and_the_token_it_sends(self) -> None:
+        # Round 6 (sd:14195): an unreadable key is never "none saved", and a refusal's fix names the token sent.
+        self.fake_claude()
+        self.install_plugin()
+        self.set_up_mezmo(governance_key=None)
+        (self.home / ".mezmo" / "keys" / f"{self.stub.api_host.replace(':', '_')}.pat").chmod(0o644)
+        line = self.assertStatus(self.doctor(), "Claude Code ledger", "warn")
+        self.assertIn("chmod 600", line)
+        self.assertNotIn("is saved for", line)
+        shutil.rmtree(self.home / ".mezmo")
+        self.set_up_mezmo(pat=None)
+        self.stub.answers[("LEDGER", True)] = (401, {"code": "EAUTH"})
+        result = self.doctor()
+        self.assertStatus(result, "Claude Code ledger", "FAIL")
+        self.assertIn("with a current governance service token", result.stdout)
+        self.assertNotIn("with a current personal access token", result.stdout)
+
     def test_the_account_in_claude_settings_picks_its_own_token(self) -> None:
         # MEZMO_ACCOUNT from the settings, as Claude Code hands it to the plugin: never the host's own token.
         self.fake_claude()
@@ -1490,6 +1507,15 @@ class CodexTests(DoctorTestCase):
                       self.assertStatus(self.doctor(), "Codex ledger", "warn"))
         self.assertIn("no personal access token is saved", self.assertStatus(self.doctor(), "Codex personal access token", "info"))
         self.assertEqual([request for request in self.stub.requests if request["path"] == "/v1/audit/events"], [])
+
+    def test_the_codex_ledger_names_an_unreadable_key(self) -> None:
+        # Round 6 (sd:14195): an unreadable key is never "none saved".
+        self.install(extra=f'\n[mcp_servers.mezmo]\nurl = "{self.stub.mcp_url}"\n')
+        self.set_up_mezmo(governance_key=None)
+        (self.home / ".mezmo" / "keys" / f"{self.stub.api_host.replace(':', '_')}.pat").chmod(0o644)
+        line = self.assertStatus(self.doctor(), "Codex ledger", "warn")
+        self.assertIn("chmod 600", line)
+        self.assertNotIn("is saved for", line)
 
     def test_a_malformed_codex_ledger_key_warns_and_never_appears_in_the_output(self) -> None:
         # The Codex ledger check sends the saved token; a stray newline once escaped as a traceback.

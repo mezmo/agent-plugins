@@ -256,7 +256,9 @@ def key_account(api_url: str, key: str, kind: str, send: Http = http) -> str:
             data = body.get("data") if status == 200 and isinstance(body, dict) else None
             found = mezmo_settings.account_value(data.get("account")) if isinstance(data, dict) else None
     if not found:
-        raise SetupError(mezmo_settings.account_lookup_problem(KEY_NAME[kind], api_url, status))
+        permission = "the Account read permission" if kind == mezmo_settings.GOVERNANCE \
+            else mezmo_settings.PAT_ACCOUNT_PERMISSIONS
+        raise SetupError(mezmo_settings.account_lookup_problem(KEY_NAME[kind], api_url, status, permission))
     return found
 
 
@@ -314,6 +316,10 @@ def service_token_instead(api_url: str, host: str, refused: OldServer, send: Htt
     access token's agent as too old for it. Raises refused when none is saved, and SetupError when Mezmo refuses
     the saved one."""
     saved = mezmo_settings.saved_key(mezmo_settings.GOVERNANCE, host).value
+    unreadable = "" if saved else mezmo_settings.service_token_problem(host)
+    if unreadable:
+        # Never read as absent: fixing the store gets it back (sd:14195).
+        raise SetupError(f"{refused.detail}, and the saved service token can't be read: {unreadable}. Fix that")
     if not saved:
         raise refused
     key = check_key(saved)
@@ -893,8 +899,6 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
         # token, when there is one, still runs the ledger and the MCP.
         pat, pat_kept = read_pat(choices, host, ask, service_saved_or_given(choices, host))
         service, service_kept = read_service(choices, host) if pat is None else (None, False)
-        if pat is not None and choices.governance is False and choices.governance_key_file is not None:
-            print("warn  --governance off: the --governance-key-file token is not used", file=sys.stderr)
         before = mezmo_settings.governance_key(host).kind
         if pat is None:
             governance = read_governance_switch(choices, host, ask, mezmo_settings.governance_decided(old, host) is True)
@@ -905,6 +909,10 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
         if choices.governance_credential and not governance:
             # Never dropped unsaid (sd:14195).
             raise SetupError("--governance-credential goes with governance on: add --governance on")
+        if pat is not None and not governance and choices.governance_key_file is not None:
+            # A key flag is saved or refused, never dropped: --delete-key-file would then delete it (sd:14195).
+            raise SetupError("--governance-key-file goes with governance on here: add --governance on, or leave it"
+                             " out")
         ledger_kind = mezmo_settings.PAT if pat is not None else mezmo_settings.GOVERNANCE
         check_ledger(base + mezmo_settings.LEDGER_PATH, pat or service, send, ledger_kind)
         print(f"ok    Mezmo ({host}) accepted the {KEY_NAME[ledger_kind]}")
@@ -1091,7 +1099,8 @@ def status(platform: Optional[str] = None) -> int:
         (mezmo_settings.PAT, "personal access token", mezmo_settings.PAT_WHERE),
         (mezmo_settings.GOVERNANCE, "governance service token", mezmo_settings.GOVERNANCE_WHERE),
     ):
-        problem = mezmo_settings.service_token_problem(host) if kind == mezmo_settings.GOVERNANCE else ""
+        # Either kind: an unreadable key is never shown as none (sd:14195).
+        problem = mezmo_settings.key_problem(kind, host)
         if mezmo_settings.saved_key(kind, host).value:
             print(f"{name} for {host}: saved in {store_name(store, kind, host)}")
         elif blocked and chosen.kind == kind:

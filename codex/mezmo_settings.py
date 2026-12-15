@@ -778,6 +778,10 @@ def api_key(host: str) -> Setting:
     return saved_key(api_key_kind(host), host)
 
 
+# What a personal access token needs for setup to find its account: its token list, then the account.
+PAT_ACCOUNT_PERMISSIONS = "the Personal Access Tokens read and Account read permissions"
+
+
 def api_key_problem(host: str) -> str:
     """Why api_key has no key for host: an unreadable config.json, which names the key store, else the read error of
     the key it would send, else that neither is saved."""
@@ -820,17 +824,19 @@ def listed_account(status: Optional[int], body: Any) -> Optional[str]:
 def token_account_id(status: Optional[int], body: Any) -> Optional[str]:
     """The one account object id GET TOKENS_PATH gives a personal access token's tokens, or None when it doesn't."""
     data = body.get("data") if status == 200 and isinstance(body, dict) else None
-    ids = {token.get("account_id") for token in data if isinstance(token, dict)} if isinstance(data, list) else set()
-    found = next(iter(ids)) if len(ids) == 1 else None
-    return found if isinstance(found, str) and re.fullmatch(r"[0-9a-f]{24}", found) else None
+    values = [token.get("account_id") for token in data if isinstance(token, dict)] if isinstance(data, list) else []
+    # Strings only, checked before the set: a list or object in the answer is unhashable.
+    if not values or not all(isinstance(value, str) for value in values) or len(set(values)) != 1:
+        return None
+    return values[0] if re.fullmatch(r"[0-9a-f]{24}", values[0]) else None
 
 
-def account_lookup_problem(what: str, base: str, status: Optional[int]) -> str:
+def account_lookup_problem(what: str, base: str, status: Optional[int],
+                           permission: str = "the Account read permission") -> str:
     """Why Mezmo's answer named no account for the key: a refusal names the permission it needs. Unknown is a
     refusal, never a pass: the key could be another account's."""
     if status in (401, 403):
-        return (f"Mezmo ({base}) refused to say which account this {what} is in (HTTP {status}): it needs the"
-                " Account read permission")
+        return f"Mezmo ({base}) refused to say which account this {what} is in (HTTP {status}): it needs {permission}"
     return f"Mezmo ({base}) didn't say which account this {what} is in" + (f" (HTTP {status})" if status else "")
 
 

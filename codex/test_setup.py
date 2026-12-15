@@ -2132,6 +2132,18 @@ class OldServerTests(NonInteractiveCase):
         self.assertFalse(mezmo_settings.governance_on_for(self.HOST))
         self.assertNotIn("/governance/workflow/authorize", [path for _, path, _, _ in self.sent])
 
+    def test_the_fallback_stops_on_an_unreadable_service_token(self) -> None:
+        # Round 6 (sd:14195): read as none, the old server's refusal hid the chmod 600 fix that gets it back.
+        mezmo_settings.write_config(mezmo_settings.with_governance_on_pat(self.before, self.HOST))
+        mezmo_settings.write_key(mezmo_settings.KEY_FILE, mezmo_settings.GOVERNANCE, self.HOST, GOVERNANCE_KEY)
+        (self.dir / "keys" / f"{self.HOST}.governance").chmod(0o644)
+        self.send = self.old_server()
+        code, text = self.main("--keep-key", "--governance", "on", "--mcp-url", self.URL)
+        self.assertEqual(code, 1, text)
+        # The stop names the fix, not just the read warning.
+        self.assertIn("chmod 600", text.partition("FAIL")[2])
+        self.assertFalse(mezmo_settings.governance_on_for(self.HOST))
+
     def test_on_runs_on_the_saved_service_token(self) -> None:
         # The fallback runs only when no credential is named: governance on the personal access token, as recorded.
         for on_pat in (True,):
@@ -2304,6 +2316,50 @@ class OldServerTests(NonInteractiveCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RoundSixClassTests(NonInteractiveCase):
+    """Review round 6 (sd:14195): a flag carrying a key is saved or refused before --delete-key-file runs (B3), an
+    unreadable key is never read as none (B1), and a failed token-list lookup names its own permission."""
+
+    api = OneKeyGovernanceTests.api
+    both_saved = RoundFiveClassTests.both_saved
+
+    def test_a_governance_key_file_is_never_dropped_then_deleted(self) -> None:
+        # Governance off, no --governance: the file's token was dropped, "saved" printed, and the file deleted.
+        for argv in ((), ("--governance", "off")):
+            with self.subTest(argv=argv):
+                before = self.both_saved(governance_on=False)
+                self.send = self.api()
+                path = self.key_file("canary-governance-9c3d")
+                code, text = self.main("--keep-key", *argv, "--governance-key-file", str(path), "--delete-key-file")
+                self.assertEqual(code, 1, text)
+                self.assertIn("--governance-key-file goes with governance on", text)
+                self.assertNotIn("saved", text.replace("Nothing was saved", ""))
+                self.assertEqual((self.dir / "config.json").read_text(encoding="utf-8"), before)
+                self.assertEqual(mezmo_settings.saved_key(mezmo_settings.GOVERNANCE, PRODUCTION_HOST).value,
+                                 GOVERNANCE_KEY)
+
+    def test_a_refused_token_list_names_the_personal_access_token_permission(self) -> None:
+        sent = []
+
+        def send(method: str, url: str, key: str, body: Any) -> tuple:
+            sent.append(url)
+            return 403, {}
+        with self.assertRaises(mezmo_setup.SetupError) as raised:
+            mezmo_setup.key_account("https://api.example.test", KEY, mezmo_settings.PAT, send)
+        self.assertIn("Personal Access Tokens read", str(raised.exception))
+        with self.assertRaises(mezmo_setup.SetupError) as raised:
+            mezmo_setup.key_account("https://api.example.test", GOVERNANCE_KEY, mezmo_settings.GOVERNANCE, send)
+        self.assertNotIn("Personal Access Tokens", str(raised.exception))
+        self.assertIn("Account read", str(raised.exception))
+
+    def test_status_shows_an_unreadable_personal_access_token_not_none(self) -> None:
+        self.both_saved(governance_on=False)
+        (self.dir / "keys" / f"{PRODUCTION_HOST}.pat").chmod(0o644)
+        code, text = self.main("--status")
+        self.assertIn(f"personal access token for {PRODUCTION_HOST}: can't be used:", text)
+        self.assertIn("chmod 600", text)
 
 
 class CutShortReplyTests(unittest.TestCase):

@@ -49,6 +49,10 @@ NO_PAT = (
     "Mezmo has no personal access token for {host}, so the Mezmo ledger and Mezmo MCP are off here. "
     "Run /mezmo:setup and paste one in: " + mezmo_settings.PAT_WHERE + "."
 )
+UNREADABLE_KEY = (
+    "Mezmo can't read its key here, so the Mezmo ledger and Mezmo MCP are off: {reason}. Fix that, then run"
+    " /mezmo:setup."
+)
 NO_GOVERNANCE_KEY = (
     "Mezmo Governance is on, but {reason}, so every Bash and MCP call is blocked, /mezmo:setup included. "
     "Type /mezmo:governance-off, then run /mezmo:setup governance."
@@ -200,7 +204,10 @@ def _notice(*, cwd: str, environ: Mapping[str, str]) -> Optional[str]:
         lines.append(NO_GOVERNANCE_KEY.format(reason=chosen.problem))
     if not mezmo_settings.api_key(host).value and not (
             chosen is not None and chosen.problem and chosen.kind == mezmo_settings.PAT):
-        lines.append(NO_PAT.format(host=label))
+        # An unreadable key is never reported as none: its read error names the fix (sd:14195).
+        unreadable = mezmo_settings.key_problem(mezmo_settings.api_key_kind(host), host)
+        lines.append(UNREADABLE_KEY.format(reason=mezmo_settings.api_key_problem(host)) if unreadable
+                     else NO_PAT.format(host=label))
     scope = old_server_scope(cwd=cwd, environ=environ)
     if scope:
         lines.append(OLD_SERVER.format(scope=scope))

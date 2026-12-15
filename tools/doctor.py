@@ -990,6 +990,13 @@ def ledger_token_name(host: str) -> str:
     return "the personal access token"
 
 
+def ledger_token_fix(setup_fix: str, host: str) -> str:
+    """The fix for a ledger refusal: setup again with a current one of the token the ledger hook sends (sd:14195)."""
+    where = codex_settings.GOVERNANCE_WHERE if codex_settings.api_key_kind(host) == codex_settings.GOVERNANCE \
+        else codex_settings.PAT_WHERE
+    return f"{setup_fix} with a current {ledger_token_name(host).removeprefix('the ')} ({where})"
+
+
 def check_ledger_batch(report: Report, subject: str, url: str, key: str, fix: str, failed: str = "FAIL",
                        token: str = "the personal access token") -> None:
     """POST the ledger an empty batch with token, named for the output, which records nothing."""
@@ -1021,7 +1028,7 @@ def claude_ledger(report: Report, state: MezmoSetup) -> bool:
 
     Returns whether it sends.
     """
-    fix = f"{CLAUDE_SETUP_FIX} with a current personal access token ({codex_settings.PAT_WHERE})"
+    fix = ledger_token_fix(CLAUDE_SETUP_FIX, state.host or "")
     if not state.configured or state.api is None:
         report.line("skip", "Claude Code ledger", "off: Mezmo is not set up")
         return False
@@ -1031,7 +1038,8 @@ def claude_ledger(report: Report, state: MezmoSetup) -> bool:
     # The personal access token, else the governance service token: the ledger hook sends either (sd:14195).
     key = codex_settings.api_key(state.host or "").value or ""
     if not key:
-        report.line("warn", "Claude Code ledger", f"on, but no personal access token or governance service token is saved for {codex_settings.scope_label(state.host or '')}, so nothing is recorded", fix)
+        # The read error of an unreadable key, never "none saved" (sd:14195).
+        report.line("warn", "Claude Code ledger", f"on, but {codex_settings.api_key_problem(state.host or '')}, so nothing is recorded", fix)
         return False
     check_ledger_batch(report, "Claude Code ledger", state.api + LEDGER_PATH, key, fix,
                        token=ledger_token_name(state.host or ""))
@@ -1398,7 +1406,7 @@ def check_codex_ledger(report: Report, hooks: Optional[list]) -> None:
     ledger_leftovers(report, "Codex", [("in this shell", os.environ)], CODEX_DAEMON)
     mcp = codex_mcp_setting(report)
     state = None if mcp is None else mezmo_setup_state(report, "Codex", mcp, CODEX_SETUP_FIX)
-    fix = f"{CODEX_SETUP_FIX}, with a current personal access token ({codex_settings.PAT_WHERE})"
+    fix = ledger_token_fix(f"{CODEX_SETUP_FIX},", (state.host or "") if state is not None else "")
     if state is None or state.api is None:
         report.line("skip", "Codex ledger", "off: the Codex hooks can't tell where to send (above)")
     elif not state.configured:
@@ -1407,7 +1415,7 @@ def check_codex_ledger(report: Report, hooks: Optional[list]) -> None:
         report.line("ok", "Codex ledger", "off: setup turned it off")
     elif not codex_settings.api_key(state.host or "").value:
         # The personal access token, else the governance service token: the ledger hook sends either (sd:14195).
-        report.line("warn", "Codex ledger", f"on, but no personal access token or governance service token is saved for {state.host}, so nothing is recorded", fix)
+        report.line("warn", "Codex ledger", f"on, but {codex_settings.api_key_problem(state.host or '')}, so nothing is recorded", fix)
     else:
         key = codex_settings.api_key(state.host or "").value or ""
         check_ledger_batch(report, "Codex ledger", state.api + LEDGER_PATH, key, fix, failed="warn",

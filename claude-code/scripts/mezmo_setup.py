@@ -313,6 +313,10 @@ def governance_credential_on(asked: Optional[str], url: str, send: Transport, ho
     when the key is not saved or Mezmo refuses it."""
     kind, state = asked or ms.governance_key(host).kind, governance_state(host)
     pat = ms.saved_key(ms.PAT, host).value
+    if not pat and ms.key_problem(ms.PAT, host):
+        # Never read as absent: either key needs the other's account compared, and the ledger sends it (sd:14195).
+        raise SetupError(f"{ms.missing_key_reason(ms.PAT, host)}. Fix that, or save a current one with save-key"
+                         f" --kind pat. Nothing was saved; {state}.")
     if kind == ms.GOVERNANCE:
         service = ms.saved_key(ms.GOVERNANCE, host).value
         unreadable = ms.service_token_problem(host)
@@ -360,6 +364,11 @@ def on_service_token(pat: str, url: str, send: Transport, host: str, fallback: b
         return False
     except OldServer as refused:
         service = ms.saved_key(ms.GOVERNANCE, host).value
+        if fallback and not service and ms.service_token_problem(host):
+            # Never read as absent (sd:14195).
+            raise SetupError(f"{refused.detail}, and the saved service token can't be read:"
+                             f" {ms.service_token_problem(host)}. Fix that. Nothing was saved; {refused.state}."
+                             ) from refused
         if not service or not fallback:
             raise
         checked = check_governance(service, ms.api_base(url), send)
@@ -568,18 +577,19 @@ def save_key(kind: str, key: str, url: str, send: Transport = mc.http_request, p
     print(("ok    " if result.ok else "FAIL  ") + result.detail)
     if not result.ok:
         raise SetupError("Nothing was saved.")
-    if kind == ms.GOVERNANCE and not ms.saved_key(ms.PAT, ms.key_scope(environment, account)).value:
-        # With no personal access token, the ledger and the Mezmo MCP send this token too: Mezmo must take it there.
-        result = check_pat(key, base, send, "governance service token")
-        print(("ok    " if result.ok else "FAIL  ") + result.detail)
-        if not result.ok:
-            raise SetupError("Nothing was saved.")
     found, company = None, ""
     if kind == ms.GOVERNANCE:
         # The account a service token is in must be the one this scope sends for: the named one, and the one the
         # personal access token saved there is in, looked up now. Another account's token would get these tool
-        # calls. Unknown is a refusal (sd:14195).
-        if account or here is not None or ms.saved_key(ms.PAT, ms.key_scope(environment, account)).value:
+        # calls. Unknown is a refusal, and an unreadable token is never read as none (sd:14195).
+        def pat_at(scope: str) -> Optional[str]:
+            pat = ms.saved_key(ms.PAT, scope).value
+            if not pat and ms.key_problem(ms.PAT, scope):
+                raise SetupError(f"{ms.missing_key_reason(ms.PAT, scope)}. Fix that first: this token's account"
+                                 " must be compared with it. Nothing was saved.")
+            return pat
+
+        if account or here is not None or pat_at(ms.key_scope(environment, account)):
             try:
                 found = service_key_account(key, base, send)
                 problem = ms.service_account_problem(found, account, "this directory")
@@ -587,12 +597,20 @@ def save_key(kind: str, key: str, url: str, send: Transport = mc.http_request, p
                     raise SetupError(f"{problem}.")
                 if here is not None:
                     account = found
-                pat = ms.saved_key(ms.PAT, ms.key_scope(environment, account)).value
+                pat = pat_at(ms.key_scope(environment, account))
                 if pat:
                     same_account(pat, key, base, send)
             except SetupError as error:
-                raise SetupError(f"{error} Nothing was saved.") from error
+                raise SetupError(f"{error} Nothing was saved." if "Nothing was saved" not in str(error)
+                                 else str(error)) from error
             print(f"ok    it is account {found}")
+        # Once --here named the account: with no personal access token there, the ledger and the Mezmo MCP send this
+        # token too, so Mezmo must take it there.
+        if not pat_at(ms.key_scope(environment, account)):
+            result = check_pat(key, base, send, "governance service token")
+            print(("ok    " if result.ok else "FAIL  ") + result.detail)
+            if not result.ok:
+                raise SetupError("Nothing was saved.")
     if kind == ms.PAT:
         try:
             found, company = lookup_account(key, base, send)
@@ -611,9 +629,23 @@ def save_key(kind: str, key: str, url: str, send: Transport = mc.http_request, p
         print(f"ok    it is account {found}" + (f" ({company})" if company else ""))
 
     host = ms.key_scope(environment, account)
-    service = ms.saved_key(ms.GOVERNANCE, host).value if kind == ms.PAT else None
-    if service and ms.governance_key(host).kind == ms.GOVERNANCE:
-        # Governance sends the saved service token, the ledger will send this token: one account (sd:14195).
+    service = None
+    if kind == ms.PAT and ms.governance_on_for(host) and ms.governance_key(host).kind == ms.GOVERNANCE:
+        # Governance sends the saved service token, the ledger will send this token: one account (sd:14195). Only
+        # then: with governance off, a later set --governance on compares them, so a revoked or unused service
+        # token never stops the save that recovers from it.
+        service = ms.saved_key(ms.GOVERNANCE, host).value
+        if not service:
+            raise SetupError(f"{ms.missing_key_reason(ms.GOVERNANCE, host)}. Fix that first: governance sends it,"
+                             " and its account must be compared with this token's. Nothing was saved.")
+        checked = check_governance(service, base, send)
+        if not checked.ok and checked.status in (401, 403):
+            # Mezmo refuses it, so governance sends nothing on it: no account to split. The hooks block until
+            # set --governance on moves governance to this token.
+            print(f"warn  the governance service token governance sends was refused: {checked.detail} Run"
+                  " /mezmo:setup governance to move governance to this token.")
+            service = None
+    if service:
         try:
             service_found = service_key_account(service, base, send)
             problem = ms.service_account_problem(service_found, found, "this personal access token") if found else (
@@ -789,13 +821,18 @@ def status(claude: ClaudeRunner = mc.run_claude, cwd: Optional[pathlib.Path] = N
     owner = ms.token_account(current, host) if pat.value else None
     whose = ("" if not owner else f", {owner[1]}" if "#" in host and owner[1] else "" if "#" in host
              else f", account {owner[0]}" + (f" ({owner[1]})" if owner[1] else ""))
-    print(f"Personal access token for {label}: {mc.mask(pat.value) if pat.value else 'none'}{store}{whose}")
+    # An unreadable token is never shown as none (sd:14195).
+    pat_shown = mc.mask(pat.value) if pat.value else f"can't be used: {ms.key_problem(ms.PAT, host)}" \
+        if ms.key_problem(ms.PAT, host) else "none"
+    print(f"Personal access token for {label}: {pat_shown}{store}{whose}")
     service, service_problem = ms.saved_key(ms.GOVERNANCE, host), ms.service_token_problem(host)
     if service.value or service_problem:
         shown = mc.mask(service.value) if service.value else f"can't be used: {service_problem}"
         print(f"Governance service token for {label}: {shown}")
     sent = ms.api_key(host)
-    if not sent.value:
+    if not sent.value and ms.key_problem(ms.api_key_kind(host), host):
+        print(f"  The ledger and Mezmo MCP are off here: {ms.api_key_problem(host)}. Fix that, then run /mezmo:setup.")
+    elif not sent.value:
         print(f"  The ledger and Mezmo MCP are off here until one is saved: {ms.PAT_WHERE}, then run /mezmo:setup.")
     elif not pat.value:
         print("  The ledger and Mezmo MCP send the governance service token.")

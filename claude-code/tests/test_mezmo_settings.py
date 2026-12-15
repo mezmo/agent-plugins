@@ -831,6 +831,17 @@ class ConnectAgentTests(unittest.TestCase):
             self.assertEqual(ms.agent_identity(), ("pat on box", "mezmo-plugins:pat@box"))
 
 
+class AccountIdTests(unittest.TestCase):
+    def test_a_malformed_account_id_is_no_account_not_a_crash(self) -> None:
+        # Round 6 (sd:14195): an unhashable value once crashed the set before the type check.
+        good = "64f1c2e5a1b2c3d4e5f6a7b9"
+        for ids in ([["x"]], [{"a": 1}], [good, ["x"]], [None], [7], [good, good.upper()], []):
+            with self.subTest(ids=ids):
+                body = {"data": [{"account_id": value} for value in ids]}
+                self.assertIsNone(ms.token_account_id(200, body))
+        self.assertEqual(ms.token_account_id(200, {"data": [{"account_id": good}, {"account_id": good}]}), good)
+
+
 class CredentialChoiceTests(unittest.TestCase):
     """The governance credential is a per-host choice setup records; both keys stay usable (sd:14195)."""
 
