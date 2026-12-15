@@ -114,10 +114,14 @@ python3 "<plugin root>/mezmo_setup.py" --preview
 ```
 
 Give it the same options as the setup command below (`--mcp-url`, `--ledger off`, `--governance`,
-`--keep-output-for`, and `--replace-mcp` if they agreed in step 1): what it shows is what that command writes. It takes no key file, and refuses
+`--governance-credential`, `--keep-output-for`, and `--replace-mcp` if they agreed in step 1): what it
+shows is what that command writes. It takes no key file: for governance on a service key from
+`--governance-key-file`, give the preview `--governance-credential service-token` instead. It refuses
 `--remove`, `--status` and `--scan`. It reads only, writes nothing and sends nothing. It lists each file and key store entry setup writes, the hooks the plugin brings, and what
 Mezmo records: every tool call with its arguments, under their name, with output kept only for the
-tools on the `Output kept for:` list. Show it as printed and ask whether to go on. If they say no,
+tools on the `Output kept for:` list. Its Governance line says which token governance sends (the one
+chosen or recorded, else a saved service key before the personal access token), how setup checks it,
+and when the other one takes over. Show it as printed and ask whether to go on. If they say no,
 stop: nothing was written.
 
 Check that the setup command exists, inside the sandbox:

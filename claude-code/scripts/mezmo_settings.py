@@ -770,10 +770,41 @@ def switched_off(scope: Optional[str], governance: bool, ledger: bool) -> str:
     return " and ".join(turned + (["the ledger off"] if ledger else []))
 
 
+# In a preview, for the account only saving the token finds: the token's own.
+TOKENS_ACCOUNT = "<its own account>"
+
+
+def credential_line(config: Optional[dict], scope: Optional[str], named: Optional[str]) -> str:
+    """Which key governance sends for scope once setup turns it on, and how setup checks it, for the previews: the
+    kind named (--governance-credential), else the one recorded, else as governance_key chooses. It reads no key, so
+    it states the rule: a key may be saved after the preview, and Codex's sandbox can't see the Keychain."""
+    names = {PAT: "personal access token", GOVERNANCE: "governance service token"}
+    checks = {PAT: f"registers an agent named {agent_identity()[0]!r}, or reuses it, and sends it one test call",
+              GOVERNANCE: "checks it with a status lookup, which records nothing, and registers no agent"}
+    kind = named or governance_credential(config, scope or "")
+    if named:
+        return (f"It sends the {names[named]}, as you chose. Setup {checks[named]}. If that token is missing or fails"
+                " its check, setup stops rather than send the other token.")
+    old_server = " On a Mezmo server too old for that agent, a saved service token runs governance instead."
+    refused = (" If Mezmo refuses a saved service token (HTTP 401 or 403), setup with governance on moves to a saved"
+               " personal access token.")
+    if kind:
+        return (f"It sends the {names[kind]}, as setup recorded. Setup {checks[kind]}."
+                f"{old_server if kind == PAT else refused} If it is no longer saved, setup stops until you save it"
+                " again or choose the other with --governance-credential.")
+    unknown = (scope or "").endswith(f"#{TOKENS_ACCOUNT}")
+    return (("It sends the token setup recorded for the token's own account, if any; else the" if unknown
+             else "It sends the") + " governance service token if one is saved or given, else the personal access token."
+            f" For a service token, setup {checks[GOVERNANCE]}.{refused} For a personal access token, setup"
+            f" {checks[PAT]}.{old_server}")
+
+
 def governance_line(api: Optional[str], governed: str, config: Optional[dict], asked: Optional[bool],
-                    scope: Optional[str], switches_only: bool = False, accounts_on: Sequence[str] = ()) -> str:
+                    scope: Optional[str], switches_only: bool = False, accounts_on: Sequence[str] = (),
+                    named: Optional[str] = None) -> str:
     """What governance sends once setup is done: as asked, else as config saves it for scope, as the hooks read it
-    (governance_on_for). accounts_on: for a token whose account isn't known yet, the accounts it is saved on for."""
+    (governance_on_for). accounts_on: for a token whose account isn't known yet, the accounts it is saved on for.
+    named: the key kind --governance-credential names."""
     if asked is False:
         where = scope_label(scope) if scope else "every environment"
         return f"Governance is off for {where}, as you asked: no call there goes to Mezmo Governance."
@@ -782,37 +813,36 @@ def governance_line(api: Optional[str], governed: str, config: Optional[dict], a
         return (f"Governance stays on, as saved, and blocks {governed}: the MCP URL leads to no Mezmo environment"
                 " to ask.")
     calls = f"{governed}, with its arguments, goes to Mezmo Governance{f' at {api}' if api else ''} before it runs."
-    agent = repr(agent_identity()[0])
+    # A run that only turns a switch off checks no key.
+    credential = "" if switches_only else f" {credential_line(config, scope, named)}"
     if on and not asked:
-        return f"Governance stays on, as saved, unless you turn it off: {calls}" + ("" if switches_only else (
-            f" Setup sends its agent, named {agent}, one test call, unless governance uses an older setup's service"
-            " token."))
+        return f"Governance stays on, as saved, unless you turn it off: {calls}{credential}"
     when = "Governance, which you turn on" if asked else "Governance, only if you turn it on"
     if accounts_on and not asked:
         when = (f"Governance stays on, as saved, if the token is for {' or '.join(map(scope_label, accounts_on))};"
                 " for any other account, only if you turn it on")
-    return f"{when}: {calls}" + ("" if switches_only else (
-        f" Setup registers an agent named {agent} and sends it one test call."))
+    return f"{when}: {calls}{credential}"
 
 
 def privacy_summary(api: Optional[str], governed: str, config: Optional[dict], governance: Optional[bool],
-                    scope: Optional[str], switches_only: bool = False, accounts_on: Sequence[str] = ()) -> List[str]:
+                    scope: Optional[str], switches_only: bool = False, accounts_on: Sequence[str] = (),
+                    named: Optional[str] = None) -> List[str]:
     """What Mezmo records once setup is done, for the preview both setups print before any write (sd:13381).
     api: None when the MCP URL leads to no Mezmo environment. governed: the calls governance checks, in words.
     config: config.json as setup will leave it, for the output kept and the saved governance. governance: as the
     person asked, None when not asked. scope: the key scope governance is for, None as api. switches_only: a run that
-    only turns switches off, which asks Mezmo nothing. Plain words, never a key."""
+    only turns switches off, which asks Mezmo nothing. named: as governance_line. Plain words, never a key."""
     return [
         "What Mezmo records:",
         ("  The ledger, while it is on: every tool call, with its arguments, as the person the token belongs"
-         f" to, sent to {api}{LEDGER_PATH}." if api
+         f" to or, with a service token alone, its service account, sent to {api}{LEDGER_PATH}." if api
          else "  The ledger: nothing, while the MCP URL leads to no Mezmo environment."),
         f"  {keep_output_line(config)}.",
         "  In an investigation you join, what the agent writes between its calls too, in its own words, as the"
         " investigation's steps.",
-        f"  {governance_line(api, governed, config, governance, scope, switches_only, accounts_on)}",
+        f"  {governance_line(api, governed, config, governance, scope, switches_only, accounts_on, named)}",
         ("  Turning a switch off sends nothing to Mezmo." if switches_only
-         else "  Checking the token sends an empty ledger batch, so nothing is recorded."),
+         else "  Checking a token for the ledger sends an empty batch, so nothing is recorded there."),
     ]
 
 

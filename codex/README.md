@@ -193,7 +193,7 @@ script runs it, it asks nothing and needs a token from `--key-file` or
 | `--replace-mcp` | Replace a `[mcp_servers.mezmo]` setup did not write |
 | `--skip-codex-check` | Don't check the `codex` on `PATH`: for a Codex app or IDE extension that is 0.174.0 or later while that `codex` is older |
 | `--status` | Show what is saved, never a token; with `--mcp-url <url>`, for that environment |
-| `--preview` | List each file and key store entry setup writes (with the private file it falls back to if the keychain refuses the token), the hooks the plugin brings, and what Mezmo records (every tool call with its arguments, under your name; output only for the tools `keep_output_for` lists; in an investigation, what the agent writes between calls). Takes setup's other options, such as `--mcp-url`, `--keep-output-for`, `--ledger` and `--governance`, and shows what setup writes with them: a run that only turns switches off writes `config.json` alone, and with an MCP URL that leads to no Mezmo environment, `--governance off` is for every environment. With no `--governance`, it says whether governance stays on as saved. It stops where setup stops: at a `[mcp_servers.mezmo]` setup did not write, give it `--replace-mcp` too. A linked `config.toml` or `.env` is shown with the file setup writes through it. Refuses `--remove`, `--status`, `--scan` and key files. Reads only: writes nothing and sends nothing. The setup skill shows it and asks before you run setup |
+| `--preview` | List each file and key store entry setup writes (with the private file it falls back to if the keychain refuses the token), the hooks the plugin brings, and what Mezmo records (every tool call with its arguments, under your name or, with a service key alone, its service account; output only for the tools `keep_output_for` lists; in an investigation, what the agent writes between calls). Takes setup's other options, such as `--mcp-url`, `--keep-output-for`, `--ledger`, `--governance` and `--governance-credential`, and shows what setup writes with them: a run that only turns switches off writes `config.json` alone, and with an MCP URL that leads to no Mezmo environment, `--governance off` is for every environment. With no `--governance`, it says whether governance stays on as saved. It says which token governance sends (the one chosen or recorded, else a saved service key before the personal access token), how setup checks it, and when the other takes over. It stops where setup stops: at a `[mcp_servers.mezmo]` setup did not write, give it `--replace-mcp` too. A linked `config.toml` or `.env` is shown with the file setup writes through it. Refuses `--remove`, `--status`, `--scan` and key files. Reads only: writes nothing and sends nothing. The setup skill shows it and asks before you run setup |
 | `--remove` | Delete this environment's tokens, `~/.mezmo/config.json` and the MCP entry setup wrote |
 | `--scan` | List what this machine could send to Mezmo (Kubernetes contexts, Docker containers, cloud CLI profiles, collector configs, log folders) and propose Mezmo pipeline sources. Reads only and changes nothing; prints names, paths and source types, never a value. `--json` prints it as JSON. Experimental: runs only when `MEZMO_EXPERIMENTAL` names `scan` ([flags](../README.md#experimental-demo-flags)). Like `--remove` and `--status`, it refuses a key file option and leaves the file alone |
 
@@ -608,18 +608,6 @@ arguments and exit status but without its output, which can hold secrets or
 customer data. An entry is an MCP server's name (exact, but `mezmo` in any
 case), a Codex tool (`Bash`, `apply_patch`) or a pattern on the full tool name
 (`mcp__github__*`). A bare name never matches an MCP server's tool.
-
-### What your team's agents did
-
-Ask Codex "what did my team's agents do on `checkout/prod` today?" or "who
-changed `checkout/prod`?". It calls `list_ledger_entries` with that `target`
-and reads the calls everyone in the account made on that service. The tool
-has no person or agent filter, so Codex groups the entries by each entry's
-person and agent itself. For "who changed", it lists the write-classified calls
-that ran: a denied, failed or not-run write shows as that. None of them proves
-a change: the ledger classifies a call by its command's words, so an `echo` of a
-`kubectl` write can count as one. It reads one service at a time, at most `limit`
-entries.
 `mezmo-setup --keep-output-for "mezmo,Bash"` sets it and `--keep-output-for
 default` goes back. Adding a tool makes whatever it prints part of the ledger,
 on your responsibility. The list is shared with the Claude Code plugin.
@@ -675,6 +663,18 @@ Claude Code and Codex share the default retry file. A record is resent only
 to the ledger URL and with the token it was saved for; it names that token by
 a short fingerprint, never the token itself. Records for another Mezmo
 environment stay in the file, unsent, for a run pointed at that environment.
+
+### What your team's agents did
+
+Ask Codex "what did my team's agents do on `checkout/prod` today?" or "who
+changed `checkout/prod`?". It calls `list_ledger_entries` with that `target`
+and reads the calls everyone in the account made on that service. The tool
+has no person or agent filter, so Codex groups the entries by each entry's
+person and agent itself. For "who changed", it lists the write-classified calls
+that ran: a denied, failed or not-run write shows as that. None of them proves
+a change: the ledger classifies a call by its command's words, so an `echo` of a
+`kubectl` write can count as one. It reads one service at a time, at most `limit`
+entries.
 
 ### Governance refusals
 

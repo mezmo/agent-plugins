@@ -1053,6 +1053,63 @@ class PreviewTests(NonInteractiveCase):
                                  + preview.count(" Governance is off"), 1, preview)
                 self.assertIn(shown, preview)
 
+    def test_the_preview_names_the_credential_setup_then_sends(self) -> None:
+        # sd:13372 on sd:14195: the named key, else the recorded one, else a saved service token.
+        pat, service = mezmo_settings.PAT, mezmo_settings.GOVERNANCE
+        rule = "It sends the governance service token if one is saved or given, else the personal access token."
+        for recorded, saved, named, shown, sent in (
+                (None, (pat, service), None, rule, service), (None, (pat,), None, rule, pat),
+                (None, (service,), None, rule, service),
+                (pat, (pat, service), None, "It sends the personal access token, as setup recorded.", pat),
+                (service, (pat, service), None, "It sends the governance service token, as setup recorded.", service),
+                (pat, (service,), None, "If it is no longer saved, setup stops", None),
+                (service, (pat,), None, "If it is no longer saved, setup stops", None),
+                (service, (pat, service), "pat", "It sends the personal access token, as you chose.", pat),
+                (pat, (pat, service), "service-token", "It sends the governance service token, as you chose.", service),
+                (None, (pat,), "service-token", "setup stops rather than send the other token", None)):
+            with self.subTest(recorded=recorded, saved=saved, named=named):
+                self.setUp()
+                config = {"ledger": True, "governance": {PRODUCTION_HOST: False}, "key_store": mezmo_settings.KEY_FILE}
+                mezmo_settings.write_config(
+                    mezmo_settings.with_governance_credential(config, PRODUCTION_HOST, recorded) if recorded else config)
+                for kind in saved:
+                    mezmo_settings.write_key(mezmo_settings.KEY_FILE, kind, PRODUCTION_HOST,
+                                             KEY if kind == pat else GOVERNANCE_KEY)
+                given = ("--governance", "on") + (("--governance-credential", named) if named else ())
+                code, preview = self.main("--preview", *given)
+                self.assertEqual(code, 0, preview)
+                self.assertIn(shown, preview)
+                # The ledger takes the token, governance answers the lookup (404), the agent and its test call.
+                accepts = self.answers()
+
+                def send(method, url, key, body, accepts=accepts):  # type: ignore[no-untyped-def]
+                    if method == "POST" and "/governance/" in url:
+                        return (201, {}) if url.endswith("/agent") else (200, {"approved": True})
+                    return accepts(method, url, key, body)
+
+                self.send = send
+                code, text = self.main(*given, "--keep-key")
+                self.assertEqual(code, 0 if sent else 1, text)
+                self.assertEqual(mezmo_settings.governance_on_for(PRODUCTION_HOST), sent is not None)
+                if sent:
+                    self.assertEqual(mezmo_settings.governance_key(PRODUCTION_HOST).kind, sent)
+
+    def test_the_preview_refuses_a_credential_with_governance_off_as_setup_does(self) -> None:
+        self.assertEqual(self.main("--key-file", str(self.key_file()), "--delete-key-file")[0], 0)
+        argv = ("--governance", "off", "--governance-credential", "pat")
+        previewed, preview = self.main("--preview", *argv)
+        code, text = self.main(*argv, "--keep-key")
+        self.assertEqual((previewed, code), (1, 1), preview + text)
+        for said in (preview, text):
+            self.assertIn("--governance-credential goes with governance on: add --governance on", said)
+        self.assertNotIn("Setup has written nothing yet", preview)
+
+    def test_the_preview_says_a_service_token_can_run_alone(self) -> None:
+        code, preview = self.main("--preview")
+        self.assertEqual(code, 0, preview)
+        self.assertIn("that token, beside the personal access token or alone", preview)
+        self.assertIn("with a service token alone, its service account", preview)
+
     def test_a_switch_only_preview_names_no_check_setup_does_not_make(self) -> None:
         for governance in (True, False):
             with self.subTest(governance=governance):
@@ -1061,7 +1118,7 @@ class PreviewTests(NonInteractiveCase):
                 code, preview = self.main("--preview", "--ledger", "off")
                 self.assertEqual(code, 0, preview)
                 self.assertNotIn("test call", preview)
-                self.assertNotIn("Checking the token", preview)
+                self.assertNotIn("Checking a token", preview)
                 self.sent.clear()
                 self.assertEqual(self.main("--ledger", "off")[0], 0)
                 self.assertEqual(self.sent, [])
@@ -2765,6 +2822,9 @@ class SkillTests(unittest.TestCase):
         # The inputs the setup command then takes, so the output kept it shows is what that command saves.
         self.assertIn("Give it the same options as the setup command below", step)
         self.assertIn("`--keep-output-for`", step)
+        # The token governance then sends is a choice too; the preview takes no key file, so the skill names its stand-in.
+        self.assertIn("`--governance-credential`", step)
+        self.assertIn("give the preview `--governance-credential service-token` instead", step)
         # Without it, the preview stops at a server setup did not write, as setup does.
         self.assertIn("`--replace-mcp`", step)
         self.assertIn("If they say no, stop: nothing was written.", step)
