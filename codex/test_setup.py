@@ -282,6 +282,8 @@ class SetupTests(SettingsCase):
         # It never asks which environment: only the token, and whether to turn governance on.
         self.assertFalse(any("URL" in prompt for prompt in self.prompts))
         self.assertTrue(any("User Preferences > Access Tokens" in prompt for prompt in self.prompts))
+        # LOG-25780: with no token saved, the signup link is printed before the prompt asks for one.
+        self.assertIn("https://app.mezmo.com/account/signup?utm_source=codex-plugin", text)
         # The token is checked with the ledger beside the MCP URL, and nothing is recorded.
         self.assertEqual(self.sent, [("POST", f"https://{PRODUCTION_HOST}/v1/audit/events", KEY, b"[]")])
 
@@ -438,7 +440,7 @@ class HiddenTokenPromptTests(SettingsCase):
                 self.assertEqual((self.sent, fake.keys), ([], {}))
                 self.assertNotIn(KEY, text)
                 self.assertFalse((self.dir / "config.json").exists())
-                self.assertIn("can't hide a personal access token" if tty else "then run this in a terminal", text)
+                self.assertIn("can't hide a personal access token" if tty else "run this in a terminal, or give --key-file", text)
 
 
 class NonInteractiveCase(SettingsCase):
@@ -481,6 +483,9 @@ class NonInteractiveTests(NonInteractiveCase):
         self.assertEqual(code, 1)
         self.assertIn("no personal access token to save for api.mezmo.com", text)
         self.assertIn("User Preferences > Access Tokens", text)
+        # LOG-25780: the signup link, tagged for Codex, comes before the token page.
+        signup = text.index("https://app.mezmo.com/account/signup?utm_source=codex-plugin")
+        self.assertLess(signup, text.index("User Preferences > Access Tokens"))
 
     def test_a_key_file_is_saved_for_the_mcp_urls_host_and_deleted(self) -> None:
         path = self.key_file()
@@ -563,6 +568,8 @@ class NonInteractiveTests(NonInteractiveCase):
         code, text = self.main("--status")
         self.assertEqual(code, 1)
         self.assertIn("not set up", text)
+        signup = text.index("https://app.mezmo.com/account/signup?utm_source=codex-plugin")
+        self.assertLess(signup, text.index("User Preferences > Access Tokens"))
 
     def test_remove_deletes_this_hosts_keys_the_settings_and_the_mcp_entry(self) -> None:
         self.assertEqual(self.main("--key-file", str(self.key_file()), "--delete-key-file")[0], 0)
@@ -2456,6 +2463,10 @@ class SkillTests(unittest.TestCase):
         self.assertIn("**A Mezmo account.**", text)
         self.assertIn("make the first governed call", text)
         self.assertIn("docs/set-up-mezmo.md", text)
+        # LOG-25780: no token means the signup link setup prints first, then the token page.
+        need = text[text.index("## 3. "):text.index("## 4. ")]
+        self.assertIn("signup link", need)
+        self.assertLess(need.index("signup link"), need.index("**User Preferences > Access Tokens**"))
         # Governance needs no second token, and setup says who fixes a failed test call.
         for fix in ("default policy", "deactivated", "agent:write", "service_account:read", "instance id"):
             self.assertIn(fix, text)

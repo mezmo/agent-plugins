@@ -760,10 +760,12 @@ def read_service(choices: Choices, host: str) -> Tuple[Optional[str], bool]:
     return (check_key(saved), True) if saved else (None, False)
 
 
-def read_pat(choices: Choices, host: str, ask: bool, service: bool = False) -> Tuple[Optional[str], bool]:
+def read_pat(choices: Choices, host: str, ask: bool, service: bool = False,
+             mcp_url: str = mezmo_settings.PRODUCTION_MCP_URL) -> Tuple[Optional[str], bool]:
     """(the personal access token, whether it is the one already saved for host). None when none is given or saved
     and service says a governance service token is, which then runs governance, the ledger and the MCP; unless the
-    run chose the personal access token."""
+    run chose the personal access token. With neither, the signup link for mcp_url's Mezmo comes first, then the
+    token page."""
     if choices.key_file is not None:
         return read_key(choices.key_file), False
     saved = mezmo_settings.saved_key(mezmo_settings.PAT, host).value
@@ -789,14 +791,16 @@ def read_pat(choices: Choices, host: str, ask: bool, service: bool = False) -> T
     if not ask:
         if service:
             return None, False
-        raise SetupError(
-            f"no personal access token to save for {host}: {mezmo_settings.PAT_WHERE}, then run this in a terminal"
-            f" or give --key-file{either}"
-        )
+        steps = mezmo_settings.no_token_steps(
+            mezmo_settings.CODEX, mcp_url, "run this in a terminal, or give --key-file")
+        raise SetupError(f"no personal access token to save for {host}: " + " ".join(steps).rstrip(".") + either)
     runs = ("the ledger and the Mezmo MCP" if mezmo_settings.governance_credential(mezmo_settings.read_config(), host)
             == mezmo_settings.PAT else "everything")
     hint = (" (Enter keeps the saved one)" if saved
             else f" (Enter skips it: the governance service token runs {runs})" if service else "")
+    if not (saved or service or unreadable):
+        for line in mezmo_settings.no_token_steps(mezmo_settings.CODEX, mcp_url, "paste it at the prompt below"):
+            print(line)
     entered = mezmo_settings.ask_hidden(f"Mezmo personal access token for {host}{hint}; create one in Mezmo under User Preferences > Access Tokens (not shown): ")
     if entered is None:
         # getpass can't hide it here: it would read the token as typed, shown. Nothing was read.
@@ -964,7 +968,7 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
         mezmo_settings.experimental_preflight()
         # A governance service token alone runs governance, the ledger and the MCP (sd:14195); the personal access
         # token, when there is one, still runs the ledger and the MCP.
-        pat, pat_kept = read_pat(choices, host, ask, service_saved_or_given(choices, host))
+        pat, pat_kept = read_pat(choices, host, ask, service_saved_or_given(choices, host), mcp_url)
         service, service_kept = read_service(choices, host) if pat is None else (None, False)
         before = mezmo_settings.governance_key(host).kind
         was_on = mezmo_settings.governance_decided(old, host) is True
@@ -1155,6 +1159,9 @@ def status(platform: Optional[str] = None) -> int:
         return 1
     if config is None:
         print("not set up: run ~/.mezmo/bin/mezmo-setup")
+        for line in mezmo_settings.no_token_steps(
+                mezmo_settings.CODEX, url.value or "", "run ~/.mezmo/bin/mezmo-setup in a terminal"):
+            print(f"  {line}")
         return 1
     if config.get("unreadable"):
         print(f"FAIL: {mezmo_settings.config_path()} can't be read, so the ledger is off and governance blocks every"
@@ -1196,6 +1203,11 @@ def status(platform: Optional[str] = None) -> int:
             # Inside Codex's sandbox the Keychain answers "not found" for a key it holds, so a missing key
             # and an unreadable store look the same here. The key file is readable, so it never lands here.
             print(f"{name} for {host}: can't be checked from here, as inside Codex's sandbox")
+        elif kind == mezmo_settings.PAT and not mezmo_settings.api_key(host).value:
+            print(f"{name} for {host}: none saved")
+            for line in mezmo_settings.no_token_steps(
+                    mezmo_settings.CODEX, url.value or "", "run ~/.mezmo/bin/mezmo-setup in a terminal"):
+                print(f"  {line}")
         else:
             print(f"{name} for {host}: none saved ({where})")
     if chosen.key.value:

@@ -77,8 +77,8 @@ Tell the user, briefly:
   to sign up, and never skip the question. Both answers lead to the same token and setup steps.
   - An existing account: they sign in to the Mezmo web app. If `--status` (step 1) shows a
     `governance for <host> sends: the governance service token` line, setup keeps it there, as below.
-  - A new account: they sign up at https://www.mezmo.com/platform/governance and verify their email.
-    If colleagues already use Mezmo, they ask them for an invite rather than start a new account.
+  - A new account: give them the signup link `--status` or setup printed, as printed: it carries the
+    plugin's source tag. They sign up, verify their email and come back for the token. If colleagues already use Mezmo, they ask them for an invite rather than start a new account.
 - **A personal access token**, created in Mezmo under **User Preferences > Access Tokens**, or a
   Mezmo service key alone: then setup runs everything on it (give it with `--governance-key-file`).
   If `--status` shows a token is already saved for this environment, setup can keep it: add

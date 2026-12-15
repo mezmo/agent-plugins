@@ -45,7 +45,7 @@ import warnings
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple, Union
-from urllib.parse import parse_qs, quote, urlsplit, urlunsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit, urlunsplit
 
 try:
     import tomllib  # Python 3.11+
@@ -72,6 +72,12 @@ KINDS = (PAT, GOVERNANCE)
 # Where in the Mezmo web app each key is made, for every message about a missing one.
 PAT_WHERE = "create one in Mezmo under User Preferences > Access Tokens"
 GOVERNANCE_WHERE = "create one in Mezmo under Organization > API Keys, for the service account bound to your agent"
+
+# Setup with no personal access token gives the signup link first, then the token page (LOG-25780). The link's source
+# tag counts trials started from an agent (MEZMOPM-24), in the parameter the web team named (LOG-25777).
+SIGNUP_PATH = "/account/signup"
+SIGNUP_SOURCE_PARAM = "utm_source"
+SIGNUP_SOURCES = {CLAUDE_CODE: "claude-code-plugin", CODEX: "codex-plugin"}
 
 KEYCHAIN_SERVICE = "mezmo"
 KEYCHAIN = "keychain"
@@ -641,6 +647,35 @@ def api_base(url: str) -> str:
             "such as https://mcp.mezmo.com/mcp"
         )
     return urlunsplit(("https", ".".join(["api", *labels[1:]]) + suffix, "", "", ""))
+
+
+def app_base(url: str) -> str:
+    """The Mezmo web app origin for an MCP URL: the API base with api. made app.; a server on this machine serves
+    all three. Raises SettingsError as api_base does."""
+    base = urlsplit(api_base(url))
+    if is_loopback(base.hostname or ""):
+        return urlunsplit((base.scheme, base.netloc, "", "", ""))
+    return urlunsplit((base.scheme, "app." + base.netloc[len("api."):], "", "", ""))
+
+
+def signup_url(agent: str, url: str) -> str:
+    """The web app's signup page for an MCP URL, tagged with the agent the trial starts from."""
+    return app_base(url) + SIGNUP_PATH + "?" + urlencode({SIGNUP_SOURCE_PARAM: SIGNUP_SOURCES[agent]})
+
+
+def no_token_steps(agent: str, url: str, back: str) -> List[str]:
+    """What setup says when no token of either kind is saved: the signup link first, for a person with no Mezmo
+    account, then the token page, then back to setup ("back" says how). An MCP URL with no web app beside it gets
+    the token page alone."""
+    try:
+        app, signup = app_base(url), signup_url(agent, url)
+    except SettingsError:
+        return [f"No personal access token: {PAT_WHERE}, then {back}."]
+    return [
+        f"No Mezmo account yet? Sign up first: {signup}",
+        f"Then sign in at {app} and create a personal access token under User Preferences > Access Tokens.",
+        f"Come back with the token: {back}.",
+    ]
 
 
 def api_host(url: str) -> str:
