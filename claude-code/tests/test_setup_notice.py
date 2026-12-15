@@ -76,6 +76,15 @@ class SetupNoticeTests(unittest.TestCase):
             "hookSpecificOutput": {"hookEventName": event, "additionalContext": message},
         })
 
+    def test_an_unreadable_personal_access_token_names_its_fix_not_none(self) -> None:
+        # Round 6 (sd:14195): the hook reads the key in its own process; an unreadable key is never "none".
+        self.set_up()
+        (self.home / ".mezmo" / "keys" / "api.mezmo.com.pat").chmod(0o644)
+        output = self.run_hook()
+        message = output["systemMessage"]
+        self.assertIn("chmod 600", message)
+        self.assertNotIn("has no personal access token", message)
+
     def test_not_set_up_says_run_setup_at_startup_and_on_the_next_prompt(self) -> None:
         self.assert_says(self.run_hook(event="SessionStart"), NOT_SET_UP, event="SessionStart")
         self.assert_says(self.run_hook(), NOT_SET_UP)

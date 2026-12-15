@@ -995,9 +995,15 @@ class ClaudeCodeTests(DoctorTestCase):
             # False == 0 in Python; only the number 0 says the ledger took the key.
             ({}, {}, (202, {"accepted": False}), "FAIL", "HTTP 202, not 202 with accepted 0"),
             ({"ledger": False}, {}, None, "ok", "off: /mezmo:setup turned it off"),
-            ({"pat": None}, {}, None, "warn", "no personal access token is saved for"),
+            ({"pat": None, "governance_key": None}, {}, None, "warn",
+             "no personal access token or governance service token is saved for"),
+            # A governance service token alone runs the ledger too (sd:14195).
+            ({"pat": None}, {}, None, "ok", "accepted an empty batch with the governance service token"),
+            # The output names the token the ledger sent, not always the personal access token.
+            ({"pat": None}, {}, (401, {"code": "EAUTH"}), "FAIL", "rejected the governance service token (HTTP 401)"),
             # The token saved for another host stays there.
-            ({"host": "api.example.test"}, {}, None, "warn", "no personal access token is saved for"),
+            ({"host": "api.example.test"}, {}, None, "warn",
+             "no personal access token or governance service token is saved for"),
             (None, {}, None, "skip", "Mezmo is not set up"),
         ]
         for setup, env, answer, status, words in cases:
@@ -1019,10 +1025,41 @@ class ClaudeCodeTests(DoctorTestCase):
                 ledger = [request for request in self.stub.requests if request["path"] == "/v1/audit/events"]
                 if status in ("ok", "FAIL") and "off" not in words:
                     self.assertEqual([(request["method"], request["body"]) for request in ledger], [("POST", [])])
-                    # The personal access token, not the governance service token.
-                    self.assertEqual(ledger[0]["auth"], f"Token {PAT}")
+                    # The personal access token, else the governance service token.
+                    self.assertEqual(ledger[0]["auth"], f"Token {PAT if (setup or {}).get('pat', PAT) else CANARY}")
                 else:
                     self.assertEqual(ledger, [])
+
+    def test_the_ledger_names_an_unreadable_key_and_the_token_it_sends(self) -> None:
+        # Round 6 (sd:14195): an unreadable key is never "none saved", and a refusal's fix names the token sent.
+        self.fake_claude()
+        self.install_plugin()
+        self.set_up_mezmo(governance_key=None)
+        (self.home / ".mezmo" / "keys" / f"{self.stub.api_host.replace(':', '_')}.pat").chmod(0o644)
+        line = self.assertStatus(self.doctor(), "Claude Code ledger", "warn")
+        self.assertIn("chmod 600", line)
+        self.assertNotIn("is saved for", line)
+        shutil.rmtree(self.home / ".mezmo")
+        self.set_up_mezmo(pat=None)
+        self.stub.answers[("LEDGER", True)] = (401, {"code": "EAUTH"})
+        result = self.doctor()
+        self.assertStatus(result, "Claude Code ledger", "FAIL")
+        self.assertIn("with a current governance service token", result.stdout)
+        self.assertNotIn("with a current personal access token", result.stdout)
+
+    def test_a_last_send_refusal_names_the_token_the_ledger_sends(self) -> None:
+        # Round 7 (sd:14195): with a service token alone, the fix names it, not the personal access token.
+        sessions = self.home / ".mezmo" / "governance" / "sessions"
+        sessions.mkdir(parents=True)
+        self.set_up_mezmo(pat=None)
+        entry = {"ts": "2026-11-18T16:14:40.000000+00:00", "host": "api.example.test", "events": 2, "status": 401}
+        (sessions / "s-1.json").write_text(json.dumps({"session_id": "s-1", "ledger_last_send": entry}))
+        self.fake_claude()
+        self.install_plugin()
+        result = self.doctor(MEZMO_GOVERNANCE_TOKEN=None)
+        line = self.assertStatus(result, "Claude Code ledger last send", "FAIL")
+        self.assertIn("with a current governance service token", line)
+        self.assertNotIn("personal access token", line)
 
     def test_the_account_in_claude_settings_picks_its_own_token(self) -> None:
         # MEZMO_ACCOUNT from the settings, as Claude Code hands it to the plugin: never the host's own token.
@@ -1478,11 +1515,21 @@ class CodexTests(DoctorTestCase):
         self.assertIn("rejected the personal access token (HTTP 401)", line)
         self.assertIn("User Preferences > Access Tokens", line)
 
-        self.set_up_mezmo(pat=None)
+        self.set_up_mezmo(pat=None, governance_key=None)
         self.stub.requests.clear()
-        self.assertIn("no personal access token is saved", self.assertStatus(self.doctor(), "Codex ledger", "warn"))
+        self.assertIn("no personal access token or governance service token is saved",
+                      self.assertStatus(self.doctor(), "Codex ledger", "warn"))
         self.assertIn("no personal access token is saved", self.assertStatus(self.doctor(), "Codex personal access token", "info"))
         self.assertEqual([request for request in self.stub.requests if request["path"] == "/v1/audit/events"], [])
+
+    def test_the_codex_ledger_names_an_unreadable_key(self) -> None:
+        # Round 6 (sd:14195): an unreadable key is never "none saved".
+        self.install(extra=f'\n[mcp_servers.mezmo]\nurl = "{self.stub.mcp_url}"\n')
+        self.set_up_mezmo(governance_key=None)
+        (self.home / ".mezmo" / "keys" / f"{self.stub.api_host.replace(':', '_')}.pat").chmod(0o644)
+        line = self.assertStatus(self.doctor(), "Codex ledger", "warn")
+        self.assertIn("chmod 600", line)
+        self.assertNotIn("is saved for", line)
 
     def test_a_malformed_codex_ledger_key_warns_and_never_appears_in_the_output(self) -> None:
         # The Codex ledger check sends the saved token; a stray newline once escaped as a traceback.

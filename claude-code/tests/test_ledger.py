@@ -343,6 +343,11 @@ class LedgerTestCase(unittest.TestCase):
         self.pat = key
         self.save_settings()
 
+    def set_keys(self, pat: Optional[str], service: Optional[str]) -> None:
+        """Both keys saved for the current host; None deletes one."""
+        self.pat, self.governance_key = pat, service
+        self.save_settings()
+
     def point_at(self, url: str) -> None:
         """Point the MCP URL at the server serving url, with the current keys saved for it."""
         parsed = urllib.parse.urlparse(url)
@@ -1591,7 +1596,7 @@ class SettingsTests(LedgerTestCase):
             "CLAUDE_PLUGIN_OPTION_GOVERNANCE_ACCESS_KEY": "sts_option", "CLAUDE_PLUGIN_OPTION_LEDGER_ENABLED": "true",
         }
         cases = {
-            "no token": lambda: self.set_pat(None),
+            "no token": lambda: self.set_keys(None, None),
             "switched off": lambda: self.set_ledger(False),
             "not set up": lambda: (self.dir / ".mezmo" / "config.json").unlink(),
         }
@@ -1652,8 +1657,8 @@ class SettingsTests(LedgerTestCase):
         (request,) = recorder.requests
         return request["headers"].get("Authorization")
 
-    def test_nothing_is_sent_without_a_personal_access_token(self) -> None:
-        self.set_pat(None)
+    def test_nothing_is_sent_without_a_token(self) -> None:
+        self.set_keys(None, None)
         recorder = Recorder()
         self.point_at(serve(self, recorder))
         self.assertIsNone(ledger.load_ledger_config())
@@ -1664,9 +1669,13 @@ class SettingsTests(LedgerTestCase):
         self.assertEqual(recorder.requests, [])
         self.assertFalse(self.spool.exists())
 
-    def test_the_governance_service_token_is_never_the_ledger_key(self) -> None:
-        self.set_pat(None)
+    def test_the_service_token_is_the_ledger_key_only_without_a_personal_access_token(self) -> None:
+        # Mezmo's ledger takes either (sd:14195): the personal access token wins while it is saved.
         self.use_governance()
+        self.assertEqual(ledger.load_ledger_config().key, LEDGER_KEY)
+        self.set_pat(None)
+        self.assertEqual(ledger.load_ledger_config().key, "sts_test")
+        self.set_keys(None, None)
         self.assertIsNone(ledger.load_ledger_config())
 
     def test_a_token_saved_for_another_environment_is_never_sent(self) -> None:
@@ -2409,7 +2418,7 @@ class RefusedTests(LedgerTestCase):
         self.assertIn("HTTP 400", self.stderr)
 
     def test_refused_is_a_no_op_when_unconfigured(self) -> None:
-        self.set_pat(None)
+        self.set_keys(None, None)
         for values in (
             {"MEZMO_LEDGER_URL": " "},
             {"MEZMO_LEDGER_URL": " ", "MEZMO_GOVERNANCE_ACCESS_KEY": "sts_env", "CLAUDE_PLUGIN_OPTION_LEDGER_ENABLED": "false"},

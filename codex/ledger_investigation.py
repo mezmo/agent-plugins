@@ -173,8 +173,9 @@ def launch(*, command: Sequence[str], incident_key: str, service: Optional[str] 
         return USAGE_ERROR
     if config is None:
         warn(
-            "launch needs the Mezmo ledger on, with a personal access token saved for the Mezmo environment: "
-            "run Mezmo setup with one (create one in Mezmo under User Preferences > Access Tokens); nothing was run"
+            "launch needs the Mezmo ledger on, with a personal access token or a Mezmo service key saved for the Mezmo"
+            " environment: run Mezmo setup with one (create one in Mezmo under User Preferences > Access Tokens, or"
+            " Settings > Organization > API Keys); nothing was run"
         )
         return USAGE_ERROR
     # Looked up first, so a command that isn't there, or is there but can't be run, gets no `opened`.

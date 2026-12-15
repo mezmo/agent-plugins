@@ -136,7 +136,7 @@ deny. `--port` sets the port (default 8787).
    does not check that the runtime can safely govern calls. The Claude Code and Codex plugins
    don't read these variables: after step 5, run their setup (`/mezmo:setup governance` in
    Claude Code), which saves the token in the system credential store. Their ledger and Mezmo
-   MCP need only a personal access token, with no agent or policy. OpenCode 2.x takes them as
+   MCP need only a personal access token or service key, with no agent or policy. OpenCode 2.x takes them as
    plugin options in `opencode.json` (see [opencode/](opencode/)), because its tools run in a background
    service that does not see your shell.
 5. Install the plugin for your agent, from this repository. The install

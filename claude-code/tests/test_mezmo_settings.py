@@ -303,7 +303,8 @@ class HeaderHelperTests(unittest.TestCase):
         home = mezmo_env.make_home(pat="sta_dev", host="api.use.dev.mezmo.it")
         result = self.run_helper(home, "claude-code", CLAUDE_CODE_MCP_SERVER_URL="https://mcp.mezmo.com/mcp")
         self.assertEqual((result.returncode, result.stdout), (1, ""))
-        self.assertIn("no personal access token is saved for api.mezmo.com", result.stderr)
+        self.assertIn("no personal access token or governance service token is saved for api.mezmo.com",
+                      result.stderr)
         self.assertIn("User Preferences > Access Tokens", result.stderr)
         self.assertNotIn("sta_dev", result.stderr)
 
@@ -791,6 +792,25 @@ class ConnectAgentTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("access_token:read", result.detail)
 
+    def test_a_server_too_old_for_user_bound_agents_says_so(self) -> None:
+        # ai-governance-service before 9.18.0 takes only service_account_id: a body naming user_id fails its
+        # schema with 400 EINVAL (sd:14191). The API URL is right, so the message must not blame it.
+        result, mezmo = self.connect(register=(400, {"code": "EINVAL", "message": "Bad Request"}))
+        self.assertFalse(result.ok)
+        self.assertTrue(result.old_server)
+        self.assertIn("9.18.0", result.detail)
+        self.assertIn("governance service token", result.detail)
+        self.assertNotIn("API URL", result.detail)
+        self.assertEqual(len(mezmo.calls), 2)
+        # Without a user id the 400 can be the newer server's own: its message stays, and no fallback is offered.
+        result, _ = self.connect(tokens=(403, {}), register=(400, {"code": "EINVAL"}))
+        self.assertFalse(result.old_server)
+        for answer in ((400, {"code": "EBADREQUEST"}), (500, {"code": "EINVAL"}), (403, {"code": "EINVAL"})):
+            with self.subTest(answer=answer):
+                result, _ = self.connect(register=answer)
+                self.assertFalse(result.ok)
+                self.assertFalse(result.old_server)
+
     def test_a_failed_token_list_is_unknown_not_a_missing_user_id(self) -> None:
         for status in (401, 500):
             with self.subTest(status=status):
@@ -810,6 +830,132 @@ class ConnectAgentTests(unittest.TestCase):
         with patch("getpass.getuser", return_value="pat"), patch("socket.gethostname", return_value="box.example.test"):
             self.assertEqual(ms.agent_identity(), ("pat on box", "mezmo-plugins:pat@box"))
 
+
+class AccountIdTests(unittest.TestCase):
+    def test_a_malformed_account_id_is_no_account_not_a_crash(self) -> None:
+        # Round 6 (sd:14195): an unhashable value once crashed the set before the type check.
+        good = "64f1c2e5a1b2c3d4e5f6a7b9"
+        for ids in ([["x"]], [{"a": 1}], [good, ["x"]], [None], [7], [good, good.upper()], []):
+            with self.subTest(ids=ids):
+                body = {"data": [{"account_id": value} for value in ids]}
+                self.assertIsNone(ms.token_account_id(200, body))
+        self.assertEqual(ms.token_account_id(200, {"data": [{"account_id": good}, {"account_id": good}]}), good)
+
+
+class CredentialChoiceTests(unittest.TestCase):
+    """The governance credential is a per-host choice setup records; both keys stay usable (sd:14195)."""
+
+    def choose(self, home: str, config: dict) -> tuple:
+        with patch.dict(os.environ, {"HOME": home}):
+            ms._cached_key.cache_clear()
+            ms.write_config({"governance": {mezmo_env.API_HOST: True}, "key_store": ms.KEY_FILE, **config})
+            chosen = ms.governance_key(mezmo_env.API_HOST)
+            return chosen.kind, chosen.key.value, bool(chosen.problem)
+
+    def test_the_recorded_credential_is_sent_whatever_else_is_saved(self) -> None:
+        home = mezmo_env.make_home(pat="sta_one", governance_key="sts_one")
+        on = ms.with_governance_credential({}, mezmo_env.API_HOST, ms.PAT)
+        self.assertEqual(self.choose(home, on), (ms.PAT, "sta_one", False))
+        service = ms.with_governance_credential(on, mezmo_env.API_HOST, ms.GOVERNANCE)
+        self.assertEqual(self.choose(home, service), (ms.GOVERNANCE, "sts_one", False))
+        # No choice recorded: the service token wins while it is saved, as before.
+        self.assertEqual(self.choose(home, {}), (ms.GOVERNANCE, "sts_one", False))
+        # An older setup's list alone still reads as the personal access token.
+        self.assertEqual(self.choose(home, {ms.ON_PAT: [mezmo_env.API_HOST]}), (ms.PAT, "sta_one", False))
+        # Another host's choice changes nothing here.
+        other = ms.with_governance_credential({}, "api.other.example.test", ms.PAT)
+        self.assertEqual(self.choose(home, other), (ms.GOVERNANCE, "sts_one", False))
+
+    def test_a_chosen_key_that_is_missing_blocks_and_never_gives_way_to_the_other(self) -> None:
+        home = mezmo_env.make_home(pat="sta_one", governance_key=None)
+        service = ms.with_governance_credential({}, mezmo_env.API_HOST, ms.GOVERNANCE)
+        kind, value, problem = self.choose(home, service)
+        self.assertEqual((kind, value, problem), (ms.GOVERNANCE, None, True))
+        home = mezmo_env.make_home(pat=None, governance_key="sts_one")
+        kind, value, problem = self.choose(home, ms.with_governance_credential({}, mezmo_env.API_HOST, ms.PAT))
+        self.assertEqual((kind, value, problem), (ms.PAT, None, True))
+
+    def test_the_choice_keeps_the_older_list_in_step(self) -> None:
+        # A 0.12.x plugin reads only governance_on_personal_access_token: it must send the same key.
+        config = {ms.ON_PAT: ["api.other.example.test"]}
+        config = ms.with_governance_credential(config, mezmo_env.API_HOST, ms.PAT)
+        self.assertEqual(config[ms.ON_PAT], ["api.example.test", "api.other.example.test"])
+        config = ms.with_governance_credential(config, mezmo_env.API_HOST, ms.GOVERNANCE)
+        self.assertEqual(config[ms.ON_PAT], ["api.other.example.test"])
+        self.assertEqual(config[ms.CREDENTIAL], {mezmo_env.API_HOST: ms.GOVERNANCE})
+        self.assertEqual(ms.governance_credential(config, "api.other.example.test"), ms.PAT)
+
+    def test_a_malformed_choice_reads_as_none_recorded(self) -> None:
+        # A hand-edited or damaged config.json: anything but a host mapped to a key kind is no choice.
+        host = mezmo_env.API_HOST
+        for chosen in (None, [], "pat", 0, float("inf"), {host: None}, {host: "PAT"}, {host: ["pat"]},
+                       {host: {"kind": "pat"}}, {1: "pat"}, {None: "pat"}, {"": "pat"}, {host + "x": "pat"},
+                       {"x" * 10000: "pat"}):
+            with self.subTest(chosen=chosen):
+                self.assertIsNone(ms.governance_credential({ms.CREDENTIAL: chosen}, host))
+                # Recording a choice over it keeps only well-formed entries for other hosts.
+                written = ms.with_governance_credential({ms.CREDENTIAL: chosen}, host, ms.GOVERNANCE)
+                self.assertEqual(ms.governance_credential(written, host), ms.GOVERNANCE)
+        for config in (None, {}, {"unreadable": True}, {ms.ON_PAT: "api.example.test"}, {ms.ON_PAT: [None, 3]}):
+            with self.subTest(config=config):
+                self.assertIsNone(ms.governance_credential(config, host))
+
+    def test_the_ledger_and_mcp_send_the_personal_access_token_else_the_service_token(self) -> None:
+        for pat, service, sent in (("sta_one", "sts_one", "sta_one"), (None, "sts_one", "sts_one"),
+                                   ("sta_one", None, "sta_one"), (None, None, None)):
+            with self.subTest(pat=pat, service=service):
+                home = mezmo_env.make_home(pat=pat, governance_key=service)
+                with patch.dict(os.environ, {"HOME": home}):
+                    ms._cached_key.cache_clear()
+                    self.assertEqual(ms.api_key(mezmo_env.API_HOST).value, sent)
+                    # Per host: another host's keys are never sent here.
+                    self.assertIsNone(ms.api_key("api.other.example.test").value)
+
+
+    def test_an_unreadable_service_token_is_named_where_the_ledger_and_mcp_would_send_it(self) -> None:
+        # Advisory folded into round 4 (sd:14195): api_key never drops the read error for the missing PAT one.
+        home = mezmo_env.make_home(pat=None, governance_key="sts_unreadable")
+        host = mezmo_env.API_HOST
+        with patch.dict(os.environ, {"HOME": home}), patch.object(ms, "warn", lambda message: None):
+            ms.key_path(ms.GOVERNANCE, host).chmod(0o644)
+            ms._cached_key.cache_clear()
+            ms.KEY_PROBLEMS.clear()
+            self.assertIsNone(ms.api_key(host).value)
+            self.assertEqual(ms.api_key_kind(host), ms.GOVERNANCE)
+            self.assertIn("chmod 600", ms.api_key_problem(host))
+        ms._cached_key.cache_clear()
+
+    def test_an_account_is_a_string_shaped_like_no_key(self) -> None:
+        # Round 5 (sd:14195): str() made 7, True or a list an account; a key echoed back is never one.
+        for value in (7, True, ["int"], {"a": 1}, None, "sts_" + "0" * 40, "sta_x", "STS_x", "0123456789abcdef0123x"):
+            with self.subTest(value=value):
+                self.assertIsNone(ms.account_value(value))
+                self.assertIsNone(ms.listed_account(200, {"data": [{"account": value}]}))
+        self.assertEqual(ms.account_value("Stage_1"), "stage_1")
+        self.assertEqual(ms.token_account_id(200, {"data": [{"account_id": "a" * 24}]}), "a" * 24)
+        for body in ({"data": [{"account_id": 7}]}, {"data": [{"account_id": "../x"}]}, {"data": []},
+                     {"data": [{"account_id": "a" * 24}, {"account_id": "b" * 24}]}):
+            with self.subTest(body=body):
+                self.assertIsNone(ms.token_account_id(200, body))
+
+    def test_an_unreadable_config_is_named_where_the_ledger_and_mcp_would_say_no_key(self) -> None:
+        home = mezmo_env.make_home(pat="sta_one", governance_key=None)
+        with patch.dict(os.environ, {"HOME": home}), patch.object(ms, "warn", lambda message: None):
+            ms.config_path().write_text("{not json", encoding="utf-8")
+            ms._cached_key.cache_clear()
+            self.assertIn("config.json can't be read", ms.api_key_problem(mezmo_env.API_HOST))
+        ms._cached_key.cache_clear()
+
+    def test_a_service_key_account_is_the_one_listed_or_unknown(self) -> None:
+        self.assertEqual(ms.listed_account(200, {"data": [{"account": "Int"}]}), "int")
+        for status, body in ((403, {}), (200, {"data": []}), (200, {"data": [{"account": "a"}, {"account": "b"}]}),
+                             (200, {"data": [{"account": "../x"}]}), (200, None), (None, None), (200, {"data": {}})):
+            with self.subTest(status=status, body=body):
+                self.assertIsNone(ms.listed_account(status, body))
+        self.assertEqual(ms.service_account_problem("int", "int", "x"), "")
+        self.assertEqual(ms.service_account_problem(None, None, "x"), "")
+        self.assertIn("didn't say", ms.service_account_problem(None, "int", "x"))
+        self.assertIn("for account prod, not int", ms.service_account_problem("prod", "int", "x"))
 
 class GovernanceKeyTests(unittest.TestCase):
     def test_an_older_setups_service_token_wins_else_the_personal_access_token(self) -> None:

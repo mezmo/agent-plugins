@@ -35,6 +35,8 @@ class FakeSend:
         # Mezmo's auth API, asked which account a personal access token is.
         if method == "GET" and url.endswith("/v3/auth/token"):
             return 200, '{"data": [{"account_id": "0123456789abcdef01234567"}]}'
+        if method == "GET" and url.endswith("/v3/auth/account"):
+            return 200, '{"data": [{"account": "a1", "company": "A1 Co"}]}'
         if method == "GET" and "/v3/auth/account/" in url:
             return 200, '{"data": {"account": "a1", "company": "A1 Co"}}'
         return self.status, self.body
@@ -183,7 +185,9 @@ class KeyFileTests(unittest.TestCase):
                 patch.object(setup_notice, "managed_dir", lambda: home / "managed"):
             code, out, err = self.capture(lambda: setup.main(
                 ["save-key", "--kind", ms.GOVERNANCE, "--from-clipboard", "--mcp-url", "https://mcp.example.test/mcp"],
-                send=FakeSend(404, "{}"), cwd=home))
+                # Governance's status lookup, then the ledger, which a service token alone runs too (sd:14195).
+                send=lambda method, url, *rest: (202, '{"accepted": 0}') if method == "POST" else (404, "{}"),
+                cwd=home))
             saved = ms.saved_key(ms.GOVERNANCE, "api.example.test").value
         self.assertEqual(code, 0, err)
         self.assertEqual(saved, token)

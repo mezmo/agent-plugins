@@ -983,8 +983,23 @@ def claude_mcp_url(sources: list) -> Any:
     return codex_settings.Setting(codex_settings.PRODUCTION_MCP_URL, "default")
 
 
-def check_ledger_batch(report: Report, subject: str, url: str, key: str, fix: str, failed: str = "FAIL") -> None:
-    """POST the ledger an empty batch with the personal access token, which records nothing."""
+def ledger_token_name(host: str) -> str:
+    """The token the ledger hook sends for host, by name: the personal access token, else the service token."""
+    if codex_settings.api_key_kind(host) == codex_settings.GOVERNANCE:
+        return "the governance service token"
+    return "the personal access token"
+
+
+def ledger_token_fix(setup_fix: str, host: str) -> str:
+    """The fix for a ledger refusal: setup again with a current one of the token the ledger hook sends (sd:14195)."""
+    where = codex_settings.GOVERNANCE_WHERE if codex_settings.api_key_kind(host) == codex_settings.GOVERNANCE \
+        else codex_settings.PAT_WHERE
+    return f"{setup_fix} with a current {ledger_token_name(host).removeprefix('the ')} ({where})"
+
+
+def check_ledger_batch(report: Report, subject: str, url: str, key: str, fix: str, failed: str = "FAIL",
+                       token: str = "the personal access token") -> None:
+    """POST the ledger an empty batch with token, named for the output, which records nothing."""
     headers = {"Accept": "application/json", "Authorization": codex_settings.authorization(key), "Content-Type": "application/json"}
     request = Request(url, data=b"[]", headers=headers, method="POST")
     try:
@@ -1001,9 +1016,9 @@ def check_ledger_batch(report: Report, subject: str, url: str, key: str, fix: st
         accepted = None
     # The number 0 only: in Python false == 0 and 0.0 == 0, and neither is how the ledger answers.
     if status == 202 and type(accepted) is int and accepted == 0:
-        report.line("ok", subject, f"{shown_url(url)} accepted an empty batch with the personal access token; nothing was recorded")
+        report.line("ok", subject, f"{shown_url(url)} accepted an empty batch with {token}; nothing was recorded")
     elif status in (401, 403):
-        report.line(failed, subject, f"{shown_url(url)} rejected the personal access token (HTTP {status})", fix)
+        report.line(failed, subject, f"{shown_url(url)} rejected {token} (HTTP {status})", fix)
     else:
         report.line(failed, subject, f"{shown_url(url)} answered an empty batch with HTTP {status}, not 202 with accepted 0", "check the MCP URL")
 
@@ -1013,18 +1028,21 @@ def claude_ledger(report: Report, state: MezmoSetup) -> bool:
 
     Returns whether it sends.
     """
-    fix = f"{CLAUDE_SETUP_FIX} with a current personal access token ({codex_settings.PAT_WHERE})"
+    fix = ledger_token_fix(CLAUDE_SETUP_FIX, state.host or "")
     if not state.configured or state.api is None:
         report.line("skip", "Claude Code ledger", "off: Mezmo is not set up")
         return False
     if not state.ledger:
         report.line("ok", "Claude Code ledger", "off: /mezmo:setup turned it off")
         return False
-    if not state.pat:
-        report.line("warn", "Claude Code ledger", f"on, but no personal access token is saved for {codex_settings.scope_label(state.host or '')}, so nothing is recorded", fix)
+    # The personal access token, else the governance service token: the ledger hook sends either (sd:14195).
+    key = codex_settings.api_key(state.host or "").value or ""
+    if not key:
+        # The read error of an unreadable key, never "none saved" (sd:14195).
+        report.line("warn", "Claude Code ledger", f"on, but {codex_settings.api_key_problem(state.host or '')}, so nothing is recorded", fix)
         return False
-    key = codex_settings.saved_key(codex_settings.PAT, state.host or "").value or ""
-    check_ledger_batch(report, "Claude Code ledger", state.api + LEDGER_PATH, key, fix)
+    check_ledger_batch(report, "Claude Code ledger", state.api + LEDGER_PATH, key, fix,
+                       token=ledger_token_name(state.host or ""))
     return True
 
 
@@ -1207,7 +1225,7 @@ def check_claude_code(report: Report, version: Optional[tuple]) -> Optional[list
                               claude_account(sources))
     if state is not None and claude_ledger(report, state):
         ledger_last_send(report, "Claude Code ledger last send", state_folder(CLAUDE_STATE_DIR), "Claude Code",
-                         f"{CLAUDE_SETUP_FIX} with a current personal access token ({codex_settings.PAT_WHERE})")
+                         ledger_token_fix(CLAUDE_SETUP_FIX, state.host or ""))
     if enabled_plugins:
         ledger_leftovers(
             report, "Claude Code",
@@ -1388,18 +1406,20 @@ def check_codex_ledger(report: Report, hooks: Optional[list]) -> None:
     ledger_leftovers(report, "Codex", [("in this shell", os.environ)], CODEX_DAEMON)
     mcp = codex_mcp_setting(report)
     state = None if mcp is None else mezmo_setup_state(report, "Codex", mcp, CODEX_SETUP_FIX)
-    fix = f"{CODEX_SETUP_FIX}, with a current personal access token ({codex_settings.PAT_WHERE})"
+    fix = ledger_token_fix(f"{CODEX_SETUP_FIX},", (state.host or "") if state is not None else "")
     if state is None or state.api is None:
         report.line("skip", "Codex ledger", "off: the Codex hooks can't tell where to send (above)")
     elif not state.configured:
         report.line("skip", "Codex ledger", "off: Mezmo is not set up")
     elif not state.ledger:
         report.line("ok", "Codex ledger", "off: setup turned it off")
-    elif not state.pat:
-        report.line("warn", "Codex ledger", f"on, but no personal access token is saved for {state.host}, so nothing is recorded", fix)
+    elif not codex_settings.api_key(state.host or "").value:
+        # The personal access token, else the governance service token: the ledger hook sends either (sd:14195).
+        report.line("warn", "Codex ledger", f"on, but {codex_settings.api_key_problem(state.host or '')}, so nothing is recorded", fix)
     else:
-        key = codex_settings.saved_key(codex_settings.PAT, state.host or "").value or ""
-        check_ledger_batch(report, "Codex ledger", state.api + LEDGER_PATH, key, fix, failed="warn")
+        key = codex_settings.api_key(state.host or "").value or ""
+        check_ledger_batch(report, "Codex ledger", state.api + LEDGER_PATH, key, fix, failed="warn",
+                           token=ledger_token_name(state.host or ""))
         ledger_last_send(report, "Codex ledger last send", state_folder(CODEX_STATE_DIR), "Codex", fix)
     if hooks is None:
         return

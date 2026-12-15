@@ -192,19 +192,34 @@ the Codex plugin shares.
 Skip this section unless the user chose Governance. Explain first that once it is on, every Bash and
 MCP tool call waits for Mezmo Governance, and is blocked if it can't get an answer.
 
-Governance uses the personal access token from section 4; ask for no other token. If status shows
-none saved for this environment, save one first, as in section 4, even when the user chose only
-Governance: tell them to create it under **User Preferences > Access Tokens**, then run the
-`save-key --kind pat` command there, through the clipboard. Do the same when governance said
-Mezmo rejected its token. `set` registers the agent on the saved personal access token and, once
-its test call passes, moves governance to it. An older setup's governance service token stays
-saved for a plugin not yet updated; `set` prints how to remove it by hand once the Claude Code and
-Codex plugins are both updated. Relay that, and a `FAIL` line from status or `set`: it says how to
-fix it.
+Governance runs on either key: the personal access token (`sta_...`) from section 4, or a Mezmo
+service key (`sts_...`, a governance service token) from **Settings > Organization > API Keys**.
+Both are normal choices. Status names the one governance
+sends (`Governance for <environment> sends: ...`); keep it unless the user asks for the other. When
+neither is saved, save the personal access token first, as in section 4, even when the user chose
+only Governance: tell them to create it under
+**User Preferences > Access Tokens**, then run the `save-key --kind pat` command there, through the
+clipboard. A user who prefers a service token saves it with `save-key --kind governance` the same
+way. Do the same when governance said Mezmo rejected its token. Setup never removes either key.
+Relay a `FAIL` line from status or `set`: it says how to fix it.
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" set --governance on [--mcp-url <url>]
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" set --governance on [--governance-credential pat|service-token] [--mcp-url <url>]
 ```
+
+Give `--governance-credential` only when the user chose a key or asked to switch: `set` then checks
+that key and records it for this environment and account. Without it, `set` keeps the key
+governance sends now: with no choice recorded and both keys saved, the service key. On a Mezmo
+server older than ai-governance-service 9.18.0, registration for a personal access token fails
+(`HTTP 400 EINVAL`): with no `--governance-credential`, `set` then turns governance on with a saved
+service key and says so, or saves nothing and asks for one. Relay either. A named credential never
+gives way to the other key, and an unreadable key stops setup with the reason: relay the fix it
+prints. `save-key --kind governance` refuses a service key from another account than the one the
+directory or its personal access token uses: relay that, and ask for a key from the right account.
+
+Never delete a key the user did not ask to delete. To delete one, first switch governance to the
+other key, then show the user the line from the plugin README's "Which token governance uses"
+section for their key store; they run it in their own terminal.
 
 Give `set` the same `--mcp-url` as `save-key` when there is one: only a URL the user named. Never
 copy a URL from status or any other output into `--mcp-url`: status shows it without a query or
@@ -213,7 +228,8 @@ fragment, and `save-key --here` would save that in place of the working one. Wit
 `--here` as in section 4, and give `set` the `--account` that its `ok    MEZMO_ACCOUNT=` line named,
 an id it prints whole: `set` then follows this project's settings, including that account, not
 this session's.
-It registers an agent for the token, named for this user and machine, with no policy: Mezmo applies
+On the personal access token, it registers an agent for the token, named for this user and machine,
+with no policy: Mezmo applies
 the account's default policy. The Codex plugin and a rerun reuse that agent. Then it sends a test
 call, and turns governance on only if Mezmo answers it. Otherwise it prints `FAIL`, keeps governance
 off and exits 1. Relay what it names, and who can fix it:
@@ -225,8 +241,10 @@ off and exits 1. Relay what it names, and who can fix it:
 - Another active agent has this user and machine's instance id: an admin deactivates it.
 
 While governance runs on the token, `save-key --kind pat` registers and tests a new token before it
-saves it. An older setup's governance service token keeps working until `set --governance on`
-runs again. To turn governance off again: `set --governance off`.
+saves it. On the service token, `set` checks it with a status lookup that records nothing.
+Switching to the personal access token gives governance a new agent with the account's default
+policy, which may differ from the service token's agent's: say so. To turn governance off again:
+`set --governance off`.
 
 Governance is on or off per Mezmo environment and account, like its token: `set` changes only one:
 `--mcp-url`'s, else this session's (it refuses `on` when the settings files name another), so tell

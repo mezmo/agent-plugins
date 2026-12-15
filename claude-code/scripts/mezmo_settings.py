@@ -17,8 +17,8 @@ Governance is on or off per Mezmo API host, like the keys: "*" covers every host
 "governance": true means on for every host. keep_output_for names the tools
 whose output the ledger records: an MCP server's name, or a tool name with shell wildcards. Every other
 call is recorded without its output, which is whatever the system returned and can hold anything. Keys are saved per API host and kind (the personal
-access token, `pat`, and an older setup's governance service token, `governance`, which governance
-sends in place of the personal access token while it is saved) in the macOS Keychain, the
+access token, `pat`, and the governance service token, `governance`; governance sends the one setup
+recorded for the host, and with none recorded the service token while it is saved) in the macOS Keychain, the
 Linux keyring (secret-tool), or ~/.mezmo/keys/ (0600). A key is only looked up for the host the call
 goes to, so a key saved for one environment can't be sent to another.
 
@@ -35,7 +35,6 @@ import ipaddress
 import json
 import os
 import re
-import shlex
 import shutil
 import socket
 import stat
@@ -45,7 +44,7 @@ import time
 import warnings
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple, Union
 from urllib.parse import parse_qs, quote, urlsplit, urlunsplit
 
 try:
@@ -320,9 +319,12 @@ def has_accounts(config: Optional[dict], host: str) -> bool:
     return isinstance(accounts, dict) and any(str(scope).startswith(prefix) for scope in accounts)
 
 
-# config.json's list of hosts whose governance setup moved to the personal access token. An older setup's service
-# token stays saved for them, so a plugin not yet updated, whose hooks read only that token, keeps working.
+# config.json's list of hosts whose governance runs on the personal access token. Setup keeps it in step with
+# CREDENTIAL, so a plugin of 0.12.x, which reads only this list, sends the same key; read alone, it records a
+# personal access token choice.
 ON_PAT = "governance_on_personal_access_token"
+# config.json's governance credential by API host: PAT or GOVERNANCE, the key kind setup recorded for it.
+CREDENTIAL = "governance_credential"
 
 
 def governance_on_pat(config: Optional[dict], host: str) -> bool:
@@ -339,6 +341,25 @@ def with_governance_on_pat(config: dict, host: str, on_pat: bool = True) -> dict
     if not hosts:
         return {name: value for name, value in config.items() if name != ON_PAT}
     return {**config, ON_PAT: sorted(hosts)}
+
+
+def governance_credential(config: Optional[dict], host: str) -> Optional[str]:
+    """The key kind, PAT or GOVERNANCE, setup recorded for host's governance; None when it recorded none. A host in
+    an older setup's ON_PAT list, with no CREDENTIAL entry, reads as PAT."""
+    chosen = (config or {}).get(CREDENTIAL)
+    for name, kind in (chosen.items() if isinstance(chosen, dict) else ()):
+        if isinstance(name, str) and governance_host(name) == governance_host(host) and kind in KINDS:
+            return kind
+    return PAT if governance_on_pat(config, host) else None
+
+
+def with_governance_credential(config: dict, host: str, kind: str) -> dict:
+    """config with kind, PAT or GOVERNANCE, recorded as host's governance credential, and ON_PAT in step."""
+    chosen = config.get(CREDENTIAL) if isinstance(config.get(CREDENTIAL), dict) else {}
+    others = {name: value for name, value in chosen.items()
+              if isinstance(name, str) and governance_host(name) != governance_host(host)}
+    return {**with_governance_on_pat(config, host, kind == PAT),
+            CREDENTIAL: dict(sorted({**others, governance_host(host): kind}.items()))}
 
 
 def with_governance_decided(config: dict, host: str) -> dict:
@@ -740,6 +761,98 @@ def missing_key_reason(kind: str, host: str) -> str:
             f" {scope_label(host)} ({where})")
 
 
+def api_key_kind(host: str) -> str:
+    """The kind of key api_key sends for host: the personal access token, else a governance service token that is
+    saved or can't be read; with neither, the personal access token, the one to save."""
+    pat = saved_key(PAT, host)
+    if pat.value or key_problem(PAT, host):
+        return PAT
+    service = saved_key(GOVERNANCE, host)
+    return GOVERNANCE if service.value or key_problem(GOVERNANCE, host) else PAT
+
+
+def api_key(host: str) -> Setting:
+    """The key the ledger and the Mezmo MCP send for host: the personal access token, else the governance service
+    token, which Mezmo takes for both as well. A key that can't be read is not passed over: its value is None, and
+    api_key_problem says why."""
+    return saved_key(api_key_kind(host), host)
+
+
+# What a personal access token needs for setup to find its account: its token list, then the account.
+PAT_ACCOUNT_PERMISSIONS = "the Personal Access Tokens read and Account read permissions"
+
+
+def api_key_problem(host: str) -> str:
+    """Why api_key has no key for host: an unreadable config.json, which names the key store, else the read error of
+    the key it would send, else that neither is saved."""
+    if (read_config() or {}).get("unreadable"):
+        return f"{config_path()} can't be read, so which key store holds the key is unknown: fix it, or run setup again"
+    kind = api_key_kind(host)
+    if key_problem(kind, host):
+        return missing_key_reason(kind, host)
+    return (f"no personal access token or governance service token is saved for {scope_label(host)} ({PAT_WHERE};"
+            f" or {GOVERNANCE_WHERE})")
+
+
+ACCOUNTS_PATH = "/v3/auth/account"
+TOKENS_PATH = "/v3/auth/token"
+# A value shaped like a Mezmo key, or holding a long hex run, is never an account id: an answer echoing a key must
+# not reach a message (sd:14195).
+KEY_LIKE = re.compile(r"^st[as]_|[0-9a-f]{20,}", re.IGNORECASE)
+
+
+def account_value(value: Any) -> Optional[str]:
+    """value as an account's short id, or None: a string that check_account takes and that is shaped like no key.
+    A number, list or other JSON value is none (str() would make one of it)."""
+    if not isinstance(value, str) or KEY_LIKE.search(value):
+        return None
+    try:
+        return check_account(value)
+    except SettingsError:
+        return None
+
+
+def listed_account(status: Optional[int], body: Any) -> Optional[str]:
+    """The short id of the one account GET ACCOUNTS_PATH lists for the key it was sent with, or None when Mezmo
+    doesn't say: a refusal, another answer, or more or fewer than one account. A service key is in one account."""
+    data = body.get("data") if status == 200 and isinstance(body, dict) else None
+    if not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], dict):
+        return None
+    return account_value(data[0].get("account"))
+
+
+def token_account_id(status: Optional[int], body: Any) -> Optional[str]:
+    """The one account object id GET TOKENS_PATH gives a personal access token's tokens, or None when it doesn't."""
+    data = body.get("data") if status == 200 and isinstance(body, dict) else None
+    values = [token.get("account_id") for token in data if isinstance(token, dict)] if isinstance(data, list) else []
+    # Strings only, checked before the set: a list or object in the answer is unhashable.
+    if not values or not all(isinstance(value, str) for value in values) or len(set(values)) != 1:
+        return None
+    return values[0] if re.fullmatch(r"[0-9a-f]{24}", values[0]) else None
+
+
+def account_lookup_problem(what: str, base: str, status: Optional[int],
+                           permission: str = "the Account read permission") -> str:
+    """Why Mezmo's answer named no account for the key: a refusal names the permission it needs. Unknown is a
+    refusal, never a pass: the key could be another account's."""
+    if status in (401, 403):
+        return f"Mezmo ({base}) refused to say which account this {what} is in (HTTP {status}): it needs {permission}"
+    return f"Mezmo ({base}) didn't say which account this {what} is in" + (f" (HTTP {status})" if status else "")
+
+
+def service_account_problem(found: Optional[str], expected: Optional[str], label: str) -> str:
+    """Why a governance service token must not be saved or sent for an account: "" when Mezmo put it in expected,
+    or when no account is expected. found None (Mezmo didn't say) is no match: the token could be another account's,
+    whose ledger and governance would then get this one's tool calls."""
+    if not expected or found == expected:
+        return ""
+    if found is None:
+        return (f"Mezmo didn't say which account this governance service token is in, so setup can't confirm it is"
+                f" account {expected}, the one {label} uses. It needs the Account read permission")
+    return (f"this governance service token is for account {found}, not {expected}, the one {label} uses: its"
+            f" ledger and governance would get this account's tool calls")
+
+
 def key_for(kind: str, client: str) -> Setting:
     """The key of this kind for the host (and account) this plugin's calls go to. Raises SettingsError for a bad
     MCP URL or account name."""
@@ -753,30 +866,34 @@ class GovernanceKey(NamedTuple):
 
 
 def governance_key(host: str) -> GovernanceKey:
-    """The key governance sends for host: the one choice setup, status, the doctor and the hooks all make. A governance
-    service token an older setup saved wins while it is saved, so that setup keeps working; else the personal access
-    token, which setup registered an agent for. A saved service token that can't be read blocks with its reason,
-    rather than quietly giving way to the personal access token. Once setup moves governance to the personal
-    access token (governance_on_pat), that token is sent, whatever service token is saved."""
-    # Once setup moved governance to the personal access token, an older setup's service token, still saved for
-    # plugins not yet updated, is not sent.
-    if not governance_on_pat(read_config(), host):
+    """The key governance sends for host: the one choice setup, status, the doctor and the hooks all make. The kind
+    setup recorded for host (governance_credential) is sent, and blocks with its reason when it is not saved or
+    can't be read, rather than quietly giving way to the other. With none recorded, a saved service token wins, as
+    it did before setup recorded a choice; else the personal access token. A saved service token that can't be read
+    then blocks with its reason too."""
+    chosen = governance_credential(read_config(), host)
+    if chosen != PAT:
         saved = saved_key(GOVERNANCE, host)
         if saved.value:
             return GovernanceKey(GOVERNANCE, saved, "")
         problem = service_token_problem(host)
-        if problem:
-            return GovernanceKey(GOVERNANCE, saved, problem)
+        if problem or chosen == GOVERNANCE:
+            return GovernanceKey(GOVERNANCE, saved, problem or missing_key_reason(GOVERNANCE, host))
     pat = saved_key(PAT, host)
     return GovernanceKey(PAT, pat, "" if pat.value else missing_key_reason(PAT, host))
 
 
-def service_token_problem(host: str) -> str:
-    """Why an older setup's governance service token for host can't be read, or "" when it can or none is saved."""
-    saved_key(GOVERNANCE, host)
-    if (GOVERNANCE, host, str(settings_dir())) in KEY_PROBLEMS:
-        return missing_key_reason(GOVERNANCE, host)
+def key_problem(kind: str, host: str) -> str:
+    """Why the key of this kind saved for host can't be read, or "" when it can or none is saved."""
+    saved_key(kind, host)
+    if (kind, host, str(settings_dir())) in KEY_PROBLEMS:
+        return missing_key_reason(kind, host)
     return ""
+
+
+def service_token_problem(host: str) -> str:
+    """Why the governance service token saved for host can't be read, or "" when it can or none is saved."""
+    return key_problem(GOVERNANCE, host)
 
 
 def authorization(key: str) -> str:
@@ -900,6 +1017,13 @@ NO_DEFAULT_POLICY = (
     " Governance, then run setup again"
 )
 
+# Before ai-governance-service 9.18.0 an agent takes only service_account_id: a body naming user_id fails the
+# schema with 400 EINVAL. A 9.18.0 or later server takes user_id with a personal access token.
+OLD_SERVER = (
+    "This Mezmo server's Governance predates agents for a personal access token (ai-governance-service 9.18.0),"
+    " so governance runs there only on a governance service token"
+)
+
 UNASSIGNED_POLICY = (
     "the agent already registered for this personal access token has no policy, and no default policy"
     " applies to it. An admin must assign it a policy, or set a default"
@@ -920,6 +1044,9 @@ class AgentCheck(NamedTuple):
     ok: bool
     # What happened, or what failed and who can fix it. Never holds a key.
     detail: str
+    # Registration was refused because the server has no agents for a personal access token
+    # (OLD_SERVER): governance can run there only on a governance service token.
+    old_server: bool = False
 
 
 def agent_identity() -> Tuple[str, str]:
@@ -1170,36 +1297,18 @@ def _registered_agent(call: JsonSend, base: str, instance_id: str, user_id: str)
     return None
 
 
-def moved_to_pat_note(host: str) -> str:
-    """What setup says once it moved host's governance to the personal access token."""
-    note = (f"governance for {scope_label(host)} now uses the personal access token's agent. Mezmo applies the account's default"
-            " policy to it, which may differ from the older setup's agent's policy, or none: check its policy in Mezmo"
-            " Governance")
-    commands = service_token_removal(host)
-    if commands:
-        note += (". The older setup's governance service token stays saved, so a Mezmo plugin not yet updated keeps"
-                 " working; once the Claude Code and Codex plugins are both updated, remove it: " + "; ".join(commands))
-    return note
+def credential_note(host: str, kind: str) -> str:
+    """What setup says once it changed host's governance credential to kind. Neither key is removed."""
+    if kind == PAT:
+        return (f"governance for {scope_label(host)} now sends the personal access token, whose agent gets the"
+                " account's default policy, which may differ from the service token's agent's policy: check its policy"
+                " in Mezmo Governance. The service token stays saved")
+    return f"governance for {scope_label(host)} now sends the governance service token. The personal access token stays saved"
 
 
-def older_service_token(host: str) -> bool:
-    """Whether an older setup's governance service token is saved for host, readable or not."""
+def service_token_saved(host: str) -> bool:
+    """Whether a governance service token is saved for host, readable or not."""
     return bool(saved_key(GOVERNANCE, host).value or service_token_problem(host))
-
-
-def service_token_removal(host: str) -> List[str]:
-    """The commands that remove an older setup's governance service token for host, for a person to run; none when
-    none is saved."""
-    store = key_store()
-    commands = []
-    if store is not None and older_service_token(host):
-        if store == KEYCHAIN:
-            commands.append(shlex.join(keychain_command("delete-generic-password", GOVERNANCE, host)))
-        elif store == SECRET_TOOL:
-            commands.append(shlex.join(["secret-tool", "clear", *secret_tool_attributes(GOVERNANCE, host)]))
-    if os.path.lexists(key_path(GOVERNANCE, host)):
-        commands.append(shlex.join(["rm", str(key_path(GOVERNANCE, host))]))
-    return commands
 
 
 def _own_user_id(send: JsonSend, base: str) -> Union[str, None, AgentCheck]:
@@ -1233,6 +1342,9 @@ def _refused(step: str, status: int, code: str, user_id: Optional[str], register
         return AgentCheck(False, detail + (
             "The personal access token lacks the agent:write or service_account:read permission: create one that has"
             f" both ({PAT_WHERE}), or ask an admin for them"))
+    if status == 400 and code == "EINVAL" and user_id:
+        # Sent with the caller's own user id, which a 9.18.0 server takes: only an older one refuses it.
+        return AgentCheck(False, detail + OLD_SERVER, old_server=True)
     if status == 400 and user_id is None:
         return AgentCheck(False, detail + (
             "Mezmo needs your user id, which it lists only for a token with the access_token:read permission: create"
