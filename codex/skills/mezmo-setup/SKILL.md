@@ -76,11 +76,15 @@ Tell the user, briefly:
 - **For governance, either token.** On the personal access token, setup registers an agent for it,
   named for this user and machine, and Mezmo applies the account's default policy. The Claude Code
   plugin and a rerun reuse that agent. Setup sends a test call and turns governance on only if Mezmo
-  answers it. A governance service token (from **Organization > API Keys**) is a normal choice too:
-  `--governance-key-file` saves and chooses one. Setup records the choice per environment, keeps it
-  on a rerun, and never removes the other token. `--governance-credential pat` or
-  `--governance-credential service-token` switches; only add it when the user asks to switch. Once
-  Mezmo refuses the service token, a rerun moves governance to the personal access token.
+  answers it. A Mezmo service key (`sts_...`, a governance service token, from **Settings >
+  Organization > API Keys**) is a normal choice too: `--governance-key-file` saves and chooses one.
+  Setup records the choice per environment, keeps it on a rerun, and never deletes the other token.
+  With both saved and none recorded, governance sends the service key. `--governance-credential pat`
+  or `--governance-credential service-token` switches; only add it when the user asks to switch.
+  Once Mezmo refuses the service token, a rerun moves governance to the personal access token. On an
+  older Mezmo server that refuses the personal access token an agent (`HTTP 400 EINVAL`):
+  setup uses a saved service token, or asks for one with `--governance-key-file`. To delete a
+  token, point the user to the lines for their key store in the plugin README's **Setup** section.
 - **For another Mezmo environment only, its MCP URL**, such as `https://mcp.use.dev.mezmo.it/mcp`:
   add `--mcp-url <url>`. Don't ask for it otherwise.
 

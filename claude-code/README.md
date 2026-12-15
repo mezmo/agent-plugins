@@ -2,7 +2,7 @@
 
 This plugin records Claude Code's tool calls in the [Mezmo](https://www.mezmo.com) ledger and
 connects Claude to [Mezmo MCP](https://docs.mezmo.com/docs/mezmo-mcp), so it can read the ledger,
-query your logs and work on pipelines. Both need only a Mezmo personal access token.
+query your logs and work on pipelines. Both need only a Mezmo personal access token or service key.
 
 It can also put Bash and MCP tool calls under Mezmo Governance, which asks whether each exact call
 is allowed and blocks it if the policy says no, and send Claude Code's metrics, events and traces to
@@ -261,30 +261,75 @@ for its own task list, panes and sessions (`ccd_turn`, `ccd_session` and the lik
 Governance stays off until you turn it on in `/mezmo:setup governance`, and the ledger and Mezmo MCP
 don't need it. Until then the hook lets every call through and sends nothing to Governance.
 
-It runs on a personal access token or a governance service token, whichever you choose;
-setup records the choice for each environment and keeps the other key saved. With a personal
-access token, setup registers an agent for that token, named for your user and machine, with no
-policy, so Mezmo applies the account's default policy; the Codex plugin and a rerun reuse it. Setup then sends a test call and turns governance on only if Mezmo
-answers it. When it can't, it keeps governance off and says what failed and who can fix it: an
-admin sets a default policy, grants the token `agent:write` and `service_account:read`, or
-deactivates another agent with your instance id; or you create a new token for a deactivated
-agent. With a governance service token, setup checks it with a status lookup that records
-nothing, and governance runs on the agent bound to that token's service account.
+It runs on a personal access token or a Mezmo service key; see
+[Which token governance uses](#which-token-governance-uses). With a personal access token,
+setup registers an agent for that token, named for your user and machine, with no policy, so
+Mezmo applies the account's default policy; the Codex plugin and a rerun reuse it. Setup then
+sends a test call and turns governance on only if Mezmo answers it. When it can't, it keeps
+governance off and says what failed and who can fix it: an admin sets a default policy, grants
+the token `agent:write` and `service_account:read`, or deactivates another agent with your
+instance id; or you create a new token for a deactivated agent. With a service key, setup checks
+it with a status lookup that records nothing, and governance runs on the agent bound to that
+key's service account.
 
-`set --governance on` keeps the credential governance sends now. With no choice recorded, that is
-the service token while one is saved, else the personal access token, so an update changes nothing.
-`--governance-credential pat` or `--governance-credential service-token` switches; the agent of the
-personal access token gets the account's default policy, which may differ from the service
-token's agent's. Setup never removes either key. A service token Mezmo rejects, or one that can't
-be read, gives way to the personal access token when you name no credential. With no personal
-access token saved, the ledger and the Mezmo MCP send the service token, which setup checks
-against the ledger before saving it. `/mezmo:test` shows each saved key and the one governance
-sends (`Governance for <environment> sends: ...`), and checks that one.
+### Which token governance uses
 
-A Mezmo server older than ai-governance-service 9.18.0 has no agents for a personal access token
-and refuses the registration (`HTTP 400 EINVAL`). There governance runs on a saved governance
-service token: setup checks it, turns governance on with it and says why. With none saved, setup
-saves nothing and says to save one with `save-key --kind governance`, or to ask for the upgrade.
+Governance, the ledger and the Mezmo MCP each take either token:
+
+| Token | Looks like | Where to create it |
+| --- | --- | --- |
+| Personal access token | `sta_...` | Mezmo, **User Preferences > Access Tokens** |
+| Mezmo service key (governance service token) | `sts_...` | Mezmo, **Settings > Organization > API Keys** |
+
+Setup records which one governance sends, for each environment and account. Choose or switch with
+`/mezmo:setup governance` and say which token you want, or from a terminal (`<version>` as in
+[Passing a token safely](#passing-a-token-safely)):
+
+```bash
+python3 ~/.claude/plugins/cache/mezmo/mezmo/<version>/scripts/mezmo_setup.py \
+  save-key --kind governance --key-file <path> --delete-key-file   # saves an sts_... key
+python3 ~/.claude/plugins/cache/mezmo/mezmo/<version>/scripts/mezmo_setup.py \
+  set --governance on --governance-credential service-token        # or: pat
+```
+
+Add `--mcp-url <url>` and `--account <id>` for another environment or account. Without
+`--governance-credential`, `set --governance on` keeps the token governance sends now. Switching
+to the personal access token gives governance a new agent with the account's default policy,
+which may differ from the service key's agent's.
+
+- **Both saved, no choice recorded** (as after an update from 0.12.x): governance sends the
+  service key, as before. The first `set --governance-credential` records a choice.
+- **The ledger and the Mezmo MCP** send the personal access token, else the service key. Saving a
+  service key with no personal access token checks it against the ledger first.
+- **A rejected or unreadable service key**, with no `--governance-credential` given, gives way to
+  a saved personal access token, with a warning.
+- **A Mezmo server older than ai-governance-service 9.18.0** has no agents for a personal access
+  token and refuses the registration (`HTTP 400 EINVAL`). Setup then checks a saved service key,
+  turns governance on with it and says why. With none saved, it saves nothing and says to save
+  one with `save-key --kind governance`, or to ask for the upgrade.
+- **Setup never deletes a token you didn't ask it to.** Switching keeps the other one saved, and
+  `/mezmo:remove` deletes both, with the rest of this environment's setup. To delete one by hand, first switch governance to the other, then run
+  the line for your key store (`<api host>` is the host in status, with `#<account>` for an
+  account):
+
+  ```bash
+  security delete-generic-password -s mezmo -a '<api host> governance'    # macOS Keychain
+  secret-tool clear service mezmo account '<api host> governance'         # Linux keyring
+  rm ~/.mezmo/keys/<api host>.governance                                  # key file
+  ```
+
+  Use `pat` in place of `governance` for the personal access token. A deleted token that
+  governance still sends blocks every call until you save it again or switch.
+
+`/mezmo:test` shows each saved token, masked, and the one governance sends, then checks that one:
+
+```
+Personal access token for api.mezmo.com: sta_…1a2b (keychain)
+Governance service token for api.mezmo.com: sts_…9z8y
+Governance for api.mezmo.com sends: the governance service token
+```
+
+`, while it is saved` after that last line means no choice is recorded yet.
 
 For a demo before LOG-25677 gives every account a default policy, `MEZMO_EXPERIMENTAL=admin-default-policy`
 lets setup put the agent on an allow-all policy with an admin key, as the

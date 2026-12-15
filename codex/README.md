@@ -72,17 +72,45 @@ governance hook the first time it runs in a session before setup.
 
 | Token | Turns on | Where to create it |
 | --- | --- | --- |
-| Personal access token | The [ledger](#ledger), the [Mezmo MCP](#the-mezmo-mcp) and [governance](#fail-behavior). The ledger names you from it | Mezmo, **User Preferences > Access Tokens** |
-| Governance service token | [Governance](#fail-behavior), when you choose it. The ledger and the Mezmo MCP take it too | Mezmo, **Organization > API Keys** |
+| Personal access token (`sta_...`) | The [ledger](#ledger), the [Mezmo MCP](#the-mezmo-mcp) and [governance](#fail-behavior). The ledger names you from it | Mezmo, **User Preferences > Access Tokens** |
+| Mezmo service key (governance service token, `sts_...`) | [Governance](#fail-behavior), when you choose it. The ledger and the Mezmo MCP take it too | Mezmo, **Settings > Organization > API Keys** |
 
-Governance runs on either token. Setup records which one for each environment
-and keeps the other saved; it never removes either. A rerun keeps the recorded
-one. With none recorded, that is the service token while one is saved, else
-the personal access token, so an update changes nothing.
-`--governance-credential pat` or `--governance-credential service-token`
-switches, and `--governance-key-file` saves a service token and chooses it.
-`--status` shows each saved token and the one governance sends
-(`governance for <environment> sends: ...`).
+Governance, the ledger and the Mezmo MCP each take either token. Setup
+records which one governance sends for each environment and keeps the other
+saved. A rerun keeps the recorded one. With both saved and none recorded, as
+after an update, governance sends the service key. The ledger and the Mezmo
+MCP send the personal access token, else the service key. To choose or switch:
+
+```bash
+~/.mezmo/bin/mezmo-setup --keep-key --governance on \
+  --governance-key-file <path>                        # saves an sts_... key and chooses it
+~/.mezmo/bin/mezmo-setup --keep-key --governance on \
+  --governance-credential pat                         # or: service-token
+```
+
+Add `--mcp-url <url>` for another environment. `--status` shows each saved
+token, masked, and the one governance sends:
+
+```
+governance for api.mezmo.com sends: the governance service token
+```
+
+`, while it is saved` after it means no choice is recorded yet.
+
+Setup never deletes a token you didn't ask it to; `--remove` deletes both,
+with the rest of this environment's setup. To delete one by hand, first switch
+governance to the other, then run the line for your key store (`<api host>` is
+the host `--status` names):
+
+```bash
+security delete-generic-password -s mezmo -a '<api host> governance'    # macOS Keychain
+secret-tool clear service mezmo account '<api host> governance'         # Linux keyring
+rm ~/.mezmo/keys/<api host>.governance                                  # key file
+```
+
+Use `pat` in place of `governance` for the personal access token. A deleted
+token that governance still sends blocks every call until you save it again
+or switch.
 
 With governance on the personal access token, setup registers an agent for
 the personal access token, named for your user and machine, with no policy, so

@@ -192,8 +192,9 @@ the Codex plugin shares.
 Skip this section unless the user chose Governance. Explain first that once it is on, every Bash and
 MCP tool call waits for Mezmo Governance, and is blocked if it can't get an answer.
 
-Governance runs on either key: the personal access token from section 4, or a governance service
-token from **Organization > API Keys**. Both are normal choices. Status names the one governance
+Governance runs on either key: the personal access token (`sta_...`) from section 4, or a Mezmo
+service key (`sts_...`, a governance service token) from **Settings > Organization > API Keys**.
+Both are normal choices. Status names the one governance
 sends (`Governance for <environment> sends: ...`); keep it unless the user asks for the other. When
 neither is saved, save the personal access token first, as in section 4, even when the user chose
 only Governance: tell them to create it under
@@ -207,7 +208,15 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" set --governance on [--go
 ```
 
 Give `--governance-credential` only when the user chose a key or asked to switch: `set` then checks
-that key and records it for this environment. Without it, `set` keeps the key governance sends now.
+that key and records it for this environment and account. Without it, `set` keeps the key
+governance sends now: with no choice recorded and both keys saved, the service key. On a Mezmo
+server older than ai-governance-service 9.18.0, registration for a personal access token fails
+(`HTTP 400 EINVAL`): `set` then turns governance on with a saved service key and says so, or saves
+nothing and asks for one. Relay either.
+
+Never delete a key the user did not ask to delete. To delete one, first switch governance to the
+other key, then show the user the line from the plugin README's "Which token governance uses"
+section for their key store; they run it in their own terminal.
 
 Give `set` the same `--mcp-url` as `save-key` when there is one: only a URL the user named. Never
 copy a URL from status or any other output into `--mcp-url`: status shows it without a query or
