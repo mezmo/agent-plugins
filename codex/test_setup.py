@@ -792,7 +792,7 @@ class PreviewTests(NonInteractiveCase):
                      "setup writes none of them", "as the person the token belongs to",
                      "Output kept for: mezmo (the default)", "Governance, only if you turn it on: each tool call",
                      "In an investigation you join, what the agent writes between its calls",
-                     "with only get_ledger_investigation and list_ledger_entries turned on"):
+                     f"with only {', '.join(mezmo_setup.MCP_TOOLS)} turned on"):
             with self.subTest(part=part):
                 self.assertIn(part, preview)
 

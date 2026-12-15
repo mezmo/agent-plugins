@@ -1199,7 +1199,7 @@ def planned_writes(mcp_url: str, host: str, platform: Optional[str] = None,
                 " access token or alone")
           for where in mezmo_settings.planned_key_locations(recorded, best, mezmo_settings.GOVERNANCE, host)),
         (str(codex_config), f"the [mcp_servers.mezmo] table: {shown_url(mcp_url)}, with only "
-                            f"{' and '.join(MCP_TOOLS)} turned on, run without asking{linked}"),
+                            f"{', '.join(MCP_TOOLS)} turned on, run without asking{linked}"),
     ]
     if text:
         # write_codex_config keeps the backup beside the file it writes: a link's target.

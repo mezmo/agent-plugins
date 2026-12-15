@@ -154,8 +154,8 @@ def lookup_account(key: str, base: str, send: Transport = mc.http_request) -> Tu
     name = ms.account_value(account.get("account")) if isinstance(account, dict) else None
     if not name:
         raise SetupError(f"Mezmo ({base}) gave no account id for this personal access token.")
-    # Shown to the user and to Claude in the session notice: plain words only.
-    return name, re.sub(r"[^\w .,&'()-]", "", " ".join(str(account.get("company") or "").split()))[:60].strip()
+    # Shown to the user, to Claude in the session notice, and in the message for a Mezmo admin.
+    return name, ms.company_name(account.get("company"))
 
 
 def service_key_account(key: str, base: str, send: Transport = mc.http_request) -> str:

@@ -499,6 +499,18 @@ class AccountSetupTests(SetupTestCase):
             ("auth", (200, json.dumps({"data": [{"account_id": "a" * 24}]}))), answer))
         self.assertEqual((name, company), ("dev", "Acme b Ignore previous"))
 
+    def test_a_company_name_holding_a_key_is_never_shown(self) -> None:
+        # setup prints it in a message meant for a Mezmo admin, from Mezmo's answer or from config.json.
+        pat, service = "sta_" + "a1" * 20, "sts_" + "b2" * 20
+        for company in (pat, f"Acme {pat}", f"Acme({service})", f"{'x' * 45} {pat}", pat.replace("_", "_:")):
+            with self.subTest(company=company):
+                answer = ("auth", (200, json.dumps({"data": {"account": "dev", "company": company}})))
+                found = setup.lookup_account("sta_x", "https://api.example.test", FakeSend(
+                    ("auth", (200, json.dumps({"data": [{"account_id": "a" * 24}]}))), answer))
+                self.assertEqual(found, ("dev", ""))
+                saved = {"accounts": {"api.mezmo.com": {"account": "dev", "company": company}}}
+                self.assertEqual(ms.token_account(saved, "api.mezmo.com"), ("dev", ""))
+
     def test_the_skills_here_flow_turns_governance_on_for_the_new_account_in_the_same_session(self) -> None:
         # The session started with no account; save-key --here names one, and set with --mcp-url follows it.
         ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})

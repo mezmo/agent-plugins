@@ -356,7 +356,7 @@ def token_account(config: Optional[dict], scope: str) -> Optional[Tuple[str, str
     found = accounts.get(governance_host(scope)) if isinstance(accounts, dict) else None
     if not isinstance(found, dict) or not isinstance(found.get("account"), str):
         return None
-    return found["account"], str(found.get("company") or "")
+    return found["account"], company_name(found.get("company"))
 
 
 def has_accounts(config: Optional[dict], host: str) -> bool:
@@ -996,6 +996,13 @@ def account_value(value: Any) -> Optional[str]:
         return check_account(value)
     except SettingsError:
         return None
+
+
+def company_name(value: Any) -> str:
+    """value as an account's company name for a message: plain words only, and "" when it holds a key's shape.
+    Looked for before the name is cut short, which would leave part of the key."""
+    name = re.sub(r"[^\w .,&'()-]", "", " ".join(str(value or "").split()))
+    return "" if KEY_LIKE.search(name) else name[:60].strip()
 
 
 def listed_account(status: Optional[int], body: Any) -> Optional[str]:
