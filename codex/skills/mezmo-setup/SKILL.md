@@ -119,6 +119,8 @@ If it prints `ok`, ask the user to run this in a terminal, outside Codex:
 ~/.mezmo/bin/mezmo-setup
 ```
 
+For another Mezmo environment, add `--mcp-url <url>` to that command.
+
 If it doesn't exist yet, give them `python3 "<plugin root>/mezmo_setup.py"` with `<plugin root>`
 written out: the one time you show the path. Once setup saves, `~/.mezmo/bin/mezmo-setup` exists
 for next time.

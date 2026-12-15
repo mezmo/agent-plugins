@@ -808,11 +808,15 @@ def status(claude: ClaudeRunner = mc.run_claude, cwd: Optional[pathlib.Path] = N
         print(f"FAIL: {error}")
         return 1
     label = ms.scope_label(host)
+    # The bare command would check the token with the saved environment. The URL is not repeated: shown_url drops
+    # the query it may need, and status can't tell whether setup ran with --here.
+    named = ", with the same options" if source == "--mcp-url" else ""
+    back = f"copy it, then run /mezmo:setup again{named}"
     current = ms.read_config()
     if current is None:
-        print("Not set up: run /mezmo:setup.")
+        print(f"Not set up: run /mezmo:setup{named}.")
         if not ms.saved_key(ms.PAT, host).value:
-            for line in ms.no_token_steps(ms.CLAUDE_CODE, url, "copy it, then run /mezmo:setup again"):
+            for line in ms.no_token_steps(ms.CLAUDE_CODE, url, back):
                 print(f"  {line}")
         return 0
     if current.get("unreadable"):
@@ -842,7 +846,7 @@ def status(claude: ClaudeRunner = mc.run_claude, cwd: Optional[pathlib.Path] = N
         print(f"  The ledger and Mezmo MCP are off here: {ms.api_key_problem(host)}. Fix that, then run /mezmo:setup.")
     elif not sent.value:
         print("  The ledger and Mezmo MCP are off here until one is saved.")
-        for line in ms.no_token_steps(ms.CLAUDE_CODE, url, "copy it, then run /mezmo:setup again"):
+        for line in ms.no_token_steps(ms.CLAUDE_CODE, url, back):
             print(f"  {line}")
     elif not pat.value:
         print("  The ledger and Mezmo MCP send the governance service token.")

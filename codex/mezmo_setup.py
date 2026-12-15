@@ -1159,10 +1159,14 @@ def status(platform: Optional[str] = None, named_url: Optional[str] = None) -> i
     except mezmo_settings.SettingsError as error:
         print(f"FAIL: {error}")
         return 1
+    # The bare command would check the token with the saved environment. The URL is not repeated: shown_url drops
+    # the query it may need.
+    named = ", with the same --mcp-url" if named_url else ""
+    back = f"run ~/.mezmo/bin/mezmo-setup in a terminal{named}"
     if config is None:
-        print("not set up: run ~/.mezmo/bin/mezmo-setup")
+        print(f"not set up: run ~/.mezmo/bin/mezmo-setup{named}")
         for line in mezmo_settings.no_token_steps(
-                mezmo_settings.CODEX, url.value or "", "run ~/.mezmo/bin/mezmo-setup in a terminal"):
+                mezmo_settings.CODEX, url.value or "", back):
             print(f"  {line}")
         return 1
     if config.get("unreadable"):
@@ -1205,10 +1209,14 @@ def status(platform: Optional[str] = None, named_url: Optional[str] = None) -> i
             # Inside Codex's sandbox the Keychain answers "not found" for a key it holds, so a missing key
             # and an unreadable store look the same here. The key file is readable, so it never lands here.
             print(f"{name} for {host}: can't be checked from here, as inside Codex's sandbox")
+            if kind == mezmo_settings.PAT and not mezmo_settings.api_key(host).value:
+                print("  If none is saved yet:")
+                for line in mezmo_settings.no_token_steps(mezmo_settings.CODEX, url.value or "", back):
+                    print(f"    {line}")
         elif kind == mezmo_settings.PAT and not mezmo_settings.api_key(host).value:
             print(f"{name} for {host}: none saved")
             for line in mezmo_settings.no_token_steps(
-                    mezmo_settings.CODEX, url.value or "", "run ~/.mezmo/bin/mezmo-setup in a terminal"):
+                    mezmo_settings.CODEX, url.value or "", back):
                 print(f"  {line}")
         else:
             print(f"{name} for {host}: none saved ({where})")

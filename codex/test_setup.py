@@ -579,6 +579,14 @@ class NonInteractiveTests(NonInteractiveCase):
         self.assertIn(f"MCP URL: {dev} (from --mcp-url)", text)
         self.assertIn("https://app.use.dev.mezmo.it/account/signup?utm_source=codex-plugin", text)
         self.assertNotIn("app.mezmo.com", text)
+        # The way back keeps the environment: the bare command would check the dev token with production. It repeats
+        # no URL, as status shows one without the query it may need.
+        self.assertIn("run ~/.mezmo/bin/mezmo-setup in a terminal, with the same --mcp-url", text)
+        self.assertIn("not set up: run ~/.mezmo/bin/mezmo-setup, with the same --mcp-url\n", text)
+        code, text = self.main("--status", "--mcp-url", "https://user:s3cretpw@mcp.use.dev.mezmo.it/mcp?key=canary")
+        for secret in ("s3cretpw", "canary"):
+            self.assertNotIn(secret, text)
+        self.assertNotIn("same --mcp-url", self.main("--status")[1])
         # Set up for production: status for dev still names dev, and what is saved stays as it was.
         self.assertEqual(self.main("--key-file", str(self.key_file()), "--delete-key-file")[0], 0)
         before = (self.dir / "config.json").read_bytes()
@@ -588,6 +596,24 @@ class NonInteractiveTests(NonInteractiveCase):
         code, text = self.main("--status", "--mcp-url", "https://nowhere.example.test/mcp")
         self.assertEqual(code, 1)
         self.assertIn("FAIL: ", text)
+
+    def test_status_gives_the_signup_link_when_the_key_store_hides_a_missing_token(self) -> None:
+        # Inside Codex's sandbox the Keychain and secret-tool say "not found" either way, so the link is conditional.
+        dev = "https://mcp.use.dev.mezmo.it/mcp"
+        self.assertEqual(self.main("--key-file", str(self.key_file()), "--delete-key-file")[0], 0)
+        for store in (mezmo_settings.KEYCHAIN, mezmo_settings.SECRET_TOOL):
+            with self.subTest(store=store):
+                mezmo_settings.write_config({**self.config(), "key_store": store})
+                with patch.object(mezmo_settings, "saved_key", return_value=mezmo_settings.Setting(None, "none")), \
+                        patch.object(mezmo_settings, "key_problem", return_value=""):
+                    code, text = self.main("--status", "--mcp-url", dev)
+                hidden = text.index("can't be checked from here")
+                condition = text.index("If none is saved yet:")
+                signup = text.index("https://app.use.dev.mezmo.it/account/signup?utm_source=codex-plugin")
+                self.assertLess(hidden, condition)
+                self.assertLess(condition, signup)
+                self.assertEqual(text.count("account/signup"), 1)
+                self.assertNotIn("none saved", text)
 
     def test_remove_deletes_this_hosts_keys_the_settings_and_the_mcp_entry(self) -> None:
         self.assertEqual(self.main("--key-file", str(self.key_file()), "--delete-key-file")[0], 0)
