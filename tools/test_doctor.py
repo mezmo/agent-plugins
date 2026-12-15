@@ -994,7 +994,7 @@ class ClaudeCodeTests(DoctorTestCase):
             ({}, {}, (404, {}), "FAIL", "HTTP 404, not 202"),
             # False == 0 in Python; only the number 0 says the ledger took the key.
             ({}, {}, (202, {"accepted": False}), "FAIL", "HTTP 202, not 202 with accepted 0"),
-            ({"ledger": False}, {}, None, "ok", "off: /mezmo:setup turned it off"),
+            ({"ledger": False}, {}, None, "ok", "off: turn it on with /mezmo:setup ledger"),
             ({"pat": None, "governance_key": None}, {}, None, "warn",
              "no personal access token or governance service token is saved for"),
             # A governance service token alone runs the ledger too (sd:14195).
