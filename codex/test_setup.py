@@ -123,6 +123,8 @@ class SettingsCase(unittest.TestCase):
     def answers(self, governance: int = 404, ledger: tuple = (202, {"accepted": 0})) -> Any:
         def send(method: str, url: str, key: str, body: Any) -> tuple:
             self.sent.append((method, url, key, body))
+            if method == "GET" and "/v3/auth/" in url:
+                return ACCOUNT_ROUTES["/" + url.split("://", 1)[1].split("/", 1)[1].split("?")[0]]
             return (governance, None) if method == "GET" else ledger
 
         return send
@@ -867,6 +869,14 @@ class SwitchOffTests(NonInteractiveCase):
 
 
 USER_ID = "64f1c2e5a1b2c3d4e5f6a7b8"
+ACCOUNT_ID = "64f1c2e5a1b2c3d4e5f6a7b9"
+# Both keys in account a1 unless a test says otherwise: the token's account by its id, and the service key's
+# (sd:14195).
+ACCOUNT_ROUTES = {
+    "/v3/auth/token": (200, {"data": [{"user_id": USER_ID, "account_id": ACCOUNT_ID}]}),
+    f"/v3/auth/account/{ACCOUNT_ID}": (200, {"data": {"account": "a1", "company": "A1 Co"}}),
+    "/v3/auth/account": (200, {"data": [{"account": "a1"}]}),
+}
 NEW_KEY = "canary-new-key-9e4a6d"
 
 
@@ -875,7 +885,7 @@ class OneKeyGovernanceTests(NonInteractiveCase):
     governance on only once the agent answers a test call."""
 
     def api(self, **answers: Any) -> Any:
-        routes = {"/v1/audit/events": (202, {"accepted": 0}), "/v3/auth/token": (200, {"data": [{"user_id": USER_ID}]}),
+        routes = {"/v1/audit/events": (202, {"accepted": 0}), **ACCOUNT_ROUTES,
                   "/v3/governance/agent": (201, {}), "/governance/workflow/authorize": (200, {"approved": True}),
                   **answers}
 
@@ -1121,7 +1131,9 @@ class OneKeyGovernanceTests(NonInteractiveCase):
         self.send = self.api(**{"/governance/workflow/authorize": (404, {})})
         code, text = self.main("--keep-key")
         self.assertEqual(code, 0, text)
-        self.assertEqual([path for _, path, _, _ in self.sent if path.startswith("/v3/")], [])
+        # No agent: only the lookups that find both keys in one account (sd:14195).
+        self.assertEqual([path for _, path, _, _ in self.sent if path.startswith("/v3/")],
+                         ["/v3/auth/account", "/v3/auth/token", f"/v3/auth/account/{ACCOUNT_ID}"])
         self.assertEqual(mezmo_settings.saved_key(mezmo_settings.GOVERNANCE, PRODUCTION_HOST).value, GOVERNANCE_KEY)
         self.assertNotIn("now uses the personal access token", text)
         self.assertEqual(self.config()["governance"], {PRODUCTION_HOST: True})
@@ -1425,8 +1437,11 @@ class RoundFourClassTests(NonInteractiveCase):
         return (self.dir / "config.json").read_text(encoding="utf-8")
 
     def test_a_service_key_from_another_account_than_the_saved_personal_access_token_is_refused(self) -> None:
-        for listed, said in (((200, {"data": [{"account": "prod"}]}), "for account prod, not int"),
-                             ((403, {}), "Mezmo didn't say which account")):
+        # The personal access token's account is looked up now (a1), never read from a record (sd:14195).
+        for listed, said in (((200, {"data": [{"account": "prod"}]}), "for account prod, not a1"),
+                             ((403, {}), "refused to say which account this governance service token is in"),
+                             ((200, {"data": [{"account": 7}]}), "didn't say which account"),
+                             ((200, {"data": [{"account": "sts_" + "0" * 40}]}), "didn't say which account")):
             with self.subTest(said=said):
                 before = self.pat_in_account()
                 self.send = self.api(**{"/governance/workflow/authorize": (404, {}), "/v3/auth/account": listed})
@@ -1439,8 +1454,7 @@ class RoundFourClassTests(NonInteractiveCase):
 
     def test_a_service_key_in_the_personal_access_tokens_account_is_saved(self) -> None:
         self.pat_in_account()
-        self.send = self.api(**{"/governance/workflow/authorize": (404, {}),
-                                "/v3/auth/account": (200, {"data": [{"account": "int"}]})})
+        self.send = self.api(**{"/governance/workflow/authorize": (404, {})})
         code, text = self.main("--keep-key", "--governance", "on", "--governance-key-file",
                                str(self.key_file(GOVERNANCE_KEY)), "--delete-key-file")
         self.assertEqual(code, 0, text)
@@ -1498,6 +1512,80 @@ class RoundFourClassTests(NonInteractiveCase):
         self.assertEqual(code, 0, text)
         self.assertFalse(self.config()["ledger"])
         self.assertEqual(mezmo_settings.governance_key(PRODUCTION_HOST).kind, mezmo_settings.PAT)
+
+
+class RoundFiveClassTests(NonInteractiveCase):
+    """Review round 5 (sd:14195): one account for every credential a host uses (B1), an account lookup never shows
+    a key (B2), and nothing is saved until an explicit choice passed (B3)."""
+
+    api = OneKeyGovernanceTests.api
+    assert_no_token_written = OneKeyGovernanceTests.assert_no_token_written
+
+    def both_saved(self, governance_on: bool = True) -> str:
+        # A personal access token whose record says alpha, and a legacy service token governance sends.
+        mezmo_settings.write_config({"ledger": True, "governance": {PRODUCTION_HOST: governance_on},
+                                     "key_store": "file", "accounts": {PRODUCTION_HOST: {"account": "alpha"}}})
+        mezmo_settings.write_key(mezmo_settings.KEY_FILE, mezmo_settings.PAT, PRODUCTION_HOST, KEY)
+        mezmo_settings.write_key(mezmo_settings.KEY_FILE, mezmo_settings.GOVERNANCE, PRODUCTION_HOST, GOVERNANCE_KEY)
+        return (self.dir / "config.json").read_text(encoding="utf-8")
+
+    def accounts(self, pat: str, service: Any) -> Any:
+        return self.api(**{"/governance/workflow/authorize": (404, {}),
+                           f"/v3/auth/account/{ACCOUNT_ID}": (200, {"data": {"account": pat}}),
+                           "/v3/auth/account": (200, {"data": [{"account": service}]})})
+
+    def test_a_replacement_token_in_another_account_than_the_service_token_is_refused(self) -> None:
+        # The record said alpha; a replacement alpha token with a beta service token is still two accounts.
+        before = self.both_saved()
+        self.send = self.accounts("alpha", "beta")
+        code, text = self.main("--key-file", str(self.key_file(NEW_KEY)), "--governance", "on")
+        self.assertEqual(code, 1, text)
+        self.assertIn("this governance service token is for account beta, not alpha", text)
+        self.assertIn("Nothing was saved", text)
+        self.assertEqual((self.dir / "config.json").read_text(encoding="utf-8"), before)
+        self.assertEqual(mezmo_settings.saved_key(mezmo_settings.PAT, PRODUCTION_HOST).value, KEY)
+        self.assert_no_token_written()
+
+    def test_a_kept_token_is_looked_up_not_read_from_a_stale_record(self) -> None:
+        # The record says alpha, but Mezmo says the saved token is beta, as the service token is: one account.
+        self.both_saved()
+        self.send = self.accounts("beta", "beta")
+        code, text = self.main("--keep-key", "--governance", "on")
+        self.assertEqual(code, 0, text)
+        self.assertIn("both tokens are account beta", text)
+
+    def test_an_account_lookup_never_shows_a_key(self) -> None:
+        for echoed in (GOVERNANCE_KEY, "sts_" + "a" * 40, "sta_" + "b" * 40):
+            with self.subTest(echoed=echoed):
+                self.both_saved()
+                self.send = self.accounts("alpha", echoed)
+                code, text = self.main("--keep-key", "--governance", "on")
+                self.assertEqual(code, 1, text)
+                self.assertNotIn(echoed, text)
+                self.assertIn("didn't say which account this governance service token is in", text)
+
+    def test_a_refused_explicit_personal_access_token_never_replaces_the_saved_one(self) -> None:
+        self.both_saved(governance_on=False)
+        before = (self.dir / "config.json").read_text(encoding="utf-8")
+        self.send = self.api(**{"/v3/governance/agent": (400, {"code": "EINVAL", "message": "Bad Request"})})
+        code, text = self.main("--key-file", str(self.key_file(NEW_KEY)), "--governance", "on",
+                               "--governance-credential", "pat")
+        self.assertEqual(code, 1, text)
+        self.assertIn("Nothing was saved", text)
+        self.assertEqual(mezmo_settings.saved_key(mezmo_settings.PAT, PRODUCTION_HOST).value, KEY)
+        self.assertEqual((self.dir / "config.json").read_text(encoding="utf-8"), before)
+        self.assertNotIn("[mcp_servers.mezmo]", self.codex_config() if (self.codex / "config.toml").exists() else "")
+
+    def test_a_service_token_alone_prints_no_credential_switch(self) -> None:
+        for argv in (("--governance", "off"), ("--governance", "on")):
+            with self.subTest(argv=argv):
+                for path in (self.dir / "config.json", self.dir / "keys" / f"{PRODUCTION_HOST}.governance"):
+                    path.unlink(missing_ok=True)
+                mezmo_settings._cached_key.cache_clear()
+                self.send = self.api(**{"/governance/workflow/authorize": (404, {})})
+                code, text = self.main(*argv, "--governance-key-file", str(self.key_file(GOVERNANCE_KEY)))
+                self.assertEqual(code, 0, text)
+                self.assertNotIn("stays saved", text)
 
 
 class ConcurrentChangeTests(NonInteractiveCase):
@@ -2064,7 +2152,9 @@ class OldServerTests(NonInteractiveCase):
                                  (mezmo_settings.GOVERNANCE, GOVERNANCE_KEY, ""))
                 self.assertEqual([(method, path, key) for method, path, key, _ in self.sent], [
                     ("POST", "/v1/audit/events", KEY), ("GET", "/v3/auth/token", KEY),
-                    ("POST", "/v3/governance/agent", KEY), ("GET", "/governance/workflow/authorize", GOVERNANCE_KEY)])
+                    ("POST", "/v3/governance/agent", KEY), ("GET", "/governance/workflow/authorize", GOVERNANCE_KEY),
+                    ("GET", "/v3/auth/account", GOVERNANCE_KEY), ("GET", "/v3/auth/token", KEY),
+                    ("GET", f"/v3/auth/account/{ACCOUNT_ID}", KEY)])
 
     def test_on_with_no_service_token_names_the_cause_and_leaves_governance_off(self) -> None:
         self.send = self.old_server()
@@ -2164,7 +2254,7 @@ class OldServerTests(NonInteractiveCase):
                 def send(method: str, url: str, key: str, body: Any, how: str = how, routes: Any = routes) -> tuple:
                     if key == GOVERNANCE_KEY:
                         if how == "gone":
-                            path.unlink()
+                            path.unlink(missing_ok=True)
                         else:
                             path.write_text("{not json", encoding="utf-8")
                     return routes(method, url, key, body)

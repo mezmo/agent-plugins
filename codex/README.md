@@ -143,9 +143,11 @@ for the upgrade.
 A named `--governance-credential` never gives way to the other token: when
 Mezmo refuses it, setup stops and changes nothing. The flag needs governance
 on. An unreadable key of either kind, such as one with mode `0644`, stops
-setup with the reason and the fix. When setup knows the personal access
-token's account, it asks Mezmo which account a service token is, and refuses
-one for another account or one Mezmo won't place.
+setup with the reason and the fix. With governance on the service token and
+a personal access token saved or given, setup asks Mezmo which account each
+is in, and refuses two accounts, or a key Mezmo won't place, before it saves
+anything. A named `--governance-credential` that fails its check saves
+nothing either.
 
 For a demo before LOG-25677 gives every account a default policy,
 `MEZMO_EXPERIMENTAL=admin-default-policy` lets setup put the agent on an

@@ -228,6 +228,50 @@ def connect_agent(api_url: str, key: str, send: Http = http) -> None:
     print(f"ok    {result.detail}")
 
 
+def key_account(api_url: str, key: str, kind: str, send: Http = http) -> str:
+    """The short id of the account a key is in: a personal access token's from its token list and account, a
+    governance service token's from the accounts it lists. Every reply loses the key before it is read, as the
+    registration's do (connect_agent). Raises SetupError when Mezmo was not reached or doesn't say: unknown is a
+    refusal, never a pass (sd:14195)."""
+    import mezmo_governance_hook
+
+    def get(path: str) -> Tuple[int, Any]:
+        try:
+            status, body = send("GET", api_url + path, key, None)
+        except (SetupError, OSError) as error:
+            raise SetupError(f"Couldn't reach Mezmo at {api_url} to find the {KEY_NAME[kind]}'s account: {error}"
+                             ) from error
+        return status, mezmo_governance_hook.without_key(body, mezmo_settings.authorization(key)) \
+            if isinstance(body, dict) else None
+
+    if kind == mezmo_settings.GOVERNANCE:
+        status, body = get(mezmo_settings.ACCOUNTS_PATH)
+        found = mezmo_settings.listed_account(status, body)
+    else:
+        status, body = get(mezmo_settings.TOKENS_PATH)
+        account_id = mezmo_settings.token_account_id(status, body)
+        found = None
+        if account_id:
+            status, body = get(f"{mezmo_settings.ACCOUNTS_PATH}/{account_id}")
+            data = body.get("data") if status == 200 and isinstance(body, dict) else None
+            found = mezmo_settings.account_value(data.get("account")) if isinstance(data, dict) else None
+    if not found:
+        raise SetupError(mezmo_settings.account_lookup_problem(KEY_NAME[kind], api_url, status))
+    return found
+
+
+def same_account(api_url: str, pat: str, service: str, send: Http = http) -> str:
+    """The one account both keys are in. Raises SetupError when they are in two, or Mezmo doesn't say for either:
+    governance on the service token and the ledger on the personal access token would split this host's tool calls
+    across two accounts (sd:14195)."""
+    found = key_account(api_url, service, mezmo_settings.GOVERNANCE, send)
+    problem = mezmo_settings.service_account_problem(
+        found, key_account(api_url, pat, mezmo_settings.PAT, send), "the personal access token")
+    if problem:
+        raise SetupError(problem)
+    return found
+
+
 def agent_or_service_token(api_url: str, host: str, pat: str, send: Http = http, fallback: bool = True) -> Optional[str]:
     """connect_agent for the personal access token: None once its agent answered the test call. For a server that
     predates such agents, the service token saved for host, once Mezmo Governance accepted it, unless fallback is
@@ -884,22 +928,19 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
                     base, host, pat, send, fallback=choices.governance_credential != mezmo_settings.PAT)
                 governance_kept = fell_back = governance_key is not None
             except (SetupError, OSError) as error:
+                if choices.governance_credential:
+                    # An explicit choice is all or nothing: no key is saved until it passed (sd:14195).
+                    raise SetupError(str(error)) from error
                 if mezmo_settings.governance_decided(old, host) is True:
                     # On already: saving a token its agent can't use would block every call.
                     raise SetupError(f"{error}. Mezmo Governance is still on for {host}, as before") from error
                 # Off it stays; the ledger and the MCP are still set up. OSError: Mezmo Governance went unreached.
                 agent_failure, governance = str(error), False
-        # The service token in use must be in the account of the personal access token kept here, as Claude Code
-        # setup recorded it: another account's token would get this one's tool calls (sd:14195). Codex names no
-        # account of its own, so with no such record there is none to compare.
-        in_use = governance_key if governance and governance_key else service
-        recorded = mezmo_settings.token_account(old, host) if pat_kept else None
-        if in_use and recorded:
-            status, body = send("GET", base + mezmo_settings.ACCOUNTS_PATH, in_use, None)
-            problem = mezmo_settings.service_account_problem(
-                mezmo_settings.listed_account(status, body), recorded[0], "the saved personal access token")
-            if problem:
-                raise SetupError(problem)
+        # Governance on the service token and the ledger on the personal access token, kept or new: both must be one
+        # account, looked up now, before anything is saved; another account's token would get this one's tool calls
+        # (sd:14195).
+        if governance and governance_key and pat is not None:
+            print(f"ok    both tokens are account {same_account(base, pat, governance_key, send)}")
         if fell_back:
             # Before any key is saved: a replacement token the old server just refused must never be what governance
             # sends, should a later write fail.
@@ -954,7 +995,8 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
         print(f"FAIL  could not save {mezmo_settings.config_path()}: {error}. {kept}.", file=sys.stderr)
         return 1
     print(f"saved the keys for {host} in {store_name(config['key_store'])}, and the settings in {mezmo_settings.config_path()}")
-    if credential and credential != before and not fell_back:
+    # A switch only where both keys are saved: a service token alone switches nothing.
+    if credential and credential != before and not fell_back and pat is not None:
         print(f"ok    {mezmo_settings.credential_note(host, credential)}")
     print(f"ok    the ledger is {'on' if ledger else 'off'}, Mezmo Governance is {'on' if governance else 'off'} for"
           f" {host} (shared with the Claude Code plugin)")

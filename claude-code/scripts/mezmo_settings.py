@@ -779,7 +779,10 @@ def api_key(host: str) -> Setting:
 
 
 def api_key_problem(host: str) -> str:
-    """Why api_key has no key for host: the read error of the key it would send, else that neither is saved."""
+    """Why api_key has no key for host: an unreadable config.json, which names the key store, else the read error of
+    the key it would send, else that neither is saved."""
+    if (read_config() or {}).get("unreadable"):
+        return f"{config_path()} can't be read, so which key store holds the key is unknown: fix it, or run setup again"
     kind = api_key_kind(host)
     if key_problem(kind, host):
         return missing_key_reason(kind, host)
@@ -788,6 +791,21 @@ def api_key_problem(host: str) -> str:
 
 
 ACCOUNTS_PATH = "/v3/auth/account"
+TOKENS_PATH = "/v3/auth/token"
+# A value shaped like a Mezmo key, or holding a long hex run, is never an account id: an answer echoing a key must
+# not reach a message (sd:14195).
+KEY_LIKE = re.compile(r"^st[as]_|[0-9a-f]{20,}", re.IGNORECASE)
+
+
+def account_value(value: Any) -> Optional[str]:
+    """value as an account's short id, or None: a string that check_account takes and that is shaped like no key.
+    A number, list or other JSON value is none (str() would make one of it)."""
+    if not isinstance(value, str) or KEY_LIKE.search(value):
+        return None
+    try:
+        return check_account(value)
+    except SettingsError:
+        return None
 
 
 def listed_account(status: Optional[int], body: Any) -> Optional[str]:
@@ -796,10 +814,24 @@ def listed_account(status: Optional[int], body: Any) -> Optional[str]:
     data = body.get("data") if status == 200 and isinstance(body, dict) else None
     if not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], dict):
         return None
-    try:
-        return check_account(str(data[0].get("account") or ""))
-    except SettingsError:
-        return None
+    return account_value(data[0].get("account"))
+
+
+def token_account_id(status: Optional[int], body: Any) -> Optional[str]:
+    """The one account object id GET TOKENS_PATH gives a personal access token's tokens, or None when it doesn't."""
+    data = body.get("data") if status == 200 and isinstance(body, dict) else None
+    ids = {token.get("account_id") for token in data if isinstance(token, dict)} if isinstance(data, list) else set()
+    found = next(iter(ids)) if len(ids) == 1 else None
+    return found if isinstance(found, str) and re.fullmatch(r"[0-9a-f]{24}", found) else None
+
+
+def account_lookup_problem(what: str, base: str, status: Optional[int]) -> str:
+    """Why Mezmo's answer named no account for the key: a refusal names the permission it needs. Unknown is a
+    refusal, never a pass: the key could be another account's."""
+    if status in (401, 403):
+        return (f"Mezmo ({base}) refused to say which account this {what} is in (HTTP {status}): it needs the"
+                " Account read permission")
+    return f"Mezmo ({base}) didn't say which account this {what} is in" + (f" (HTTP {status})" if status else "")
 
 
 def service_account_problem(found: Optional[str], expected: Optional[str], label: str) -> str:

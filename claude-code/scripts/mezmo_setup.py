@@ -147,26 +147,47 @@ def lookup_account(key: str, base: str, send: Transport = mc.http_request) -> Tu
     if len(ids) != 1 or not re.fullmatch(r"[0-9a-f]{24}", next(iter(ids))):
         raise SetupError(f"Mezmo ({base}) didn't say which account this personal access token belongs to.")
     account = data(f"/v3/auth/account/{next(iter(ids))}")
-    try:
-        name = ms.check_account(str(account.get("account") or "")) if isinstance(account, dict) else None
-    except ms.SettingsError:
-        name = None
+    # A string only, shaped like no key (ms.account_value): an answer echoing a key never reaches a message.
+    name = ms.account_value(account.get("account")) if isinstance(account, dict) else None
     if not name:
         raise SetupError(f"Mezmo ({base}) gave no account id for this personal access token.")
     # Shown to the user and to Claude in the session notice: plain words only.
     return name, re.sub(r"[^\w .,&'()-]", "", " ".join(str(account.get("company") or "").split()))[:60].strip()
 
 
-def service_key_account(key: str, base: str, send: Transport = mc.http_request) -> Optional[str]:
-    """The short id of the account a governance service token is in (ms.listed_account), or None when Mezmo doesn't
-    say, as for an outage."""
+def service_key_account(key: str, base: str, send: Transport = mc.http_request) -> str:
+    """The short id of the account a governance service token is in (ms.listed_account). Raises SetupError when
+    Mezmo was not reached or doesn't say: unknown is a refusal, never a pass. The reply loses the key first."""
     headers = {"Accept": "application/json", "Authorization": ms.authorization(key)}
     try:
-        status, body = send("GET", base + ms.ACCOUNTS_PATH, headers, None, 20.0)
+        status, body = without_keys(send)("GET", base + ms.ACCOUNTS_PATH, headers, None, 20.0)
+    except OSError as error:
+        raise SetupError(f"Couldn't reach Mezmo at {base} to find the governance service token's account: {error}."
+                         ) from error
+    try:
         parsed = json.loads(body) if status == 200 else None
-    except (OSError, ValueError):
-        return None
-    return ms.listed_account(status, parsed)
+    except ValueError:
+        parsed = None
+    found = ms.listed_account(status, parsed)
+    if not found:
+        raise SetupError(ms.account_lookup_problem("governance service token", base, status) + ".")
+    return found
+
+
+def same_account(pat: str, service: str, base: str, send: Transport = mc.http_request) -> str:
+    """The one account both keys are in. Raises SetupError when they are in two, or Mezmo doesn't say for either:
+    governance on the service token and the ledger on the personal access token would split one host's tool calls
+    across two accounts (sd:14195)."""
+    found = service_key_account(service, base, send)
+    try:
+        pat_found = lookup_account(pat, base, without_keys(send))[0]
+    except SetupError as error:
+        raise SetupError(f"{error} Setup can't confirm it is account {found}, the governance service token's.") \
+            from error
+    problem = ms.service_account_problem(found, pat_found, "the personal access token")
+    if problem:
+        raise SetupError(f"{problem}.")
+    return found
 
 
 def check_governance(key: str, base: str, send: Transport = mc.http_request) -> CheckResult:
@@ -308,6 +329,12 @@ def governance_credential_on(asked: Optional[str], url: str, send: Transport, ho
         checked = check_governance(service, ms.api_base(url), send) if service else CheckResult(False, None, problem)
         if checked.ok:
             print(f"ok    {checked.detail}")
+            if pat:
+                # The ledger sends the personal access token: both must be one account (sd:14195).
+                try:
+                    print(f"ok    both tokens are account {same_account(pat, service, ms.api_base(url), send)}")
+                except SetupError as error:
+                    raise SetupError(f"{error} Nothing was saved; {state}.") from error
             return ms.GOVERNANCE, False
         if asked or not (problem or checked.status in (401, 403)):
             print(f"FAIL  {checked.detail}")
@@ -340,6 +367,12 @@ def on_service_token(pat: str, url: str, send: Transport, host: str, fallback: b
             raise SetupError(f"{refused.detail}, and the saved one failed its check: {checked.detail} Nothing was"
                              f" saved; {refused.state}.") from refused
         print(f"ok    {checked.detail}")
+        try:
+            # The ledger keeps the personal access token: both must be one account (sd:14195).
+            print(f"ok    both tokens are account {same_account(pat, service, ms.api_base(url), send)}")
+        except SetupError as error:
+            raise SetupError(f"{refused.detail}, and the saved service token can't stand in: {error} Nothing was"
+                             f" saved; {refused.state}.") from refused
         return True
 
 
@@ -543,21 +576,22 @@ def save_key(kind: str, key: str, url: str, send: Transport = mc.http_request, p
             raise SetupError("Nothing was saved.")
     found, company = None, ""
     if kind == ms.GOVERNANCE:
-        # The account a service token is in must be the one this scope sends for: the named one, else the one the
-        # personal access token saved here was found in. Another account's token would get these tool calls.
-        scope = ms.key_scope(environment, account)
-        recorded = ms.token_account(config(), scope) if ms.saved_key(ms.PAT, scope).value else None
-        expected = account or (recorded[0] if recorded else None)
-        if expected or here is not None:
-            found = service_key_account(key, base, send)
-            problem = ms.service_account_problem(found, expected, "this directory" if account else "its personal"
-                                                 " access token") if expected else \
-                ("" if found else "Mezmo didn't say which account this governance service token is in, so --here"
-                 " can't name one. It needs the Account read permission")
-            if problem:
-                raise SetupError(f"{problem}. Nothing was saved.")
-            if here is not None:
-                account = found
+        # The account a service token is in must be the one this scope sends for: the named one, and the one the
+        # personal access token saved there is in, looked up now. Another account's token would get these tool
+        # calls. Unknown is a refusal (sd:14195).
+        if account or here is not None or ms.saved_key(ms.PAT, ms.key_scope(environment, account)).value:
+            try:
+                found = service_key_account(key, base, send)
+                problem = ms.service_account_problem(found, account, "this directory")
+                if problem:
+                    raise SetupError(f"{problem}.")
+                if here is not None:
+                    account = found
+                pat = ms.saved_key(ms.PAT, ms.key_scope(environment, account)).value
+                if pat:
+                    same_account(pat, key, base, send)
+            except SetupError as error:
+                raise SetupError(f"{error} Nothing was saved.") from error
             print(f"ok    it is account {found}")
     if kind == ms.PAT:
         try:
@@ -577,6 +611,18 @@ def save_key(kind: str, key: str, url: str, send: Transport = mc.http_request, p
         print(f"ok    it is account {found}" + (f" ({company})" if company else ""))
 
     host = ms.key_scope(environment, account)
+    service = ms.saved_key(ms.GOVERNANCE, host).value if kind == ms.PAT else None
+    if service and ms.governance_key(host).kind == ms.GOVERNANCE:
+        # Governance sends the saved service token, the ledger will send this token: one account (sd:14195).
+        try:
+            service_found = service_key_account(service, base, send)
+            problem = ms.service_account_problem(service_found, found, "this personal access token") if found else (
+                f"Mezmo didn't say which account this personal access token is in, so setup can't confirm it is"
+                f" account {service_found}, the one the governance service token governance sends is in")
+            if problem:
+                raise SetupError(f"{problem}.")
+        except SetupError as error:
+            raise SetupError(f"{error} Nothing was saved.") from error
     # config() refuses an unreadable config.json before any request.
     if kind == ms.PAT and ms.governance_decided(config(), host) and ms.governance_key(host).kind == ms.PAT:
         # Governance runs on this token once it is saved, so it needs its agent first.
@@ -1100,7 +1146,7 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
                          if args.key_file is not None
                          else f"What was typed isn't {what}: run it again and give only the token.")
                         + " Nothing was sent or saved.")
-                here = args.here and args.kind == ms.PAT
+                here = args.here
                 if here:
                     # Checked first, so a settings file it can't write never leaves a token saved for nothing.
                     check_writable(local_settings_path(cwd))

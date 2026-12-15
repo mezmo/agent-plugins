@@ -305,9 +305,11 @@ which may differ from the service key's agent's.
   personal access token, with a warning. A named credential never gives way: setup stops instead.
 - **An unreadable key of either kind**, such as one with mode `0644`, stops setup with the reason
   and the fix. Setup changes nothing until you fix it or save a new one.
-- **A service key's account** must be the one the directory names, or its personal access token's.
-  `save-key --kind governance` asks Mezmo which account the key is; a key for another account, or
-  one Mezmo won't place, is not saved.
+- **One account per environment.** A service key must be in the account the directory names, and
+  in the account of the personal access token saved beside it. Setup asks Mezmo which account
+  each key is in whenever both would be used: `save-key` of either kind and `set --governance on`,
+  the old-server fallback included. A key for another account, or one Mezmo won't place, is
+  refused and nothing is saved.
 - **A Mezmo server older than ai-governance-service 9.18.0** has no agents for a personal access
   token and refuses the registration (`HTTP 400 EINVAL`). With no `--governance-credential` given,
   setup then checks a saved service key, turns governance on with it and says why. With none

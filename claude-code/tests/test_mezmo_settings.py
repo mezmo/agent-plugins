@@ -914,6 +914,27 @@ class CredentialChoiceTests(unittest.TestCase):
             self.assertIn("chmod 600", ms.api_key_problem(host))
         ms._cached_key.cache_clear()
 
+    def test_an_account_is_a_string_shaped_like_no_key(self) -> None:
+        # Round 5 (sd:14195): str() made 7, True or a list an account; a key echoed back is never one.
+        for value in (7, True, ["int"], {"a": 1}, None, "sts_" + "0" * 40, "sta_x", "STS_x", "0123456789abcdef0123x"):
+            with self.subTest(value=value):
+                self.assertIsNone(ms.account_value(value))
+                self.assertIsNone(ms.listed_account(200, {"data": [{"account": value}]}))
+        self.assertEqual(ms.account_value("Stage_1"), "stage_1")
+        self.assertEqual(ms.token_account_id(200, {"data": [{"account_id": "a" * 24}]}), "a" * 24)
+        for body in ({"data": [{"account_id": 7}]}, {"data": [{"account_id": "../x"}]}, {"data": []},
+                     {"data": [{"account_id": "a" * 24}, {"account_id": "b" * 24}]}):
+            with self.subTest(body=body):
+                self.assertIsNone(ms.token_account_id(200, body))
+
+    def test_an_unreadable_config_is_named_where_the_ledger_and_mcp_would_say_no_key(self) -> None:
+        home = mezmo_env.make_home(pat="sta_one", governance_key=None)
+        with patch.dict(os.environ, {"HOME": home}), patch.object(ms, "warn", lambda message: None):
+            ms.config_path().write_text("{not json", encoding="utf-8")
+            ms._cached_key.cache_clear()
+            self.assertIn("config.json can't be read", ms.api_key_problem(mezmo_env.API_HOST))
+        ms._cached_key.cache_clear()
+
     def test_a_service_key_account_is_the_one_listed_or_unknown(self) -> None:
         self.assertEqual(ms.listed_account(200, {"data": [{"account": "Int"}]}), "int")
         for status, body in ((403, {}), (200, {"data": []}), (200, {"data": [{"account": "a"}, {"account": "b"}]}),
