@@ -1062,6 +1062,32 @@ class UrlPlan:
         return account, named
 
 
+def switch_target(args: argparse.Namespace, cwd: pathlib.Path) -> Tuple[str, Optional[str]]:
+    """(the MCP URL, the key scope) set --governance switches, which the preview shares. Per environment, like its
+    keys: on for dev changes nothing for prod. Without --mcp-url, the one this session's hooks check: MEZMO_MCP_URL,
+    else production. Scope None: the URL leads to no Mezmo environment, so off is for every one; on raises."""
+    try:
+        if args.mcp_url or args.account is not None:
+            # Told which: the rest as setup's other commands find it, from the settings files.
+            url = current_url(args.mcp_url, cwd)[0]
+            account = current_account(args.account, cwd)
+        else:
+            url = ms.mcp_url(ms.CLAUDE_CODE).value or ""
+            account = ms.account_name(ms.CLAUDE_CODE)
+    except ms.SettingsError as error:
+        # A name that can't be one is fixed by fixing it: never turn off every other account's checks.
+        where = ("--account" if args.account is not None
+                 else settings_mcp_url(cwd, ms.ACCOUNT_ENV)[1] or "your shell environment")
+        raise SetupError(f"MEZMO_ACCOUNT {error}. Nothing was changed: fix it in {where}, then start a "
+                         "new Claude Code session") from error
+    try:
+        return url, ms.key_scope(ms.api_host(url), account)
+    except ms.SettingsError:
+        if args.governance == "on":
+            raise
+        return url, None
+
+
 # --- the preview ---------------------------------------------------------------------------------
 
 PLUGIN_ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -1083,6 +1109,25 @@ def planned_scope(cwd: pathlib.Path, url: str, url_given: bool, account_override
         if named is not None and not _named_above(user, cwd):
             return ms.key_scope(host, account)
     return ms.key_scope(host, current_account(account_override, cwd))
+
+
+def governance_scope(cwd: pathlib.Path, scope: str, args: argparse.Namespace) -> Optional[str]:
+    """The key scope governance is for once setup is done: the one set --governance off switches, else scope, the one
+    save-key saves for. With --here, the account this directory names already, which the token must be for."""
+    if args.here:
+        account = (UrlPlan(local_settings_path(cwd), cwd, True).account(args.account, args.mcp_url)[0] if args.mcp_url
+                   else current_account(args.account, cwd))
+        return ms.key_scope(scope.partition("#")[0], account) if account else scope
+    if args.governance == "off" and not args.mcp_url:
+        return switch_target(args, cwd)[1]
+    return scope
+
+
+def turns_off_only(args: argparse.Namespace) -> bool:
+    """Whether the preview's inputs only turn governance or the ledger off: set does that with no Mezmo environment."""
+    told = (args.governance, args.ledger)
+    return "off" in told and "on" not in told and not args.mcp_url and not args.here and args.account is None \
+        and args.keep_output_for is None
 
 
 def _named_above(path: pathlib.Path, cwd: pathlib.Path) -> bool:
@@ -1117,18 +1162,22 @@ def planned_writes(cwd: pathlib.Path, url: str, scope: str, here: bool, mcp_url_
         rows.append((str(user_settings_path()), f"env {ms.MCP_URL_ENV} and {ms.ACCOUNT_ENV}, for every project"))
     rows.append((mc.planned_key_file(), "only if the clipboard can't be used: an empty private file you put one"
                                         " token in; it is removed once read"))
-    rows.extend(telemetry_writes(cwd))
-    pipeline_key = ms.key_location(recorded or ms.best_store(), mezmo_pipeline.KEY_KIND.format("<route id>"), scope)
-    rows.append((pipeline_key, "only if you ask for a first pipeline and apply it: its source's access key"))
+    rows.extend(telemetry_writes(cwd, made=user_settings_path() if mcp_url_given and not here else None))
+    # A store that refuses the token makes config.json name the private files, so the pipeline's key goes there too.
+    for index, where in enumerate(ms.planned_key_locations(recorded, ms.best_store(),
+                                                           mezmo_pipeline.KEY_KIND.format("<route id>"), scope)):
+        rows.append((where, "only if you ask for a first pipeline and apply it: its source's access key" if not index
+                     else f"the same access key instead, only if {ms.best_store()} refuses a key"))
     return rows
 
 
-def telemetry_writes(cwd: pathlib.Path) -> list:
-    """(where, what) for each file claude_code_otel.py writes in the skill's two telemetry steps."""
+def telemetry_writes(cwd: pathlib.Path, made: Optional[pathlib.Path] = None) -> list:
+    """(where, what) for each file claude_code_otel.py writes in the skill's two telemetry steps. made: the settings
+    file the url command makes before them, so it is there to back up."""
     import claude_code_otel
     settings = claude_code_otel.settings_target(mc.default_settings_path())
     rows = [(str(settings), "only if you set up telemetry for Just me: env OTEL_* and the ingestion key")]
-    if settings.exists():
+    if settings.exists() or (made is not None and os.path.realpath(made) == os.path.realpath(settings)):
         rows.append((str(claude_code_otel.backup_path(settings, "<UTC time>")),
                      "with it, a private copy of that file as it was before"))
     rows.append((str(cwd / claude_code_otel.MANAGED_OUTPUT), "only if you set up telemetry for My organization:"
@@ -1171,18 +1220,38 @@ def preview(cwd: pathlib.Path, args: argparse.Namespace) -> int:
     take (args: --mcp-url, --account, --here, --keep-output-for, --ledger and --governance). Writes nothing."""
     url_override, here = args.mcp_url, args.here
     url = current_url(url_override, cwd)[0] or ms.PRODUCTION_MCP_URL
-    scope = planned_scope(cwd, url, bool(url_override), args.account, here)
-    # config.json as set then leaves it: the output kept is what the ledger records.
+    # config.json as set then leaves it: the output kept is what the ledger records. Governance not asked for stays
+    # as saved.
     planned = ms.with_keep_output_for(config(), args.keep_output_for)
+    governance = None if args.governance is None else args.governance == "on"
+    accounts_on: list = []
+    # save-key stops at a URL that leads to no Mezmo environment, but set still turns a switch off.
+    switches = turns_off_only(args) and _host_of(url) is None
+    if switches:
+        api = None
+        governed = switch_target(args, cwd)[1] if governance is False else None
+        rows = [(str(ms.config_path()), f"only {ms.switched_off(governed, governance is False, args.ledger == 'off')};"
+                                        " the tokens and the settings files stay as they are")]
+        print(f"The MCP URL {ms.shown_url(url)} leads to no Mezmo environment, so setup can only turn switches off until"
+              " it is fixed.")
+    else:
+        api = ms.api_base(url)
+        scope = planned_scope(cwd, url, bool(url_override), args.account, here)
+        governed = governance_scope(cwd, scope, args)
+        if governed is not None and governed.endswith(f"#{TOKENS_ACCOUNT}") and not ms.governance_decided(planned, "*"):
+            # The save finds the account: name the ones of this environment governance is saved on for.
+            accounts_on = sorted(name for name, on in ms.governance_hosts(planned).items()
+                                 if on and name.startswith(ms.governance_host(ms.api_host(url)) + "#"))
+        rows = planned_writes(cwd, url, scope, here, bool(url_override))
     print("Setup has written nothing yet. If you go on, it may write:")
-    for where, what in planned_writes(cwd, url, scope, here, bool(url_override)):
+    for where, what in rows:
         print(f"  {where}: {what}")
     print("The plugin brings its own hooks and MCP server; setup writes none of them, and they send nothing until a"
           " token is saved:")
     for line in plugin_parts(url):
         print(line)
-    governance = None if args.governance is None else args.governance == "on"
-    for line in ms.privacy_summary(ms.api_base(url), "each Bash and MCP tool call", planned, governance):
+    for line in ms.privacy_summary(api, "each Bash and MCP tool call", planned, governance, governed, switches,
+                                   accounts_on):
         print(line)
     if args.ledger == "off":
         print("  The ledger is off, as you asked: none of the ledger's records are sent.")
@@ -1399,28 +1468,7 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
             if args.governance_credential and args.governance != "on":
                 raise SetupError("--governance-credential goes with --governance on. Nothing was changed.")
             if args.governance is not None:
-                # Per environment, like its keys: on for dev changes nothing for prod. Without --mcp-url, the one
-                # this session's hooks check: MEZMO_MCP_URL, else production.
-                try:
-                    if args.mcp_url or args.account is not None:
-                        # Told which: the rest as setup's other commands find it, from the settings files.
-                        url = current_url(args.mcp_url, cwd)[0]
-                        account = current_account(args.account, cwd)
-                    else:
-                        url = ms.mcp_url(ms.CLAUDE_CODE).value or ""
-                        account = ms.account_name(ms.CLAUDE_CODE)
-                except ms.SettingsError as error:
-                    # A name that can't be one is fixed by fixing it: never turn off every other account's checks.
-                    where = ("--account" if args.account is not None
-                             else settings_mcp_url(cwd, ms.ACCOUNT_ENV)[1] or "your shell environment")
-                    raise SetupError(f"MEZMO_ACCOUNT {error}. Nothing was changed: fix it in {where}, then start a "
-                                     "new Claude Code session") from error
-                try:
-                    host = ms.key_scope(ms.api_host(url), account)
-                except ms.SettingsError:
-                    if args.governance == "on":
-                        raise
-                    host = None
+                url, host = switch_target(args, cwd)
                 if args.governance == "on" and not args.mcp_url and args.account is None:
                     # save-key saved for the URL and account the settings files name, which the next session uses:
                     # on must not land on another environment or account.

@@ -44,7 +44,7 @@ import time
 import warnings
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Sequence, Tuple, Union
 from urllib.parse import parse_qs, quote, urlencode, urlsplit, urlunsplit
 
 try:
@@ -159,11 +159,12 @@ def _valid_keep_output_for(saved: object) -> bool:
     return isinstance(saved, list) and all(isinstance(entry, str) for entry in saved)
 
 
-def keeps_output(namespace: str, name: str, tool_name: str = "", builtin: bool = False) -> bool:
-    """Whether the ledger records this call's output: its MCP server or its full tool name is listed, or for one of
-    the agent's own tools (builtin), its name. A bare name never matches an MCP tool, so the default "mezmo" never
-    covers a tool named mezmo on another server."""
-    for entry in keep_output_for():
+def keeps_output(namespace: str, name: str, tool_name: str = "", builtin: bool = False,
+                 config: Optional[dict] = None) -> bool:
+    """Whether the ledger records this call's output, as config (by default config.json's) has it: its MCP server or
+    its full tool name is listed, or for one of the agent's own tools (builtin), its name. A bare name never matches
+    an MCP tool, so the default "mezmo" never covers a tool named mezmo on another server."""
+    for entry in keep_output_for(config):
         # Names match exactly, as the agent sends them: "Bash" never covers an MCP server named bash. Only the
         # Mezmo server's own name is taken in any case, as people type it.
         server = entry == namespace or entry.lower() == namespace == DEFAULT_KEEP_OUTPUT_FOR[0]
@@ -200,6 +201,29 @@ def keeps_outside_default() -> bool:
     return any(entry.lower() not in DEFAULT_KEEP_OUTPUT_FOR for entry in keep_output_for())
 
 
+# The full names the Mezmo MCP server's tools have in each plugin's calls, before the tool's own name.
+MEZMO_TOOL_PREFIXES = (("Claude Code", "mcp__plugin_mezmo_mezmo__"), ("Codex", "mcp__mezmo__"))
+MEZMO_LEDGER_TOOLS = ("get_ledger_investigation", "list_ledger_entries")
+# No tool has this name: only an entry for every tool of a server matches it.
+ANY_TOOL = "\u00b7"
+
+
+def _mezmo_output_kept(config: dict) -> str:
+    """What keeps_output does for the Mezmo MCP server's tools, in words; "" when it keeps them all."""
+    kept = {}
+    for client, prefix in MEZMO_TOOL_PREFIXES:
+        def keeps(tool: str, prefix: str = prefix) -> bool:
+            return keeps_output(DEFAULT_KEEP_OUTPUT_FOR[0], tool, prefix + tool, config=config)
+        some = any(keeps(tool) for tool in MEZMO_LEDGER_TOOLS) \
+            or any(entry.startswith(prefix) for entry in keep_output_for(config))
+        kept[client] = "all" if keeps(ANY_TOOL) else "some" if some else "none"
+    if set(kept.values()) == {"all"}:
+        return ""
+    if set(kept.values()) == {"none"}:
+        return "; not the Mezmo MCP server's"
+    return "; of the Mezmo MCP server's tools, " + ", ".join(f"{client} keeps {what}" for client, what in kept.items())
+
+
 def keep_output_line(config: Optional[dict] = None) -> str:
     """The output kept, in words, as config (by default config.json's) has it."""
     config = (read_config() if config is None else config) or {}
@@ -210,8 +234,8 @@ def keep_output_line(config: Optional[dict] = None) -> str:
     if not listed:
         return "Output kept for: no tool, not even the Mezmo MCP server's (every call is recorded without its output)"
     default = " (the default)" if listed == DEFAULT_KEEP_OUTPUT_FOR else ""
-    mezmo = "" if any(entry.lower() in DEFAULT_KEEP_OUTPUT_FOR for entry in listed) else "; not the Mezmo MCP server's"
-    return f"Output kept for: {', '.join(listed)}{default}{mezmo}{ignored}; every other call is recorded without its output"
+    return (f"Output kept for: {', '.join(listed)}{default}{_mezmo_output_kept(config)}{ignored}; every other call is"
+            " recorded without its output")
 
 
 def ledger_enabled() -> bool:
@@ -736,24 +760,55 @@ def planned_key_locations(recorded: Optional[str], best: str, kind: str, host: s
     return found
 
 
-def privacy_summary(api: str, governed: str, config: Optional[dict] = None,
-                    governance: Optional[bool] = None) -> List[str]:
+def switched_off(scope: Optional[str], governance: bool, ledger: bool) -> str:
+    """What a run that only turns switches off writes, in words, for both previews. scope None: the MCP URL leads to
+    no Mezmo environment, so governance goes off for every one (with_governance)."""
+    turned = [f"Mezmo Governance off for {scope_label(scope) if scope else 'every environment'}"] if governance else []
+    return " and ".join(turned + (["the ledger off"] if ledger else []))
+
+
+def governance_line(api: Optional[str], governed: str, config: Optional[dict], asked: Optional[bool],
+                    scope: Optional[str], switches_only: bool = False, accounts_on: Sequence[str] = ()) -> str:
+    """What governance sends once setup is done: as asked, else as config saves it for scope, as the hooks read it
+    (governance_on_for). accounts_on: for a token whose account isn't known yet, the accounts it is saved on for."""
+    if asked is False:
+        where = scope_label(scope) if scope else "every environment"
+        return f"Governance is off for {where}, as you asked: no call there goes to Mezmo Governance."
+    on = governance_decided(config, scope) is True if scope else any(governance_hosts(config).values())
+    if on and not asked and api is None:
+        return (f"Governance stays on, as saved, and blocks {governed}: the MCP URL leads to no Mezmo environment"
+                " to ask.")
+    calls = f"{governed}, with its arguments, goes to Mezmo Governance{f' at {api}' if api else ''} before it runs."
+    agent = repr(agent_identity()[0])
+    if on and not asked:
+        return f"Governance stays on, as saved, unless you turn it off: {calls}" + ("" if switches_only else (
+            f" Setup sends its agent, named {agent}, one test call, unless governance uses an older setup's service"
+            " token."))
+    when = "Governance, which you turn on" if asked else "Governance, only if you turn it on"
+    if accounts_on and not asked:
+        when = (f"Governance stays on, as saved, if the token is for {' or '.join(map(scope_label, accounts_on))};"
+                " for any other account, only if you turn it on")
+    return f"{when}: {calls} Setup registers an agent named {agent} and sends it one test call."
+
+
+def privacy_summary(api: Optional[str], governed: str, config: Optional[dict], governance: Optional[bool],
+                    scope: Optional[str], switches_only: bool = False, accounts_on: Sequence[str] = ()) -> List[str]:
     """What Mezmo records once setup is done, for the preview both setups print before any write (sd:13381).
-    governed: the calls governance checks, in words. config: config.json as setup will leave it, for the output
-    kept. governance: as the person asked, None when not asked. Plain words, never a key."""
-    checks = (f"{governed}, with its arguments, goes to Mezmo Governance at {api} before it runs. Setup registers an"
-              f" agent named {agent_identity()[0]!r} and sends it one test call.")
+    api: None when the MCP URL leads to no Mezmo environment. governed: the calls governance checks, in words.
+    config: config.json as setup will leave it, for the output kept and the saved governance. governance: as the
+    person asked, None when not asked. scope: the key scope governance is for, None as api. switches_only: a run that
+    only turns switches off, which asks Mezmo nothing. Plain words, never a key."""
     return [
         "What Mezmo records:",
-        "  The ledger, while it is on: every tool call, with its arguments, as the person the token belongs"
-        f" to, sent to {api}{LEDGER_PATH}.",
+        ("  The ledger, while it is on: every tool call, with its arguments, as the person the token belongs"
+         f" to, sent to {api}{LEDGER_PATH}." if api
+         else "  The ledger: nothing, while the MCP URL leads to no Mezmo environment."),
         f"  {keep_output_line(config)}.",
         "  In an investigation you join, what the agent writes between its calls too, in its own words, as the"
         " investigation's steps.",
-        ("  Governance stays off: no call goes to Mezmo Governance." if governance is False
-         else f"  Governance, which you turn on: {checks}" if governance
-         else f"  Governance, only if you turn it on: {checks}"),
-        "  Checking the token sends an empty ledger batch, so nothing is recorded.",
+        f"  {governance_line(api, governed, config, governance, scope, switches_only, accounts_on)}",
+        ("  Turning a switch off sends nothing to Mezmo." if switches_only
+         else "  Checking the token sends an empty ledger batch, so nothing is recorded."),
     ]
 
 

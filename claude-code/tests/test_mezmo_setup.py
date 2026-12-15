@@ -1652,6 +1652,108 @@ class PreviewTests(SetupTestCase):
         self.assertEqual(len(saved), 1, saved)
         self.assertIn(f"  {saved[0].replace('route-1', '<route id>')}: ", out)
 
+    def test_the_preview_lists_the_backup_of_a_settings_file_the_url_step_makes(self) -> None:
+        # sd:14257: on a fresh setup with --mcp-url, the url command makes the user settings, and telemetry for Just
+        # me then backs that file up. A dotfiles link to a file not there yet counts too; --here writes another file.
+        import claude_code_otel
+        environ = {"MEZMO_INGESTION_KEY": "0123456789abcdef0123456789abcdef"}
+        for given, linked in itertools.product((("--mcp-url", DEV), ("--mcp-url", DEV, "--here"), ()), (False, True)):
+            with self.subTest(given=given, linked=linked):
+                self.setUp()
+                settings = self.home / ".claude" / "settings.json"
+                if linked:
+                    settings.parent.mkdir(parents=True)
+                    (self.home / "dotfiles").mkdir()
+                    settings.symlink_to(self.home / "dotfiles" / "settings.json")
+                out = self.preview(*given)
+                if given:
+                    self.assertEqual(self.run_setup("url", *given)[0], 0)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(claude_code_otel.main(["configure"], environ=dict(os.environ, **environ)), 0)
+                backups = [path for path in self.files() if ".mezmo-backup-" in path.name]
+                self.assertEqual(len(backups), 1 if given == ("--mcp-url", DEV) else 0)
+                self.assertEqual(out.count(".mezmo-backup-<UTC time>"), len(backups), out)
+
+    def test_the_preview_lists_the_file_a_first_pipelines_key_falls_back_to(self) -> None:
+        # A keychain that refuses the token makes setup save in private files from then on: the pipeline's key too.
+        with patch.object(ms, "best_store", lambda platform=None: ms.KEYCHAIN):
+            out = self.preview()
+        import mezmo_pipeline
+        kind = mezmo_pipeline.KEY_KIND.format("<route id>")
+        for store in (ms.KEYCHAIN, ms.KEY_FILE):
+            self.assertIn(f"  {ms.key_location(store, kind, 'api.mezmo.com')}: ", out)
+
+    def test_governance_off_with_an_unusable_url_previews_off_for_every_environment(self) -> None:
+        # sd:14257: save-key can't run, but set still turns governance off, for every environment.
+        hosts = {"api.mezmo.com": True, "api.use.dev.mezmo.it": True}
+        for given in (("--governance", "off"), ("--governance", "off", "--ledger", "off")):
+            with self.subTest(given=given), patch.dict(os.environ, {ms.MCP_URL_ENV: "https://example.test/mcp"}):
+                self.setUp()
+                os.environ[ms.MCP_URL_ENV] = "https://example.test/mcp"
+                ms.write_config({"ledger": True, "governance": hosts})
+                out = self.preview(*given)
+                listed = [line for line in out.splitlines() if line.startswith("  /")]
+                self.assertEqual(len(listed), 1, out)
+                self.assertIn(f"{ms.config_path()}: only Mezmo Governance off for every environment", listed[0])
+                self.assertIn("Governance is off for every environment, as you asked", out)
+                self.assertNotIn("None", out)
+                before = self.files()
+                code, step_out, err = self.run_setup("set", *given)
+                self.assertEqual(code, 0, step_out + err)
+                self.assertIn("governance off for every Mezmo environment", step_out)
+                self.assertEqual(self.written_after(before), [str(ms.config_path())])
+                self.assertEqual(ms.read_config()["governance"], {host: False for host in hosts})
+                # What needs an environment fails in the preview as it fails in setup.
+                for needs in ((), ("--governance", "on"), ("--governance", "off", "--keep-output-for", "mezmo"),
+                              ("--governance", "off", "--here")):
+                    self.assertEqual(self.run_setup("preview", *needs)[0], 1)
+
+    def test_the_ledger_off_with_an_unusable_url_previews_the_governance_that_stays(self) -> None:
+        os.environ[ms.MCP_URL_ENV] = "https://example.test/mcp"
+        for on, shown in ((True, "Governance stays on, as saved, and blocks each Bash and MCP tool call"),
+                          (False, "Governance, only if you turn it on")):
+            with self.subTest(on=on):
+                ms.write_config({"ledger": True, "governance": {"api.mezmo.com": on}})
+                out = self.preview("--ledger", "off")
+                self.assertIn(shown, out)
+                self.assertNotIn("None", out)
+                self.assertEqual(self.run_setup("set", "--ledger", "off")[0], 0)
+                self.assertEqual(ms.governance_enabled(ms.CLAUDE_CODE), on)
+
+    def test_governance_off_previews_the_environment_set_then_turns_off(self) -> None:
+        # set follows this session, not the settings files, unless --mcp-url or --account names one.
+        self.assertEqual(self.run_setup("url", "--mcp-url", DEV)[0], 0)
+        for given, host in (((), "api.mezmo.com"), (("--mcp-url", DEV), "api.use.dev.mezmo.it"),
+                            (("--account", "acctb"), "api.use.dev.mezmo.it, account acctb")):
+            with self.subTest(given=given):
+                ms.write_config({"ledger": True})
+                out = self.preview("--governance", "off", *given)
+                self.assertIn(f"Governance is off for {host}, as you asked", out)
+                code, step_out, err = self.run_setup("set", "--governance", "off", *given)
+                self.assertEqual(code, 0, err)
+                self.assertIn(f"governance off for {host};", step_out)
+
+    def test_the_preview_says_governance_stays_on_when_it_is_saved_on(self) -> None:
+        # sd:14257: with no --governance, setup keeps what is saved for the environment and account it saves for.
+        calls = "each Bash and MCP tool call"
+        on, off = f"Governance stays on, as saved, unless you turn it off: {calls}", \
+            f"Governance, only if you turn it on: {calls}"
+        prod, dev = "api.mezmo.com", "api.use.dev.mezmo.it"
+        for governance, given, shown in (
+                ({prod: True}, (), on), (True, (), on), ({prod: True}, ("--ledger", "off"), on),
+                ({prod: True}, ("--mcp-url", DEV), off), ({dev: True}, ("--mcp-url", DEV), on), ({dev: True}, (), off),
+                ({prod: False, "*": True}, (), off), ({f"{prod}#accta": True}, (), off),
+                ({f"{prod}#accta": True}, ("--account", "accta"), on), ({prod: True}, ("--account", "accta"), off),
+                # --here saves for the token's own account, known only once the token is read.
+                (True, ("--here",), on), ({prod: True}, ("--here",), off), ({f"{dev}#accta": True}, ("--here",), off),
+                ({f"{prod}#accta": True}, ("--here", "--account", "accta"), on),
+                ({f"{prod}#accta": True}, ("--here",),
+                 f"Governance stays on, as saved, if the token is for {prod}, account accta; for any other account,"
+                 f" only if you turn it on: {calls}")):
+            with self.subTest(governance=governance, given=given):
+                ms.write_config({"ledger": True, "governance": governance})
+                self.assertIn(shown, self.preview(*given))
+
     def test_hook_records_of_another_shape_leave_the_preview_whole(self) -> None:
         root = self.home / "plugin"
         (root / "hooks").mkdir(parents=True)

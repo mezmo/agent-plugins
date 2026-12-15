@@ -265,6 +265,35 @@ class KeepOutputForTests(unittest.TestCase):
         self.assertFalse(ms.keeps_output("bash", "run", "mcp__bash__run"))
         self.assertFalse(ms.keeps_output("github", "create_issue", "mcp__github__create_issue"))
 
+    def test_the_line_says_what_keeps_output_does_for_mezmos_own_tools(self) -> None:
+        # sd:14257: a pattern covers the Mezmo server's tools too, under the name each plugin's calls carry.
+        not_kept = "not the Mezmo MCP server's"
+        cases = ((["Bash"], False, False, not_kept), (["mcp__github__*"], False, False, not_kept),
+                 (["mezmo"], True, True, None), (["Bash", "mcp__*"], True, True, None), (["*"], True, True, None),
+                 (["mcp__*mezmo__*"], True, True, None),
+                 (["mcp__mezmo__*", "mcp__plugin_mezmo_mezmo__*"], True, True, None),
+                 (["mcp__mezmo__*"], False, True, "Claude Code keeps none, Codex keeps all"),
+                 (["mcp__plugin_mezmo_mezmo__*"], True, False, "Claude Code keeps all, Codex keeps none"),
+                 (["mcp__mezmo__list_*"], False, True, "Claude Code keeps none, Codex keeps some"),
+                 (["mcp__mezmo__*", "mcp__plugin_mezmo_mezmo__get_pipeline"], True, True,
+                  "Claude Code keeps some, Codex keeps all"),
+                 (["*__list_ledger_entries"], True, True, "Claude Code keeps some, Codex keeps some"))
+        for listed, claude, codex, shown in cases:
+            with self.subTest(listed=listed):
+                ms.write_config({"keep_output_for": listed})
+                tools = ("list_ledger_entries", "get_pipeline")
+                for prefix, kept in (("mcp__plugin_mezmo_mezmo__", claude), ("mcp__mezmo__", codex)):
+                    self.assertEqual(any(ms.keeps_output("mezmo", tool, prefix + tool) for tool in tools), kept)
+                line = ms.keep_output_line()
+                # The preview's config, not yet saved, reads the same.
+                self.assertEqual(ms.keep_output_line({"keep_output_for": listed}), line)
+                if shown:
+                    self.assertIn(shown, line)
+                else:
+                    self.assertNotIn("Mezmo MCP server's", line)
+                if shown != not_kept:
+                    self.assertNotIn(not_kept, line)
+
     def test_an_entry_names_a_server_a_tool_or_a_full_tool_name(self) -> None:
         ms.write_config({"keep_output_for": ["mezmo", "Bash", "mcp__github__*"]})
         self.assertTrue(ms.keeps_output("mezmo", "list_pipelines"))
