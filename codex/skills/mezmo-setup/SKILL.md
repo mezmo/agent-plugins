@@ -1,11 +1,12 @@
 ---
 name: mezmo-setup
-description: Set up, reconfigure or check Mezmo for Codex - the Mezmo ledger and the Mezmo MCP server with a personal access token, and optionally Mezmo Governance on each tool call with the same token. Use when the user asks Codex to set up, configure, connect or check Mezmo, Mezmo Governance, the ledger, the Mezmo MCP or a Mezmo token.
+description: Set up, reconfigure or check Mezmo for Codex - the Mezmo ledger and the Mezmo MCP server with a personal access token or a Mezmo service key, and optionally Mezmo Governance on each tool call. Use when the user asks Codex to set up, configure, connect or check Mezmo, Mezmo Governance, the ledger, the Mezmo MCP or a Mezmo token.
 ---
 
 # Set up Mezmo for Codex
 
-One **personal access token** turns on the ledger, the Mezmo MCP and, if asked, governance:
+One token, a **personal access token** or a **Mezmo service key**, turns on the ledger, the Mezmo MCP
+and, if asked, governance:
 
 - **The ledger**: a hook records each tool call, with its arguments, in the Mezmo ledger, as the
   person the token belongs to. Only the Mezmo MCP server's tools keep their output unless setup
@@ -71,8 +72,10 @@ Tell the user, briefly:
 
 - **A current Codex.** Setup refuses one too old to keep the token on the MCP URL setup saved, saves
   nothing, and says how to upgrade.
-- **A personal access token**, created in Mezmo under **User Preferences > Access Tokens**. If
-  `--status` shows one is already saved for this environment, setup can keep it: add `--keep-key`.
+- **A personal access token**, created in Mezmo under **User Preferences > Access Tokens**, or a
+  Mezmo service key alone: then setup runs everything on it (give it with `--governance-key-file`).
+  If `--status` shows a token is already saved for this environment, setup can keep it: add
+  `--keep-key`. With neither, setup saves nothing and names both ways to give one.
 - **For governance, either token.** On the personal access token, setup registers an agent for it,
   named for this user and machine, and Mezmo applies the account's default policy. The Claude Code
   plugin and a rerun reuse that agent. Setup sends a test call and turns governance on only if Mezmo
@@ -117,7 +120,8 @@ setup without them first.
 
 Tell them what it asks, in order: the personal access token, which they paste at a prompt that shows
 nothing, then press Enter; and whether to turn on Mezmo Governance. On a rerun, Enter at a token
-prompt keeps the one already saved. It checks the token with Mezmo, and saves nothing unless every
+prompt keeps the one already saved; with only a service key saved, Enter skips the personal access
+token. It checks the token with Mezmo, and saves nothing unless every
 check passes. If the governance test call fails, setup saves the rest with governance off, prints
 `FAIL` and what to fix, and exits 1:
 
