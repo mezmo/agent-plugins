@@ -1,0 +1,343 @@
+"""What only a person may do: turn governance or the ledger off, and move a directory or the user default away from
+an environment or account governance checks. Claude runs mezmo_setup.py with no terminal, so these run it that way."""
+
+import itertools
+import json
+import pathlib
+import re
+import shlex
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+import mezmo_env  # noqa: E402, I001 (adds scripts/ to the path)
+import mezmo_common as mc  # noqa: E402
+import mezmo_settings as ms  # noqa: E402
+import mezmo_setup as setup  # noqa: E402
+from test_mezmo_setup import DEV, FakeApi, ReviewFixTests, SetupTestCase, Stdin, token  # noqa: E402
+
+PROD, DEV_HOST = "api.mezmo.com", "api.use.dev.mezmo.it"
+
+
+class ProtectionTestCase(SetupTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.user = self.home / ".claude" / "settings.json"
+        self.local = self.cwd / ".claude" / "settings.local.json"
+        ms.write_config({"ledger": True, "governance": {PROD: True}, "key_store": ms.KEY_FILE})
+        mezmo_env.save_key(str(self.home), ms.PAT, token("prod"), PROD)
+        stdin = patch.object(sys, "stdin", Stdin(False))
+        stdin.start()
+        self.addCleanup(stdin.stop)
+
+    def settings(self, path: pathlib.Path, url=None, account=None) -> None:  # type: ignore[no-untyped-def]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        env = {name: value for name, value in ((ms.MCP_URL_ENV, url), (ms.ACCOUNT_ENV, account)) if value is not None}
+        path.write_text(json.dumps({"env": env}))
+
+    def state(self) -> dict:
+        """Every file setup may write, by path."""
+        roots = (self.home / ".mezmo", self.home / ".claude", self.cwd)
+        return {str(path): path.read_bytes() for root in roots for path in sorted(root.rglob("*")) if path.is_file()}
+
+    def api(self) -> FakeApi:
+        return FakeApi(post_authorize=(200, {"approved": True}))
+
+    def save(self, *argv: str, send=None):  # type: ignore[no-untyped-def]
+        with patch.object(setup.mc, "read_clipboard", return_value=token("pasted")):
+            return self.run_setup("save-key", "--kind", "pat", "--from-clipboard", *argv, send=send or self.api())
+
+
+class OffTests(ProtectionTestCase):
+    def test_set_takes_on_only_and_changes_nothing_for_off(self) -> None:
+        before = self.state()
+        for argv in (("--governance", "off"), ("--ledger", "off"), ("--governance", "on", "--ledger", "off"),
+                     ("--governance=off",), ("--ledger", "on", "--governance", "off"), ("--gov", "off"),
+                     ("--led", "off")):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit) as stopped:
+                self.run_setup("set", *argv)
+            self.assertEqual(stopped.exception.code, 2)
+            self.assertEqual(self.state(), before)
+
+    def test_off_turns_governance_off_for_this_environment_by_default_and_the_ledger_when_named(self) -> None:
+        ms.write_config({**ms.read_config(), "governance": {PROD: True, DEV_HOST: True}})
+        code, out, err = self.run_setup("off")
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"governance off for {PROD}", out)
+        self.assertEqual(ms.read_config()["governance"], {PROD: False, DEV_HOST: True})
+        self.assertTrue(ms.read_config()["ledger"])
+        self.assertEqual(self.run_setup("off", "governance", "--mcp-url", DEV)[0], 0)
+        self.assertEqual(ms.read_config()["governance"], {PROD: False, DEV_HOST: False})
+        code, out, err = self.run_setup("off", "ledger")
+        self.assertEqual(code, 0, err)
+        self.assertIn("ledger off", out)
+        self.assertFalse(ms.read_config()["ledger"])
+
+    def test_off_ledger_takes_no_environment_since_the_ledger_has_one_switch(self) -> None:
+        before = self.state()
+        for argv in (("--mcp-url", DEV), ("--account", "dev")):
+            code, _, err = self.run_setup("off", "ledger", *argv)
+            self.assertEqual(code, 1)
+            self.assertIn("the ledger has one switch", err)
+        self.assertEqual(self.state(), before)
+
+
+class MoveTests(ProtectionTestCase):
+    """This directory, and the user default, are on production, where governance is on; dev has it off."""
+
+    def refused(self, *argv: str, run=None):  # type: ignore[no-untyped-def]
+        before, send = self.state(), self.api()
+        code, out, err = (run or self.run_setup)(*argv, send=send)
+        self.assertEqual(code, setup.NEEDS_TERMINAL, out + err)
+        self.assertEqual(self.state(), before)
+        self.assertNotIn(("POST", "/v3/governance/agent"), send.paths())
+        self.assertIn("Nothing was changed", out)
+        return out
+
+    def test_url_refuses_to_leave_governance_for_this_directory_and_for_the_user_default(self) -> None:
+        for argv in (("--mcp-url", DEV, "--here"), ("--mcp-url", DEV), ("--account", "other", "--here"),
+                     ("--account", "other")):
+            with self.subTest(argv=argv):
+                out = self.refused("url", *argv)
+                self.assertIn(f"Mezmo Governance is on for {PROD}", out)
+
+    def test_url_default_refuses_when_it_leads_away_from_governance(self) -> None:
+        ms.write_config({**ms.read_config(), "governance": {DEV_HOST: True, PROD: False}})
+        self.settings(self.user, DEV)
+        self.refused("url", "--default")
+        self.user.unlink()
+        self.settings(self.local, DEV, "")
+        self.refused("url", "--default", "--here")
+
+    def test_a_user_wide_move_is_refused_from_a_directory_that_keeps_its_own_environment(self) -> None:
+        # This directory stays on dev either way; every other project would leave production's checks.
+        self.settings(self.local, DEV, "")
+        out = self.refused("url", "--mcp-url", "https://mcp.use.int.logdna.net/mcp")
+        self.assertIn("the default for every project", out)
+
+    def test_a_managed_file_that_decides_leaves_nothing_to_refuse(self) -> None:
+        self.settings(self.managed / "managed-settings.json", "https://mcp.mezmo.com/mcp", "")
+        self.assertEqual(self.run_setup("url", "--mcp-url", DEV)[0], 0)
+
+    def test_save_key_here_refuses_before_the_key_the_agent_or_the_settings_are_written(self) -> None:
+        for argv in (("--mcp-url", DEV, "--here"), ("--here",), ("--here", "--account", "a1")):
+            with self.subTest(argv=argv):
+                self.refused(*argv, run=self.save)
+
+    def test_a_service_key_saved_here_refuses_too(self) -> None:
+        ms.write_config({**ms.read_config(), "governance": {PROD: True}})
+        before = self.state()
+        with patch.object(setup.mc, "read_clipboard", return_value=token("svc", "sts")):
+            code, out, err = self.run_setup("save-key", "--kind", "governance", "--from-clipboard", "--mcp-url", DEV,
+                                            "--here", send=FakeApi(**{"/governance/workflow/authorize": (404, {})}))
+        self.assertEqual(code, setup.NEEDS_TERMINAL, out + err)
+        self.assertEqual(self.state(), before)
+
+    def test_moves_that_weaken_nothing_go_through_with_no_terminal(self) -> None:
+        # To an environment governance also checks; from one it doesn't; and a save that moves nothing.
+        ms.write_config({**ms.read_config(), "governance": {PROD: True, DEV_HOST: True}})
+        self.assertEqual(self.run_setup("url", "--mcp-url", DEV, "--here")[0], 0)
+        ms.write_config({**ms.read_config(), "governance": {PROD: False, DEV_HOST: False}})
+        self.assertEqual(self.run_setup("url", "--mcp-url", "https://mcp.mezmo.com/mcp", "--here")[0], 0)
+        ms.write_config({**ms.read_config(), "governance": {PROD: True}})
+        self.assertEqual(self.save("--mcp-url", DEV)[0], 0)
+
+    def commands(self, out: str) -> list:
+        """The argv of each mezmo_setup.py command the refusal gives Claude to run, in order."""
+        script = pathlib.Path(setup.__file__)
+        lines = [line.strip() for line in out.splitlines() if line.strip().startswith("python3 ")]
+        return [shlex.split(line)[2:] for line in lines if shlex.split(line)[1] == str(script)]
+
+    def test_the_printed_steps_bring_governance_along_with_no_terminal(self) -> None:
+        for start in (("url", "--mcp-url", DEV, "--here"), ("save", "--mcp-url", DEV, "--here"),
+                      ("url", "--mcp-url", DEV), ("url", "--account", "a1", "--here")):
+            with self.subTest(start=start):
+                self.setUp()
+                run = self.save if start[0] == "save" else self.run_setup
+                out = self.refused(*(start[1:] if start[0] == "save" else start), run=run)
+                steps = self.commands(out)
+                self.assertEqual([step[0] for step in steps], ["save-key", "set", "url"], out)
+                governed = setup.used_scope(self.cwd, False).scope
+                for step in steps:
+                    # Governance stays on for the directory after every step, so an interruption leaves it checked.
+                    self.assertTrue(ms.governance_on_for(setup.used_scope(self.cwd, False).scope))
+                    with patch.object(setup.mc, "read_clipboard", return_value=token("pasted")):
+                        code, step_out, err = self.run_setup(*step, send=self.api())
+                    self.assertEqual(code, 0, step_out + err)
+                after = setup.used_scope(self.cwd, False).scope
+                self.assertNotEqual(after, governed)
+                self.assertTrue(ms.governance_on_for(after))
+                self.assertTrue(ms.saved_key(ms.PAT, after).value)
+
+    def test_a_key_already_saved_there_is_not_asked_for_again(self) -> None:
+        mezmo_env.save_key(str(self.home), ms.PAT, token("dev"), DEV_HOST)
+        steps = self.commands(self.refused("url", "--mcp-url", DEV, "--here"))
+        self.assertEqual([step[0] for step in steps], ["set", "url"])
+
+    def test_the_persons_own_terminal_is_asked_first_and_only_yes_goes_on(self) -> None:
+        line = next(text for text in self.refused("url", "--mcp-url", DEV, "--here").splitlines() if " && " in text)
+        argv = shlex.split(line.split(" && ", 1)[1])[2:]
+        for typed, moved in (("", False), ("\n", False), ("n\n", False), ("yep\n", False), ("y\n", True)):
+            with self.subTest(typed=typed):
+                before, stdin = self.state(), Stdin(True)
+                stdin.write(typed)
+                stdin.seek(0)
+                with patch.object(sys, "stdin", stdin):
+                    code, out, err = self.run_setup(*argv)
+                self.assertIn("[y/N]", out)
+                self.assertEqual(code, 0 if moved else 1, err)
+                self.assertEqual(self.state() != before, moved)
+
+    def test_a_query_or_fragment_is_never_printed(self) -> None:
+        for argv, run in ((("url", "--mcp-url", DEV + "?secret=q1#f2", "--here"), self.run_setup),
+                          (("--mcp-url", DEV + "?secret=q1#f2", "--here"), self.save)):
+            with self.subTest(argv=argv[0]):
+                out = self.refused(*argv, run=run)
+                self.assertNotIn("q1", out)
+                self.assertNotIn("f2", out)
+                self.assertIn("the same MCP URL", out)
+
+    def test_url_writes_the_url_and_the_account_at_once(self) -> None:
+        # Stopped between two writes, the directory would be on dev with production's account.
+        ms.write_config({**ms.read_config(), "governance": {PROD: False}})
+        self.settings(self.local, "https://mcp.mezmo.com/mcp", "acme")
+        with patch.object(setup, "_write_settings", wraps=setup._write_settings) as writes:
+            self.assertEqual(self.run_setup("url", "--mcp-url", DEV, "--here")[0], 0)
+        self.assertEqual(writes.call_count, 1)
+        self.assertEqual(json.loads(self.local.read_text())["env"], {ms.MCP_URL_ENV: DEV, ms.ACCOUNT_ENV: ""})
+
+
+class KeyFileDeletionTests(ProtectionTestCase):
+    """delete-key-file and --delete-key-file are pre-approved: they delete only a file create-key-file made."""
+
+    def test_the_settings_and_saved_keys_cannot_be_deleted_as_a_key_file(self) -> None:
+        self.settings(self.user, DEV)
+        self.user.chmod(0o600)
+        targets = (ms.config_path(), self.user, next((self.home / ".mezmo" / "keys").iterdir()))
+        before = self.state()
+        for path in targets:
+            with self.subTest(path=path.name):
+                self.assertEqual(mc.key_file_main(["delete-key-file", str(path)]), 1)
+                self.run_setup("save-key", "--kind", "pat", "--key-file", str(path), "--delete-key-file",
+                               "--mcp-url", DEV, send=FakeApi(**{"/v1/audit/events": (401, {})}))
+                self.assertEqual(self.state(), before)
+
+    def test_a_file_create_key_file_made_still_goes(self) -> None:
+        path = pathlib.Path(ReviewFixTests.key_file(self, token("pasted")))
+        self.assertEqual(mc.key_file_main(["delete-key-file", str(path)]), 0)
+        self.assertFalse(path.parent.exists())
+
+
+class SavedEnvironmentTests(ProtectionTestCase):
+    def test_status_lists_the_environments_and_accounts_saved_here(self) -> None:
+        ms.write_config({**ms.read_config(), "governance": {PROD: True, DEV_HOST: False, "*": False,
+                                                            "api.use.int.logdna.net#acme": True, "127.0.0.1:8080": True},
+                         "accounts": {"api.use.int.logdna.net#acme": {"account": "acme", "company": "Acme Co"}}})
+        out = self.run_setup("status")[1]
+        listed = out[out.index("Also set up on this machine:"):].splitlines()[1:]
+        listed = [line.strip() for line in listed if re.match(r"\s+https://", line)]
+        self.assertEqual(listed, [
+            f"{DEV} (governance off)",
+            "https://mcp.use.int.logdna.net/mcp, account acme, Acme Co (governance on)",
+        ])
+
+    def test_status_says_nothing_of_others_when_none_is_saved(self) -> None:
+        self.assertNotIn("Also set up on this machine", self.run_setup("status")[1])
+
+
+
+class PreApprovedTests(ProtectionTestCase):
+    """The commands Claude may run with no prompt: every allowed-tools Bash pattern of a skill it can start. None may
+    match a command that weakens protection, unless the script itself refuses that command and changes nothing."""
+
+    SKILLS = pathlib.Path(__file__).resolve().parent.parent / "skills"
+    PREFIX = 'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/'
+
+    def patterns(self, *names: str) -> list:
+        found = []
+        for path in sorted(self.SKILLS.glob("*/SKILL.md")):
+            front = path.read_text(encoding="utf-8").split("---\n", 2)[1]
+            if path.parent.name in names or (not names and "disable-model-invocation: true" not in front):
+                found += re.findall(r"^  - Bash\((.*)\)$", front, re.MULTILINE)
+        return found
+
+    def allows(self, script: str, argv, patterns) -> list:  # type: ignore[no-untyped-def]
+        """The patterns that match, `*` standing for any text, and a last " *" for nothing as well."""
+        command = f'{self.PREFIX}{script}" ' + " ".join(argv)
+        return [pattern for pattern in patterns if re.fullmatch(
+            re.sub(r"\\ \.\*$", "(?: .*)?", re.escape(pattern).replace(r"\*", ".*")), command, re.DOTALL)]
+
+    # Nothing setup is pre-approved to run may reach these at all: a person types them, or Claude Code asks.
+    NEVER = [("mezmo_setup.py", argv) for argv in (
+        ["off"], ["off", "governance"], ["off", "ledger"], ["off", "--mcp-url", DEV], ["off", "governance", "--account", "a"],
+        ["remove"], ["remove", "--here"], ["remove", "--mcp-url", DEV], ["first-pipeline", "--apply"],
+        ["first-pipeline", "--source", "http", "--apply"], ["first-pipeline", "--apply", "--source", "http"])] + [
+        ("claude_code_otel.py", argv) for argv in (
+            ["remove"], ["configure", "--from-clipboard", "--force"], ["configure", "--force", "--from-clipboard"],
+            ["configure", "--no-logs"], ["managed", "--output", "./mezmo-managed-settings.json"])]
+
+    def test_no_pattern_matches_a_command_only_a_person_may_start(self) -> None:
+        patterns = self.patterns()
+        self.assertGreater(len(patterns), 10)
+        for script, argv in self.NEVER:
+            with self.subTest(script=script, argv=argv):
+                self.assertEqual(self.allows(script, argv, patterns), [])
+
+    def test_the_matcher_sees_the_commands_setup_does_run(self) -> None:
+        # Without this, a matcher that matches nothing would pass the test above.
+        patterns = self.patterns("setup")
+        for script, argv in (("mezmo_setup.py", ["preflight"]), ("mezmo_setup.py", ["status"]),
+                             ("mezmo_setup.py", ["url", "--mcp-url", DEV, "--here"]),
+                             ("mezmo_setup.py", ["save-key", "--kind", "pat", "--from-clipboard", "--here"]),
+                             ("mezmo_setup.py", ["set", "--governance", "on", "--account", "a1"]),
+                             ("mezmo_common.py", ["create-key-file"]), ("claude_code_otel.py", ["status"])):
+            with self.subTest(argv=argv):
+                self.assertEqual(len(self.allows(script, argv, patterns)), 1)
+        self.assertEqual(len(self.allows("mezmo_setup.py", ["off", "ledger"], self.patterns("off"))), 1)
+
+    def test_what_a_pattern_cannot_tell_apart_the_script_refuses(self) -> None:
+        # "set *" covers "set --governance off", in any order of options, and argparse takes the last of two values.
+        # So the script refuses each, and the same for a move, or a key file that is really the settings.
+        patterns = self.patterns("setup")
+        config, key = str(self.home / ".mezmo" / "config.json"), str(self.home / ".mezmo" / "keys" / f"{PROD}.pat")
+        self.settings(self.user, "https://mcp.mezmo.com/mcp")
+        sets = []
+        for options in ((["--governance", "off"],), (["--governance=off"],), (["--ledger", "off"],), (["--ledger=off"],),
+                        (["--governance", "on"], ["--ledger", "off"]), (["--ledger", "on"], ["--governance", "off"]),
+                        (["--governance", "on"], ["--governance", "off"]),
+                        (["--governance", "off"], ["--mcp-url", "https://mcp.mezmo.com/mcp"], ["--account", "''"]),
+                        (["--ledger", "off"], ["--keep-output-for", "mezmo"], ["--governance", "on"])):
+            sets += [["set", *itertools.chain(*order)] for order in itertools.permutations(options)
+                     if [["--governance", "off"], ["--governance", "on"]] != list(order)]
+        moves = [[verb, *itertools.chain(*order)]
+                 for verb, options in (("url", (["--mcp-url", DEV], ["--here"])), ("url", (["--mcp-url", DEV],)),
+                                       ("url", (["--account", "other"], ["--here"])),
+                                       ("save-key", (["--kind", "pat"], ["--from-clipboard"], ["--here"], ["--mcp-url", DEV])),
+                                       ("save-key", (["--kind", "pat"], ["--from-clipboard"], ["--here"])))
+                 for order in itertools.permutations(options)]
+        files = [["save-key", "--kind", "pat", "--key-file", config, "--delete-key-file"]]
+        before = self.state()
+        for argv in sets + moves + files:
+            with self.subTest(argv=argv):
+                self.assertEqual(len(self.allows("mezmo_setup.py", argv, patterns)), 1)
+                with patch.object(setup.mc, "read_clipboard", return_value=token("pasted")):
+                    try:
+                        code = self.run_setup(*[arg.strip("'") for arg in argv], send=self.api())[0]
+                    except SystemExit as stopped:
+                        code = stopped.code
+                self.assertNotEqual(code, 0)
+                self.assertEqual(self.state(), before)
+        for path in (config, key, str(self.user)):
+            with self.subTest(delete=path):
+                self.assertEqual(len(self.allows("mezmo_common.py", ["delete-key-file", path], patterns)), 1)
+                ran = subprocess.run([sys.executable, mc.__file__, "delete-key-file", path], capture_output=True,
+                                     env=mezmo_env.clean_environment(str(self.home)), check=False)
+                self.assertEqual(ran.returncode, 1)
+                self.assertEqual(self.state(), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

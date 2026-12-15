@@ -43,7 +43,7 @@ NOT_SET_UP = (
 BAD_URL = "Mezmo is off in this session: {error}. Fix MEZMO_MCP_URL ({source}), or run /mezmo:setup."
 BAD_URL_GOVERNED = (
     "Mezmo can't tell this session's environment: {error}. Governance is on elsewhere, so every Bash and MCP call is "
-    "blocked here, /mezmo:setup included. Type /mezmo:governance-off, or fix MEZMO_MCP_URL ({source})."
+    "blocked here, /mezmo:setup included. Type /mezmo:off, or fix MEZMO_MCP_URL ({source})."
 )
 NO_PAT = (
     "Mezmo has no personal access token for {host}, so the Mezmo ledger and Mezmo MCP are off here. "
@@ -55,7 +55,7 @@ UNREADABLE_KEY = (
 )
 NO_GOVERNANCE_KEY = (
     "Mezmo Governance is on, but {reason}, so every Bash and MCP call is blocked, /mezmo:setup included. "
-    "Type /mezmo:governance-off, then run /mezmo:setup governance."
+    "Type /mezmo:off, then run /mezmo:setup governance."
 )
 OLD_SERVER = (
     "Claude Code has a mezmo MCP server an earlier Mezmo setup added, and the plugin now brings its own, so "

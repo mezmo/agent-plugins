@@ -4,8 +4,9 @@ description: Undo the Mezmo setup for Claude Code - turn off the Mezmo ledger, M
 argument-hint: "[mezmo|here|telemetry|all]"
 disable-model-invocation: true
 allowed-tools:
-  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" *)
-  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/claude_code_otel.py" *)
+  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" remove*)
+  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/claude_code_otel.py" remove*)
+  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/claude_code_otel.py" status*)
 ---
 
 # Remove the Mezmo setup

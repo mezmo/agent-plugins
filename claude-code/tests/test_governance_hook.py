@@ -465,7 +465,7 @@ class EndedAccountTests(unittest.TestCase):
         reason = reason_of(output)
         self.assertEqual(decision_of(output), "deny")
         self.assertIn("could not be turned off for api.example.test: disk full", reason)
-        self.assertIn("/mezmo:governance-off", reason)
+        self.assertIn("/mezmo:off", reason)
         self.assertEqual(self.governance()["api.example.test"], True)
         with patch.object(mezmo_settings, "write_config", side_effect=OSError("disk full")):
             output, _ = self.run_pre((401, EACCOUNT))
@@ -617,7 +617,7 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual((config.url, config.access_key), (AUTHORIZE_URL, "sts_test"))
 
     def test_a_bad_account_name_says_where_the_way_out_is(self) -> None:
-        # /mezmo:governance-off refuses it, so the block has to say what to fix, as typed.
+        # /mezmo:off refuses it, so the block has to say what to fix, as typed.
         with patch.dict(os.environ, environment(HOME, MEZMO_ACCOUNT="Stage Logs"), clear=True):
             with self.assertRaises(hook.HookContractError) as raised:
                 hook.load_config()

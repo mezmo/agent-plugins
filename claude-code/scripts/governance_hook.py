@@ -89,17 +89,17 @@ ARGUMENT_NAME_MAX = 64
 ERROR_HINTS = {
     401: (
         "Mezmo rejected the token governance sends. Every Bash and MCP call is blocked, /mezmo:setup included: "
-        "type /mezmo:governance-off, then run /mezmo:setup governance --governance-credential pat with a current "
+        "type /mezmo:off, then run /mezmo:setup governance --governance-credential pat with a current "
         "personal access token: " + mezmo_settings.PAT_WHERE
     ),
     403: (
         "Mezmo refused the token governance sends: it may lack Governance permissions. "
-        "Check it in Mezmo, or type /mezmo:governance-off, then run /mezmo:setup governance --governance-credential "
+        "Check it in Mezmo, or type /mezmo:off, then run /mezmo:setup governance --governance-credential "
         "pat with another personal access token: " + mezmo_settings.PAT_WHERE
     ),
     "ENOAGENT": (
         "no agent is registered for this token. Every Bash and MCP call is blocked, /mezmo:setup included: type "
-        "/mezmo:governance-off, then run /mezmo:setup governance, which registers one"
+        "/mezmo:off, then run /mezmo:setup governance, which registers one"
     ),
     "EAGENTINACTIVE": "the agent for this token is deactivated; it needs a new personal access token",
     "EPOLICYUNASSIGNED": "no policy applies to this token's agent; an admin must set a default policy",
@@ -166,7 +166,7 @@ def load_config() -> Optional[Config]:
     try:
         mezmo_settings.account_name(mezmo_settings.CLAUDE_CODE)
     except mezmo_settings.SettingsError as error:
-        # /mezmo:governance-off refuses it too, so turning off every account's checks is never the way out.
+        # /mezmo:off refuses it too, so turning off every account's checks is never the way out.
         raise HookContractError(
             f"Mezmo Governance is on, but MEZMO_ACCOUNT {error}. Every Bash and MCP call is blocked: fix it in the "
             "Claude Code settings file or shell that sets it (editing files isn't blocked), then start a new session"
@@ -180,11 +180,11 @@ def load_config() -> Optional[Config]:
     if chosen.problem or not chosen.key.value:
         reason = chosen.problem
         if (mezmo_settings.read_config() or {}).get("unreadable"):
-            # /mezmo:governance-off refuses an unreadable config.json too: only fixing the file helps.
+            # /mezmo:off refuses an unreadable config.json too: only fixing the file helps.
             raise HookContractError(f"Mezmo Governance is on, but {reason}. Every Bash and MCP call is blocked until then")
         raise HookContractError(
             f"Mezmo Governance is on, but {reason}. Every Bash and MCP call is blocked, /mezmo:setup included: type "
-            "/mezmo:governance-off, then run /mezmo:setup governance"
+            "/mezmo:off, then run /mezmo:setup governance"
         )
     return Config(url, chosen.key.value)
 
@@ -1359,7 +1359,7 @@ def ended_account_reason(ended: mezmo_settings.AccountEnded) -> str:
             f"Mezmo Governance could not authorize this exact tool call, so Claude Code blocked it: {ended}."
             f" {mezmo_settings.ended_account_headline(ended)} ({mezmo_settings.CONTINUE_WITH_MEZMO_URL}), but"
             f" governance could not be turned off for {ended.host}: {error}. Every Bash and MCP"
-            " call stays blocked: type /mezmo:governance-off"
+            " call stays blocked: type /mezmo:off"
         )
     if not turned_off:
         return mezmo_settings.turned_off_meanwhile_message(ended)
