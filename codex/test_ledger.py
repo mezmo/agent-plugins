@@ -56,7 +56,7 @@ REAL_POST_LEDGER = ledger.post_ledger_events
 # Bound from the real home when the module loaded. Only compared, never opened.
 HOME_AT_IMPORT = Path.home()
 REAL_DEFAULT_LEDGER_SPOOL = ledger.DEFAULT_LEDGER_SPOOL
-REAL_DEFAULT_STATE_DIR = ledger.DEFAULT_STATE_DIR
+REAL_DEFAULT_STATE_DIR = hook.DEFAULT_STATE_DIR
 AUTHORIZE_URL = f"https://{LEDGER_HOST}/governance/workflow/authorize"
 GOVERNANCE = {
     "MEZMO_GOVERNANCE_POLL_INTERVAL_SECONDS": "1",
@@ -360,7 +360,7 @@ class LedgerTestCase(unittest.TestCase):
             patch.dict(os.environ, self.env, clear=True),
             patch.object(ledger, "DEFAULT_CALL_STATE_DIR", self.dir / "home" / ".mezmo" / "governance" / "codex-calls"),
             patch.object(ledger, "DEFAULT_LEDGER_SPOOL", self.default_spool),
-            patch.object(ledger, "DEFAULT_STATE_DIR", self.default_state_dir),
+            patch.object(hook, "DEFAULT_STATE_DIR", self.default_state_dir),
             patch.object(mezmo_settings, "settings_dir", lambda: self.dir / ".mezmo"),
             # A request to LEDGER_URL means a test reached past its fake. Requests to the servers
             # defined here go through.
@@ -2415,8 +2415,9 @@ class SafetyTests(LedgerTestCase):
                 self.assertEqual(
                     sorted(alias.name for alias in node.names),
                     sorted([
-                        "AGENT", "HookContractError", "RefuseRedirect", "call_identity", "normalize_tool_call",
-                        "refuse_exposed_token",
+                        "AGENT", "HookContractError", "RefuseRedirect", "_session_state", "call_identity",
+                        "held_investigation", "normalize_tool_call", "refuse_exposed_token", "session_state_path",
+                        "state_dir",
                     ]),
                 )
         self.assertEqual(found, 1)
@@ -3363,7 +3364,7 @@ class ResolveTargetTests(unittest.TestCase):
 # Both plugins read and write ~/.mezmo/ledger-spool.jsonl, so the code that touches the file or
 # sends a batch must stay identical to claude-code/scripts/ledger.py: a fix in one reaches the
 # other, and neither can leave a line the other misreads. The same holds for how both read an
-# investigation tool's reply and the investigation the session holds, and a call's references.
+# investigation tool's reply and a call's references.
 CLAUDE_CODE_LEDGER_DEFINITIONS = (
     "DEFAULT_LEDGER_SPOOL",
     "INSIGHTS_ID_FIELDS",
@@ -3397,12 +3398,10 @@ CLAUDE_CODE_LEDGER_DEFINITIONS = (
     "_resend_ledger_events",
     "_response_object",
     "_retryable",
-    "_session_state",
     "_skip_ledger_mcp_tool",
     "_spool_ledger_events",
     "_spool_locked",
     "drain_ledger_spool",
-    "held_investigation",
     "investigation_change",
     "investigation_reply",
     "_one_line",
@@ -3434,6 +3433,9 @@ CLAUDE_CODE_LEDGER_DEFINITIONS = (
 )
 # The ledger file's own copies of helpers the Claude Code ledger imports from its governance hook.
 CLAUDE_CODE_HOOK_DEFINITIONS = ("_locked", "_setting", "authorization_header")
+# Both governance hooks read the investigation the session holds from the state their ledger
+# writes, for the authorize scope; both ledgers read it the same way for their events.
+CLAUDE_CODE_STATE_DEFINITIONS = ("_session_state", "held_investigation", "session_state_path", "state_dir")
 # Both plugins file a call under the same target and access, so the resolver must stay identical to
 # claude-code/scripts/ledger.py's. Its tests are in claude-code/tests/test_resolve_target.py.
 CLAUDE_CODE_RESOLVER_DEFINITIONS = (
@@ -3471,8 +3473,8 @@ CLAUDE_CODE_RESOLVER_DEFINITIONS = (
 
 
 class SharedLedgerDriftTests(unittest.TestCase):
-    def assert_identical(self, names: tuple[str, ...], path: Path) -> None:
-        reference = top_level_definitions(LEDGER_PATH)
+    def assert_identical(self, names: tuple[str, ...], path: Path, ours: Path = LEDGER_PATH) -> None:
+        reference = top_level_definitions(ours)
         self.assertEqual([name for name in names if name not in reference], [])
         if not path.is_file():
             self.skipTest("the Claude Code plugin is not checked out next to this one")
@@ -3486,6 +3488,9 @@ class SharedLedgerDriftTests(unittest.TestCase):
 
     def test_the_helper_copies_match_the_claude_code_hook(self) -> None:
         self.assert_identical(CLAUDE_CODE_HOOK_DEFINITIONS, CLAUDE_CODE_SCRIPTS / "governance_hook.py")
+
+    def test_the_session_state_reads_match_the_claude_code_hook(self) -> None:
+        self.assert_identical(CLAUDE_CODE_STATE_DEFINITIONS, CLAUDE_CODE_SCRIPTS / "governance_hook.py", HOOK_PATH)
 
     def test_the_resolver_matches_the_claude_code_ledger(self) -> None:
         self.assert_identical(CLAUDE_CODE_RESOLVER_DEFINITIONS, CLAUDE_CODE_SCRIPTS / "ledger.py")

@@ -35,6 +35,7 @@ CODEX_HOME = Path(_SETTINGS_HOME.name) / ".codex"
 # Governance on, with the service token sts_test saved for api.example.test; the ledger off.
 support_settings.set_up(mezmo_settings.settings_dir(), CODEX_HOME)
 os.environ["CODEX_HOME"] = str(CODEX_HOME)
+os.environ["MEZMO_GOVERNANCE_STATE_DIR"] = str(Path(_SETTINGS_HOME.name) / "codex-sessions")
 
 # With the ledger settings set, a denying hook reports a `not_run` to the Mezmo ledger. The
 # developer's own settings stay out of this process and of every hook the tests start.
@@ -173,6 +174,31 @@ class CodexGovernanceHookTests(unittest.TestCase):
             before.request_id,
             "codex:session-1:turn-1:tool-use-1#" + hook.call_digest(*tool_call),
         )
+
+    def test_the_scope_names_the_investigation_the_session_holds(self) -> None:
+        # The ledger hook writes these from the investigation tools' replies. A closed investigation
+        # stays only among the closed ones.
+        investigation_id = "6b1b0e91958c5c840b48fc68"
+        held = {"investigation": {"investigation_id": investigation_id, "joined_at": "2026-12-15T10:00:00+00:00"}}
+        closed = {"closed_investigations": [{"investigation_id": investigation_id, "closed_at": "2026-12-15T11:00:00+00:00"}]}
+        cases = (
+            ("held", json.dumps(held), investigation_id),
+            ("closed", json.dumps(closed), None),
+            ("no state file", None, None),
+            ("unreadable", "{not json", None),
+        )
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"MEZMO_GOVERNANCE_STATE_DIR": tmp}):
+            state = hook.session_state_path("session-1")
+            for name, text, expected in cases:
+                with self.subTest(name):
+                    if text is None:
+                        state.unlink(missing_ok=True)
+                    else:
+                        state.write_text(text, encoding="utf-8")
+                    scope = {"kind": "single", "session_id": "session-1"}
+                    if expected is not None:
+                        scope["investigation_id"] = expected
+                    self.assertEqual(hook.approval_payload(hook_event("PreToolUse"))["scope"], scope)
 
     def test_approval_payload_identifies_codex_and_the_mcp_namespace(self) -> None:
         payload = hook.approval_payload(hook_event("PreToolUse"))
@@ -1980,7 +2006,15 @@ class RefusalMainTests(unittest.TestCase):
         mcp = f"{url.split('/governance/')[0]}/mcp" if url else support_settings.MCP_URL
         support_settings.set_up(settings, Path(empty.name) / ".codex", mcp_url=mcp, **options)
         with (
-            patch.dict(os.environ, {"CODEX_HOME": str(Path(empty.name) / ".codex"), **env}, clear=True),
+            patch.dict(
+                os.environ,
+                {
+                    "CODEX_HOME": str(Path(empty.name) / ".codex"),
+                    "MEZMO_GOVERNANCE_STATE_DIR": str(Path(empty.name) / "codex-sessions"),
+                    **env,
+                },
+                clear=True,
+            ),
             # Never the developer's own saved settings.
             patch.object(hook.mezmo_settings, "settings_dir", lambda: settings),
             patch.object(hook, "_tell_ledger", side_effect=tell),

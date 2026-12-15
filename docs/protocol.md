@@ -90,7 +90,11 @@ Rules:
   `origin`, `items`. Send no other fields: Mezmo accepts unknown fields today
   but does not document them.
 - `scope.kind` is `single` for these plugins. Optional `session_id` is the
-  runtime's session, conversation, or thread id.
+  runtime's session, conversation, or thread id. Optional `investigation_id`
+  is the Mezmo investigation the session holds; the Claude Code and Codex
+  plugins send it while the session holds one and leave it out otherwise.
+  Mezmo answers HTTP 400 to any other `scope` field, and to an
+  `investigation_id` that is not a 24-character hex id.
 - `origin.kind` names the plugin. `origin.reason` is the event name. Optional
   `matched_pattern` is included when the runtime supplies a matcher. Mezmo drops
   any other `origin` field without an error.

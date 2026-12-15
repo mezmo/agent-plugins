@@ -45,7 +45,15 @@ from functools import partial
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 import ledger
-from governance_hook import CLAUDE_APP_SERVERS, MCP_TOOL_PREFIX, governed, normalize_tool_call, update_session_state
+from governance_hook import (
+    CLAUDE_APP_SERVERS,
+    MCP_TOOL_PREFIX,
+    _session_state,
+    governed,
+    held_investigation,
+    normalize_tool_call,
+    update_session_state,
+)
 
 LEDGER_EVENTS = frozenset({"PermissionDenied", "PostToolUse", "PostToolUseFailure", "PreToolUse"})
 # The longest an investigation change or a reference write waits for the session state's lock.
@@ -128,7 +136,7 @@ def _apply_investigation_reply(*, change: Tuple[str, str], deadline: float, hook
     path = hook_input.get("transcript_path")
 
     def apply(state: Dict[str, Any]) -> None:
-        if (ledger.held_investigation(state) == investigation_id) == (action == "hold"):
+        if (held_investigation(state) == investigation_id) == (action == "hold"):
             return
         if action == "hold" and not ledger.investigation_windows(state) and isinstance(path, str) and path:
             try:
@@ -140,7 +148,7 @@ def _apply_investigation_reply(*, change: Tuple[str, str], deadline: float, hook
             state["investigation"] = {"investigation_id": investigation_id, "joined_at": at}
 
     update_session_state(hook_input, apply, lock_timeout=_lock_timeout(deadline=deadline))
-    held = ledger.held_investigation(ledger._session_state(hook_input=hook_input))
+    held = held_investigation(_session_state(hook_input=hook_input))
     if (held == investigation_id) != (action == "hold"):
         ledger.ledger_warn(
             message=f"Mezmo ledger could not {action} investigation {investigation_id}: the session state was not written"
@@ -158,7 +166,7 @@ def _steps(*, deadline: float, hook_input: Mapping[str, Any]) -> List[Dict[str, 
         path = hook_input.get("transcript_path")
         if not isinstance(path, str) or not path:
             return []
-        state = ledger._session_state(hook_input=hook_input)
+        state = _session_state(hook_input=hook_input)
         windows = ledger.investigation_windows(state)
         if not windows:
             return []
@@ -218,7 +226,7 @@ def _skip_transcript(*, hook_input: Mapping[str, Any]) -> None:
         path = hook_input.get("transcript_path")
         if not isinstance(path, str) or not path:
             return
-        if not ledger.investigation_windows(ledger._session_state(hook_input=hook_input)):
+        if not ledger.investigation_windows(_session_state(hook_input=hook_input)):
             return
 
         def change(state: Dict[str, Any]) -> None:
@@ -322,7 +330,7 @@ def _listed_calls(*, event: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     """SessionStart's answer after a compaction: the session's numbered calls, while it holds an
     investigation. Never raises."""
     try:
-        if ledger.held_investigation(ledger._session_state(hook_input=event)) is None:
+        if held_investigation(_session_state(hook_input=event)) is None:
             return None
         listed = ledger.listed_calls(ledger.calls_path(event["session_id"].strip()))
     except Exception:

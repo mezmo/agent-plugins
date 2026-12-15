@@ -436,7 +436,9 @@ Agents working on the same incident file their tool calls under one investigatio
 read what the others already did before it acts. The session holds an investigation's id once a
 tool of [Mezmo MCP](#mezmo-mcp) says it is in one, and every record the hook sends while it holds
 one carries that id as a top-level `investigation_id`. A record sent while it holds none has no
-`investigation_id`. No record carries an incident key.
+`investigation_id`. No record carries an incident key. The governance hook sends the same id as
+`scope.investigation_id` on each call it asks about, so Mezmo can show which investigations have
+calls waiting for approval.
 
 The hook reads the reply of five of the Mezmo server's tools after they run. An open or reopen
 changes the session before the hook sends the call's own `ran`; a close changes it after:

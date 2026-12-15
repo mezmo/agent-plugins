@@ -68,17 +68,18 @@ from mezmo_governance_hook import (  # noqa: E402
     AGENT,
     HookContractError,
     RefuseRedirect,
+    _session_state,
     call_identity,
+    held_investigation,
     normalize_tool_call,
     refuse_exposed_token,
+    session_state_path,
+    state_dir,
 )
 import mezmo_settings  # noqa: E402
 
 LEDGER_SPOOL_ENV = "MEZMO_LEDGER_SPOOL"
 DEFAULT_LEDGER_SPOOL = Path.home() / ".mezmo" / "ledger-spool.jsonl"
-# Where a session's investigation and references are read from. An investigation tool's reply
-# writes the investigation, and a Memory or Insights read its references.
-DEFAULT_STATE_DIR = Path.home() / ".mezmo" / "governance" / "codex-sessions"
 # Where each call's start time waits for the ledger hook, while the ledger is on.
 DEFAULT_CALL_STATE_DIR = Path.home() / ".mezmo" / "governance" / "codex-calls"
 # How long a start time may wait for its call to end. Older ones are from calls that never
@@ -362,15 +363,6 @@ def load_ledger_config() -> Optional[LedgerConfig]:
 def ledger_spool_path() -> Path:
     configured = _setting(LEDGER_SPOOL_ENV)
     return Path(configured).expanduser() if configured else DEFAULT_LEDGER_SPOOL
-
-
-def state_dir() -> Path:
-    configured = os.environ.get("MEZMO_GOVERNANCE_STATE_DIR")
-    return Path(configured).expanduser() if configured else DEFAULT_STATE_DIR
-
-
-def session_state_path(session_id: str) -> Path:
-    return state_dir() / (re.sub(r"[^A-Za-z0-9_.-]", "_", session_id)[:128] + ".json")
 
 
 def call_state_dir() -> Path:
@@ -957,27 +949,6 @@ def tool_references(*, hook_input: Mapping[str, Any], read_at: str) -> List[Dict
         return [reference] if reference is not None else []
     except Exception:
         return []
-
-
-def _session_state(*, hook_input: Mapping[str, Any]) -> Dict[str, Any]:
-    """This session's state, or {} when there is none or it can't be read. Never raises."""
-    state: Any = {}
-    session_id = hook_input.get("session_id")
-    if isinstance(session_id, str) and session_id.strip():
-        try:
-            state = json.loads(session_state_path(session_id.strip()).read_text(encoding="utf-8"))
-        except Exception:
-            state = {}
-    return state if isinstance(state, dict) else {}
-
-
-def held_investigation(state: Mapping[str, Any]) -> Optional[str]:
-    """The id of the investigation the session state holds, or None."""
-    investigation = state.get("investigation")
-    investigation_id = investigation.get("investigation_id") if isinstance(investigation, dict) else None
-    if isinstance(investigation_id, str) and investigation_id.strip():
-        return investigation_id.strip()
-    return None
 
 
 def ledger_context(*, hook_input: Mapping[str, Any]) -> Dict[str, Any]:

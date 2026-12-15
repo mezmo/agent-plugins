@@ -43,6 +43,9 @@ MAX_TIMEOUT_SECONDS = 590.0
 DEFAULT_POLL_INTERVAL_SECONDS = 5.0
 MIN_POLL_INTERVAL_SECONDS = 1.0
 DEFAULT_AUDIT_LOG = Path.home() / ".mezmo" / "governance-audit.jsonl"
+# Where a session's investigation and references are read from. An investigation tool's reply
+# writes the investigation, and a Memory or Insights read its references.
+DEFAULT_STATE_DIR = Path.home() / ".mezmo" / "governance" / "codex-sessions"
 MAX_RESULT_PREVIEW_CHARACTERS = 2_000
 MCP_TOOL_PREFIX = "mcp__"
 # Mezmo takes up to 100 items a request. A command with more parts goes whole.
@@ -188,6 +191,36 @@ def audit_log_path() -> Path:
     if configured:
         return Path(configured).expanduser()
     return DEFAULT_AUDIT_LOG
+
+
+def state_dir() -> Path:
+    configured = os.environ.get("MEZMO_GOVERNANCE_STATE_DIR")
+    return Path(configured).expanduser() if configured else DEFAULT_STATE_DIR
+
+
+def session_state_path(session_id: str) -> Path:
+    return state_dir() / (re.sub(r"[^A-Za-z0-9_.-]", "_", session_id)[:128] + ".json")
+
+
+def _session_state(*, hook_input: Mapping[str, Any]) -> Dict[str, Any]:
+    """This session's state, or {} when there is none or it can't be read. Never raises."""
+    state: Any = {}
+    session_id = hook_input.get("session_id")
+    if isinstance(session_id, str) and session_id.strip():
+        try:
+            state = json.loads(session_state_path(session_id.strip()).read_text(encoding="utf-8"))
+        except Exception:
+            state = {}
+    return state if isinstance(state, dict) else {}
+
+
+def held_investigation(state: Mapping[str, Any]) -> Optional[str]:
+    """The id of the investigation the session state holds, or None."""
+    investigation = state.get("investigation")
+    investigation_id = investigation.get("investigation_id") if isinstance(investigation, dict) else None
+    if isinstance(investigation_id, str) and investigation_id.strip():
+        return investigation_id.strip()
+    return None
 
 
 def server_namespace(name: str) -> str:
@@ -695,14 +728,15 @@ def approval_payload(event: Mapping[str, Any]) -> dict[str, Any]:
             "arguments": drop_part_fields(tool_call.arguments) if field else tool_call.arguments,
         }
     ]
+    scope = {"kind": "single", "session_id": identity.session_id}
+    investigation_id = held_investigation(_session_state(hook_input=event))
+    if investigation_id is not None:
+        scope["investigation_id"] = investigation_id
     return {
         "version": 1,
         "decision_id": identity.decision_id,
         "request_id": identity.request_id,
-        "scope": {
-            "kind": "single",
-            "session_id": identity.session_id,
-        },
+        "scope": scope,
         "origin": origin(event),
         "items": items,
     }
