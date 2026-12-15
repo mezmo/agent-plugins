@@ -274,14 +274,22 @@ class KeepOutputForTests(unittest.TestCase):
                  (["mcp__mezmo__*", "mcp__plugin_mezmo_mezmo__*"], True, True, None),
                  (["mcp__mezmo__*"], False, True, "Claude Code keeps none, Codex keeps all"),
                  (["mcp__plugin_mezmo_mezmo__*"], True, False, "Claude Code keeps all, Codex keeps none"),
-                 (["mcp__mezmo__list_*"], False, True, "Claude Code keeps none, Codex keeps some"),
+                 (["mcp__mezmo__list_*"], False, True, "Claude Code keeps none, Codex keeps only those that match"),
                  (["mcp__mezmo__*", "mcp__plugin_mezmo_mezmo__get_pipeline"], True, True,
-                  "Claude Code keeps some, Codex keeps all"),
-                 (["*__list_ledger_entries"], True, True, "Claude Code keeps some, Codex keeps some"))
+                  "Claude Code keeps only those that match, Codex keeps all"),
+                 (["*__list_pipelines", "mcp__mezmo__list_*"], True, True,
+                  "Claude Code keeps only those that match, Codex keeps only those that match"),
+                 (["*__get_pipeline"], True, True,
+                  "Claude Code keeps only those that match, Codex keeps only those that match"),
+                 (["mcp__plugin_*_pipeline"], True, False,
+                  "Claude Code keeps only those that match, Codex keeps none"),
+                 (["mcp__mezm[op]__get_*"], False, True,
+                  "Claude Code keeps none, Codex keeps only those that match"),
+                 (["*__list_ledger_entries"], True, True, "Claude Code keeps only those that match, Codex keeps only those that match"))
         for listed, claude, codex, shown in cases:
             with self.subTest(listed=listed):
                 ms.write_config({"keep_output_for": listed})
-                tools = ("list_ledger_entries", "get_pipeline")
+                tools = ("list_ledger_entries", "get_pipeline", "list_pipelines")
                 for prefix, kept in (("mcp__plugin_mezmo_mezmo__", claude), ("mcp__mezmo__", codex)):
                     self.assertEqual(any(ms.keeps_output("mezmo", tool, prefix + tool) for tool in tools), kept)
                 line = ms.keep_output_line()

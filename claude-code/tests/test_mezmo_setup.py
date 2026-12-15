@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
+import claude_code_otel  # noqa: E402
 import mezmo_env  # noqa: E402
 import mezmo_settings as ms  # noqa: E402
 import mezmo_setup as setup  # noqa: E402
@@ -86,6 +87,10 @@ class SetupTestCase(unittest.TestCase):
         managed = patch.object(setup_notice, "managed_dir", lambda: self.managed)
         managed.start()
         self.addCleanup(managed.stop)
+        dirs = patch.dict(claude_code_otel.MANAGED_SETTINGS_DIRS,
+                          {name: str(self.managed) for name in claude_code_otel.MANAGED_SETTINGS_DIRS})
+        dirs.start()
+        self.addCleanup(dirs.stop)
 
     def run_setup(self, *argv, send=None, claude=connected):
         out, err = io.StringIO(), io.StringIO()
@@ -1592,7 +1597,6 @@ class PreviewTests(SetupTestCase):
         # The skill's telemetry steps run claude_code_otel.py: Just me writes the user settings, through a dotfiles
         # link, and a timestamped backup beside them; My organization writes ./mezmo-managed-settings.json, which
         # holds the ingestion key. Every file either writes is in the preview, for each state the settings are in.
-        import claude_code_otel
         self.addCleanup(os.chdir, os.getcwd())
         command = {"configure": ["configure"],
                    "managed": ["managed", "--output", f"./{claude_code_otel.MANAGED_OUTPUT}"]}
@@ -1655,7 +1659,6 @@ class PreviewTests(SetupTestCase):
     def test_the_preview_lists_the_backup_of_a_settings_file_the_url_step_makes(self) -> None:
         # sd:14257: on a fresh setup with --mcp-url, the url command makes the user settings, and telemetry for Just
         # me then backs that file up. A dotfiles link to a file not there yet counts too; --here writes another file.
-        import claude_code_otel
         environ = {"MEZMO_INGESTION_KEY": "0123456789abcdef0123456789abcdef"}
         for given, linked in itertools.product((("--mcp-url", DEV), ("--mcp-url", DEV, "--here"), ()), (False, True)):
             with self.subTest(given=given, linked=linked):
