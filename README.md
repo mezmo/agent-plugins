@@ -414,6 +414,14 @@ flag names, comma-separated; unset, no flag is on and nothing above
 changes. A name it does not know, `1` too, is refused before any request. Each step a flag unlocks prints
 `[experimental: <flag>]`.
 
+Set it where the program starts: an agent already running does not see a
+later change. Nothing saves it, so leave it out to turn the flags off.
+
+```bash
+MEZMO_EXPERIMENTAL=scan,signup-link claude       # Claude Code, then /mezmo:setup
+MEZMO_EXPERIMENTAL=signup-link ~/.mezmo/bin/mezmo-setup --status   # Codex setup, in a terminal
+```
+
 | Flag | What it does | Retires on |
 | --- | --- | --- |
 | `admin-default-policy` | Claude Code and Codex setup: when the account has no default policy for agents, put the new agent on `Mezmo Default Allow All (experimental)`, created if missing, then run the test call again | LOG-25677 |
