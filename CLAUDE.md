@@ -15,6 +15,11 @@ per agent or SDK; `README.md` lists them, `docs/protocol.md` the wire format.
 - Change a shared definition in every copy in the same commit.
 - Update the adapter's `README.md` and `docs/live-testing.md` when a
   behaviour or a tested version changes.
+- Bump the plugin version in every PR that changes what `claude-code/` or
+  `codex/` ships: people get an update only when it changes. `feat` bumps
+  the minor version, `fix` the patch. Both plugins share one version, in
+  each `plugin.json` and in `LEDGER_VERSION` (`claude-code/scripts/ledger.py`,
+  `codex/mezmo_ledger_hook.py`).
 
 ## Test
 
