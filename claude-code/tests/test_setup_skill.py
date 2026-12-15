@@ -204,6 +204,13 @@ class SetupSkillTests(unittest.TestCase):
         self.assertIn("It reads only and writes nothing.", step)
         self.assertIn("If they say no, stop: nothing was written.", step)
 
+    def test_a_url_named_after_the_preview_is_previewed_before_it_is_saved(self) -> None:
+        # The answer to the --here question changes where everything goes: the first yes was for another environment.
+        text = self.text
+        asks = text.index("ask for that environment's MCP URL once")
+        again = text.index("run the preview again with that `--mcp-url <url>` and `--here`", asks)
+        self.assertLess(again, text.index("save it with the `url` command above", asks))
+
     def test_the_preview_takes_the_output_list_before_set_saves_it(self) -> None:
         # The output kept is what the preview shows: the same list goes to the preview, then to set.
         preview = self.text.index('mezmo_setup.py" preview --keep-output-for "mezmo,Bash"')

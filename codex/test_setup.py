@@ -1054,14 +1054,17 @@ class PreviewTests(NonInteractiveCase):
                 self.assertIn(shown, preview)
 
     def test_a_switch_only_preview_names_no_check_setup_does_not_make(self) -> None:
-        self.set_up_with_url(mezmo_settings.PRODUCTION_MCP_URL, {PRODUCTION_HOST: True})
-        code, preview = self.main("--preview", "--ledger", "off")
-        self.assertEqual(code, 0, preview)
-        self.assertNotIn("test call", preview)
-        self.assertNotIn("Checking the token", preview)
-        self.sent.clear()
-        self.assertEqual(self.main("--ledger", "off")[0], 0)
-        self.assertEqual(self.sent, [])
+        for governance in (True, False):
+            with self.subTest(governance=governance):
+                self.setUp()
+                self.set_up_with_url(mezmo_settings.PRODUCTION_MCP_URL, {PRODUCTION_HOST: governance})
+                code, preview = self.main("--preview", "--ledger", "off")
+                self.assertEqual(code, 0, preview)
+                self.assertNotIn("test call", preview)
+                self.assertNotIn("Checking the token", preview)
+                self.sent.clear()
+                self.assertEqual(self.main("--ledger", "off")[0], 0)
+                self.assertEqual(self.sent, [])
 
     def test_the_preview_takes_no_key_file(self) -> None:
         with self.assertRaises(SystemExit):

@@ -203,20 +203,23 @@ def keeps_outside_default() -> bool:
 
 # The full names the Mezmo MCP server's tools have in each plugin's calls, before the tool's own name.
 MEZMO_TOOL_PREFIXES = (("Claude Code", "mcp__plugin_mezmo_mezmo__"), ("Codex", "mcp__mezmo__"))
-MEZMO_LEDGER_TOOLS = ("get_ledger_investigation", "list_ledger_entries")
 # No tool has this name: only an entry for every tool of a server matches it.
 ANY_TOOL = "\u00b7"
+
+
+def _could_match(prefix: str, entry: str) -> bool:
+    """Whether the pattern entry can match a name that starts with prefix: some part of entry, from its start, takes
+    prefix up. The plugin doesn't know every Mezmo tool, so one entry can match is never shown as not kept."""
+    return any(fnmatch.fnmatchcase(prefix, entry[:end]) for end in range(len(entry) + 1))
 
 
 def _mezmo_output_kept(config: dict) -> str:
     """What keeps_output does for the Mezmo MCP server's tools, in words; "" when it keeps them all."""
     kept = {}
     for client, prefix in MEZMO_TOOL_PREFIXES:
-        def keeps(tool: str, prefix: str = prefix) -> bool:
-            return keeps_output(DEFAULT_KEEP_OUTPUT_FOR[0], tool, prefix + tool, config=config)
-        some = any(keeps(tool) for tool in MEZMO_LEDGER_TOOLS) \
-            or any(entry.startswith(prefix) for entry in keep_output_for(config))
-        kept[client] = "all" if keeps(ANY_TOOL) else "some" if some else "none"
+        every = keeps_output(DEFAULT_KEEP_OUTPUT_FOR[0], ANY_TOOL, prefix + ANY_TOOL, config=config)
+        some = any(_could_match(prefix, entry) for entry in keep_output_for(config))
+        kept[client] = "all" if every else "only those that match" if some else "none"
     if set(kept.values()) == {"all"}:
         return ""
     if set(kept.values()) == {"none"}:
@@ -788,7 +791,8 @@ def governance_line(api: Optional[str], governed: str, config: Optional[dict], a
     if accounts_on and not asked:
         when = (f"Governance stays on, as saved, if the token is for {' or '.join(map(scope_label, accounts_on))};"
                 " for any other account, only if you turn it on")
-    return f"{when}: {calls} Setup registers an agent named {agent} and sends it one test call."
+    return f"{when}: {calls}" + ("" if switches_only else (
+        f" Setup registers an agent named {agent} and sends it one test call."))
 
 
 def privacy_summary(api: Optional[str], governed: str, config: Optional[dict], governance: Optional[bool],

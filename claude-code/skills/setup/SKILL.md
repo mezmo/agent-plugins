@@ -70,8 +70,9 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" url --mcp-url <url> [--he
 
 `--here` without a URL means "this directory gets its own account, or its own environment": keep the
 MCP URL already in effect (status, step 3, shows it), and only if the user says this project is in
-another Mezmo environment, ask for that environment's MCP URL once, with no default, and save it with
-the `url` command above before going on. Pass the same `--mcp-url <url>` to every `save-key` below, so the keys are saved
+another Mezmo environment, ask for that environment's MCP URL once, with no default. The preview they
+agreed to was for the environment before it, so run the preview again with that `--mcp-url <url>`
+and `--here`, and ask again whether to go on. Only after a yes, save it with the `url` command above. Pass the same `--mcp-url <url>` to every `save-key` below, so the keys are saved
 for that environment.
 
 One Mezmo environment can hold several accounts, such as the dev, stage, int and prod cluster logs
