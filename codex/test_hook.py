@@ -1607,6 +1607,14 @@ class EndToEndTests(unittest.TestCase):
                 self.assertNotEqual(stdout_json(result), ALLOW_OUTPUT)
                 self.assertIn(message, json.dumps(stdout_json(result)))
 
+    def test_a_refused_token_names_the_option_that_moves_governance_to_a_personal_access_token(self) -> None:
+        # sd:14335: a plain setup run keeps the recorded service token while its status lookup answers.
+        for status in (401, 403):
+            with self.subTest(status=status), StubGovernance([(status, {"code": "EAUTH"})]) as stub:
+                shown = json.dumps(stdout_json(self.run_hook(hook_event(PRE_EVENT), stub.url)))
+                self.assertIn("run ~/.mezmo/bin/mezmo-setup --governance on --governance-credential pat", shown)
+                self.assertIn(mezmo_settings.PAT_WHERE, shown)
+
     def test_a_mezmo_error_shows_its_code_and_message(self) -> None:
         enoagent = {
             "status": 403,

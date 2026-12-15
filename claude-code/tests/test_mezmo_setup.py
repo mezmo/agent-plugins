@@ -1238,6 +1238,27 @@ class OneKeyGovernanceTests(SetupTestCase):
         self.assertIn("Governance service token for api.mezmo.com: ", out)
         self.assertIn("Governance for api.mezmo.com sends: the governance service token, while it is saved", out)
 
+    def test_the_hooks_hint_names_the_option_that_moves_governance_to_the_token(self) -> None:
+        # sd:14335: governance refuses the service token's calls (403), but its status lookup still answers, so a
+        # plain set --governance on keeps it. Only the option the hint names moves governance.
+        import governance_hook
+
+        host = "api.mezmo.com"
+        mezmo_env.save_key(str(self.home), ms.GOVERNANCE, "sts_lacks_permission", host)
+        ms.write_config(ms.with_governance_credential(
+            {"ledger": True, "governance": {host: False}, "key_store": ms.KEY_FILE}, host, ms.GOVERNANCE))
+        self.assertEqual(self.run_setup("set", "--governance", "on", send=both_keys_api())[0], 0)
+        self.assertEqual(ms.governance_key(host).kind, ms.GOVERNANCE)
+        for status in (401, 403):
+            hint = governance_hook.ERROR_HINTS[status]
+            self.assertIn("run /mezmo:setup governance --governance-credential pat", hint)
+            self.assertIn("/mezmo:governance-off", hint)
+            self.assertNotIn("which moves governance", hint)
+        code, out, err = self.run_setup("set", "--governance", "on", "--governance-credential", "pat",
+                                        send=both_keys_api())
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(ms.governance_key(host).kind, ms.PAT)
+
     def test_a_revoked_service_token_gives_way_to_the_personal_access_token_and_stays_saved(self) -> None:
         import governance_hook
 

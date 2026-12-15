@@ -1167,11 +1167,12 @@ def handle_event(
         except Exception as error:
             if refusal is not None:
                 refusal.append(("error", str(error)))
-            # A rejected token: say where a current one comes from.
+            # A rejected token: say where a current one comes from, with the option that switches to it: a plain
+            # run keeps a recorded service token while its status lookup answers (sd:14335).
             rejected = "HTTP 401" in str(error) or "HTTP 403" in str(error)
-            hint = (". In a terminal, outside Codex, which governance blocks, run ~/.mezmo/bin/mezmo-setup with a"
-                    " current personal access token: it registers its agent and moves governance to"
-                    " it: " + mezmo_settings.PAT_WHERE if rejected else "")
+            hint = (". In a terminal, outside Codex, which governance blocks, run ~/.mezmo/bin/mezmo-setup"
+                    " --governance on --governance-credential pat with a current personal access token: it registers"
+                    " its agent and moves governance to it: " + mezmo_settings.PAT_WHERE if rejected else "")
             return deny_output(
                 "Mezmo Governance could not authorize this exact tool call, so "
                 f"Codex blocked it: {error}{hint}"

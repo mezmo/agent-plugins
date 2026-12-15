@@ -211,6 +211,11 @@ class SetupSkillTests(unittest.TestCase):
         again = text.index("run the preview again with that `--mcp-url <url>` and `--here`", asks)
         self.assertLess(again, text.index("save it with the `url` command above", asks))
 
+    def test_it_takes_the_credential_the_hooks_hint_gives_it(self) -> None:
+        # sd:14335: the hooks say to run /mezmo:setup governance --governance-credential pat.
+        self.assertIn("[--governance-credential pat|service-token]", self.text.split("---")[1])
+        self.assertIn("the arguments name one", " ".join(self.text.split()))
+
     def test_the_preview_takes_the_output_list_before_set_saves_it(self) -> None:
         # The output kept is what the preview shows: the same list goes to the preview, then to set.
         preview = self.text.index('mezmo_setup.py" preview --keep-output-for "mezmo,Bash"')

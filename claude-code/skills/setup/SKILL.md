@@ -1,7 +1,7 @@
 ---
 name: setup
 description: Set up Mezmo for Claude Code - record every tool call in the Mezmo ledger and connect Mezmo's MCP server with a personal access token, optionally check Bash and MCP tool calls with Mezmo Governance with the same token, and send telemetry (metrics, events and traces) to Mezmo. The only way to set up the plugin; also points one directory at another Mezmo environment.
-argument-hint: "[ledger|governance|telemetry|all] [--mcp-url <url>] [--here]"
+argument-hint: "[ledger|governance|telemetry|all] [--mcp-url <url>] [--here] [--governance-credential pat|service-token]"
 disable-model-invocation: true
 allowed-tools:
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" *)
@@ -235,7 +235,8 @@ Relay a `FAIL` line from status or `set`: it says how to fix it.
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" set --governance on [--governance-credential pat|service-token] [--mcp-url <url>]
 ```
 
-Give `--governance-credential` only when the user chose a key or asked to switch: `set` then checks
+Give `--governance-credential` only when the arguments name one, as the hook's message for a rejected
+token does, or the user chose a key or asked to switch: `set` then checks
 that key and records it for this environment and account. Without it, `set` keeps the key
 governance sends now: with no choice recorded and both keys saved, the service key. On a Mezmo
 server older than ai-governance-service 9.18.0, registration for a personal access token fails
