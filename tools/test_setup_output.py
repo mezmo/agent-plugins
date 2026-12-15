@@ -11,6 +11,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import setup_output as so  # noqa: E402
@@ -244,6 +245,35 @@ class RunJsonTests(unittest.TestCase):
         inner.write(f"key {KEPT}? ")
         inner.flush_partial()
         self.assertEqual(shown.getvalue(), "key ***? ")
+
+    def test_a_key_split_across_two_reads_never_shows(self) -> None:
+        # setup codex shows an unfinished line after each short read: a key can be cut at any character, and one
+        # kept key can be the start of another, or hold a piece that starts like itself.
+        for keys in ((KEPT,), ("abcab", "abcabXYZW"), ("aaaa", "aaaabaaaa")):
+            for key in keys:
+                text = f"key {key}? next {key}{key}: "
+                for cut in range(1, len(text)):
+                    with self.subTest(keys=keys, key=key, cut=cut), mock.patch.object(so, "SECRETS", set(keys)):
+                        shown = io.StringIO()
+                        out = so.Capture(so.Capture(shown))
+                        for piece in (text[:cut], text[cut:]):
+                            out.write(piece)
+                            out.flush_partial()
+                        for kept in keys:
+                            self.assertNotIn(kept, shown.getvalue())
+                        # No piece of a key either: only the text around the keys is left.
+                        self.assertEqual(re.sub(r"\*+", "*", shown.getvalue()), "key *? next *: ")
+
+    def test_a_prompt_that_ends_like_a_key_starts_shows_when_the_line_goes_on(self) -> None:
+        with mock.patch.object(so, "SECRETS", {"sta_0123"}):
+            shown = io.StringIO()
+            out = so.Capture(shown)
+            out.write("give the sta")
+            out.flush_partial()
+            self.assertEqual(shown.getvalue(), "give the ")
+            out.write("tus")
+            out.close_line()
+            self.assertEqual(shown.getvalue(), "give the status\n")
 
     def test_run_text_masks_stderr_too(self) -> None:
         # A handler's warnings and a stop it prints to stderr can quote a reply that echoes the key.

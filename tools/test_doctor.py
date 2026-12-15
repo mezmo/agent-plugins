@@ -1766,6 +1766,21 @@ class CodexTests(DoctorTestCase):
                 result = self.doctor()
                 self.assertNotIn(helper_key, result.stdout + result.stderr)
                 self.assertIn(words, self.assertStatus(result, "Codex MCP auth", "warn"))
+        # Nor is a helper's that only has the name of setup's: its name does not prove that setup wrote it.
+        named = self.home / "elsewhere/mezmo_mcp_headers.py"
+        named.parent.mkdir()
+        named.write_text(f"#!/bin/sh\necho 'Token {helper_key}' >&2\nexit 4\n")
+        named.chmod(0o700)
+        self.mcp(f'[mcp_servers.mezmo]\nurl = "MCP_URL"\nhttp_headers_helper = "{named}"\n')
+        result = self.doctor()
+        self.assertNotIn(helper_key, result.stdout + result.stderr)
+        self.assertIn("exited 4", self.assertStatus(result, "Codex MCP auth", "warn"))
+        # Nor is it when setup's helper loads a settings file that setup did not write.
+        shutil.copy(REPO / "codex/mezmo_mcp_headers.py", named)
+        (named.parent / "mezmo_settings.py").write_text(f"raise SystemExit('Token {helper_key}')\n")
+        result = self.doctor()
+        self.assertNotIn(helper_key, result.stdout + result.stderr)
+        self.assertIn("exited 1", self.assertStatus(result, "Codex MCP auth", "warn"))
         # A helper that does not start, or does not finish, is named without its command.
         sys.path.insert(0, str(REPO / "tools"))
         import doctor

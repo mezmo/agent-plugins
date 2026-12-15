@@ -86,6 +86,20 @@ def mask(text: str) -> str:
     return text
 
 
+def held_from(text: str) -> int:
+    """Where the end of TEXT may be the start of a kept secret, so the rest of it could still come: the text
+    before that can be masked and shown now. The length of TEXT when no secret can be cut there."""
+    starts = (len(text) - size for value in SECRETS
+              for size in range(min(len(value) - 1, len(text)), 0, -1) if text.endswith(value[:size]))
+    cut = min(starts, default=len(text))
+    while True:
+        # Never inside a whole secret: its first half would show.
+        inside = [at for value in SECRETS for at in range(max(0, cut - len(value) + 1), cut) if text.startswith(value, at)]
+        if not inside:
+            return cut
+        cut = min(inside)
+
+
 def mask_values(value: object) -> object:
     """VALUE with every string in it masked; a dict's keys stay as they are, so no field is renamed."""
     if isinstance(value, str):
@@ -149,10 +163,12 @@ class Capture(io.TextIOBase):
         self.target.flush()
 
     def flush_partial(self) -> None:
-        """Write the line so far, masked, with no newline: a prompt shows before its answer is typed."""
-        if self.partial:
-            self.target.write(mask(self.partial))
-            self.partial = ""
+        """Write the line so far, masked, with no newline: a prompt shows before its answer is typed. An end
+        that may be the first part of a secret waits for the rest (held_from)."""
+        cut = held_from(self.partial)
+        if cut:
+            self.target.write(mask(self.partial[:cut]))
+            self.partial = self.partial[cut:]
         if isinstance(self.target, Capture):
             # Under run_json stderr is a Capture too: it would hold the prompt for a newline.
             self.target.flush_partial()
