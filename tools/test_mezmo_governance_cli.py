@@ -1478,6 +1478,18 @@ class CommandTests(CliTestCase):
         self.assertIn("no personal access token to save", stop["failed"])
         self.assertEqual(stop["nextStep"], f"{LAUNCHER} setup codex")
 
+    def test_setup_codex_json_does_not_wait_on_a_key_path_that_is_not_a_file(self) -> None:
+        # The setup refuses a pipe at once; reading it here first for masking must not wait for a writer.
+        pipe = self.tmp / "pipe"
+        os.mkfifo(pipe, 0o600)
+        code = "import sys; sys.path.insert(0, sys.argv[1]); import mezmo_governance_cli as cli; print(cli.key_in(sys.argv[2]))"
+        try:
+            result = subprocess.run([sys.executable, "-c", code, str(REPO / "tools"), str(pipe)],
+                                    capture_output=True, text=True, timeout=10, check=False)
+        except subprocess.TimeoutExpired:
+            self.fail("key_in waited on a pipe")
+        self.assertEqual((result.stdout, result.returncode), ("None\n", 0), result.stderr)
+
     def test_setup_codex_json_after_the_key_is_saved_does_not_ask_for_it_again(self) -> None:
         stop = self.setup_fails_after_the_save()
         self.assertNotIn("ask for the personal access token", stop["needs"])

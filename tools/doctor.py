@@ -2498,7 +2498,7 @@ def check_mws(report: Report, chosen: bool) -> None:
         proc.communicate()
         report.line("FAIL", "mws", f"fabric doctor did not finish in {MWS_SECONDS} s", "run fabric doctor to see why")
         return
-    said = report.redact(((output or "").strip().splitlines() or [""])[-1])[:200]
+    said = report.detail(((output or "").strip().splitlines() or [""])[-1])
     if proc.returncode != 0:
         report.line("FAIL", "mws", f"fabric doctor failed (exit {proc.returncode}): {said}".rstrip(), "run fabric doctor and follow it")
         return

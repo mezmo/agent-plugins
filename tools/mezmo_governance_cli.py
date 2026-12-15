@@ -15,6 +15,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -2328,7 +2329,10 @@ CHUNK = 4096
 def key_in(path: str) -> Optional[str]:
     """The key in a key file, as codex/mezmo_setup.py reads it, or None: the setup itself reports a file it cannot read."""
     try:
-        with open(path, "rb") as stream:
+        # Non-blocking, and only a regular file: opening a pipe would wait for a writer before the setup can refuse it.
+        with open(path, "rb", opener=lambda name, flags: os.open(name, flags | getattr(os, "O_NONBLOCK", 0))) as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return None
             return stream.read(16385).decode("utf-8").strip() or None
     except (OSError, UnicodeError):
         return None

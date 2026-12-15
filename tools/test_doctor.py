@@ -2652,6 +2652,15 @@ class MwsTests(DoctorTestCase):
         (self.bin / "fabric").unlink()
         self.assertIn("fabric is not on PATH", self.assertStatus(self.doctor("--mws"), "mws", "FAIL"))
 
+    def test_fabrics_last_line_cannot_drive_the_terminal(self) -> None:
+        (self.bin / "fabric").write_text("#!/bin/sh\nprintf 'world: \\033[2Jbad\\007\\n'\nexit 3\n")
+        (self.bin / "fabric").chmod(0o755)
+
+        line = self.assertStatus(self.doctor("--mws"), "mws", "FAIL")
+
+        self.assertIn("bad", line)
+        self.assertTrue(line.isprintable(), repr(line))
+
     def test_mws_is_a_check_group(self) -> None:
         # PR #55's --check and --json reach PR #56's mws line by its own group and id.
         self.fabric(3)
