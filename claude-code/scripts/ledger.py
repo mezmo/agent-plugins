@@ -127,7 +127,7 @@ PYTHON_INTERPRETER = re.compile(r"python(3(\.[0-9]+)?)?")
 SHELL_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
 # For application.version. A constant, not read from the manifest, so no script names the
 # manifest, which names the icon. test_ledger.py checks it against .claude-plugin/plugin.json.
-LEDGER_VERSION = "0.12.5"
+LEDGER_VERSION = "0.13.0"
 # The socket timeout of each ledger_hook.py request, and the deadline its main thread waits for
 # its ledger threads from when they start. A socket timeout alone bounds neither DNS nor the whole
 # request, hence the threads. Read at call time, so a test can patch it.
