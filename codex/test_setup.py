@@ -571,6 +571,24 @@ class NonInteractiveTests(NonInteractiveCase):
         signup = text.index("https://app.mezmo.com/account/signup?utm_source=codex-plugin")
         self.assertLess(signup, text.index("User Preferences > Access Tokens"))
 
+    def test_status_for_a_named_environment_gives_that_environments_signup_link(self) -> None:
+        # Setup for another environment wants its token, so status must not send a new user to production.
+        dev = "https://mcp.use.dev.mezmo.it/mcp"
+        code, text = self.main("--status", "--mcp-url", dev)
+        self.assertEqual(code, 1)
+        self.assertIn(f"MCP URL: {dev} (from --mcp-url)", text)
+        self.assertIn("https://app.use.dev.mezmo.it/account/signup?utm_source=codex-plugin", text)
+        self.assertNotIn("app.mezmo.com", text)
+        # Set up for production: status for dev still names dev, and what is saved stays as it was.
+        self.assertEqual(self.main("--key-file", str(self.key_file()), "--delete-key-file")[0], 0)
+        before = (self.dir / "config.json").read_bytes()
+        code, text = self.main("--status", "--mcp-url", dev)
+        self.assertIn("Mezmo API: https://api.use.dev.mezmo.it", text)
+        self.assertEqual((self.dir / "config.json").read_bytes(), before)
+        code, text = self.main("--status", "--mcp-url", "https://nowhere.example.test/mcp")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL: ", text)
+
     def test_remove_deletes_this_hosts_keys_the_settings_and_the_mcp_entry(self) -> None:
         self.assertEqual(self.main("--key-file", str(self.key_file()), "--delete-key-file")[0], 0)
         code, text = self.main("--remove")
@@ -2463,6 +2481,8 @@ class SkillTests(unittest.TestCase):
         self.assertIn("**A Mezmo account.**", text)
         self.assertIn("make the first governed call", text)
         self.assertIn("docs/set-up-mezmo.md", text)
+        # The signup link follows the environment the user named.
+        self.assertIn("`--status --mcp-url <url>`", text)
         # LOG-25780: no token means the signup link setup prints first, then the token page.
         need = text[text.index("## 3. "):text.index("## 4. ")]
         self.assertIn("signup link", need)

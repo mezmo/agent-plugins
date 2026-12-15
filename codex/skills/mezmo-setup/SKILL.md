@@ -42,6 +42,9 @@ shell command's arguments in Mezmo. Setup asks for each token itself, at a promp
 python3 "<plugin root>/mezmo_setup.py" --status
 ```
 
+If the user named another Mezmo environment, add its URL: `--status --mcp-url <url>`. The signup
+link and the tokens it reports are then that environment's.
+
 It prints the MCP URL and the Mezmo API next to it, whether the ledger and governance are on,
 whether each token is saved for that environment, and the Codex MCP entry. It never prints a token.
 Exit 1 means nothing is saved yet.
@@ -78,7 +81,8 @@ Tell the user, briefly:
   - An existing account: they sign in to the Mezmo web app. If `--status` (step 1) shows a
     `governance for <host> sends: the governance service token` line, setup keeps it there, as below.
   - A new account: give them the signup link `--status` or setup printed, as printed: it carries the
-    plugin's source tag. They sign up, verify their email and come back for the token. If colleagues already use Mezmo, they ask them for an invite rather than start a new account.
+    plugin's source tag. They sign up, verify their email and come back for the token.
+    If colleagues already use Mezmo, they ask them for an invite rather than start a new account.
 - **A personal access token**, created in Mezmo under **User Preferences > Access Tokens**, or a
   Mezmo service key alone: then setup runs everything on it (give it with `--governance-key-file`).
   If `--status` shows a token is already saved for this environment, setup can keep it: add

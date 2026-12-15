@@ -1144,10 +1144,12 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
     return code
 
 
-def status(platform: Optional[str] = None) -> int:
+def status(platform: Optional[str] = None, named_url: Optional[str] = None) -> int:
+    """Print what is saved, for named_url's environment (--mcp-url) when given, else for the one Codex uses."""
     config = mezmo_settings.read_config()
     try:
-        url = mezmo_settings.mcp_url(mezmo_settings.CODEX)
+        url = (mezmo_settings.Setting(named_url.strip(), "--mcp-url") if named_url
+               else mezmo_settings.mcp_url(mezmo_settings.CODEX))
     except mezmo_settings.SettingsError as error:
         print(f"FAIL: {error}")
         return 1
@@ -1339,7 +1341,7 @@ def main(argv: Optional[list] = None) -> int:
         if args.remove:
             return remove()
         if args.status:
-            return status()
+            return status(named_url=args.mcp_url)
         governance = None if args.governance is None else args.governance == "on"
         ledger = False if args.no_ledger else None if args.ledger is None else args.ledger == "on"
         choices = Choices(args.mcp_url, args.key_file, args.keep_key, governance, args.governance_key_file,

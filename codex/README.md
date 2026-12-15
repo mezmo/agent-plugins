@@ -189,7 +189,7 @@ script runs it, it asks nothing and needs a token from `--key-file` or
 | `--no-ledger` | The same as `--ledger off` |
 | `--replace-mcp` | Replace a `[mcp_servers.mezmo]` setup did not write |
 | `--skip-codex-check` | Don't check the `codex` on `PATH`: for a Codex app or IDE extension that is 0.174.0 or later while that `codex` is older |
-| `--status` | Show what is saved, never a token |
+| `--status` | Show what is saved, never a token; with `--mcp-url <url>`, for that environment |
 | `--remove` | Delete this environment's tokens, `~/.mezmo/config.json` and the MCP entry setup wrote |
 | `--scan` | List what this machine could send to Mezmo (Kubernetes contexts, Docker containers, cloud CLI profiles, collector configs, log folders) and propose Mezmo pipeline sources. Reads only and changes nothing; prints names, paths and source types, never a value. `--json` prints it as JSON. Experimental: runs only when `MEZMO_EXPERIMENTAL` names `scan` ([flags](../README.md#experimental-demo-flags)). Like `--remove` and `--status`, it refuses a key file option and leaves the file alone |
 
