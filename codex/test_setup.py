@@ -1681,6 +1681,195 @@ class RoundFiveClassTests(NonInteractiveCase):
                 self.assertNotIn("stays saved", text)
 
 
+class WriteOrderTests(NonInteractiveCase):
+    """Setup saves each key and the settings one at a time. With governance on, a run stopped between any two must
+    leave governance on a token Mezmo checked for it, in the account the ledger's token is in (sd:14195)."""
+
+    NEW_SERVICE = "canary-new-governance-3e8d"
+
+    def start(self, recorded: Any = None, service: bool = True, on: bool = True) -> str:
+        """Governance on, a registered personal access token saved, and with service, a service token too."""
+        for path in (self.dir / "keys").glob("*"):
+            path.unlink()
+        mezmo_settings.write_key(mezmo_settings.KEY_FILE, mezmo_settings.PAT, PRODUCTION_HOST, KEY)
+        if service:
+            mezmo_settings.write_key(mezmo_settings.KEY_FILE, mezmo_settings.GOVERNANCE, PRODUCTION_HOST, GOVERNANCE_KEY)
+        config = {"ledger": True, "governance": {PRODUCTION_HOST: on}, "key_store": "file"}
+        if recorded:
+            config = mezmo_settings.with_governance_credential(config, PRODUCTION_HOST, recorded)
+        mezmo_settings.write_config(config)
+        mezmo_settings._cached_key.cache_clear()
+        return (self.dir / "config.json").read_text(encoding="utf-8")
+
+    def mezmo(self, accounts: Any = None, refused: tuple = (), old_server: bool = False) -> None:
+        """A Mezmo that knows each key's account ("one" unless named) and which personal access tokens have an agent."""
+        self.agents, self.accounts = {KEY}, accounts or {}
+        ids = {"one": "1" * 24, "two": "2" * 24}
+
+        def send(method: str, url: str, key: str, body: Any) -> tuple:
+            path = "/" + url.split("://", 1)[1].split("/", 1)[1].split("?")[0]
+            self.sent.append((method, path, key, None))
+            account, service = self.accounts.get(key, "one"), key in (GOVERNANCE_KEY, self.NEW_SERVICE)
+            if key in refused:
+                return 401, {}
+            if path == "/v1/audit/events":
+                return 202, {"accepted": 0}
+            if path == "/v3/governance/agent":
+                if old_server:
+                    return 400, {"code": "EINVAL", "message": "Bad Request"}
+                self.agents.add(key)
+                return 201, {}
+            if path == "/governance/workflow/authorize":
+                return (404, {}) if service else (200, {"approved": True})
+            if path == "/v3/auth/account":
+                return 200, {"data": [{"account": account}]}
+            if path == "/v3/auth/token":
+                return 200, {"data": [{"user_id": USER_ID, "account_id": ids[account]}]}
+            return 200, {"data": {"account": account}}
+
+        self.send = send
+
+    def saved(self) -> tuple:
+        mezmo_settings._cached_key.cache_clear()
+        return tuple(mezmo_settings.saved_key(kind, PRODUCTION_HOST).value
+                     for kind in (mezmo_settings.PAT, mezmo_settings.GOVERNANCE))
+
+    def assert_consistent(self) -> None:
+        self.saved()
+        if not mezmo_settings.governance_on_for(PRODUCTION_HOST):
+            return
+        chosen = mezmo_settings.governance_key(PRODUCTION_HOST)
+        self.assertEqual(chosen.problem, "")
+        if chosen.kind == mezmo_settings.PAT:
+            self.assertIn(chosen.key.value, self.agents, "governance sends a token with no agent")
+        ledger = mezmo_settings.api_key(PRODUCTION_HOST).value
+        self.assertEqual(self.accounts.get(chosen.key.value, "one"), self.accounts.get(ledger, "one"))
+
+    def stopped_at(self, step: int, error: Any, *argv: str) -> tuple:
+        """Run setup with its step-th write, of a key or of config.json, raising error. (code, text, the writes)."""
+        writes: list = []
+
+        def counted(name: str, real: Any) -> Any:
+            def write(*args: Any) -> Any:
+                writes.append(name)
+                if len(writes) == step:
+                    raise error
+                return real(*args)
+            return write
+
+        with patch.object(mezmo_settings, "write_config", counted("config", mezmo_settings.write_config)), \
+                patch.object(mezmo_settings, "write_key", counted("key", mezmo_settings.write_key)):
+            try:
+                code, text = self.main(*argv)
+            except KeyboardInterrupt:
+                code, text = -1, ""
+        return code, text, writes
+
+    def test_a_run_stopped_between_any_two_writes_leaves_governance_on_a_checked_token(self) -> None:
+        pat, service = mezmo_settings.PAT, mezmo_settings.GOVERNANCE
+        replace = lambda: ("--key-file", str(self.key_file(NEW_KEY)))  # noqa: E731
+        give = lambda: ("--governance-key-file", str(self.key_file(self.NEW_SERVICE)))  # noqa: E731
+        scenarios = {
+            "to the saved service token": (pat, True, lambda: (*replace(), "--governance-credential", "service-token")),
+            "to a new service token": (pat, True, lambda: (*replace(), "--governance", "on", *give())),
+            "to a first service token": (None, False, lambda: (*replace(), "--governance", "on", *give())),
+            "a new service token": (service, True, lambda: (*replace(), "--governance", "on", *give())),
+            "to the personal access token": (service, True, lambda: (*replace(), "--governance-credential", "pat")),
+            "a new personal access token": (pat, True, lambda: (*replace(), "--governance", "on")),
+            "off on the personal access token": (pat, True, lambda: (*replace(), "--governance", "off")),
+            "off on the service token": (service, True, lambda: (*replace(), "--governance", "off")),
+        }
+        for name, (recorded, has_service, argv) in scenarios.items():
+            for error in (OSError("disk full"), KeyboardInterrupt()):
+                self.start(recorded, has_service)
+                self.mezmo()
+                steps = len(self.stopped_at(0, error, *argv())[2])
+                self.assert_consistent()
+                self.assertGreaterEqual(steps, 2)
+                for step in range(1, steps + 1):
+                    with self.subTest(name, step=step, error=type(error).__name__):
+                        self.start(recorded, has_service)
+                        self.mezmo()
+                        code, text, _ = self.stopped_at(step, error, *argv())
+                        self.assertNotEqual(code, 0, text)
+                        self.assertNotIn(NEW_KEY, text)
+                        self.assertNotIn(self.NEW_SERVICE, text)
+                        self.assert_consistent()
+                        # Run again, it finishes.
+                        code, text = self.main(*argv())
+                        self.assertEqual(code, 0, text)
+                        self.assertEqual(self.saved()[0], NEW_KEY)
+                        self.assert_consistent()
+
+    def test_a_failure_says_what_was_already_saved(self) -> None:
+        for recorded, argv, step, said in (
+            (mezmo_settings.PAT, ("--governance-credential", "service-token"), 2,
+             f"Nothing was saved, except that governance for {PRODUCTION_HOST} sends the service token"),
+            (mezmo_settings.PAT, ("--governance", "off"), 2,
+             f"Nothing was saved, except that governance for {PRODUCTION_HOST} is off"),
+            (mezmo_settings.PAT, ("--governance", "off"), 3, f"Governance for {PRODUCTION_HOST} is off; the other"),
+        ):
+            with self.subTest(argv=argv, step=step):
+                self.start(recorded)
+                self.mezmo()
+                code, text, _ = self.stopped_at(step, OSError("disk full"), "--key-file", str(self.key_file(NEW_KEY)),
+                                                *argv)
+                self.assertEqual(code, 1, text)
+                self.assertIn(said, text)
+
+    def moves(self) -> dict:
+        """Runs that move both tokens from account one to account two: (recorded, accounts, old server, argv)."""
+        new_pat = ("--key-file", str(self.key_file(NEW_KEY)))
+        new_service = ("--governance-key-file", str(self.key_file(self.NEW_SERVICE)))
+        return {
+            "to the saved service token": (mezmo_settings.PAT, {GOVERNANCE_KEY: "two", NEW_KEY: "two"}, False,
+                                           (*new_pat, "--governance-credential", "service-token")),
+            "the old-server fallback": (mezmo_settings.PAT, {GOVERNANCE_KEY: "two", NEW_KEY: "two"}, True,
+                                        (*new_pat, "--governance", "on")),
+            "both replaced": (mezmo_settings.GOVERNANCE, {self.NEW_SERVICE: "two", NEW_KEY: "two"}, False,
+                              (*new_pat, *new_service, "--governance", "on")),
+            "to the personal access token": (mezmo_settings.GOVERNANCE, {NEW_KEY: "two"}, False,
+                                             (*new_pat, "--governance-credential", "pat")),
+        }
+
+    def test_a_move_to_another_account_with_governance_on_is_refused(self) -> None:
+        # The tokens are saved one at a time: between two writes the ledger and governance would be in two accounts.
+        for name, (recorded, accounts, old_server, argv) in self.moves().items():
+            with self.subTest(name):
+                before = self.start(recorded)
+                self.mezmo(accounts, old_server=old_server)
+                code, text = self.main(*argv)
+                self.assertEqual(code, 1, text)
+                self.assertIn("--governance off", text)
+                self.assertIn("Nothing was saved", text)
+                self.assertEqual((self.dir / "config.json").read_text(encoding="utf-8"), before)
+                self.assertEqual(self.saved(), (KEY, GOVERNANCE_KEY))
+
+    def test_a_move_to_another_account_passes_once_governance_is_off(self) -> None:
+        for name, (recorded, accounts, old_server, argv) in self.moves().items():
+            with self.subTest(name):
+                self.start(recorded, on=False)
+                self.mezmo(accounts, old_server=old_server)
+                code, text = self.main("--governance", "on", *(arg for arg in argv if arg not in ("--governance", "on")))
+                self.assertEqual(code, 0, text)
+                self.assertEqual(self.saved()[0], NEW_KEY)
+                self.assertTrue(mezmo_settings.governance_on_for(PRODUCTION_HOST))
+                self.assert_consistent()
+
+    def test_a_token_mezmo_refuses_never_stops_the_run_that_replaces_it(self) -> None:
+        # A revoked token sends nothing Mezmo takes: there is no account to split, and replacing it is the recovery.
+        for name, (recorded, accounts, old_server, argv) in self.moves().items():
+            if name == "both replaced":
+                continue
+            with self.subTest(name):
+                self.start(recorded)
+                self.mezmo(accounts, (KEY if recorded == mezmo_settings.PAT else GOVERNANCE_KEY,), old_server)
+                code, text = self.main(*argv)
+                self.assertEqual(code, 0, text)
+                self.assertEqual(self.saved()[0], NEW_KEY)
+                self.assert_consistent()
+
+
 class ConcurrentChangeTests(NonInteractiveCase):
     """config.json is shared with the Claude Code plugin: a change made while setup waits is kept unless this run
     was told otherwise."""

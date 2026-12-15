@@ -87,9 +87,10 @@ Tell the user, briefly:
   Once Mezmo refuses the service token, a rerun that names no credential moves governance to the
   personal access token; a named credential never gives way. On an older Mezmo server that refuses
   the personal access token an agent (`HTTP 400 EINVAL`), with no credential named: setup uses a
-  saved service token, or asks for one with `--governance-key-file`. An unreadable key, or a
-  recorded one that is no longer saved, stops setup with the reason: tell the user the fix it prints. To delete a
-  token, point the user to the lines for their key store in the plugin README's **Setup** section.
+  saved service token, or asks for one with `--governance-key-file`. An unreadable key, a recorded
+  one that is no longer saved, or a move to another account while governance is on stops setup with
+  the reason: tell the user the fix it prints. To delete a token, point the user to the lines for
+  their key store in the plugin README's **Setup** section.
 - **For another Mezmo environment only, its MCP URL**, such as `https://mcp.use.dev.mezmo.it/mcp`:
   add `--mcp-url <url>`. Don't ask for it otherwise.
 
