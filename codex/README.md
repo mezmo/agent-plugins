@@ -87,11 +87,11 @@ governance hook the first time it runs in a session before setup.
 Governance, the ledger and the Mezmo MCP each take either token. Setup
 records which one governance sends for each environment and keeps the other
 saved. A rerun keeps the recorded one; when it is no longer saved, setup stops
-until you save it again or switch with `--governance-credential`. With both saved and none recorded, as
-after an update, governance sends the service key. With a 0.12.x Claude Code
-plugin sharing this setup, the last setup either plugin ran decides, and both
-send the same token. The ledger and the Mezmo
-MCP send the personal access token, else the service key. To choose or switch:
+until you save it again or switch with `--governance-credential`. With both
+saved and none recorded, as after an update, governance sends the service key.
+With a 0.12.x Claude Code plugin sharing this setup, the last setup either
+plugin ran decides, and both send the same token. The ledger and the Mezmo MCP
+send the personal access token, else the service key. To choose or switch:
 
 ```bash
 ~/.mezmo/bin/mezmo-setup --keep-key --governance on \
@@ -151,6 +151,11 @@ a personal access token saved or given, setup asks Mezmo which account each
 is in, and refuses two accounts, or a key Mezmo won't place, before it saves
 anything. A named `--governance-credential` that fails its check saves
 nothing either.
+
+With governance on, a new personal access token must also be in the account of
+the token it runs beside while setup saves them one at a time. To move an
+environment to another account, run setup with `--governance off` first, then
+again with the new tokens and `--governance on`.
 
 For a demo before LOG-25677 gives every account a default policy,
 `MEZMO_EXPERIMENTAL=admin-default-policy` lets setup put the agent on an

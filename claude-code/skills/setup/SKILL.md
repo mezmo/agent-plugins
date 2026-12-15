@@ -214,8 +214,9 @@ server older than ai-governance-service 9.18.0, registration for a personal acce
 (`HTTP 400 EINVAL`): with no `--governance-credential`, `set` then turns governance on with a saved
 service key and says so, or saves nothing and asks for one. Relay either. A named credential never
 gives way to the other key. An unreadable key, or a recorded one that is no longer saved, stops setup
-with the reason: relay the fix it prints. `save-key --kind governance` refuses a service key from another account than the one the
-directory or its personal access token uses: relay that, and ask for a key from the right account.
+with the reason: relay the fix it prints. `save-key --kind governance` refuses a service key from
+another account than the one the directory or its personal access token uses: relay that, and ask
+for a key from the right account.
 
 Never delete a key the user did not ask to delete. To delete one, first switch governance to the
 other key, then show the user the line from the plugin README's "Which token governance uses"
