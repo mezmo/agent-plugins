@@ -303,7 +303,8 @@ class HeaderHelperTests(unittest.TestCase):
         home = mezmo_env.make_home(pat="sta_dev", host="api.use.dev.mezmo.it")
         result = self.run_helper(home, "claude-code", CLAUDE_CODE_MCP_SERVER_URL="https://mcp.mezmo.com/mcp")
         self.assertEqual((result.returncode, result.stdout), (1, ""))
-        self.assertIn("no personal access token is saved for api.mezmo.com", result.stderr)
+        self.assertIn("no personal access token or governance service token is saved for api.mezmo.com",
+                      result.stderr)
         self.assertIn("User Preferences > Access Tokens", result.stderr)
         self.assertNotIn("sta_dev", result.stderr)
 
@@ -899,6 +900,30 @@ class CredentialChoiceTests(unittest.TestCase):
                     # Per host: another host's keys are never sent here.
                     self.assertIsNone(ms.api_key("api.other.example.test").value)
 
+
+    def test_an_unreadable_service_token_is_named_where_the_ledger_and_mcp_would_send_it(self) -> None:
+        # Advisory folded into round 4 (sd:14195): api_key never drops the read error for the missing PAT one.
+        home = mezmo_env.make_home(pat=None, governance_key="sts_unreadable")
+        host = mezmo_env.API_HOST
+        with patch.dict(os.environ, {"HOME": home}), patch.object(ms, "warn", lambda message: None):
+            ms.key_path(ms.GOVERNANCE, host).chmod(0o644)
+            ms._cached_key.cache_clear()
+            ms.KEY_PROBLEMS.clear()
+            self.assertIsNone(ms.api_key(host).value)
+            self.assertEqual(ms.api_key_kind(host), ms.GOVERNANCE)
+            self.assertIn("chmod 600", ms.api_key_problem(host))
+        ms._cached_key.cache_clear()
+
+    def test_a_service_key_account_is_the_one_listed_or_unknown(self) -> None:
+        self.assertEqual(ms.listed_account(200, {"data": [{"account": "Int"}]}), "int")
+        for status, body in ((403, {}), (200, {"data": []}), (200, {"data": [{"account": "a"}, {"account": "b"}]}),
+                             (200, {"data": [{"account": "../x"}]}), (200, None), (None, None), (200, {"data": {}})):
+            with self.subTest(status=status, body=body):
+                self.assertIsNone(ms.listed_account(status, body))
+        self.assertEqual(ms.service_account_problem("int", "int", "x"), "")
+        self.assertEqual(ms.service_account_problem(None, None, "x"), "")
+        self.assertIn("didn't say", ms.service_account_problem(None, "int", "x"))
+        self.assertIn("for account prod, not int", ms.service_account_problem("prod", "int", "x"))
 
 class GovernanceKeyTests(unittest.TestCase):
     def test_an_older_setups_service_token_wins_else_the_personal_access_token(self) -> None:

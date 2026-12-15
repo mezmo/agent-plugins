@@ -228,14 +228,17 @@ def connect_agent(api_url: str, key: str, send: Http = http) -> None:
     print(f"ok    {result.detail}")
 
 
-def agent_or_service_token(api_url: str, host: str, pat: str, send: Http = http) -> Optional[str]:
+def agent_or_service_token(api_url: str, host: str, pat: str, send: Http = http, fallback: bool = True) -> Optional[str]:
     """connect_agent for the personal access token: None once its agent answered the test call. For a server that
-    predates such agents, the service token saved for host, once Mezmo Governance accepted it. Raises SetupError,
-    and OldServer when the old server finds no service token saved."""
+    predates such agents, the service token saved for host, once Mezmo Governance accepted it, unless fallback is
+    False (the personal access token was asked for). Raises SetupError, and OldServer when the old server finds no
+    service token saved or may not use it."""
     try:
         connect_agent(api_url, pat, send)
         return None
     except OldServer as refused:
+        if not fallback:
+            raise
         return service_token_instead(api_url, host, refused, send)
 
 
@@ -661,9 +664,15 @@ def read_pat(choices: Choices, host: str, ask: bool, service: bool = False) -> T
     if either and problem:
         # A saved service token that can't be read is no answer either way: say why it was passed over.
         either += f" (the saved one can't be used: {problem})"
+    unreadable = "" if saved else mezmo_settings.key_problem(mezmo_settings.PAT, host)
+    if unreadable and not ask:
+        # Read as absent, it would leave the ledger and the MCP off with exit 0 (sd:14195).
+        raise SetupError(f"{unreadable}. Fix that, or give --key-file naming a 0600 file that holds a new one")
     if choices.keep_key or (saved and not ask):
         if saved:
             return check_key(saved), True
+        if unreadable:
+            raise SetupError(f"{unreadable}. Fix that, or give --key-file naming a 0600 file that holds a new one")
         if service:
             return None, False
         raise SetupError(f"no personal access token is saved for {host}, so there is none to keep;"
@@ -686,6 +695,8 @@ def read_pat(choices: Choices, host: str, ask: bool, service: bool = False) -> T
         )
     if not entered and saved:
         return check_key(saved), True
+    if not entered and unreadable:
+        raise SetupError(f"{unreadable}. Fix that, or type a new personal access token")
     if not entered and service:
         return None, False
     return check_key(entered), False
@@ -722,13 +733,17 @@ def read_governance(choices: Choices, host: str, ask: bool, was_on: bool) -> Tup
         return True, None, False
     if asked == mezmo_settings.GOVERNANCE or mezmo_settings.governance_key(host).kind == mezmo_settings.GOVERNANCE:
         # The service token, and its agent's policy, stay as they are. Setup moves to the personal access token
-        # unasked only if Mezmo refuses that token (setup), or, with --governance on, if it can't be read; else one
+        # unasked only if Mezmo refuses that token (setup), or, with --governance on, if it is no longer saved. One
         # that can't be read stops setup, as the hooks stop every call: fixing it gets the token back.
         service = mezmo_settings.saved_key(mezmo_settings.GOVERNANCE, host).value
         if service:
             return True, check_key(service), True
-        problem = mezmo_settings.service_token_problem(host) or mezmo_settings.missing_key_reason(
-            mezmo_settings.GOVERNANCE, host)
+        unreadable = mezmo_settings.service_token_problem(host)
+        if unreadable:
+            # No answer either way: fixing the store gets the token, and its agent's policy, back (sd:14195).
+            raise SetupError(f"{unreadable}. Fix that, or run setup again with --governance-key-file naming a 0600"
+                             " file that holds a current one")
+        problem = mezmo_settings.missing_key_reason(mezmo_settings.GOVERNANCE, host)
         if asked:
             raise SetupError(f"{problem}: run setup again with --governance-key-file naming a 0600 file that holds one")
         if choices.governance is not True:
@@ -754,7 +769,7 @@ def switches_off_only(choices: Choices) -> bool:
     told = (choices.governance, choices.ledger)
     return False in told and True not in told and choices.key_file is None and not choices.keep_key \
         and choices.governance_key_file is None and not choices.mcp_url and not choices.replace_mcp \
-        and choices.keep_output_for is None
+        and choices.keep_output_for is None and choices.governance_credential is None
 
 
 def switch_off(old: dict, choices: Choices) -> int:
@@ -843,6 +858,9 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
         else:
             governance, governance_key, governance_kept = read_governance(
                 choices, host, ask, mezmo_settings.governance_decided(old, host) is True)
+        if choices.governance_credential and not governance:
+            # Never dropped unsaid (sd:14195).
+            raise SetupError("--governance-credential goes with governance on: add --governance on")
         ledger_kind = mezmo_settings.PAT if pat is not None else mezmo_settings.GOVERNANCE
         check_ledger(base + mezmo_settings.LEDGER_PATH, pat or service, send, ledger_kind)
         print(f"ok    Mezmo ({host}) accepted the {KEY_NAME[ledger_kind]}")
@@ -851,7 +869,8 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
                 check_governance(base, governance_key, send)
                 print(f"ok    Mezmo Governance ({host}) accepted the service token")
             except ServiceTokenRefused as error:
-                if not governance_kept or pat is None:
+                # An explicit --governance-credential service-token never falls back (sd:14195).
+                if not governance_kept or pat is None or choices.governance_credential == mezmo_settings.GOVERNANCE:
                     raise
                 # The saved one no longer works: the hooks' hint sends the person here to move to the personal
                 # access token.
@@ -861,7 +880,8 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
             try:
                 # On a server too old for the token's agent, governance runs on the saved service token:
                 # config.json drops any move to the personal access token below, so the hooks send it.
-                governance_key = agent_or_service_token(base, host, pat, send)
+                governance_key = agent_or_service_token(
+                    base, host, pat, send, fallback=choices.governance_credential != mezmo_settings.PAT)
                 governance_kept = fell_back = governance_key is not None
             except (SetupError, OSError) as error:
                 if mezmo_settings.governance_decided(old, host) is True:
@@ -869,6 +889,17 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
                     raise SetupError(f"{error}. Mezmo Governance is still on for {host}, as before") from error
                 # Off it stays; the ledger and the MCP are still set up. OSError: Mezmo Governance went unreached.
                 agent_failure, governance = str(error), False
+        # The service token in use must be in the account of the personal access token kept here, as Claude Code
+        # setup recorded it: another account's token would get this one's tool calls (sd:14195). Codex names no
+        # account of its own, so with no such record there is none to compare.
+        in_use = governance_key if governance and governance_key else service
+        recorded = mezmo_settings.token_account(old, host) if pat_kept else None
+        if in_use and recorded:
+            status, body = send("GET", base + mezmo_settings.ACCOUNTS_PATH, in_use, None)
+            problem = mezmo_settings.service_account_problem(
+                mezmo_settings.listed_account(status, body), recorded[0], "the saved personal access token")
+            if problem:
+                raise SetupError(problem)
         if fell_back:
             # Before any key is saved: a replacement token the old server just refused must never be what governance
             # sends, should a later write fail.

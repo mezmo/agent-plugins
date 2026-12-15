@@ -301,12 +301,18 @@ which may differ from the service key's agent's.
   service key, as before. The first `set --governance-credential` records a choice.
 - **The ledger and the Mezmo MCP** send the personal access token, else the service key. Saving a
   service key with no personal access token checks it against the ledger first.
-- **A rejected or unreadable service key**, with no `--governance-credential` given, gives way to
-  a saved personal access token, with a warning.
+- **A service key Mezmo rejects**, with no `--governance-credential` given, gives way to a saved
+  personal access token, with a warning. A named credential never gives way: setup stops instead.
+- **An unreadable key of either kind**, such as one with mode `0644`, stops setup with the reason
+  and the fix. Setup changes nothing until you fix it or save a new one.
+- **A service key's account** must be the one the directory names, or its personal access token's.
+  `save-key --kind governance` asks Mezmo which account the key is; a key for another account, or
+  one Mezmo won't place, is not saved.
 - **A Mezmo server older than ai-governance-service 9.18.0** has no agents for a personal access
-  token and refuses the registration (`HTTP 400 EINVAL`). Setup then checks a saved service key,
-  turns governance on with it and says why. With none saved, it saves nothing and says to save
-  one with `save-key --kind governance`, or to ask for the upgrade.
+  token and refuses the registration (`HTTP 400 EINVAL`). With no `--governance-credential` given,
+  setup then checks a saved service key, turns governance on with it and says why. With none
+  saved, or with `--governance-credential pat`, it saves nothing and says to save one with
+  `save-key --kind governance`, or to ask for the upgrade.
 - **Setup never deletes a token you didn't ask it to.** Switching keeps the other one saved, and
   `/mezmo:remove` deletes both, with the rest of this environment's setup. To delete one by hand, first switch governance to the other, then run
   the line for your key store (`<api host>` is the host in status, with `#<account>` for an

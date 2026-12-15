@@ -133,11 +133,19 @@ deactivated agent. While governance runs on the token, a new token must pass
 that test call before setup saves anything.
 
 A Mezmo server older than ai-governance-service 9.18.0 has no agents for a
-personal access token and refuses the registration (`HTTP 400 EINVAL`). There
-governance runs on a saved governance service token: setup checks it, turns
-governance on with it and says why. With none saved, governance stays as it
-was, and setup says to give one with `--governance-key-file`, or to ask for
-the upgrade.
+personal access token and refuses the registration (`HTTP 400 EINVAL`). With
+no `--governance-credential` given, governance runs on a saved governance
+service token there: setup checks it, turns governance on with it and says
+why. With none saved, or with `--governance-credential pat`, governance stays
+as it was, and setup says to give one with `--governance-key-file`, or to ask
+for the upgrade.
+
+A named `--governance-credential` never gives way to the other token: when
+Mezmo refuses it, setup stops and changes nothing. The flag needs governance
+on. An unreadable key of either kind, such as one with mode `0644`, stops
+setup with the reason and the fix. When setup knows the personal access
+token's account, it asks Mezmo which account a service token is, and refuses
+one for another account or one Mezmo won't place.
 
 For a demo before LOG-25677 gives every account a default policy,
 `MEZMO_EXPERIMENTAL=admin-default-policy` lets setup put the agent on an

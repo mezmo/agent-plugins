@@ -35,6 +35,8 @@ class FakeSend:
         # Mezmo's auth API, asked which account a personal access token is.
         if method == "GET" and url.endswith("/v3/auth/token"):
             return 200, '{"data": [{"account_id": "0123456789abcdef01234567"}]}'
+        if method == "GET" and url.endswith("/v3/auth/account"):
+            return 200, '{"data": [{"account": "a1", "company": "A1 Co"}]}'
         if method == "GET" and "/v3/auth/account/" in url:
             return 200, '{"data": {"account": "a1", "company": "A1 Co"}}'
         return self.status, self.body

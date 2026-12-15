@@ -44,7 +44,7 @@ import time
 import warnings
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple, Union
 from urllib.parse import parse_qs, quote, urlsplit, urlunsplit
 
 try:
@@ -761,14 +761,58 @@ def missing_key_reason(kind: str, host: str) -> str:
             f" {scope_label(host)} ({where})")
 
 
+def api_key_kind(host: str) -> str:
+    """The kind of key api_key sends for host: the personal access token, else a governance service token that is
+    saved or can't be read; with neither, the personal access token, the one to save."""
+    pat = saved_key(PAT, host)
+    if pat.value or key_problem(PAT, host):
+        return PAT
+    service = saved_key(GOVERNANCE, host)
+    return GOVERNANCE if service.value or key_problem(GOVERNANCE, host) else PAT
+
+
 def api_key(host: str) -> Setting:
     """The key the ledger and the Mezmo MCP send for host: the personal access token, else the governance service
-    token, which Mezmo takes for both as well. A personal access token that can't be read is not passed over."""
-    pat = saved_key(PAT, host)
-    if pat.value or (PAT, host, str(settings_dir())) in KEY_PROBLEMS:
-        return pat
-    service = saved_key(GOVERNANCE, host)
-    return service if service.value else pat
+    token, which Mezmo takes for both as well. A key that can't be read is not passed over: its value is None, and
+    api_key_problem says why."""
+    return saved_key(api_key_kind(host), host)
+
+
+def api_key_problem(host: str) -> str:
+    """Why api_key has no key for host: the read error of the key it would send, else that neither is saved."""
+    kind = api_key_kind(host)
+    if key_problem(kind, host):
+        return missing_key_reason(kind, host)
+    return (f"no personal access token or governance service token is saved for {scope_label(host)} ({PAT_WHERE};"
+            f" or {GOVERNANCE_WHERE})")
+
+
+ACCOUNTS_PATH = "/v3/auth/account"
+
+
+def listed_account(status: Optional[int], body: Any) -> Optional[str]:
+    """The short id of the one account GET ACCOUNTS_PATH lists for the key it was sent with, or None when Mezmo
+    doesn't say: a refusal, another answer, or more or fewer than one account. A service key is in one account."""
+    data = body.get("data") if status == 200 and isinstance(body, dict) else None
+    if not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], dict):
+        return None
+    try:
+        return check_account(str(data[0].get("account") or ""))
+    except SettingsError:
+        return None
+
+
+def service_account_problem(found: Optional[str], expected: Optional[str], label: str) -> str:
+    """Why a governance service token must not be saved or sent for an account: "" when Mezmo put it in expected,
+    or when no account is expected. found None (Mezmo didn't say) is no match: the token could be another account's,
+    whose ledger and governance would then get this one's tool calls."""
+    if not expected or found == expected:
+        return ""
+    if found is None:
+        return (f"Mezmo didn't say which account this governance service token is in, so setup can't confirm it is"
+                f" account {expected}, the one {label} uses. It needs the Account read permission")
+    return (f"this governance service token is for account {found}, not {expected}, the one {label} uses: its"
+            f" ledger and governance would get this account's tool calls")
 
 
 def key_for(kind: str, client: str) -> Setting:
@@ -801,12 +845,17 @@ def governance_key(host: str) -> GovernanceKey:
     return GovernanceKey(PAT, pat, "" if pat.value else missing_key_reason(PAT, host))
 
 
+def key_problem(kind: str, host: str) -> str:
+    """Why the key of this kind saved for host can't be read, or "" when it can or none is saved."""
+    saved_key(kind, host)
+    if (kind, host, str(settings_dir())) in KEY_PROBLEMS:
+        return missing_key_reason(kind, host)
+    return ""
+
+
 def service_token_problem(host: str) -> str:
     """Why the governance service token saved for host can't be read, or "" when it can or none is saved."""
-    saved_key(GOVERNANCE, host)
-    if (GOVERNANCE, host, str(settings_dir())) in KEY_PROBLEMS:
-        return missing_key_reason(GOVERNANCE, host)
-    return ""
+    return key_problem(GOVERNANCE, host)
 
 
 def authorization(key: str) -> str:
