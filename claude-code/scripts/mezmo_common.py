@@ -23,9 +23,6 @@ from typing import Dict, Mapping, Optional, Sequence, Tuple
 MEZMO_OTEL_ENDPOINT = "https://logs.mezmo.com/otel"
 MEZMO_AUTH_HEADER = "apikey"
 KEY_ENV_VAR = "MEZMO_INGESTION_KEY"
-# create-key-file makes <temp folder>/mezmo-key-<random>/key.
-KEY_FOLDER_PREFIX = "mezmo-key-"
-KEY_FILE_NAME = "key"
 SIGNALS = ("traces", "logs", "metrics")
 
 _KEY_CHARS = frozenset(string.ascii_letters + string.digits + "-_.~+/")
@@ -264,9 +261,9 @@ def key_file_main(argv: Optional[Sequence[str]] = None) -> int:
         return 1
     try:
         if args.command == "create-key-file":
-            folder = pathlib.Path(tempfile.mkdtemp(prefix=KEY_FOLDER_PREFIX))
+            folder = pathlib.Path(tempfile.mkdtemp(prefix="mezmo-key-"))
             os.chmod(folder, 0o700)
-            path = folder / KEY_FILE_NAME
+            path = folder / "key"
             fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             os.close(fd)
             print(path)
@@ -279,8 +276,10 @@ def key_file_main(argv: Optional[Sequence[str]] = None) -> int:
 
 
 def planned_key_file() -> str:
-    """Where create-key-file makes its file, for the setup preview: a new private folder in the temp folder."""
-    return str(pathlib.Path(tempfile.gettempdir()) / f"{KEY_FOLDER_PREFIX}<random>" / KEY_FILE_NAME)
+    """Where create-key-file makes its file, for the setup preview: a new private folder in the temp folder.
+    key_file_main stays byte-identical to codex's copy, so the name is written out here; a preview test checks
+    it against the file create-key-file makes."""
+    return str(pathlib.Path(tempfile.gettempdir()) / "mezmo-key-<random>" / "key")
 
 
 def resolve_key(explicit: Optional[str], environ: Mapping[str, str] = os.environ) -> Optional[str]:
