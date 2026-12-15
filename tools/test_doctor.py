@@ -1047,6 +1047,20 @@ class ClaudeCodeTests(DoctorTestCase):
         self.assertIn("with a current governance service token", result.stdout)
         self.assertNotIn("with a current personal access token", result.stdout)
 
+    def test_a_last_send_refusal_names_the_token_the_ledger_sends(self) -> None:
+        # Round 7 (sd:14195): with a service token alone, the fix names it, not the personal access token.
+        sessions = self.home / ".mezmo" / "governance" / "sessions"
+        sessions.mkdir(parents=True)
+        self.set_up_mezmo(pat=None)
+        entry = {"ts": "2026-11-18T16:14:40.000000+00:00", "host": "api.example.test", "events": 2, "status": 401}
+        (sessions / "s-1.json").write_text(json.dumps({"session_id": "s-1", "ledger_last_send": entry}))
+        self.fake_claude()
+        self.install_plugin()
+        result = self.doctor(MEZMO_GOVERNANCE_TOKEN=None)
+        line = self.assertStatus(result, "Claude Code ledger last send", "FAIL")
+        self.assertIn("with a current governance service token", line)
+        self.assertNotIn("personal access token", line)
+
     def test_the_account_in_claude_settings_picks_its_own_token(self) -> None:
         # MEZMO_ACCOUNT from the settings, as Claude Code hands it to the plugin: never the host's own token.
         self.fake_claude()

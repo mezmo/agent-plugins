@@ -108,7 +108,8 @@ def check_pat(key: str, base: str, send: Transport = mc.http_request,
         accepted = json.loads(body).get("accepted")
     except (ValueError, AttributeError):
         accepted = None
-    if status == 202 and accepted == 0:
+    # The number 0 only: in Python False == 0 and 0.0 == 0, and neither is how the ledger answers.
+    if status == 202 and type(accepted) is int and accepted == 0:
         return CheckResult(True, status, f"Mezmo ({base}) accepted the {what}. Nothing was recorded.")
     if status in (401, 403):
         return CheckResult(False, status, (
@@ -725,8 +726,10 @@ def latest_ledger_send(folder: pathlib.Path) -> Optional[Dict[str, Any]]:
     return newest
 
 
-def describe_last_send(last: Optional[Mapping[str, Any]], now: Optional[datetime.datetime] = None) -> Tuple[Optional[bool], str]:
-    """(whether it worked, or None when nothing was sent, and a line such as "last send 16:14:40 UTC, HTTP 202, 2 events")."""
+def describe_last_send(last: Optional[Mapping[str, Any]], now: Optional[datetime.datetime] = None,
+                       kind: str = ms.PAT) -> Tuple[Optional[bool], str]:
+    """(whether it worked, or None when nothing was sent, and a line such as "last send 16:14:40 UTC, HTTP 202, 2 events").
+    kind names the token the ledger sends, for a refusal."""
     if not last:
         return None, (f"no send recorded yet. In a new Claude Code session, ask Claude to run `{TEST_COMMAND}`, "
                       "then check again.")
@@ -743,8 +746,10 @@ def describe_last_send(last: Optional[Mapping[str, Any]], now: Optional[datetime
     if status == 202:
         return True, f"last send {stamp}{host}, HTTP 202, {events}"
     if status in (401, 403):
-        return False, (f"last send {stamp}{host}, HTTP {status}, {events}: the ledger rejected the personal access "
-                       f"token. Run /mezmo:setup with a current one ({ms.PAT_WHERE}).")
+        name, where = (("governance service token", ms.GOVERNANCE_WHERE) if kind == ms.GOVERNANCE
+                       else ("personal access token", ms.PAT_WHERE))
+        return False, (f"last send {stamp}{host}, HTTP {status}, {events}: the ledger rejected the {name}. Run"
+                       f" /mezmo:setup with a current one ({where}).")
     if status is None:
         return False, (f"last send {stamp}{host} failed, {events}: {last.get('error') or 'no answer'}. Check the "
                        "proxy, VPN or firewall.")
@@ -838,7 +843,7 @@ def status(claude: ClaudeRunner = mc.run_claude, cwd: Optional[pathlib.Path] = N
         print("  The ledger and Mezmo MCP send the governance service token.")
     print(f"Ledger:     {'on' if ledger_on else 'off'}")
     if ledger_on and sent.value:
-        worked, line = describe_last_send(latest_ledger_send(state_dir()))
+        worked, line = describe_last_send(latest_ledger_send(state_dir()), kind=ms.api_key_kind(host))
         print(("FAIL: " if worked is False else "") + f"Ledger: {line}")
     if ledger_on:
         print(ms.keep_output_line())

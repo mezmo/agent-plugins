@@ -2362,6 +2362,48 @@ class RoundSixClassTests(NonInteractiveCase):
         self.assertIn("chmod 600", text)
 
 
+class RoundSevenClassTests(NonInteractiveCase):
+    """Review round 7 (sd:14195): inside Codex's sandbox the Keychain hides a key of either kind, so status calls
+    neither one missing (B2); the ledger check takes only the number 0."""
+
+    def test_status_inside_the_sandbox_never_calls_a_recorded_service_token_missing(self) -> None:
+        for chosen in (mezmo_settings.GOVERNANCE, mezmo_settings.PAT, None):
+            with self.subTest(chosen=chosen):
+                config = {"ledger": True, "governance": {PRODUCTION_HOST: True}, "key_store": "keychain"}
+                if chosen:
+                    config = mezmo_settings.with_governance_credential(config, PRODUCTION_HOST, chosen)
+                mezmo_settings.write_config(config)
+                # The sandbox's Keychain answers "not found" for every item it holds.
+                with patch.object(mezmo_settings, "read_key", return_value=None), \
+                        patch.object(mezmo_setup, "grant_problem", return_value=None):
+                    mezmo_settings.KEY_PROBLEMS.clear()
+                    mezmo_settings._cached_key.cache_clear()
+                    code, text = self.main("--status")
+                self.assertEqual(code, 0, text)
+                self.assertNotIn("FAIL", text)
+                self.assertIn("can't be checked from here", text)
+
+    def test_status_with_the_key_file_still_calls_a_missing_service_token_a_failure(self) -> None:
+        config = mezmo_settings.with_governance_credential(
+            {"ledger": True, "governance": {PRODUCTION_HOST: True}, "key_store": "file"}, PRODUCTION_HOST,
+            mezmo_settings.GOVERNANCE)
+        mezmo_settings.write_config(config)
+        mezmo_settings.write_key(mezmo_settings.KEY_FILE, mezmo_settings.PAT, PRODUCTION_HOST, KEY)
+        with patch.object(mezmo_setup, "grant_problem", return_value=None):
+            code, text = self.main("--status")
+        self.assertEqual(code, 1, text)
+        self.assertIn("FAIL: governance is on, but", text)
+
+    def test_the_ledger_check_takes_only_the_number_zero(self) -> None:
+        for body in ({"accepted": False}, {"accepted": 0.0}, {"accepted": "0"}, [], None):
+            with self.subTest(body=body):
+                with self.assertRaises(mezmo_setup.SetupError):
+                    mezmo_setup.check_ledger("https://api.example.test/v1/audit/events", KEY,
+                                             lambda *args: (202, body), mezmo_settings.GOVERNANCE)
+        mezmo_setup.check_ledger("https://api.example.test/v1/audit/events", KEY,
+                                 lambda *args: (202, {"accepted": 0}), mezmo_settings.GOVERNANCE)
+
+
 class CutShortReplyTests(unittest.TestCase):
     def test_a_reply_cut_short_is_a_setup_error_not_a_traceback(self) -> None:
         import http.client

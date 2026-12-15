@@ -229,6 +229,14 @@ class CredentialDocsTests(unittest.TestCase):
                              "sends: the governance service token", ", while it is saved"):
                     self.assertIn(rule, text)
 
+    def test_the_codex_skill_lets_the_agent_pass_the_credential_flags(self) -> None:
+        # Round 7 (sd:14195): "Add nothing else" once kept the agent from the flags the README documents.
+        text = self.flat(ROOT.parent / "codex" / "skills" / "mezmo-setup" / "SKILL.md")
+        allowed = text[text.index("Add `--ledger off`"):text.index("Add nothing else")]
+        for flag in ("--governance-credential pat", "--governance-credential service-token",
+                     "--governance-key-file <path>"):
+            self.assertIn(flag, allowed)
+
     def test_each_skill_names_both_tokens_and_the_old_server_fallback(self) -> None:
         for path in (SKILL, ROOT / "skills" / "test" / "SKILL.md",
                      ROOT.parent / "codex" / "skills" / "mezmo-setup" / "SKILL.md"):

@@ -180,7 +180,9 @@ def check_ledger(url: str, key: str, send: Http = http, kind: str = mezmo_settin
     """An empty batch to the ledger URL: the ledger takes it with 202 {"accepted": 0} and records nothing. kind
     names the key in a refusal."""
     status, body = send("POST", url, key, b"[]")
-    if status == 202 and isinstance(body, dict) and body.get("accepted") == 0:
+    accepted = body.get("accepted") if isinstance(body, dict) else None
+    # The number 0 only: in Python False == 0 and 0.0 == 0, and neither is how the ledger answers.
+    if status == 202 and type(accepted) is int and accepted == 0:
         return
     if status in (401, 403):
         where = mezmo_settings.PAT_WHERE if kind == mezmo_settings.PAT else mezmo_settings.GOVERNANCE_WHERE
@@ -1091,10 +1093,11 @@ def status(platform: Optional[str] = None) -> int:
         print(f"  also on for: {', '.join(elsewhere)}")
     store = config.get("key_store")
     chosen = mezmo_settings.governance_key(host)
-    # Inside Codex's sandbox the Keychain answers "not found" for a key it holds, so a missing personal access token
-    # there can't be told from one the sandbox hides: only the key file's is a sure failure.
-    blocked = mezmo_settings.governance_on_for(host) and chosen.problem and (
-        chosen.kind == mezmo_settings.GOVERNANCE or store not in (KEYCHAIN, SECRET_TOOL))
+    # Inside Codex's sandbox the Keychain answers "not found" for a key it holds, so a missing key of either kind
+    # there can't be told from one the sandbox hides: only the key file's, or a read error, is a sure failure. A
+    # recorded service-token choice is no exception (sd:14195).
+    blocked = bool(mezmo_settings.governance_on_for(host) and chosen.problem and (
+        store not in (KEYCHAIN, SECRET_TOOL) or mezmo_settings.key_problem(chosen.kind, host)))
     for kind, name, where in (
         (mezmo_settings.PAT, "personal access token", mezmo_settings.PAT_WHERE),
         (mezmo_settings.GOVERNANCE, "governance service token", mezmo_settings.GOVERNANCE_WHERE),

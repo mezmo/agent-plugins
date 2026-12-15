@@ -114,7 +114,9 @@ for next time.
 Add `--ledger off` if they want the ledger off (`--ledger on` turns it back on; otherwise it stays as saved), `--keep-key` to keep a saved token, `--governance on`
 or `--governance off` if they said, `--mcp-url <url>` only for another environment they named, and
 `--replace-mcp` if they agreed in step 1, `--keep-output-for <list>` only if they asked for it in
-step 2. Add nothing else: the command asks for the rest.
+step 2. Add `--governance-credential pat` or `--governance-credential service-token` only if they
+chose which token governance sends, and `--governance-key-file <path>` only for a private file they
+named that holds a service key. Add nothing else: the command asks for the rest.
 
 Once Codex setup has run, a run with only `--governance off` or `--ledger off` just saves that switch:
 it asks for no token, sends nothing to Mezmo and changes nothing else. To replace a token too, run

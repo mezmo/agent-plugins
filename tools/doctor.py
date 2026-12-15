@@ -1225,7 +1225,7 @@ def check_claude_code(report: Report, version: Optional[tuple]) -> Optional[list
                               claude_account(sources))
     if state is not None and claude_ledger(report, state):
         ledger_last_send(report, "Claude Code ledger last send", state_folder(CLAUDE_STATE_DIR), "Claude Code",
-                         f"{CLAUDE_SETUP_FIX} with a current personal access token ({codex_settings.PAT_WHERE})")
+                         ledger_token_fix(CLAUDE_SETUP_FIX, state.host or ""))
     if enabled_plugins:
         ledger_leftovers(
             report, "Claude Code",

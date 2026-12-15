@@ -2225,5 +2225,34 @@ class RoundSixClassTests(SetupTestCase):
         self.assertNotIn(("POST", "/v1/audit/events"), api.paths())
 
 
+
+class RoundSevenClassTests(unittest.TestCase):
+    """Review round 7 (sd:14195): a last-send refusal names the token the ledger sends; the ledger check takes only
+    the number 0."""
+
+    LAST = {"ts": "2026-11-18T16:14:40.000000+00:00", "host": "api.example.test", "events": 2}
+
+    def test_a_last_send_refusal_names_the_token_the_ledger_sends(self) -> None:
+        for status in (401, 403):
+            with self.subTest(status=status):
+                worked, line = setup.describe_last_send({**self.LAST, "status": status}, kind=ms.GOVERNANCE)
+                self.assertFalse(worked)
+                self.assertIn("rejected the governance service token", line)
+                self.assertIn(ms.GOVERNANCE_WHERE, line)
+                self.assertNotIn("personal access token", line)
+                _, line = setup.describe_last_send({**self.LAST, "status": status})
+                self.assertIn("rejected the personal access token", line)
+
+    def test_the_ledger_check_takes_only_the_number_zero(self) -> None:
+        for body in ('{"accepted": false}', '{"accepted": 0.0}', '{"accepted": "0"}', "[]", "null"):
+            with self.subTest(body=body):
+                result = setup.check_pat("sts_" + "a" * 40, "https://api.example.test", FakeSend((202, body)),
+                                         "governance service token")
+                self.assertFalse(result.ok, result.detail)
+        result = setup.check_pat("sts_" + "a" * 40, "https://api.example.test", FakeSend((202, '{"accepted": 0}')),
+                                 "governance service token")
+        self.assertTrue(result.ok, result.detail)
+
+
 if __name__ == "__main__":
     unittest.main()
