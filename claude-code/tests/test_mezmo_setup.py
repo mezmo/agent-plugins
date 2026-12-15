@@ -1317,6 +1317,28 @@ class OneKeyGovernanceTests(SetupTestCase):
         self.assertTrue(ms.key_path(ms.GOVERNANCE, "api.mezmo.com").exists())
         self.assertEqual(ms.governance_key("api.mezmo.com").key.value, PAT)
 
+    def test_a_service_token_governance_refuses_is_never_saved(self) -> None:
+        # sd:14336: with no choice recorded, governance sends a service token as soon as it is saved. Its account and
+        # the ledger accept this one; only the status lookup (404 when accepted) tells that governance refuses it.
+        host = "api.mezmo.com"
+        for status, recorded, pat in itertools.product((401, 403, 500), (None, ms.PAT), (True, False)):
+            with self.subTest(status=status, recorded=recorded, pat=pat):
+                self.setUp()
+                config = {"ledger": True, "governance": {host: True}, "key_store": ms.KEY_FILE}
+                ms.write_config(ms.with_governance_credential(config, host, recorded) if recorded else config)
+                if not pat:
+                    ms.key_path(ms.PAT, host).unlink()
+                before = ms.read_config()
+                api = FakeApi(**{"/governance/workflow/authorize": (status, {})})
+                code, out, err = self.run_setup("save-key", "--kind", "governance", "--key-file",
+                                                ReviewFixTests.key_file(self, token("refused_canary", "sts")),
+                                                "--delete-key-file", send=api)
+                self.assertEqual(code, 1, out + err)
+                self.assertIn("Nothing was saved", err)
+                self.assertFalse(ms.key_path(ms.GOVERNANCE, host).exists())
+                self.assertEqual(ms.read_config(), before)
+                self.assertEqual(api.paths(), [("GET", "/governance/workflow/authorize")])
+
     def test_saving_a_key_keeps_the_recorded_choice(self) -> None:
         mezmo_env.save_key(str(self.home), ms.GOVERNANCE, "sts_older_setup", "api.mezmo.com")
         code, out, err = self.run_setup("set", "--governance", "on", "--governance-credential", "pat", send=FakeApi())

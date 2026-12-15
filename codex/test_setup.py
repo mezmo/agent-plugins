@@ -1823,6 +1823,21 @@ class ServiceTokenOnlyTests(NonInteractiveCase):
         self.assertEqual(self.config()["governance"], {PRODUCTION_HOST: False})
         self.assert_runs_on_the_service_token()
 
+    def test_a_service_token_saved_with_governance_off_is_checked_before_governance_sends_it(self) -> None:
+        # sd:14336: with governance off, setup saves a lone service token after the ledger's check alone. Turning
+        # governance on asks governance first, so one it refuses is never sent.
+        for status in (401, 403, 500):
+            with self.subTest(status=status):
+                self.setUp()
+                self.send = self.answers(governance=status)
+                code, text = self.main("--governance-key-file", str(self.key_file(GOVERNANCE_KEY)), "--delete-key-file")
+                self.assertEqual(code, 0, text)
+                self.assertFalse(mezmo_settings.governance_on_for(PRODUCTION_HOST))
+                code, text = self.main("--governance", "on")
+                self.assertEqual(code, 1, text)
+                self.assertIn("Nothing was saved", text)
+                self.assertFalse(mezmo_settings.governance_on_for(PRODUCTION_HOST))
+
     def test_a_rerun_keeps_the_saved_service_token_alone(self) -> None:
         mezmo_settings.write_config({"ledger": True, "governance": {PRODUCTION_HOST: True}, "key_store": "file"})
         mezmo_settings.write_key(mezmo_settings.KEY_FILE, mezmo_settings.GOVERNANCE, PRODUCTION_HOST, GOVERNANCE_KEY)
