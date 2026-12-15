@@ -1257,6 +1257,21 @@ class OneKeyGovernanceTests(NonInteractiveCase):
         self.assertNotIn(NEW_KEY, text)
         self.assert_no_token_written()
 
+    def test_an_older_claude_code_plugins_move_to_the_personal_access_token_is_kept(self) -> None:
+        # This version records the service token; a 0.12.x plugin's setup then moves governance to the personal
+        # access token, writing only its list (with_governance_on_pat). A rerun here must not move it back.
+        self.both_tokens_saved_with_governance_on()
+        self.send = self.api(**{"/governance/workflow/authorize": (404, {})})
+        self.assertEqual(self.main("--keep-key", "--governance-credential", "service-token")[0], 0)
+        mezmo_settings.write_config(mezmo_settings.with_governance_on_pat(self.config(), PRODUCTION_HOST))
+        self.assertEqual(mezmo_settings.governance_key(PRODUCTION_HOST).key.value, KEY)
+        self.send = self.api(**{"/v3/governance/agent": (409, {"code": "ECONFLICT"})})
+        code, text = self.main("--keep-key")
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("now sends", text)
+        self.assertEqual(mezmo_settings.governance_key(PRODUCTION_HOST).key.value, KEY)
+        self.assertEqual(self.config()[mezmo_settings.CREDENTIAL], {PRODUCTION_HOST: mezmo_settings.PAT})
+
     def test_a_first_setup_on_the_personal_access_token_names_no_older_token(self) -> None:
         self.send = self.api()
         code, text = self.main("--key-file", str(self.key_file()), "--delete-key-file", "--governance", "on")

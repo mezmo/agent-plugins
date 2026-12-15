@@ -299,6 +299,8 @@ which may differ from the service key's agent's.
 
 - **Both saved, no choice recorded** (as after an update from 0.12.x): governance sends the
   service key, as before. The first `set --governance-credential` records a choice.
+- **A 0.12.x Codex plugin sharing this setup**: the last setup either plugin ran decides, and
+  both send the same token.
 - **The ledger and the Mezmo MCP** send the personal access token, else the service key. Saving a
   service key with no personal access token checks it against the ledger first.
 - **A service key Mezmo rejects**, with no `--governance-credential` given, gives way to a saved

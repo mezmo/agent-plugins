@@ -885,6 +885,28 @@ class CredentialChoiceTests(unittest.TestCase):
         self.assertEqual(config[ms.CREDENTIAL], {mezmo_env.API_HOST: ms.GOVERNANCE})
         self.assertEqual(ms.governance_credential(config, "api.other.example.test"), ms.PAT)
 
+    def test_an_older_plugins_later_change_to_its_list_wins_over_the_recorded_choice(self) -> None:
+        # A 0.12.x setup changes only governance_on_personal_access_token (with_governance_on_pat is its code), so a
+        # list that disagrees with governance_credential is the newer answer: both plugins send the same token.
+        host, other = mezmo_env.API_HOST, "api.other.example.test"
+        for recorded, on_pat, kinds in ((ms.GOVERNANCE, True, (ms.PAT, ms.PAT)), (ms.PAT, False, (ms.GOVERNANCE, ms.PAT)),
+                                        (ms.PAT, True, (ms.PAT, ms.PAT)), (None, True, (ms.PAT, ms.PAT)),
+                                        (None, False, (ms.GOVERNANCE, ms.PAT))):
+            # kinds: what 0.12.x sends with a service token saved, then with none: its list, else a saved service token.
+            for service, sent in zip(("sts_one", None), kinds):
+                with self.subTest(recorded=recorded, on_pat=on_pat, service=service):
+                    config = ms.with_governance_credential({}, other, ms.GOVERNANCE)
+                    if recorded:
+                        config = ms.with_governance_credential(config, host, recorded)
+                    config = ms.with_governance_on_pat(config, host, on_pat)
+                    home = mezmo_env.make_home(pat="sta_one", governance_key=service)
+                    self.assertEqual(self.choose(home, config)[0], sent)
+                    self.assertEqual(ms.governance_credential(config, other), ms.GOVERNANCE)
+                    # The next choice this version records puts the two in step again.
+                    config = ms.with_governance_credential(config, host, ms.GOVERNANCE)
+                    self.assertEqual(ms.governance_credential(config, host), ms.GOVERNANCE)
+                    self.assertFalse(ms.governance_on_pat(config, host))
+
     def test_a_malformed_choice_reads_as_none_recorded(self) -> None:
         # A hand-edited or damaged config.json: anything but a host mapped to a key kind is no choice.
         host = mezmo_env.API_HOST
