@@ -46,10 +46,12 @@ Before the first command that writes (`url`, `save-key` or `set`), show the user
 change and what Mezmo records, once the prerequisites pass:
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" preview [--mcp-url <url>] [--here]
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" preview [--mcp-url <url>] [--here] [--keep-output-for <list>] [--governance on]
 ```
 
-Give it the `--mcp-url` and `--here` the arguments name. It reads only and writes nothing. It
+Give it the `--mcp-url` and `--here` the arguments name, and the `--keep-output-for` and
+`--governance on` the later commands get once the user chose them: it takes the inputs those
+commands take, never a token or a key file. It reads only and writes nothing. It
 lists each file and key store entry setup may write, the hooks and MCP server the plugin brings,
 and what Mezmo records: every tool call with its arguments, under the user's name, with output
 kept only for the tools on the `Output kept for:` list. Show it as printed, then ask in one
@@ -195,9 +197,11 @@ list: `mezmo` for the Mezmo MCP server, a Claude Code tool (`Bash`) or a pattern
 name (`mcp__github__*`; another plugin's server is `mcp__plugin_<plugin>_<server>__*`). Read,
 Edit, Grep, WebFetch and the like never send output, listed or not. Keep `mezmo` in
 it unless they say otherwise. Before saving, tell them that whatever those tools print is then
-stored in the ledger and that this is their responsibility, and get a yes:
+stored in the ledger and that this is their responsibility. Show what the ledger then keeps by
+running the preview again with the same list, and get a yes:
 
 ```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" preview --keep-output-for "mezmo,Bash"
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" set --keep-output-for "mezmo,Bash"
 ```
 

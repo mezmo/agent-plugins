@@ -140,9 +140,10 @@ def read_config() -> Optional[dict]:
 DEFAULT_KEEP_OUTPUT_FOR = ("mezmo",)
 
 
-def keep_output_for() -> tuple:
-    """The tools whose output the ledger records, as setup saved them, else the Mezmo MCP server's."""
-    saved = (read_config() or {}).get("keep_output_for")
+def keep_output_for(config: Optional[dict] = None) -> tuple:
+    """The tools whose output the ledger records, as setup saved them in config (by default config.json's), else the
+    Mezmo MCP server's."""
+    saved = ((read_config() if config is None else config) or {}).get("keep_output_for")
     if _valid_keep_output_for(saved):
         return tuple(dict.fromkeys(entry.strip() for entry in saved if entry.strip()))
     return DEFAULT_KEEP_OUTPUT_FOR
@@ -179,15 +180,27 @@ def parse_keep_output_for(text: str) -> Optional[list]:
     return list(dict.fromkeys(entry.strip() for entry in text.split(",") if entry.strip()))
 
 
+def with_keep_output_for(config: dict, text: Optional[str]) -> dict:
+    """config with setup's --keep-output-for applied, as both setups save it and both previews show it: None leaves
+    it as it is, 'default' drops the saved list."""
+    if text is None:
+        return dict(config)
+    listed = parse_keep_output_for(text)
+    rest = {name: value for name, value in config.items() if name != "keep_output_for"}
+    return rest if listed is None else {**rest, "keep_output_for": listed}
+
+
 def keeps_outside_default() -> bool:
     return any(entry.lower() not in DEFAULT_KEEP_OUTPUT_FOR for entry in keep_output_for())
 
 
-def keep_output_line() -> str:
-    saved = (read_config() or {}).get("keep_output_for")
+def keep_output_line(config: Optional[dict] = None) -> str:
+    """The output kept, in words, as config (by default config.json's) has it."""
+    config = (read_config() if config is None else config) or {}
+    saved = config.get("keep_output_for")
     ignored = "" if saved is None or _valid_keep_output_for(saved) else (
         f" (keep_output_for in {config_path()} is not a list of names, so it is ignored)")
-    listed = keep_output_for()
+    listed = keep_output_for(config)
     if not listed:
         return "Output kept for: no tool, not even the Mezmo MCP server's (every call is recorded without its output)"
     default = " (the default)" if listed == DEFAULT_KEEP_OUTPUT_FOR else ""
@@ -647,16 +660,33 @@ def key_location(store: str, kind: str, host: str) -> str:
     return f"{where}, service {KEYCHAIN_SERVICE!r}, account {keychain_account(kind, host)!r}"
 
 
-def privacy_summary(api: str, governed: str) -> List[str]:
+def planned_key_locations(recorded: Optional[str], best: str, kind: str, host: str) -> List[str]:
+    """Where saving a key puts it, for the preview, as both setups save it: the store config.json names (recorded),
+    else the best one this machine has and, if that one refuses the key, the private file they fall back to."""
+    store = recorded or best
+    found = [key_location(store, kind, host)]
+    if not recorded and store != KEY_FILE:
+        found.append(key_location(KEY_FILE, kind, host))
+    return found
+
+
+def privacy_summary(api: str, governed: str, config: Optional[dict] = None,
+                    governance: Optional[bool] = None) -> List[str]:
     """What Mezmo records once setup is done, for the preview both setups print before any write (sd:13381).
-    governed: the calls governance checks, in words. Plain words, never a key."""
+    governed: the calls governance checks, in words. config: config.json as setup will leave it, for the output
+    kept. governance: as the person asked, None when not asked. Plain words, never a key."""
+    checks = (f"{governed}, with its arguments, goes to Mezmo Governance at {api} before it runs. Setup registers an"
+              f" agent named {agent_identity()[0]!r} and sends it one test call.")
     return [
         "What Mezmo records:",
         "  The ledger, while it is on: every tool call, with its arguments, as the person the token belongs"
         f" to, sent to {api}{LEDGER_PATH}.",
-        f"  {keep_output_line()}.",
-        f"  Governance, only if you turn it on: {governed}, with its arguments, goes to Mezmo Governance at {api}"
-        f" before it runs. Setup registers an agent named {agent_identity()[0]!r} and sends it one test call.",
+        f"  {keep_output_line(config)}.",
+        "  In an investigation you join, what the agent writes between its calls too, in its own words, as the"
+        " investigation's steps.",
+        ("  Governance stays off: no call goes to Mezmo Governance." if governance is False
+         else f"  Governance, which you turn on: {checks}" if governance
+         else f"  Governance, only if you turn it on: {checks}"),
         "  Checking the token sends an empty ledger batch, so nothing is recorded.",
     ]
 

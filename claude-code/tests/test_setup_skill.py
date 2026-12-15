@@ -172,6 +172,12 @@ class SetupSkillTests(unittest.TestCase):
         self.assertIn("It reads only and writes nothing.", step)
         self.assertIn("If they say no, stop: nothing was written.", step)
 
+    def test_the_preview_takes_the_output_list_before_set_saves_it(self) -> None:
+        # The output kept is what the preview shows: the same list goes to the preview, then to set.
+        preview = self.text.index('mezmo_setup.py" preview --keep-output-for "mezmo,Bash"')
+        self.assertLess(preview, self.text.index('mezmo_setup.py" set --keep-output-for "mezmo,Bash"'))
+        self.assertIn("[--keep-output-for <list>] [--governance on]", self.text)
+
     def offered(self, ledger: bool, governance: bool) -> list:
         """The offers the closing yields for a mode: its first three whose switch is on, whatever tools are loaded."""
         on = {"Ledger": ledger, "Governance": governance}

@@ -91,8 +91,9 @@ First show what setup will change, inside the sandbox:
 python3 "<plugin root>/mezmo_setup.py" --preview
 ```
 
-Add `--mcp-url <url>` if they named another environment. It reads only, writes nothing and sends
-nothing. It lists each file and key store entry setup writes, the hooks the plugin brings, and what
+Give it the same options as the setup command below (`--mcp-url`, `--ledger off`, `--governance`,
+`--keep-output-for`): what it shows is what that command writes. It takes no key file, and refuses
+`--remove`, `--status` and `--scan`. It reads only, writes nothing and sends nothing. It lists each file and key store entry setup writes, the hooks the plugin brings, and what
 Mezmo records: every tool call with its arguments, under their name, with output kept only for the
 tools on the `Output kept for:` list. Show it as printed and ask whether to go on. If they say no,
 stop: nothing was written.

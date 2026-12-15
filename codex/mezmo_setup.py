@@ -783,12 +783,7 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
         # Codex doesn't look the token's account up: the Claude Code plugin's record of it would be stale.
         config["accounts"] = {scope: found for scope, found in config["accounts"].items()
                               if mezmo_settings.governance_host(str(scope)) != mezmo_settings.governance_host(host)}
-    if choices.keep_output_for is not None:
-        listed = mezmo_settings.parse_keep_output_for(choices.keep_output_for)
-        if listed is None:
-            config.pop("keep_output_for", None)
-        else:
-            config["keep_output_for"] = listed
+    config = mezmo_settings.with_keep_output_for(config, choices.keep_output_for)
     ledger, governance = config["ledger"] is not False, mezmo_settings.governance_decided(config, host) is True
     try:
         mezmo_settings.write_config(config)
@@ -856,15 +851,17 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
 def planned_writes(mcp_url: str, host: str, platform: Optional[str] = None) -> List[Tuple[str, str]]:
     """(where, what) for each place setup writes for mcp_url's host, from the same functions setup writes with."""
     old = mezmo_settings.read_config() or {}
-    store = old.get("key_store") if old.get("key_store") in mezmo_settings.KEY_STORES else \
-        mezmo_settings.best_store(platform or sys.platform)
+    recorded = old.get("key_store") if old.get("key_store") in mezmo_settings.KEY_STORES else None
+    best = mezmo_settings.best_store(platform or sys.platform)
     codex_config = codex_config_path()
     real, text = read_codex_config()
     linked = f" (a link: setup writes {real})" if real != Path(os.path.abspath(codex_config)) else ""
     rows = [
         (str(mezmo_settings.config_path()), "the ledger and governance switches, which tools' output is kept and the"
                                             " key store's name, shared with the Claude Code plugin; never a key"),
-        (mezmo_settings.key_location(store, mezmo_settings.PAT, host), f"the personal access token for {host}"),
+        *((where, f"the personal access token for {host}" if not index
+           else f"the same token instead, only if {store_name(recorded or best)} refuses it")
+          for index, where in enumerate(mezmo_settings.planned_key_locations(recorded, best, mezmo_settings.PAT, host))),
         (str(codex_config), f"the [mcp_servers.mezmo] table: {shown_url(mcp_url)}, with only "
                             f"{' and '.join(MCP_TOOLS)} turned on, run without asking{linked}"),
     ]
@@ -894,10 +891,17 @@ def plugin_hooks(path: Path = HOOKS_FILE) -> List[str]:
     return lines
 
 
-def preview(mcp_url: Optional[str]) -> int:
-    """Print what setup would change and what Mezmo records. Reads only: writes nothing and sends nothing."""
-    url = check_url(mcp_url, "the MCP URL") if mcp_url else current_mcp_url()
-    host = mezmo_settings.api_host(url)
+def preview(choices: "Choices") -> int:
+    """Print what setup would change and what Mezmo records, for the inputs setup then takes (--mcp-url,
+    --keep-output-for, --ledger and --governance). Reads only: writes nothing and sends nothing."""
+    try:
+        url = check_url(choices.mcp_url, "the MCP URL") if choices.mcp_url else current_mcp_url()
+        host = mezmo_settings.api_host(url)
+    except (SetupError, mezmo_settings.SettingsError) as error:
+        print(f"FAIL  {error}. Nothing was written.", file=sys.stderr)
+        return 1
+    # config.json as setup then leaves it: the output kept is what the ledger records.
+    planned = mezmo_settings.with_keep_output_for(mezmo_settings.read_config() or {}, choices.keep_output_for)
     print("Setup has written nothing yet. When you run it, it writes:")
     for where, what in planned_writes(url, host):
         print(f"  {where}: {what}")
@@ -905,8 +909,11 @@ def preview(mcp_url: Optional[str]) -> int:
           " in /hooks:")
     for line in plugin_hooks():
         print(line)
-    for line in mezmo_settings.privacy_summary(mezmo_settings.api_base(url), "each tool call"):
+    for line in mezmo_settings.privacy_summary(mezmo_settings.api_base(url), "each tool call", planned,
+                                               choices.governance):
         print(line)
+    if choices.ledger is False:
+        print("  The ledger is off, as you asked: none of the ledger's records are sent.")
     return 0
 
 
@@ -1060,11 +1067,13 @@ def remove() -> int:
 def main(argv: Optional[list] = None) -> int:
     # No abbreviations: --key must never be read as --key-file, or any other option.
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
-    parser.add_argument("--remove", action="store_true", help="delete the settings, this environment's keys and the MCP entry")
-    parser.add_argument("--status", action="store_true", help="show what is saved, never a key")
-    parser.add_argument("--preview", action="store_true",
-                        help="list what setup would write and what Mezmo records; writes nothing")
-    parser.add_argument("--scan", action="store_true",
+    # One mode at a time: --remove with --preview, a read-only mode, ran remove.
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--remove", action="store_true", help="delete the settings, this environment's keys and the MCP entry")
+    mode.add_argument("--status", action="store_true", help="show what is saved, never a key")
+    mode.add_argument("--preview", action="store_true",
+                      help="list what setup would write and what Mezmo records; writes nothing")
+    mode.add_argument("--scan", action="store_true",
                         help="list what this machine could send to Mezmo and propose pipeline sources; changes nothing")
     parser.add_argument("--json", action="store_true", help="with --scan, print the result as JSON")
     parser.add_argument("--ledger", choices=("on", "off"), help="turn the ledger on or off (default: as saved, else on)")
@@ -1108,12 +1117,12 @@ def main(argv: Optional[list] = None) -> int:
             return remove()
         if args.status:
             return status()
-        if args.preview:
-            return preview(args.mcp_url)
         governance = None if args.governance is None else args.governance == "on"
         ledger = False if args.no_ledger else None if args.ledger is None else args.ledger == "on"
         choices = Choices(args.mcp_url, args.key_file, args.keep_key, governance, args.governance_key_file,
                           args.replace_mcp, ledger, args.keep_output_for, args.skip_codex_check)
+        if args.preview:
+            return preview(choices)
         return setup(choices=choices)
     except (EOFError, KeyboardInterrupt):
         print("\nstopped; nothing was saved", file=sys.stderr)

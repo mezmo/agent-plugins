@@ -3,6 +3,7 @@
 import contextlib
 import hashlib
 import io
+import itertools
 import json
 import os
 import pathlib
@@ -1442,6 +1443,68 @@ class PreviewTests(SetupTestCase):
             # The token's own account, which only the save finds: the preview names the environment's key folder.
             self.assertIn(path.split("#", 1)[0], out)
 
+    def test_the_preview_takes_no_option_that_writes(self) -> None:
+        # A subcommand: no other command's option, the writing ones included, gets in.
+        key = ReviewFixTests.key_file(self, PAT)
+        before = self.files()
+        for argv in (("--key-file", key), ("--from-clipboard",), ("--delete-key-file",), ("--default",),
+                     ("--kind", "pat"), ("--apply",), ("--source", "http"), ("--json",)):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit) as raised, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                setup.main(["preview", *argv], send=FakeSend(), cwd=self.cwd)
+            self.assertEqual(raised.exception.code, 2)
+        self.assertEqual(self.files(), before)
+        self.assertTrue(pathlib.Path(key).exists())
+
+    def test_the_preview_lists_what_setup_then_writes_for_every_input(self) -> None:
+        # For each input the skill passes on, the files, key entries and output kept the preview names are what
+        # setup then writes. A changed environment drops the saved account; a refused keychain falls back to a file.
+        token_id = "5f1e2d3c4b5a69788796a5b4"
+        for mcp_url, here, keep, account, store in itertools.product(
+                (None, DEV), (False, True), (None, "mezmo,Bash", ""), (None, "accta"),
+                (ms.KEY_FILE, ms.KEYCHAIN, "refused")):
+            with self.subTest(mcp_url=mcp_url, here=here, keep=keep, account=account, store=store):
+                self.setUp()
+                if account:
+                    path = self.home / ".claude" / "settings.json"
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(json.dumps({"env": {ms.ACCOUNT_ENV: account}}))
+                keys: list = []
+                real_write = ms.write_key
+
+                def write_key(where, kind, host, value, real_write=real_write, keys=keys, store=store):  # type: ignore[no-untyped-def]
+                    if where != ms.KEY_FILE and store == "refused":
+                        raise ms.SettingsError("the keychain is locked")
+                    keys.append(ms.key_location(where, kind, host))
+                    if where == ms.KEY_FILE:
+                        real_write(where, kind, host, value)
+                best = ms.KEY_FILE if store == ms.KEY_FILE else ms.KEYCHAIN
+                api = FakeApi(**{
+                    "/v3/auth/token": (200, {"data": [{"account_id": token_id, "user_id": "64f1c2e5a1b2c3d4e5f6a7b8"}]}),
+                    f"/v3/auth/account/{token_id}": (200, {"data": {"account": account or "acctb", "company": "Co"}})})
+                given = ("--mcp-url", mcp_url) if mcp_url else ()
+                where = ("--here",) if here else ()
+                kept = ("--keep-output-for", keep) if keep is not None else ()
+                with patch.object(ms, "best_store", lambda platform=None, best=best: best), \
+                        patch.object(ms, "write_key", write_key):
+                    out = self.preview(*given, *where, *kept)
+                    before = self.files()
+                    steps = ([("url", *given, *where)] if mcp_url else []) + [
+                        ("save-key", "--kind", "pat", "--key-file", ReviewFixTests.key_file(self, PAT),
+                         "--delete-key-file", *given, *where),
+                        ("set", "--ledger", "on", *kept)]
+                    for argv in steps:
+                        code, step_out, err = self.run_setup(*argv, send=api)
+                        self.assertEqual(code, 0, f"{argv}: {step_out}{err}")
+                # The token's own account, which only the save finds, is a placeholder in a --here preview.
+                found = f"#{account or 'acctb'}"
+                shown = out.replace(f"#{setup.TOKENS_ACCOUNT}", found)
+                for path in self.written_after(before):
+                    self.assertIn(path, shown)
+                self.assertEqual(len(keys), 1, keys)
+                self.assertIn(keys[0], shown)
+                self.assertIn(ms.keep_output_line(), out)
+
     def test_an_unreadable_hooks_file_is_named_and_the_rest_still_shows(self) -> None:
         root = self.home / "plugin"
         (root / "hooks").mkdir(parents=True)
@@ -1459,6 +1522,7 @@ class PreviewTests(SetupTestCase):
                      "every tool call, with its arguments, as the person the token belongs to",
                      "Output kept for: mezmo (the default); every other call is recorded without its output",
                      "Governance, only if you turn it on: each Bash and MCP tool call",
+                     "In an investigation you join, what the agent writes between its calls",
                      "Setup has written nothing yet"):
             with self.subTest(part=part):
                 self.assertIn(part, out)

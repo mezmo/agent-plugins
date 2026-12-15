@@ -797,19 +797,102 @@ def remove(here: bool, cwd: pathlib.Path) -> int:
     return 0
 
 
+def _host_of(url: str) -> Optional[str]:
+    try:
+        return ms.api_host(url)
+    except ms.SettingsError:
+        return None
+
+
+class UrlPlan:
+    """What the url command reads before it writes PATH, and the account it then names: the url command and the
+    preview share it, so the preview names the account a changed environment leaves."""
+
+    def __init__(self, path: pathlib.Path, cwd: pathlib.Path, here: bool) -> None:
+        self.cwd, self.here = cwd, here
+        env = _read_settings(path).get("env")
+        env = env if isinstance(env, dict) else {}
+        kept = str(env.get(ms.MCP_URL_ENV) or "").strip() or None
+        self.had = env.get(ms.ACCOUNT_ENV)
+        try:
+            # For this directory, the account it uses now, wherever that is set; user-wide, this file's.
+            self.kept_account = (ms.check_account(str(self.had)) if self.had is not None
+                                 else current_account(None, cwd) if here else None)
+        except ms.SettingsError:
+            self.kept_account = None  # a name that can't be one is never kept
+        # For this directory, as it sees them before and after (this file may name no URL of its own);
+        # user-wide, this file's own, wherever it is run from.
+        # With no settings file naming a URL yet, this session's can only be the shell's, which the next session
+        # gets too; once one has, this session's may be that file's, so only the files count.
+        self.shell = None if settings_mcp_url(cwd)[0] else (os.environ.get(ms.MCP_URL_ENV) or "").strip() or None
+        self.before = _host_of(self.next_url() if here else kept or ms.PRODUCTION_MCP_URL)
+
+    def next_url(self) -> str:
+        # What the next session uses: the settings files, else the shell's, else production.
+        return settings_mcp_url(self.cwd)[0] or self.shell or ms.PRODUCTION_MCP_URL
+
+    def account(self, given: Optional[str], after: str) -> Tuple[Optional[str], Optional[str]]:
+        """(the account, what PATH names: an account, "" for none, None to leave it out) once the URL is after."""
+        account = ms.check_account(given)
+        if given is None and (self.had is not None or self.kept_account):
+            # Without --account, the account stays while the API host does; a directory moved to another
+            # environment names none. Emptied, not removed, so this file keeps deciding over the user's settings
+            # and over whatever this session started with.
+            account = self.kept_account if self.before is not None and _host_of(after) == self.before else None
+        # This directory's file always names its account, or none (""): it decides, whatever else sets one.
+        # User-wide, a file that never named one leaves a shell's MEZMO_ACCOUNT in play.
+        named = account or ("" if self.here or self.had is not None or given is not None else None)
+        return account, named
+
+
 # --- the preview ---------------------------------------------------------------------------------
 
 PLUGIN_ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
+# In a --here preview, for the account only the save finds: the token's own.
+TOKENS_ACCOUNT = "<its own account>"
+
+
+def planned_scope(cwd: pathlib.Path, url: str, url_given: bool, account_override: Optional[str], here: bool) -> str:
+    """The key scope save-key then saves for, after the url command the skill runs first when it names an MCP URL:
+    a changed environment leaves no account. With --here, the token's own account, which only the save finds."""
+    host = ms.api_host(url)
+    if here:
+        return f"{host}#{TOKENS_ACCOUNT}"
+    if url_given:
+        user = user_settings_path()
+        account, named = UrlPlan(user, cwd, False).account(account_override, url)
+        if named is not None and not _named_above(user, cwd):
+            return ms.key_scope(host, account)
+    return ms.key_scope(host, current_account(account_override, cwd))
+
+
+def _named_above(path: pathlib.Path, cwd: pathlib.Path) -> bool:
+    """Whether a settings file above PATH names MEZMO_ACCOUNT, so that one decides, as current_account reads them."""
+    import setup_notice
+
+    for other in setup_notice.settings_files(str(cwd), os.environ):
+        if pathlib.Path(other) == path:
+            return False
+        try:
+            env = _read_settings(pathlib.Path(other)).get("env")
+        except SetupError:
+            continue
+        if isinstance(env, dict) and ms.ACCOUNT_ENV in env:
+            return True
+    return False
+
+
 def planned_writes(cwd: pathlib.Path, url: str, scope: str, here: bool, mcp_url_given: bool) -> list:
     """(where, what) for each place setup may write for url and scope, from the same functions its commands write
     with: config.json, the key store, the settings files and, for telemetry, claude_code_otel.py's settings file."""
-    store = ms.key_store() or ms.best_store()
     rows = [(str(ms.config_path()), "the ledger and governance switches, which tools' output is kept and the key"
-                                    " store's name; never a key"),
-            (ms.key_location(store, ms.PAT, scope), f"the personal access token for {ms.scope_label(scope)}"
-             + (", or for the account the token belongs to" if here else ""))]
+                                    " store's name; never a key")]
+    recorded = ms.key_store()
+    for index, where in enumerate(ms.planned_key_locations(recorded, ms.best_store(), ms.PAT, scope)):
+        rows.append((where, f"the personal access token for {ms.scope_label(scope)}" if not index
+                     else f"the same token instead, only if {recorded or ms.best_store()} refuses it"))
     if here:
         rows.append((str(local_settings_path(cwd)), f"env {ms.MCP_URL_ENV} and {ms.ACCOUNT_ENV}, for this project"
                                                     " only"))
@@ -844,10 +927,14 @@ def plugin_parts(url: str) -> list:
     return lines
 
 
-def preview(cwd: pathlib.Path, url_override: Optional[str], account_override: Optional[str], here: bool) -> int:
-    """Print what setup may change and what Mezmo records, before any write. Reads only: writes nothing."""
+def preview(cwd: pathlib.Path, args: argparse.Namespace) -> int:
+    """Print what setup may change and what Mezmo records, before any write, for the inputs setup's commands then
+    take (args: --mcp-url, --account, --here, --keep-output-for, --ledger and --governance). Writes nothing."""
+    url_override, here = args.mcp_url, args.here
     url = current_url(url_override, cwd)[0] or ms.PRODUCTION_MCP_URL
-    scope = ms.key_scope(ms.api_host(url), current_account(account_override, cwd))
+    scope = planned_scope(cwd, url, bool(url_override), args.account, here)
+    # config.json as set then leaves it: the output kept is what the ledger records.
+    planned = ms.with_keep_output_for(config(), args.keep_output_for)
     print("Setup has written nothing yet. If you go on, it may write:")
     for where, what in planned_writes(cwd, url, scope, here, bool(url_override)):
         print(f"  {where}: {what}")
@@ -855,8 +942,11 @@ def preview(cwd: pathlib.Path, url_override: Optional[str], account_override: Op
           " token is saved:")
     for line in plugin_parts(url):
         print(line)
-    for line in ms.privacy_summary(ms.api_base(url), "each Bash and MCP tool call"):
+    governance = None if args.governance is None else args.governance == "on"
+    for line in ms.privacy_summary(ms.api_base(url), "each Bash and MCP tool call", planned, governance):
         print(line)
+    if args.ledger == "off":
+        print("  The ledger is off, as you asked: none of the ledger's records are sent.")
     return 0
 
 
@@ -960,6 +1050,10 @@ def _parser() -> argparse.ArgumentParser:
     look_first.add_argument("--mcp-url", help="for this MCP URL's environment instead of the one the settings files name")
     look_first.add_argument("--account", help="for this account instead of the one the settings files name ('' for none)")
     look_first.add_argument("--here", action="store_true", help="setup for this directory only (--here)")
+    # set's inputs, so the preview shows what set then saves; never a key or a key file.
+    look_first.add_argument("--ledger", choices=("on", "off"))
+    look_first.add_argument("--governance", choices=("on", "off"))
+    look_first.add_argument("--keep-output-for", metavar="TOOLS", help="as set takes it")
     gone = sub.add_parser("remove", help="Delete the settings, this host's keys and MEZMO_MCP_URL")
     gone.add_argument("--here", action="store_true", help="only clear this directory's MEZMO_MCP_URL")
     look = sub.add_parser("scan", help="List what this machine could send to Mezmo; changes nothing", allow_abbrev=False)
@@ -993,40 +1087,11 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
             value = None if args.default else args.mcp_url.strip() if args.mcp_url else kept
             if value is not None:
                 ms.api_base(value)
-            account = ms.check_account(args.account)
-            had = (env or {}).get(ms.ACCOUNT_ENV)
-            try:
-                # For this directory, the account it uses now, wherever that is set; user-wide, this file's.
-                kept_account = (ms.check_account(str(had)) if had is not None
-                                else current_account(None, cwd) if args.here else None)
-            except ms.SettingsError:
-                kept_account = None  # a name that can't be one is never kept
-
-            def host_of(url: str) -> Optional[str]:
-                try:
-                    return ms.api_host(url)
-                except ms.SettingsError:
-                    return None
-            # For this directory, as it sees them before and after (this file may name no URL of its own);
-            # user-wide, this file's own, wherever it is run from.
-            # With no settings file naming a URL yet, this session's can only be the shell's, which the next session
-            # gets too; once one has, this session's may be that file's, so only the files count.
-            shell = None if settings_mcp_url(cwd)[0] else (os.environ.get(ms.MCP_URL_ENV) or "").strip() or None
-
-            def next_url() -> str:
-                # What the next session uses: the settings files, else the shell's, else production.
-                return settings_mcp_url(cwd)[0] or shell or ms.PRODUCTION_MCP_URL
-            before = host_of(next_url() if args.here else kept or ms.PRODUCTION_MCP_URL)
+            ms.check_account(args.account)  # before any write
+            plan = UrlPlan(path, cwd, args.here)
             changed = set_env(path, {ms.MCP_URL_ENV: value})
-            after = next_url() if args.here else value or ms.PRODUCTION_MCP_URL
-            if args.account is None and (had is not None or kept_account):
-                # Without --account, the account stays while the API host does; a directory moved to another
-                # environment names none. Emptied, not removed, so this file keeps deciding over the user's settings
-                # and over whatever this session started with.
-                account = kept_account if before is not None and host_of(after) == before else None
-            # This directory's file always names its account, or none (""): it decides, whatever else sets one.
-            # User-wide, a file that never named one leaves a shell's MEZMO_ACCOUNT in play.
-            named = account or ("" if args.here or had is not None or args.account is not None else None)
+            after = plan.next_url() if args.here else value or ms.PRODUCTION_MCP_URL
+            account, named = plan.account(args.account, after)
             changed = set_env(path, {ms.ACCOUNT_ENV: named}) or changed
             what = f"MEZMO_MCP_URL={value}" if value else f"no MEZMO_MCP_URL, so {after}"
             what += (f" and MEZMO_ACCOUNT={account}" if account
@@ -1143,12 +1208,7 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
                         fix = " save one with save-key --kind pat first." if chosen.kind == ms.PAT else ""
                         raise SetupError(f"{chosen.problem}:{fix} Nothing was saved.")
                 data = ms.with_governance(data, host, args.governance == "on")
-            if args.keep_output_for is not None:
-                listed = ms.parse_keep_output_for(args.keep_output_for)
-                if listed is None:
-                    data.pop("keep_output_for", None)
-                else:
-                    data["keep_output_for"] = listed
+            data = ms.with_keep_output_for(data, args.keep_output_for)
             ms.write_config(data)
             if moved_host is not None:
                 print(f"ok    {ms.moved_to_pat_note(moved_host)}")
@@ -1168,7 +1228,7 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
         if args.command == "check":
             return check(send, cwd, args.mcp_url, args.account)
         if args.command == "preview":
-            return preview(cwd, args.mcp_url, args.account, args.here)
+            return preview(cwd, args)
         if args.command == "remove":
             return remove(args.here, cwd)
         if args.command == "scan":
