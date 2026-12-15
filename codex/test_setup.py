@@ -282,7 +282,13 @@ class SetupTests(SettingsCase):
         # It never asks which environment: only the token, and whether to turn governance on.
         self.assertFalse(any("URL" in prompt for prompt in self.prompts))
         self.assertTrue(any("User Preferences > Access Tokens" in prompt for prompt in self.prompts))
-        # LOG-25780: with no token saved, the signup link is printed before the prompt asks for one.
+        # LOG-25780: the signup link is experimental, so it is off here.
+        self.assertNotIn("account/signup", text)
+
+    def test_with_the_flag_the_signup_link_is_printed_before_the_prompt(self) -> None:
+        with patch.dict(os.environ, {"MEZMO_EXPERIMENTAL": "signup-link"}):
+            code, text = self.run_setup("darwin", lambda name: f"/usr/bin/{name}", FakeStore())
+        self.assertEqual(code, 0, text)
         self.assertIn("https://app.mezmo.com/account/signup?utm_source=codex-plugin", text)
         # The token is checked with the ledger beside the MCP URL, and nothing is recorded.
         self.assertEqual(self.sent, [("POST", f"https://{PRODUCTION_HOST}/v1/audit/events", KEY, b"[]")])
@@ -483,7 +489,11 @@ class NonInteractiveTests(NonInteractiveCase):
         self.assertEqual(code, 1)
         self.assertIn("no personal access token to save for api.mezmo.com", text)
         self.assertIn("User Preferences > Access Tokens", text)
-        # LOG-25780: the signup link, tagged for Codex, comes before the token page.
+        self.assertNotIn("account/signup", text)
+        # LOG-25780: with the flag, the signup link, tagged for Codex, comes before the token page.
+        with patch.dict(os.environ, {"MEZMO_EXPERIMENTAL": "signup-link"}):
+            code, text = self.main()
+        self.assertEqual(code, 1)
         signup = text.index("https://app.mezmo.com/account/signup?utm_source=codex-plugin")
         self.assertLess(signup, text.index("User Preferences > Access Tokens"))
 
@@ -568,9 +578,14 @@ class NonInteractiveTests(NonInteractiveCase):
         code, text = self.main("--status")
         self.assertEqual(code, 1)
         self.assertIn("not set up", text)
+        self.assertIn("User Preferences > Access Tokens", text)
+        self.assertNotIn("account/signup", text)
+        with patch.dict(os.environ, {"MEZMO_EXPERIMENTAL": "signup-link"}):
+            text = self.main("--status")[1]
         signup = text.index("https://app.mezmo.com/account/signup?utm_source=codex-plugin")
         self.assertLess(signup, text.index("User Preferences > Access Tokens"))
 
+    @patch.dict(os.environ, {"MEZMO_EXPERIMENTAL": "signup-link"})
     def test_status_for_a_named_environment_gives_that_environments_signup_link(self) -> None:
         # Setup for another environment wants its token, so status must not send a new user to production.
         dev = "https://mcp.use.dev.mezmo.it/mcp"
@@ -597,6 +612,7 @@ class NonInteractiveTests(NonInteractiveCase):
         self.assertEqual(code, 1)
         self.assertIn("FAIL: ", text)
 
+    @patch.dict(os.environ, {"MEZMO_EXPERIMENTAL": "signup-link"})
     def test_status_gives_the_signup_link_when_the_key_store_hides_a_missing_token(self) -> None:
         # Inside Codex's sandbox the Keychain and secret-tool say "not found" either way, so the link is conditional.
         dev = "https://mcp.use.dev.mezmo.it/mcp"

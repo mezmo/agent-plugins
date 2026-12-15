@@ -73,7 +73,8 @@ KINDS = (PAT, GOVERNANCE)
 PAT_WHERE = "create one in Mezmo under User Preferences > Access Tokens"
 GOVERNANCE_WHERE = "create one in Mezmo under Organization > API Keys, for the service account bound to your agent"
 
-# Setup with no personal access token gives the signup link first, then the token page (LOG-25780). The link's source
+# Setup with no personal access token gives the token page; with the signup-link flag, the signup link comes first
+# (LOG-25780). It is experimental until the link leads to a signup form (LOG-25777). The link's source
 # tag counts trials started from an agent (MEZMOPM-24), in the parameter the web team named (LOG-25777).
 SIGNUP_PATH = "/account/signup"
 SIGNUP_SOURCE_PARAM = "utm_source"
@@ -664,15 +665,21 @@ def signup_url(agent: str, url: str) -> str:
 
 
 def no_token_steps(agent: str, url: str, back: str) -> List[str]:
-    """What setup says when no token of either kind is saved: the signup link first, for a person with no Mezmo
-    account, then the token page, then back to setup ("back" says how). An MCP URL with no web app beside it gets
-    the token page alone."""
+    """What setup says when no token of either kind is saved: the token page, then back to setup ("back" says how).
+    While MEZMO_EXPERIMENTAL names signup-link, the signup link comes first, for a person with no Mezmo account;
+    not for an MCP URL with no web app beside it. Never raises: a misspelt flag is named in a line of its own."""
+    token_page = [f"C{PAT_WHERE[1:]}, then {back}."]
+    try:
+        if not experimental("signup-link"):
+            return token_page
+    except SettingsError as error:
+        return [*token_page, f"{error}."]
     try:
         app, signup = app_base(url), signup_url(agent, url)
     except SettingsError:
-        return [f"No personal access token: {PAT_WHERE}, then {back}."]
+        return token_page
     return [
-        f"No Mezmo account yet? Sign up first: {signup}",
+        f"[experimental: signup-link] No Mezmo account yet? Sign up first: {signup}",
         f"Then sign in at {app} and create a personal access token under User Preferences > Access Tokens.",
         f"Come back with the token: {back}.",
     ]
@@ -954,6 +961,8 @@ EXPERIMENTAL_FLAGS = {
     "scan": "sd:13361",
     # Setup's first-pipeline: preview, or with --apply build, a first pipeline from a scan finding.
     "first-pipeline": "sd:13362",
+    # Setup gives the signup link before the token page; off until the link leads to a signup form.
+    "signup-link": "LOG-25777",
 }
 
 

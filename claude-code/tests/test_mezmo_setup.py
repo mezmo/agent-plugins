@@ -764,7 +764,11 @@ class CheckAndStatusTests(SetupTestCase):
         self.assertEqual(code, 0)
         self.assertIn("MCP URL:    https://mcp.mezmo.com/mcp (default)", out)
         self.assertIn("Not set up: run /mezmo:setup.", out)
-        # LOG-25780: no token yet, so the signup link comes first, then the token page.
+        # LOG-25780: no token yet, so the token page; with the flag, the signup link comes first.
+        self.assertIn("User Preferences > Access Tokens", out)
+        self.assertNotIn("account/signup", out)
+        os.environ["MEZMO_EXPERIMENTAL"] = "signup-link"
+        out = self.run_setup("status")[1]
         signup = out.index("https://app.mezmo.com/account/signup?utm_source=claude-code-plugin")
         self.assertLess(signup, out.index("User Preferences > Access Tokens"))
 
@@ -772,6 +776,7 @@ class CheckAndStatusTests(SetupTestCase):
         mezmo_env.write_settings(str(self.home), governance=False, ledger=True, pat=None, governance_key=None,
                                  host="api.use.dev.mezmo.it")
         os.environ["MEZMO_MCP_URL"] = DEV
+        os.environ["MEZMO_EXPERIMENTAL"] = "signup-link"
         code, out, _ = self.run_setup("status")
         self.assertEqual(code, 0, out)
         signup = out.index("https://app.use.dev.mezmo.it/account/signup?utm_source=claude-code-plugin")
@@ -782,6 +787,7 @@ class CheckAndStatusTests(SetupTestCase):
     def test_status_for_a_named_environment_sends_the_person_back_to_that_environment(self) -> None:
         # The bare command would check the dev token with the saved environment's Mezmo. It repeats no URL: status
         # shows one without its query, and can't tell --here, so a rebuilt command could overwrite either.
+        os.environ["MEZMO_EXPERIMENTAL"] = "signup-link"
         for set_up in (False, True):
             with self.subTest(set_up=set_up):
                 if set_up:
