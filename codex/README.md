@@ -87,7 +87,9 @@ governance hook the first time it runs in a session before setup.
 Governance, the ledger and the Mezmo MCP each take either token. Setup
 records which one governance sends for each environment and keeps the other
 saved. A rerun keeps the recorded one. With both saved and none recorded, as
-after an update, governance sends the service key. The ledger and the Mezmo
+after an update, governance sends the service key. With a 0.12.x Claude Code
+plugin sharing this setup, the last setup either plugin ran decides, and both
+send the same token. The ledger and the Mezmo
 MCP send the personal access token, else the service key. To choose or switch:
 
 ```bash

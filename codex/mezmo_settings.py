@@ -320,8 +320,8 @@ def has_accounts(config: Optional[dict], host: str) -> bool:
 
 
 # config.json's list of hosts whose governance runs on the personal access token. Setup keeps it in step with
-# CREDENTIAL, so a plugin of 0.12.x, which reads only this list, sends the same key; read alone, it records a
-# personal access token choice.
+# CREDENTIAL, so a plugin of 0.12.x, which reads and changes only this list, sends the same key; read alone, it
+# records a personal access token choice. A list that disagrees with CREDENTIAL is that plugin's later change.
 ON_PAT = "governance_on_personal_access_token"
 # config.json's governance credential by API host: PAT or GOVERNANCE, the key kind setup recorded for it.
 CREDENTIAL = "governance_credential"
@@ -344,13 +344,16 @@ def with_governance_on_pat(config: dict, host: str, on_pat: bool = True) -> dict
 
 
 def governance_credential(config: Optional[dict], host: str) -> Optional[str]:
-    """The key kind, PAT or GOVERNANCE, setup recorded for host's governance; None when it recorded none. A host in
-    an older setup's ON_PAT list, with no CREDENTIAL entry, reads as PAT."""
+    """The key kind, PAT or GOVERNANCE, setup recorded for host's governance; None when it recorded none. A 0.12.x
+    plugin sharing config.json changes only ON_PAT, so its change wins over CREDENTIAL: a host it added reads as PAT,
+    and one it took out, though CREDENTIAL says PAT, as none, so both plugins send a saved service token."""
+    if governance_on_pat(config, host):
+        return PAT
     chosen = (config or {}).get(CREDENTIAL)
     for name, kind in (chosen.items() if isinstance(chosen, dict) else ()):
-        if isinstance(name, str) and governance_host(name) == governance_host(host) and kind in KINDS:
-            return kind
-    return PAT if governance_on_pat(config, host) else None
+        if isinstance(name, str) and governance_host(name) == governance_host(host) and kind == GOVERNANCE:
+            return GOVERNANCE
+    return None
 
 
 def with_governance_credential(config: dict, host: str, kind: str) -> dict:
