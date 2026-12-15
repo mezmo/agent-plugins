@@ -862,13 +862,20 @@ def planned_writes(mcp_url: str, host: str, platform: Optional[str] = None) -> L
         *((where, f"the personal access token for {host}" if not index
            else f"the same token instead, only if {store_name(recorded or best)} refuses it")
           for index, where in enumerate(mezmo_settings.planned_key_locations(recorded, best, mezmo_settings.PAT, host))),
+        *((where, "only if you give setup a service token (--governance-key-file): that token, beside the personal"
+                  " access token")
+          for where in mezmo_settings.planned_key_locations(recorded, best, mezmo_settings.GOVERNANCE, host)),
         (str(codex_config), f"the [mcp_servers.mezmo] table: {shown_url(mcp_url)}, with only "
                             f"{' and '.join(MCP_TOOLS)} turned on, run without asking{linked}"),
     ]
     if text:
-        rows.append((str(backup_path(codex_config)), "config.toml as it was, before setup changes it"))
-    rows.append((str(mezmo_settings.codex_env_path()), f"the line {mezmo_settings.CODEX_HELPER_GRANT}=1, so the MCP"
-                                                       " header helper may read the token"))
+        # write_codex_config keeps the backup beside the file it writes: a link's target.
+        rows.append((str(backup_path(real)), "config.toml as it was, before setup changes it"))
+    env = mezmo_settings.codex_env_path()
+    env_real = Path(os.path.realpath(env))  # write_grant writes a link's target
+    env_linked = f" (a link: setup writes {env_real})" if env_real != Path(os.path.abspath(env)) else ""
+    rows.append((str(env), f"the line {mezmo_settings.CODEX_HELPER_GRANT}=1, so the MCP header helper may read the"
+                           f" token{env_linked}"))
     rows += [(str(helper_dir() / name), "a copy of the MCP header helper Codex runs") for name in HELPER_FILES]
     rows.append((str(mezmo_settings.launcher_path()), "a command that runs this setup again"))
     return rows
@@ -881,29 +888,55 @@ def plugin_hooks(path: Path = HOOKS_FILE) -> List[str]:
     """The hooks the plugin declares, which setup never writes, from its own hooks.json."""
     try:
         hooks = json.loads(path.read_text(encoding="utf-8")).get("hooks") or {}
+        if not isinstance(hooks, dict):
+            raise ValueError("its hooks aren't an object")
     except (OSError, ValueError, AttributeError) as error:
         return [f"  can't read {path}: {error}"]
     lines = []
     for event, groups in hooks.items():
+        # A record of another shape is skipped, not a crash: the preview still shows the rest.
         for group in groups if isinstance(groups, list) else []:
-            for hook in group.get("hooks") or [] if isinstance(group, dict) else []:
-                lines.append(f"  hook {event}: {hook.get('statusMessage') or hook.get('command')}")
+            listed = group.get("hooks") if isinstance(group, dict) else None
+            for hook in listed if isinstance(listed, list) else []:
+                if isinstance(hook, dict):
+                    lines.append(f"  hook {event}: {hook.get('statusMessage') or hook.get('command')}")
     return lines
+
+
+def switch_writes(choices: "Choices") -> List[Tuple[str, str]]:
+    """What switch_off writes: config.json's switches, and nothing else."""
+    turned = []
+    if choices.governance is False:
+        host = mezmo_settings.client_api_host(mezmo_settings.CODEX)
+        turned.append(f"Mezmo Governance off for {host}" if host else "Mezmo Governance off for every environment")
+    if choices.ledger is False:
+        turned.append("the ledger off")
+    return [(str(mezmo_settings.config_path()), f"only {' and '.join(turned)}; the keys, the MCP entry, the helper"
+                                                " and the launcher stay as they are")]
 
 
 def preview(choices: "Choices") -> int:
     """Print what setup would change and what Mezmo records, for the inputs setup then takes (--mcp-url,
     --keep-output-for, --ledger and --governance). Reads only: writes nothing and sends nothing."""
+    old = mezmo_settings.read_config() or {}
+    if old.get("unreadable"):
+        # As setup stops: it never replaces a config.json it can't read.
+        print(f"FAIL  {mezmo_settings.config_path()} can't be read. Fix or delete it, then run setup again."
+              " Nothing was written.", file=sys.stderr)
+        return 1
     try:
         url = check_url(choices.mcp_url, "the MCP URL") if choices.mcp_url else current_mcp_url()
         host = mezmo_settings.api_host(url)
+        # As setup decides: a run that only turns switches off writes config.json and nothing else.
+        rows = switch_writes(choices) if old and switches_off_only(choices) and codex_set_up() \
+            else planned_writes(url, host)
     except (SetupError, mezmo_settings.SettingsError) as error:
         print(f"FAIL  {error}. Nothing was written.", file=sys.stderr)
         return 1
     # config.json as setup then leaves it: the output kept is what the ledger records.
-    planned = mezmo_settings.with_keep_output_for(mezmo_settings.read_config() or {}, choices.keep_output_for)
+    planned = mezmo_settings.with_keep_output_for(old, choices.keep_output_for)
     print("Setup has written nothing yet. When you run it, it writes:")
-    for where, what in planned_writes(url, host):
+    for where, what in rows:
         print(f"  {where}: {what}")
     print("The plugin brings its own hooks; setup writes none of them, and Codex runs them only once you trust them"
           " in /hooks:")

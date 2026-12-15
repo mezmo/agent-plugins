@@ -803,6 +803,91 @@ class PreviewTests(NonInteractiveCase):
         self.assertIn(f"can't read {broken}", mezmo_setup.plugin_hooks(broken)[0])
         self.assertIn("can't read", mezmo_setup.plugin_hooks(self.dir.parent / "missing.json")[0])
 
+    def written_since(self, before: dict) -> list:
+        """Files changed since before, by the path written: a link is written through its target."""
+        return sorted(str(path) for path, data in self.files().items()
+                      if before.get(path) != data and not path.is_symlink())
+
+    def test_a_switch_only_run_previews_only_its_switch_write(self) -> None:
+        # Setup's switch_off writes config.json alone once Codex is set up: the preview says so, not a full install.
+        self.assertEqual(self.main("--key-file", str(self.key_file()), "--delete-key-file")[0], 0)
+        for argv in (("--governance", "off"), ("--ledger", "off"), ("--governance", "off", "--ledger", "off")):
+            with self.subTest(argv=argv):
+                before = self.files()
+                code, preview = self.main("--preview", *argv)
+                self.assertEqual(code, 0, preview)
+                self.assertEqual(self.files(), before)
+                code, text = self.main(*argv)
+                self.assertEqual(code, 0, text)
+                written = self.written_since(before)
+                # Unchanged when the switch was off already: never any file but config.json.
+                self.assertLessEqual(set(written), {str(mezmo_settings.config_path())})
+                listed = [line for line in preview.splitlines() if line.startswith("  /")]
+                self.assertEqual(len(listed), 1, listed)
+                self.assertIn("the keys, the MCP entry, the helper and the launcher stay as they are", listed[0])
+
+    def test_linked_codex_files_are_previewed_where_setup_writes_them(self) -> None:
+        # A dotfiles link: write_codex_config and write_grant write the link's target, the backup beside it.
+        dotfiles = self.dir.parent / "dotfiles"
+        dotfiles.mkdir()
+        (dotfiles / "config.toml").write_text('model = "o3"\n', encoding="utf-8")
+        (dotfiles / ".env").write_text("OTHER=1\n", encoding="utf-8")
+        self.codex.mkdir()
+        (self.codex / "config.toml").symlink_to(dotfiles / "config.toml")
+        (self.codex / ".env").symlink_to(dotfiles / ".env")
+        self.assertEqual(mezmo_settings.codex_env_path(), self.codex / ".env")
+        before = self.files()
+        code, preview = self.main("--preview")
+        self.assertEqual(code, 0, preview)
+        code, text = self.main("--key-file", str(self.key_file()), "--delete-key-file")
+        self.assertEqual(code, 0, text)
+        written = self.written_since(before)
+        self.assertIn(str(dotfiles / "config.toml.mezmo-backup"), written)
+        for path in written:
+            with self.subTest(path=path):
+                self.assertIn(path, preview)
+
+    def test_a_service_tokens_key_file_is_in_the_preview(self) -> None:
+        # --governance-key-file saves a second key: the preview names where, though it takes no key file itself.
+        before = self.files()
+        code, preview = self.main("--preview", "--governance", "on")
+        self.assertEqual(code, 0, preview)
+        code, text = self.main("--key-file", str(self.key_file()), "--governance", "on",
+                               "--governance-key-file", str(self.key_file(GOVERNANCE_KEY)), "--delete-key-file")
+        self.assertEqual(code, 0, text)
+        governance = str(mezmo_settings.key_path(mezmo_settings.GOVERNANCE, PRODUCTION_HOST))
+        self.assertIn(governance, self.written_since(before))
+        for path in self.written_since(before):
+            with self.subTest(path=path):
+                self.assertIn(path, preview)
+
+    def test_hook_records_of_another_shape_leave_the_preview_whole(self) -> None:
+        path = self.dir.parent / "hooks.json"
+        for hooks in ([], {"PreToolUse": [{"hooks": {"command": "x"}}]}, {"PreToolUse": [{"hooks": ["x", None]}]},
+                      {"PreToolUse": [{"hooks": [{"statusMessage": "Checking"}, 7]}]}):
+            with self.subTest(hooks=hooks):
+                path.write_text(json.dumps({"hooks": hooks}), encoding="utf-8")
+                lines = mezmo_setup.plugin_hooks(path)
+                self.assertTrue(all(line.startswith("  ") for line in lines), lines)
+
+    def test_an_unreadable_settings_file_fails_the_preview_as_it_fails_setup(self) -> None:
+        self.codex.mkdir()
+        for name, make in (("config.toml", lambda path: path.mkdir()),
+                           ("config.toml", lambda path: path.write_bytes(b"model = \"\xff\"\n")),
+                           ("config.json", lambda path: path.write_text("{broken", encoding="utf-8"))):
+            with self.subTest(name=name):
+                self.setUp()
+                self.codex.mkdir(exist_ok=True)
+                folder = self.codex if name == "config.toml" else self.dir
+                folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+                make(folder / name)
+                for argv in ((), ("--mcp-url", DEV_MCP)):
+                    code, text = self.main("--preview", *argv)
+                    self.assertEqual(code, 1, text)
+                    self.assertIn("FAIL", text)
+                    self.assertIn("Nothing was written", text)
+                    self.assertNotIn("Traceback", text)
+
     def test_the_preview_takes_no_key_file(self) -> None:
         with self.assertRaises(SystemExit):
             with redirect_stderr(StringIO()):
