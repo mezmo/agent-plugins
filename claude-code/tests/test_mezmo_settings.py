@@ -693,6 +693,15 @@ class ExperimentalFlagTests(unittest.TestCase):
             # A Jira ticket, or for a feature still in trial, the work item that takes it out of experimental.
             self.assertRegex(ticket, r"^([A-Z]+-\d+|sd:\d+)$", flag)
 
+    def test_the_readme_documents_every_flag_with_its_ticket_and_how_to_turn_it_on(self) -> None:
+        text = (ROOT / "README.md").read_text(encoding="utf-8")
+        section = text[text.index("### Experimental demo flags"):]
+        section = section[:section.index("\n## ")]
+        rows = [[cell.strip() for cell in line.strip("|").split(" | ")]
+                for line in section.splitlines() if line.startswith("| `")]
+        self.assertEqual({row[0].strip("`"): row[-1] for row in rows}, ms.EXPERIMENTAL_FLAGS)
+        self.assertIn("MEZMO_EXPERIMENTAL=scan,signup-link claude", section)
+
 
 class ConnectAgentTests(unittest.TestCase):
     def setUp(self) -> None:
