@@ -209,6 +209,8 @@ them.
 To try the plugin for one session without installing it, run
 `claude --plugin-dir /path/to/agent-plugins/claude-code`.
 
+For CI or a service, see [Run with no person or terminal](../docs/run-unattended.md).
+
 ## Verify
 
 Setup checks your Claude version before asking for a token. The marketplace can install
