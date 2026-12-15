@@ -231,10 +231,12 @@ def test_probe() -> dict:
     })
 
 
-def connect_agent(key: str, url: str, send: Transport, scope: Optional[str] = None) -> None:
+def connect_agent(key: str, url: str, send: Transport, scope: Optional[str] = None,
+                  owner: Optional[Tuple[Optional[str], str]] = None) -> None:
     """Register the agent for the personal access token and run the test call. Raises SetupError, having said what
     failed and who can fix it, unless Mezmo Governance answered the test call. scope is the key scope (API host,
-    and account) whose governance switch the failure message names; by default url's API host."""
+    and account) whose governance switch the failure message names; by default url's API host. owner: (account id,
+    company) of a token not saved yet, as looked up, for the admin's message; by default config.json's record."""
     base, host = ms.api_base(url), scope or ms.api_host(url)
     # Nothing is saved on a failure, so governance stays as config.json has it: say which that is.
     state = f"Mezmo Governance is still {'on' if ms.governance_on_for(host) else 'off'} for {ms.scope_label(host)}"
@@ -244,15 +246,16 @@ def connect_agent(key: str, url: str, send: Transport, scope: Optional[str] = No
     except OSError as error:
         raise SetupError(f"Couldn't reach Mezmo Governance at {base}: {error}. Nothing was saved; {state}.") from error
     print(("ok    " if result.ok else "FAIL  ") + result.detail)
-    for line in ms.admin_request(result, account_label(host)):
+    for line in ms.admin_request(result, account_label(host, owner)):
         print(line)
     if not result.ok:
         raise SetupError(f"Nothing was saved; {state}.")
 
 
-def account_label(scope: str) -> str:
-    """The account a key scope is, for a person: its id and company name when setup looked them up, else the scope."""
-    owner = ms.token_account(ms.read_config(), scope)
+def account_label(scope: str, owner: Optional[Tuple[Optional[str], str]] = None) -> str:
+    """The account a key scope is, for a person: its id and company name when setup looked them up (owner, else
+    config.json's record of the saved token), else the scope."""
+    owner = owner or ms.token_account(ms.read_config(), scope)
     if owner and owner[0]:
         return f"{owner[0]}" + (f" ({owner[1]})" if owner[1] else "") + f" on {scope.partition('#')[0]}"
     return ms.scope_label(scope)
@@ -472,7 +475,8 @@ def save_key(kind: str, key: str, url: str, send: Transport = mc.http_request, p
     # config() refuses an unreadable config.json before any request.
     if kind == ms.PAT and ms.governance_decided(config(), host) and ms.governance_key(host).kind == ms.PAT:
         # Governance runs on this token once it is saved, so it needs its agent first.
-        connect_agent(key, url, send, host)
+        # This token's own account, as just looked up: config.json still names the one it replaces.
+        connect_agent(key, url, send, host, (found, company))
     # Read after the check, which can take seconds, so a change the Codex plugin made meanwhile is kept.
     data = config()
     recorded = data.get("key_store") if data.get("key_store") in ms.KEY_STORES else None

@@ -137,7 +137,8 @@ check passes. If the governance test call fails, setup saves the rest with gover
 - Another active agent has this user and machine's instance id: an admin deactivates it.
 
 When only an admin can fix it, setup prints `Only a Mezmo admin can fix this: ask them for`
-what is missing, then a short message they can send their admin, naming the account and the
+what is missing, then a short message they can send their admin (for the two permissions, a new
+token that has them fixes it first), naming the account and the
 agent and never a key. If they pasted it to you, help them send it as is. The ledger switch is
 shared with the Claude Code plugin on this machine. Governance is on or off per Mezmo environment, and applies to Claude Code wherever it uses
 the same one. Ask them to tell you when

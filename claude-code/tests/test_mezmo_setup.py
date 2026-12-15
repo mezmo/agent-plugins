@@ -961,21 +961,24 @@ class OneKeyGovernanceTests(SetupTestCase):
     def test_a_failure_only_an_admin_can_fix_says_what_to_ask_for_and_drafts_the_message(self) -> None:
         # sd:13382: no default policy, an agent with no policy, or a 403 on registering the agent.
         name = ms.agent_identity()[0]
+        only = "Only a Mezmo admin can fix this: ask them for "
         cases = (
-            ({"/v3/governance/agent": (400, {"code": "ENODEFAULTPOLICY"})}, "a default policy for agents, or a"
+            ({"/v3/governance/agent": (400, {"code": "ENODEFAULTPOLICY"})}, only + "a default policy for agents, or a"
              " policy for this agent", "set a default policy for agents in Mezmo Governance"),
-            ({"/governance/workflow/authorize": (403, {"code": "EPOLICYUNASSIGNED"})}, "a default policy for agents",
+            ({"/governance/workflow/authorize": (403, {"code": "EPOLICYUNASSIGNED"})}, only + "a default policy for agents",
              "the account has no default policy for agents"),
             ({"/v3/governance/agent": (409, {}), "/governance/workflow/authorize": (403, {"code": "EPOLICYUNASSIGNED"})},
-             "a policy for this agent, or a default policy for agents", "assign my agent a policy"),
-            ({"/v3/governance/agent": (403, {})}, "the agent:write and service_account:read permissions",
+             only + "a policy for this agent, or a default policy for agents", "assign my agent a policy"),
+            # The token's own permissions, or the user's: a new token can fix it, else an admin.
+            ({"/v3/governance/agent": (403, {})}, "A token created with the agent:write and service_account:read"
+             " permissions fixes this; if your user can't give a token those, ask a Mezmo admin for them.",
              "grant my user the agent:write and service_account:read permissions"),
         )
         for answers, ask, message in cases:
             with self.subTest(ask=ask, answers=answers):
                 code, out, err = self.run_setup("set", "--governance", "on", send=FakeApi(**answers))
                 self.assertEqual(code, 1, out)
-                self.assertIn(f"Only a Mezmo admin can fix this: ask them for {ask}", out)
+                self.assertIn(ask, out)
                 self.assertIn("A message you can send them:", out)
                 draft = out[out.index("A message you can send them:"):]
                 self.assertIn(message, draft)
@@ -989,6 +992,24 @@ class OneKeyGovernanceTests(SetupTestCase):
             "set", "--governance", "on", send=FakeApi(**{"/governance/workflow/authorize": (403, {"code": "EAGENTINACTIVE"})}))
         self.assertEqual(code, 1)
         self.assertNotIn("A message you can send them", out)
+
+    def test_a_new_tokens_admin_ask_names_its_own_account_not_the_saved_one(self) -> None:
+        # A token for account B replaces account A's on the same host: the ask is for B, which config.json names
+        # only once the save is done.
+        ms.write_config({**ms.read_config(), "governance": {"api.mezmo.com": True},
+                         "accounts": {"api.mezmo.com": {"account": "accta", "company": "Old Co"}}})
+        token_id = "5f1e2d3c4b5a69788796a5b4"
+        api = FakeApi(**{
+            "/v3/auth/token": (200, {"data": [{"account_id": token_id, "user_id": "64f1c2e5a1b2c3d4e5f6a7b8"}]}),
+            f"/v3/auth/account/{token_id}": (200, {"data": {"account": "acctb", "company": "New Co"}}),
+            "/v3/governance/agent": (400, {"code": "ENODEFAULTPOLICY"})})
+        code, out, err = self.run_setup("save-key", "--kind", "pat", "--key-file",
+                                        ReviewFixTests.key_file(self, NEW_PAT), "--delete-key-file", send=api)
+        self.assertEqual(code, 1, out + err)
+        draft = out[out.index("A message you can send them:"):]
+        self.assertIn("Mezmo account: acctb (New Co) on api.mezmo.com", draft)
+        self.assertNotIn("accta", draft)
+        self.assert_no_token_written_or_shown(out, err)
 
     def test_admin_default_policy_puts_the_agent_on_an_allow_all_policy_with_the_admin_key(self) -> None:
         # MEZMO_EXPERIMENTAL=admin-default-policy, a bridge until LOG-25677 (mezmo_settings.default_policy_bridge).

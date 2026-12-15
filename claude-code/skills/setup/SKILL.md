@@ -243,8 +243,9 @@ off and exits 1. Relay what it names, and who can fix it:
   `access_token:read`): an admin grants it, or the user makes a token that has it.
 
 When only an admin can fix it, setup prints `Only a Mezmo admin can fix this: ask them for`
-what is missing (a default policy for agents, a policy for this agent, or the two permissions),
-then a short message the user can send their admin. It names the account and the agent, never a
+what is missing (a default policy for agents, or a policy for this agent), then a short message
+the user can send their admin. For the two permissions it says a new token that has them fixes
+it, and drafts the message for when the user's own role can't give a token those. It names the account and the agent, never a
 key. Show the user both, as printed, and offer no workaround.
 - Another active agent has this user and machine's instance id: an admin deactivates it.
 

@@ -950,6 +950,11 @@ ADMIN_ASKS = {
     ASK_PERMISSION: ("my user lacks the agent:write or service_account:read permission",
                      "grant my user the agent:write and service_account:read permissions"),
 }
+# The first line admin_request prints, by ask: a token's own permissions the person can fix with a new token.
+ADMIN_LEAD = {
+    ASK_PERMISSION: "A token created with the agent:write and service_account:read permissions fixes this; if your"
+                    " user can't give a token those, ask a Mezmo admin for them.",
+}
 
 
 class AgentCheck(NamedTuple):
@@ -967,8 +972,9 @@ def admin_request(check: AgentCheck, account: str) -> List[str]:
         return []
     name, instance_id = agent_identity()
     why, give = ADMIN_ASKS[check.admin_ask]
+    lead = ADMIN_LEAD.get(check.admin_ask) or f"Only a Mezmo admin can fix this: ask them for {check.admin_ask}."
     return [
-        f"Only a Mezmo admin can fix this: ask them for {check.admin_ask}. A message you can send them:",
+        f"{lead} A message you can send them:",
         f"  I'm setting up Mezmo Governance for my coding agent {name!r} (instance id {instance_id}; Mezmo account:"
         f" {account}), and setup stopped because {why}. Could you {give}? I'll run setup again after.",
     ]

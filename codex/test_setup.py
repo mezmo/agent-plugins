@@ -967,19 +967,23 @@ class OneKeyGovernanceTests(NonInteractiveCase):
              " policy for this agent"),
             ({"/v3/governance/agent": (409, {}), "/governance/workflow/authorize": (403, {"code": "EPOLICYUNASSIGNED"})},
              "a policy for this agent, or a default policy for agents"),
-            ({"/v3/governance/agent": (403, {})}, "the agent:write and service_account:read permissions"),
         )
+        only = "Only a Mezmo admin can fix this: ask them for "
+        # The token's own permissions, or the user's: a new token can fix it, else an admin.
+        cases = tuple((answers, only + ask) for answers, ask in cases) + (
+            ({"/v3/governance/agent": (403, {})}, "A token created with the agent:write and service_account:read"
+             " permissions fixes this; if your user can't give a token those, ask a Mezmo admin for them."),)
         for answers, ask in cases:
             with self.subTest(ask=ask):
                 self.send = self.api(**answers)
                 code, text = self.main("--key-file", str(self.key_file()), "--delete-key-file", "--governance", "on")
                 self.assertEqual(code, 1, text)
-                self.assertIn(f"Only a Mezmo admin can fix this: ask them for {ask}", text)
+                self.assertIn(ask, text)
                 draft = text[text.index("A message you can send them:"):]
                 self.assertIn(repr(name), draft)
                 self.assertIn("Mezmo account: api.mezmo.com", draft)
                 # After the FAIL line it explains.
-                self.assertLess(text.index("FAIL"), text.index("Only a Mezmo admin"))
+                self.assertLess(text.index("FAIL"), text.index(ask))
                 self.assertNotIn("Traceback", text)
                 self.assert_no_token_written()
 
