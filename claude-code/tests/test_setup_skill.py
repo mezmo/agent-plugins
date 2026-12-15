@@ -18,6 +18,13 @@ class SetupSkillTests(unittest.TestCase):
         self.assertIn("`mcp__plugin_mezmo_mezmo__<tool>`", self.text)
         self.assertNotIn("mcp__mezmo__", self.text)
 
+    def test_a_move_to_another_account_is_previewed_before_the_token_is_saved(self) -> None:
+        # The first preview named the account the project had; the other account's governance may already be on.
+        pat = self.text[self.text.index("## 4. "):self.text.index("## 5. ")]
+        move = pat.index("only for a move, run the preview again with the `--account <id>` it names and `--here`")
+        yes = pat.index("Only after a yes, run `save-key` again with that `--account <id>`", move)
+        self.assertLess(yes, pat.index("set --ledger on"))
+
     def test_each_token_says_where_to_make_it(self) -> None:
         pat = self.text[self.text.index("## 4. "):self.text.index("## 5. ")]
         self.assertIn("**User Preferences > Access Tokens**", pat)

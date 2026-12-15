@@ -186,7 +186,11 @@ some permissions needs **Personal Access Tokens** read and **Account** read as w
 with the ledger (an empty batch, so nothing is recorded) before saving it. On
 `FAIL`, show the message: it says what to fix. If it says the token is for another account than the
 one this directory uses, ask the user whether they pasted the wrong token or want to move this
-directory to that account; only for a move, run it again with the `--account <id>` it names. Then, only if the user chose Ledger and Mezmo MCP, turn the ledger on, or off if they only want
+directory to that account; only for a move, run the preview again with the `--account <id>` it names and
+`--here`, since that account has its own governance switch, which may be on already, and ask again
+whether to go on. Only after a yes, run `save-key` again with that `--account <id>`.
+
+Then, only if the user chose Ledger and Mezmo MCP, turn the ledger on, or off if they only want
 Mezmo MCP. The switch is for every project, so on the different-account path leave it as it is:
 
 ```bash
