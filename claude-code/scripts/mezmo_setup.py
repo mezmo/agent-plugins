@@ -309,9 +309,9 @@ def governance_credential_on(asked: Optional[str], url: str, send: Transport, ho
     choice, else the service token while it is saved, else the personal access token. A service token passes the
     no-decision status lookup; a personal access token registers its agent and passes a test call, and on a server
     too old for that agent falls back to the saved service token (fell back). With none asked, a service token Mezmo
-    rejects (401 or 403) or can't read gives way to a saved personal access token, as before; with no personal
+    rejects (401 or 403) gives way to a saved personal access token, as before; with no personal
     access token saved, the service token is kept unchecked, as before. Raises SetupError, nothing saved,
-    when the key is not saved or Mezmo refuses it."""
+    when the key is not saved or Mezmo refuses it: a recorded choice that is gone never gives way unasked."""
     kind, state = asked or ms.governance_key(host).kind, governance_state(host)
     pat = ms.saved_key(ms.PAT, host).value
     if not pat and ms.key_problem(ms.PAT, host):
@@ -321,17 +321,19 @@ def governance_credential_on(asked: Optional[str], url: str, send: Transport, ho
     if kind == ms.GOVERNANCE:
         service = ms.saved_key(ms.GOVERNANCE, host).value
         unreadable = ms.service_token_problem(host)
-        problem = "" if service else unreadable or ms.missing_key_reason(ms.GOVERNANCE, host)
         if unreadable and not service:
             # A key that can't be read is no answer either way: fixing the store gets it back (sd:14195).
             raise SetupError(f"{unreadable}. Fix that, or save a current one with save-key --kind governance."
                              f" Nothing was saved; {state}.")
-        if problem and (asked or not pat):
-            raise SetupError(f"{problem}: save one with save-key --kind governance first. Nothing was saved; {state}.")
-        if not problem and not asked and not pat:
+        if not service:
+            # Recorded or named, and gone: the other key, and its agent's policy, only when told to (sd:14195).
+            switch = ", or switch with --governance-credential pat" if pat and not asked else ""
+            raise SetupError(f"{ms.missing_key_reason(ms.GOVERNANCE, host)}: save one with save-key --kind governance"
+                             f" first{switch}. Nothing was saved; {state}.")
+        if not asked and not pat:
             # The one key saved, as before: the hooks say why when Mezmo refuses it.
             return ms.GOVERNANCE, False
-        checked = check_governance(service, ms.api_base(url), send) if service else CheckResult(False, None, problem)
+        checked = check_governance(service, ms.api_base(url), send)
         if checked.ok:
             print(f"ok    {checked.detail}")
             if pat:
@@ -341,16 +343,18 @@ def governance_credential_on(asked: Optional[str], url: str, send: Transport, ho
                 except SetupError as error:
                     raise SetupError(f"{error} Nothing was saved; {state}.") from error
             return ms.GOVERNANCE, False
-        if asked or not (problem or checked.status in (401, 403)):
+        if asked or checked.status not in (401, 403):
             print(f"FAIL  {checked.detail}")
             raise SetupError(f"Nothing was saved; {state}.")
-        # None asked: a service token Mezmo rejects, or one no longer saved, gives way to the personal access token.
+        # None asked: a service token Mezmo rejects gives way to the personal access token.
         print(f"Warning: the governance service token: {checked.detail} Setup moves governance to the personal access"
               " token; the service token stays saved.")
     if not pat:
-        fix = "Fix that, or save a current one with save-key --kind pat" if ms.key_problem(ms.PAT, host) \
-            else "save one with save-key --kind pat first"
-        raise SetupError(f"{ms.missing_key_reason(ms.PAT, host)}: {fix}. Nothing was saved; {state}.")
+        # An unreadable one stopped above.
+        switch = ", or switch with --governance-credential service-token" \
+            if not asked and ms.saved_key(ms.GOVERNANCE, host).value else ""
+        raise SetupError(f"{ms.missing_key_reason(ms.PAT, host)}: save one with save-key --kind pat first{switch}."
+                         f" Nothing was saved; {state}.")
     # An explicit --governance-credential pat never falls back to the service token (sd:14195).
     return (ms.GOVERNANCE, True) if on_service_token(pat, url, send, host, asked is None) else (ms.PAT, False)
 

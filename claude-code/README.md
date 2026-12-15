@@ -305,6 +305,8 @@ which may differ from the service key's agent's.
   service key with no personal access token checks it against the ledger first.
 - **A service key Mezmo rejects**, with no `--governance-credential` given, gives way to a saved
   personal access token, with a warning. A named credential never gives way: setup stops instead.
+- **A recorded token that is no longer saved** never gives way to the other one: setup stops until
+  you save it again or switch with `--governance-credential`.
 - **An unreadable key of either kind**, such as one with mode `0644`, stops setup with the reason
   and the fix. Setup changes nothing until you fix it or save a new one.
 - **One account per environment.** A service key must be in the account the directory names, and

@@ -736,8 +736,10 @@ def read_pat(choices: Choices, host: str, ask: bool, service: bool = False) -> T
             f"no personal access token to save for {host}: {mezmo_settings.PAT_WHERE}, then run this in a terminal"
             f" or give --key-file{either}"
         )
+    runs = ("the ledger and the Mezmo MCP" if mezmo_settings.governance_credential(mezmo_settings.read_config(), host)
+            == mezmo_settings.PAT else "everything")
     hint = (" (Enter keeps the saved one)" if saved
-            else " (Enter skips it: the governance service token runs everything)" if service else "")
+            else f" (Enter skips it: the governance service token runs {runs})" if service else "")
     entered = mezmo_settings.ask_hidden(f"Mezmo personal access token for {host}{hint}; create one in Mezmo under User Preferences > Access Tokens (not shown): ")
     if entered is None:
         # getpass can't hide it here: it would read the token as typed, shown. Nothing was read.
@@ -785,8 +787,8 @@ def read_governance(choices: Choices, host: str, ask: bool, was_on: bool) -> Tup
         return True, None, False
     if asked == mezmo_settings.GOVERNANCE or mezmo_settings.governance_key(host).kind == mezmo_settings.GOVERNANCE:
         # The service token, and its agent's policy, stay as they are. Setup moves to the personal access token
-        # unasked only if Mezmo refuses that token (setup), or, with --governance on, if it is no longer saved. One
-        # that can't be read stops setup, as the hooks stop every call: fixing it gets the token back.
+        # unasked only if Mezmo refuses that token (setup). One that is no longer saved, or can't be read, stops
+        # setup, as the hooks stop every call: saving or fixing it gets the token back.
         service = mezmo_settings.saved_key(mezmo_settings.GOVERNANCE, host).value
         if service:
             return True, check_key(service), True
@@ -798,13 +800,18 @@ def read_governance(choices: Choices, host: str, ask: bool, was_on: bool) -> Tup
         problem = mezmo_settings.missing_key_reason(mezmo_settings.GOVERNANCE, host)
         if asked:
             raise SetupError(f"{problem}: run setup again with --governance-key-file naming a 0600 file that holds one")
-        if choices.governance is not True:
-            raise SetupError(f"governance is on, but {problem}. Or run setup with --governance-credential pat to use"
-                             " the personal access token")
-        print(f"warn  {problem}. Setup moves governance to the personal access token.", file=sys.stderr)
+        raise SetupError(f"{recorded_missing(mezmo_settings.GOVERNANCE, host)}. Give --governance-key-file naming a"
+                         " 0600 file that holds one, or add --governance-credential pat to switch to the personal"
+                         " access token")
     # Governance runs on the personal access token, once setup registered its agent; config.json then records it for
     # this host (setup), so the hooks send the token setup checked. The service token stays saved.
     return True, None, False
+
+
+def recorded_missing(kind: str, host: str) -> str:
+    """The start of the refusal when the token setup recorded for governance, of this kind, is not saved: a run moves
+    governance to the other token, and so to another agent and policy, only when told to (sd:14195)."""
+    return f"setup recorded the {KEY_NAME[kind]} for governance, but {mezmo_settings.missing_key_reason(kind, host)}"
 
 
 def codex_set_up() -> bool:
@@ -902,8 +909,15 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
         pat, pat_kept = read_pat(choices, host, ask, service_saved_or_given(choices, host))
         service, service_kept = read_service(choices, host) if pat is None else (None, False)
         before = mezmo_settings.governance_key(host).kind
+        # The recorded personal access token is gone: only a named service token changes the choice.
+        pat_recorded = (pat is None and choices.governance_credential is None
+                        and mezmo_settings.governance_credential(old, host) == mezmo_settings.PAT)
         if pat is None:
             governance = read_governance_switch(choices, host, ask, mezmo_settings.governance_decided(old, host) is True)
+            if governance and pat_recorded and choices.governance_key_file is None:
+                raise SetupError(f"{recorded_missing(mezmo_settings.PAT, host)}. Give --key-file naming a 0600 file"
+                                 " that holds one, or add --governance-credential service-token to switch to the"
+                                 " governance service token")
             governance_key, governance_kept = (service, service_kept) if governance else (None, False)
         else:
             governance, governance_key, governance_kept = read_governance(
@@ -965,9 +979,10 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
             # Governance off: the service token still runs the ledger and the MCP.
             store = store_key(mezmo_settings.GOVERNANCE, host, service, store, platform)
         # The credential that passed its check: config.json records it for this host, in the same write as the
-        # switch, so the hooks send it. The other key stays saved. With no personal access token, the service token.
-        credential = (mezmo_settings.GOVERNANCE if pat is None else None if not governance
-                      else mezmo_settings.GOVERNANCE if governance_key else mezmo_settings.PAT)
+        # switch, so the hooks send it. The other key stays saved. With no personal access token, the service token,
+        # unless governance is off and the personal access token is recorded: that choice stays.
+        credential = (None if not governance and (pat is not None or pat_recorded)
+                      else mezmo_settings.GOVERNANCE if governance_key or pat is None else mezmo_settings.PAT)
     except (SetupError, OSError, subprocess.SubprocessError, mezmo_settings.SettingsError) as error:
         tail = f"Only {saved[0]} was saved; the settings are unchanged" if saved else "Nothing was saved"
         if stopped_pat:
