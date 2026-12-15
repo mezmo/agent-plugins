@@ -1422,6 +1422,17 @@ class LeavingGovernanceTests(NonInteractiveCase):
         self.assertEqual(len(prompts), 1)
         self.assertFalse(self.config()["governance"][DEV_HOST])
 
+    def test_claude_codes_environment_never_decides_where_codex_is(self) -> None:
+        # Run from a Claude Code session, the environment holds that project's URL and account; Codex reads neither.
+        claude = {"MEZMO_MCP_URL": DEV_MCP, "MEZMO_ACCOUNT": "a1"}
+        with patch.dict(os.environ, claude):
+            self.assertStayed(*self.move())
+        mezmo_settings.write_config({**self.config(), "governance": {PRODUCTION_HOST: False,
+                                                                     f"{PRODUCTION_HOST}#a1": True}})
+        with patch.dict(os.environ, claude):
+            code, text = self.move()
+        self.assertEqual(code, 0, text)
+
     def test_a_move_between_environments_without_governance_is_as_before(self) -> None:
         mezmo_settings.write_config({**self.config(), "governance": {PRODUCTION_HOST: False}})
         code, text = self.move()

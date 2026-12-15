@@ -50,9 +50,10 @@ The user may type `/mezmo:setup` with arguments, or ask in their own words. Read
 - "another account": `--here`, as A different Mezmo account for this project in step 3.
 - "another environment", with no URL: run status (step 3). Under `Also set up on this machine:` it lists
   the environments and accounts known here: offer those, and a URL they type. With none listed, ask for
-  the MCP URL once. Never make one up. For one with an `account`, also give `--account <id>` to the
-  `preview`, `status` and `url` commands. When that status shows its personal access token, it needs no
-  new one.
+  the MCP URL once. Never make one up. For a listed one, also give the `preview`, `status` and `url`
+  commands the `--account <id>` its line names, or `--account ""` when it names none: this directory's
+  own account would be used otherwise. `its token is from` names a company, never an `--account`. When
+  that status shows its personal access token, it needs no new one.
 - "record what you do", "the ledger": `ledger`. "check", "approve" or "govern" tool calls: `governance`.
   Metrics, traces or OpenTelemetry: `telemetry`. With no part named, ask in step 3.
 

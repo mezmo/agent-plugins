@@ -3,6 +3,7 @@ an environment or account governance checks. Claude runs mezmo_setup.py with no 
 
 import itertools
 import json
+import os
 import pathlib
 import re
 import shlex
@@ -20,6 +21,7 @@ import mezmo_setup as setup  # noqa: E402
 from test_mezmo_setup import DEV, FakeApi, ReviewFixTests, SetupTestCase, Stdin, token  # noqa: E402
 
 PROD, DEV_HOST = "api.mezmo.com", "api.use.dev.mezmo.it"
+INT = "https://mcp.use.int.logdna.net/mcp"
 
 
 class ProtectionTestCase(SetupTestCase):
@@ -192,13 +194,101 @@ class MoveTests(ProtectionTestCase):
                 self.assertEqual(self.state() != before, moved)
 
     def test_a_query_or_fragment_is_never_printed(self) -> None:
-        for argv, run in ((("url", "--mcp-url", DEV + "?secret=q1#f2", "--here"), self.run_setup),
-                          (("--mcp-url", DEV + "?secret=q1#f2", "--here"), self.save)):
+        for argv, run in ((("url", "--mcp-url", DEV + "?secret=query-part#fragment-part", "--here"), self.run_setup),
+                          (("--mcp-url", DEV + "?secret=query-part#fragment-part", "--here"), self.save)):
             with self.subTest(argv=argv[0]):
                 out = self.refused(*argv, run=run)
-                self.assertNotIn("q1", out)
-                self.assertNotIn("f2", out)
+                self.assertNotIn("query-part", out)
+                self.assertNotIn("fragment-part", out)
                 self.assertIn("the same MCP URL", out)
+
+    def session(self, url=None, account=None):  # type: ignore[no-untyped-def]
+        """This session's environment: the shell's values, or the ones Claude Code put there from a settings file."""
+        given = {name: value for name, value in ((ms.MCP_URL_ENV, url), (ms.ACCOUNT_ENV, account)) if value is not None}
+        kept = {name: value for name, value in os.environ.items() if name not in (ms.MCP_URL_ENV, ms.ACCOUNT_ENV)}
+        return patch.dict(os.environ, {**kept, **given}, clear=True)
+
+    def test_this_projects_environment_is_never_read_as_the_user_default(self) -> None:
+        # Claude Code puts the project's MEZMO_ACCOUNT in the environment; the user default names no account.
+        self.settings(self.local, DEV, "a1")
+        with self.session(DEV, "a1"):
+            out = self.refused("url", "--mcp-url", INT)
+        self.assertIn(f"Mezmo Governance is on for {PROD} and off", out)
+        self.assertIn("the default for every project", out)
+
+    def test_a_value_no_settings_file_names_may_be_left_over_so_it_hides_no_move(self) -> None:
+        # From a settings file changed since, or another directory's: a new session may not get it.
+        for session, argv in itertools.product(
+                ({"account": "a1"}, {"url": DEV}, {"url": DEV, "account": "a1"}),
+                (("--mcp-url", INT), ("--mcp-url", INT, "--here"))):
+            with self.subTest(session=session, argv=argv), self.session(**session):
+                self.assertIn(f"Mezmo Governance is on for {PROD} and off", self.refused("url", *argv))
+
+    def test_no_user_wide_move_passes_that_ends_the_checks_of_a_project_with_no_settings(self) -> None:
+        elsewhere = self.home / "elsewhere"
+        elsewhere.mkdir()
+        moved = 0
+        for url, account, session_url, session_account, governed in itertools.product(
+                (None, DEV), (None, "", "a1"), (None, DEV), (None, "a1"), (PROD, f"{PROD}#a1")):
+            with self.subTest(url=url, account=account, session=(session_url, session_account), governed=governed):
+                self.user.unlink(missing_ok=True)
+                self.settings(self.local, url, account)
+                ms.write_config({**ms.read_config(), "governance": {governed: True}})
+                with self.session():
+                    before = setup.used_scope(elsewhere, False).scope
+                with self.session(session_url, session_account):
+                    code, out, err = self.run_setup("url", "--mcp-url", INT)
+                with self.session():
+                    after = setup.used_scope(elsewhere, False).scope
+                self.assertIn(code, (0, setup.NEEDS_TERMINAL), out + err)
+                if code == 0:
+                    moved += 1
+                    self.assertFalse(ms.governance_on_for(before) and not ms.governance_on_for(after), out)
+                elif account is not None and "the default for every project" in out:
+                    # The project decides its own account, so what this session holds refuses nothing user-wide.
+                    self.assertTrue(ms.governance_on_for(before), out)
+        self.assertGreater(moved, 0)
+
+    def test_the_steps_end_in_the_move_with_an_account_from_the_shell(self) -> None:
+        ms.write_config({**ms.read_config(), "governance": {PROD: True, f"{PROD}#a1": True}})
+        with self.session(account="a1"), patch.object(setup.mc, "read_clipboard", return_value=token("pasted")):
+            for _ in range(3):
+                code, out, err = self.run_setup("url", "--mcp-url", DEV, send=self.api())
+                if code == 0:
+                    break
+                for step in self.commands(out)[:-1]:
+                    step_code, step_out, step_err = self.run_setup(*step, send=self.api())
+                    self.assertEqual(step_code, 0, step_out + step_err)
+            self.assertEqual(code, 0, out + err)
+
+    def test_the_url_command_printed_again_always_names_its_url(self) -> None:
+        # This directory names that URL already: left out, `url` alone stops, and with --account it keeps another URL.
+        secret = DEV + "?secret=query-part#fragment-part"
+        self.settings(self.local, secret, "")
+        for extra in ((), ("--account", "a1")):
+            with self.subTest(extra=extra):
+                out = self.refused("url", "--mcp-url", secret, *extra)
+                self.assertNotIn("query-part", out)
+                again = [self.commands(out)[-1],
+                         shlex.split(next(line for line in out.splitlines() if " && " in line).split(" && ", 1)[1])[2:]]
+                for argv in again:
+                    self.assertEqual(argv, ["url", "--mcp-url", "<the same MCP URL>", *extra])
+
+    def test_save_key_here_steps_work_with_a_url_the_settings_files_name(self) -> None:
+        # The steps leave a URL with a query out: each then reads it from the same settings file.
+        secret = DEV + "?secret=query-part#fragment-part"
+        self.settings(self.user, secret)
+        ms.write_config({**ms.read_config(), "governance": {DEV_HOST: True}})
+        out = self.refused("--here", run=self.save)
+        self.assertNotIn("query-part", out)
+        for step in self.commands(out):
+            with patch.object(setup.mc, "read_clipboard", return_value=token("pasted")):
+                code, step_out, err = self.run_setup(*step, send=self.api())
+            self.assertEqual(code, 0, step_out + err)
+        after = setup.used_scope(self.cwd, False)
+        self.assertEqual(after.url, secret)
+        self.assertIn("#", after.scope)
+        self.assertTrue(ms.governance_on_for(after.scope))
 
     def test_url_writes_the_url_and_the_account_at_once(self) -> None:
         # Stopped between two writes, the directory would be on dev with production's account.
@@ -232,17 +322,44 @@ class KeyFileDeletionTests(ProtectionTestCase):
 
 
 class SavedEnvironmentTests(ProtectionTestCase):
+    INT_HOST = "api.use.int.logdna.net"
+
+    def listed(self) -> list:
+        out = self.run_setup("status")[1]
+        lines = out[out.index("Also set up on this machine:"):].splitlines()[1:]
+        return [line.strip() for line in lines if re.match(r"\s+https://", line)]
+
     def test_status_lists_the_environments_and_accounts_saved_here(self) -> None:
         ms.write_config({**ms.read_config(), "governance": {PROD: True, DEV_HOST: False, "*": False,
-                                                            "api.use.int.logdna.net#acme": True, "127.0.0.1:8080": True},
-                         "accounts": {"api.use.int.logdna.net#acme": {"account": "acme", "company": "Acme Co"}}})
-        out = self.run_setup("status")[1]
-        listed = out[out.index("Also set up on this machine:"):].splitlines()[1:]
-        listed = [line.strip() for line in listed if re.match(r"\s+https://", line)]
-        self.assertEqual(listed, [
+                                                            f"{self.INT_HOST}#acme": True, "127.0.0.1:8080": True},
+                         "accounts": {f"{self.INT_HOST}#acme": {"account": "acme", "company": "Acme Co"}}})
+        self.assertEqual(self.listed(), [
             f"{DEV} (governance off)",
-            "https://mcp.use.int.logdna.net/mcp, account acme, Acme Co (governance on)",
+            f"{INT}, account acme (governance on; its token is from Acme Co)",
         ])
+
+    def test_an_account_is_listed_only_where_it_selects_the_saved_token(self) -> None:
+        # A token saved for the environment alone has an owner too, but --account <owner> names another place.
+        ms.write_config({**ms.read_config(),
+                         "governance": {PROD: True, DEV_HOST: True, f"{DEV_HOST}#b2": False, self.INT_HOST: False},
+                         "accounts": {DEV_HOST: {"account": "a1", "company": "Acme Co"},
+                                      f"{DEV_HOST}#b2": {"account": "b2", "company": ""},
+                                      self.INT_HOST: {"account": "c3", "company": ""}}})
+        saved = {DEV_HOST: token("host"), f"{DEV_HOST}#b2": token("b2"), self.INT_HOST: token("int")}
+        for scope, key in saved.items():
+            mezmo_env.save_key(str(self.home), ms.PAT, key, scope)
+        listed = self.listed()
+        self.assertIn(f"{DEV} (governance on; its token is from Acme Co)", listed)
+        found = {}
+        self.settings(self.local, None, "zz")  # this directory's own account is none of theirs
+        for line in listed:
+            url, account = re.match(r"(https://[^ ,]+)(?:, account ([^ ]+))? \(", line).groups()
+            out = self.run_setup("status", "--mcp-url", url, "--account", account or "")[1]
+            scope = setup.current_scope(url, account or "", self.cwd)
+            found[scope] = ms.saved_key(ms.PAT, scope).value
+            self.assertEqual("governance on" in line, ms.governance_on_for(scope), line)
+            self.assertIn(mc.mask(found[scope] or ""), out)
+        self.assertEqual(found, saved)
 
     def test_status_says_nothing_of_others_when_none_is_saved(self) -> None:
         self.assertNotIn("Also set up on this machine", self.run_setup("status")[1])
