@@ -305,13 +305,14 @@ class GuardrailTests(unittest.IsolatedAsyncioTestCase):
 
 
 class FakeMCPServer(MCPServer):  # type: ignore[misc, valid-type]
-    def __init__(self) -> None:
+    def __init__(self, name: str = "files") -> None:
         super().__init__()
         self.called: list[str] = []
+        self._name = name
 
     @property
     def name(self) -> str:
-        return "files"
+        return self._name
 
     async def connect(self) -> None:
         return None
@@ -359,6 +360,53 @@ class GovernTests(unittest.TestCase):
         self.assertEqual(tool_outputs(result), ["Mezmo Governance denied this tool call: nope"])
         item = http.calls[0]["payload"]["items"][0]
         self.assertEqual((item["tool_namespace"], item["tool_name"]), ("files", "delete_file"))
+
+    def test_an_mcp_server_named_like_the_agent_is_blocked(self) -> None:
+        from mezmo_governance_openai_agents import MezmoGovernance
+
+        # Any case: Mezmo would read its tools as the agent's built-ins.
+        for name in ("openai_agents", "OpenAI_Agents"):
+            with self.subTest(name=name):
+                http = RecordingTransport((200, {"approved": True}))
+                server = FakeMCPServer(name)
+                model = ScriptedModel(
+                    [
+                        [function_call("delete_file", {"path": "/tmp/x"}, call_id="call-1")],
+                        [assistant_message("done")],
+                    ]
+                )
+                agent = MezmoGovernance(http=http).govern(
+                    Agent(name="files", model=model, mcp_servers=[server])
+                )
+                result = Runner.run_sync(agent, "delete it", run_config=RUN_CONFIG)
+                self.assertEqual(server.called, [])
+                self.assertEqual(http.calls, [])
+                [output] = tool_outputs(result)
+                self.assertIn("could not authorize", output)
+                self.assertIn("would pass as a built-in tool", output)
+
+    def test_an_sdk_namespace_named_like_the_agent_is_blocked(self) -> None:
+        from agents import tool_namespace
+        from mezmo_governance_openai_agents import MezmoGovernance
+
+        http = RecordingTransport((200, {"approved": True}))
+        tools = tool_namespace(
+            name="openai_agents",
+            description="Note tools.",
+            tools=[function_tool(read_note_impl, name_override="read_note")],
+        )
+        model = ScriptedModel(
+            [
+                [function_call("read_note", {"name": "todo"}, call_id="call-1", namespace="openai_agents")],
+                [assistant_message("done")],
+            ]
+        )
+        agent = MezmoGovernance(http=http).govern(Agent(name="notes", model=model, tools=tools))
+        result = Runner.run_sync(agent, "read todo", run_config=RUN_CONFIG)
+        self.assertEqual(ran, [])
+        self.assertEqual(http.calls, [])
+        [output] = tool_outputs(result)
+        self.assertIn("would pass as a built-in tool", output)
 
     def test_a_tool_in_an_sdk_namespace_uses_that_namespace(self) -> None:
         from agents import tool_namespace

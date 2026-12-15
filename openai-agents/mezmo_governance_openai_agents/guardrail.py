@@ -29,6 +29,7 @@ from mezmo_governance_openai_agents.client import (
     approval_payload,
     authorize,
     httpx_json,
+    server_namespace,
 )
 
 GUARDRAIL_NAME = "mezmo_governance"
@@ -179,6 +180,11 @@ class MezmoGovernance:
         # A call without an id gets a random one, so it never reuses a decision.
         tool_call_id = str(getattr(context, "tool_call_id", "") or f"generated-{uuid.uuid4()}")
         intent = self.intent_provider(data) if self.intent_provider else None
+        # An MCP server name, else a namespace the SDK gives the tool.
+        tool_namespace = namespace or getattr(context, "tool_namespace", None)
+        if tool_namespace:
+            # One named like the agent would make its tools pass as built-ins.
+            tool_namespace = server_namespace(str(tool_namespace))
         return approval_payload(
             session_id=session_id,
             tool_call_id=tool_call_id,
@@ -186,8 +192,7 @@ class MezmoGovernance:
             arguments=tool_arguments(context.tool_arguments),
             matched_pattern=self.matched_pattern,
             intent=intent,
-            # An MCP server name, else a namespace the SDK gives the tool.
-            tool_namespace=namespace or getattr(context, "tool_namespace", None),
+            tool_namespace=tool_namespace,
         )
 
     def _transport(self) -> HttpJson:
