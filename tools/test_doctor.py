@@ -998,7 +998,9 @@ class ClaudeCodeTests(DoctorTestCase):
             ({"pat": None, "governance_key": None}, {}, None, "warn",
              "no personal access token or governance service token is saved for"),
             # A governance service token alone runs the ledger too (sd:14195).
-            ({"pat": None}, {}, None, "ok", "accepted an empty batch"),
+            ({"pat": None}, {}, None, "ok", "accepted an empty batch with the governance service token"),
+            # The output names the token the ledger sent, not always the personal access token.
+            ({"pat": None}, {}, (401, {"code": "EAUTH"}), "FAIL", "rejected the governance service token (HTTP 401)"),
             # The token saved for another host stays there.
             ({"host": "api.example.test"}, {}, None, "warn",
              "no personal access token or governance service token is saved for"),
