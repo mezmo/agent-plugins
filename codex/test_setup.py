@@ -1437,6 +1437,84 @@ class ServiceTokenOnlyTests(NonInteractiveCase):
                 self.assertFalse((self.dir / "config.json").exists())
 
 
+class RecordedChoiceMissingTests(NonInteractiveCase):
+    """The token setup recorded for governance is gone and the other one is saved: a rerun never moves governance to
+    the other unasked, as that changes its agent and policy; --governance-credential does (sd:14195)."""
+
+    api = OneKeyGovernanceTests.api
+    FLAG = {mezmo_settings.PAT: "pat", mezmo_settings.GOVERNANCE: "service-token"}
+
+    def recorded(self, missing: str, governance_on: bool = True) -> str:
+        """Both keys' store with the recorded one, missing, gone, and the other saved. Returns config.json's text."""
+        for kind, key in ((mezmo_settings.PAT, KEY), (mezmo_settings.GOVERNANCE, GOVERNANCE_KEY)):
+            (self.dir / "keys" / f"{PRODUCTION_HOST}.{kind}").unlink(missing_ok=True)
+            if kind != missing:
+                mezmo_settings.write_key(mezmo_settings.KEY_FILE, kind, PRODUCTION_HOST, key)
+        mezmo_settings._cached_key.cache_clear()
+        mezmo_settings.write_config(mezmo_settings.with_governance_credential(
+            {"ledger": True, "governance": {PRODUCTION_HOST: governance_on}, "key_store": "file"}, PRODUCTION_HOST,
+            missing))
+        return (self.dir / "config.json").read_text(encoding="utf-8")
+
+    def accepting(self, missing: str) -> Any:
+        """Mezmo takes the key that is left: a test call for the personal access token, a lookup for the other."""
+        return self.api(**{"/governance/workflow/authorize":
+                           (404, {}) if missing == mezmo_settings.PAT else (200, {"approved": True})})
+
+    def test_a_rerun_keeps_the_recorded_choice_and_asks_for_an_explicit_switch(self) -> None:
+        for missing, other in ((mezmo_settings.PAT, mezmo_settings.GOVERNANCE),
+                               (mezmo_settings.GOVERNANCE, mezmo_settings.PAT)):
+            for argv in (("--keep-key",), (), ("--keep-key", "--governance", "on")):
+                with self.subTest(missing=missing, argv=argv):
+                    before = self.recorded(missing)
+                    self.sent.clear()
+                    self.send = self.accepting(missing)
+                    code, text = self.main(*argv)
+                    self.assertEqual(code, 1, text)
+                    self.assertIn(f"--governance-credential {self.FLAG[other]}", text)
+                    self.assertIn("Nothing was saved", text)
+                    self.assertEqual((self.dir / "config.json").read_text(encoding="utf-8"), before)
+                    self.assertEqual(self.sent, [])
+            with self.subTest(missing=missing, switch="explicit"):
+                self.recorded(missing)
+                self.send = self.accepting(missing)
+                code, text = self.main("--keep-key", "--governance-credential", self.FLAG[other])
+                self.assertEqual(code, 0, text)
+                self.assertEqual(self.config()[mezmo_settings.CREDENTIAL], {PRODUCTION_HOST: other})
+
+    def test_enter_at_the_prompt_never_moves_a_recorded_personal_access_token(self) -> None:
+        before = self.recorded(mezmo_settings.PAT)
+        self.send = self.accepting(mezmo_settings.PAT)
+        prompts: list = []
+        with patch.object(mezmo_setup, "interactive", lambda: True), \
+                patch.object(mezmo_settings, "ask_hidden", lambda prompt: prompts.append(prompt) or ""), \
+                patch("builtins.input", lambda prompt: ""):
+            code, text = self.main("--skip-codex-check")
+        self.assertEqual(code, 1, text)
+        self.assertIn("--governance-credential service-token", text)
+        self.assertNotIn("runs everything", prompts[0])
+        self.assertEqual((self.dir / "config.json").read_text(encoding="utf-8"), before)
+
+    def test_with_governance_off_the_service_token_runs_the_rest_and_the_choice_stays(self) -> None:
+        for argv in (("--keep-key",), ("--keep-key", "--governance", "off")):
+            with self.subTest(argv=argv):
+                self.recorded(mezmo_settings.PAT, governance_on=False)
+                self.send = self.accepting(mezmo_settings.PAT)
+                code, text = self.main(*argv)
+                self.assertEqual(code, 0, text)
+                self.assertEqual(self.config()[mezmo_settings.CREDENTIAL], {PRODUCTION_HOST: mezmo_settings.PAT})
+                self.assertEqual(self.config()["governance"], {PRODUCTION_HOST: False})
+                self.assertEqual(mezmo_settings.api_key(PRODUCTION_HOST).value, GOVERNANCE_KEY)
+
+    def test_a_service_token_file_is_an_explicit_choice(self) -> None:
+        self.recorded(mezmo_settings.PAT)
+        self.send = self.accepting(mezmo_settings.PAT)
+        code, text = self.main("--governance", "on", "--governance-key-file", str(self.key_file(NEW_KEY)))
+        self.assertEqual(code, 0, text)
+        chosen = mezmo_settings.governance_key(PRODUCTION_HOST)
+        self.assertEqual((chosen.kind, chosen.key.value), (mezmo_settings.GOVERNANCE, NEW_KEY))
+
+
 class RoundFourClassTests(NonInteractiveCase):
     """Review round 4 (sd:14195): a service key's account (B1), an explicit credential never falls back (B2), an
     unreadable key stops setup (B3), and no flag is dropped unsaid."""

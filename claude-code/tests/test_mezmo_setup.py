@@ -1788,6 +1788,29 @@ class EqualCredentialTests(SetupTestCase):
         self.assertIn("Nothing was saved", err)
         self.assertEqual(ms.config_path().read_text(), before)
 
+    def test_a_recorded_choice_that_is_not_saved_never_gives_way_unasked(self) -> None:
+        # The recorded token is gone and the other is saved: set --governance on keeps the choice and asks for an
+        # explicit switch, as the Codex plugin's setup does.
+        for missing, other in ((ms.PAT, "service-token"), (ms.GOVERNANCE, "pat")):
+            with self.subTest(missing=missing):
+                mezmo_env.save_key(str(self.home), ms.PAT, None if missing == ms.PAT else PAT, self.HOST)
+                mezmo_env.save_key(str(self.home), ms.GOVERNANCE,
+                                   None if missing == ms.GOVERNANCE else self.SERVICE, self.HOST)
+                ms._cached_key.cache_clear()
+                ms.write_config(ms.with_governance_credential(
+                    {"ledger": True, "governance": {self.HOST: True}, "key_store": ms.KEY_FILE}, self.HOST, missing))
+                before = ms.config_path().read_text()
+                send = self.api()
+                code, out, err = self.set_on(send=send)
+                self.assertEqual(code, 1, out + err)
+                self.assertIn(f"--governance-credential {other}", err)
+                self.assertIn("Nothing was saved", err)
+                self.assertEqual(ms.config_path().read_text(), before)
+                self.assertEqual(send.calls, [])
+                code, out, err = self.set_on("--governance-credential", other)
+                self.assertEqual(code, 0, out + err)
+                self.assertNotEqual(self.sent()[0], missing)
+
     def test_a_failed_settings_write_keeps_the_previous_choice(self) -> None:
         self.assertEqual(self.set_on("--governance-credential", "pat")[0], 0)
         before = ms.config_path().read_text()
