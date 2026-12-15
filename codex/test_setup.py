@@ -803,8 +803,9 @@ class PreviewTests(NonInteractiveCase):
         before = self.files()
         # A remove that ran would exit 99, not argparse's 2.
         with patch.object(mezmo_setup, "remove", side_effect=SystemExit(99)):
-            for argv in (("--remove",), ("--status",), ("--scan",), ("--json",), ("--key-file", str(key)),
-                         ("--governance-key-file", str(key)), ("--delete-key-file",)):
+            for argv in (("--remove",), ("--status",), ("--scan",), ("--json",), ("--delete-key-file",),
+                         ("--key-file", str(key), "--delete-key-file"),
+                         ("--governance-key-file", str(key), "--delete-key-file")):
                 for order in (("--preview", *argv), (*argv, "--preview")):
                     with self.subTest(argv=order), self.assertRaises(SystemExit) as raised, \
                             redirect_stderr(StringIO()), redirect_stdout(StringIO()):
@@ -918,7 +919,7 @@ class PreviewTests(NonInteractiveCase):
                 self.assertIn(path, preview)
 
     def test_a_service_tokens_key_file_is_in_the_preview(self) -> None:
-        # --governance-key-file saves a second key: the preview names where, though it takes no key file itself.
+        # --governance-key-file saves a second key: the preview names where, even when not told of it.
         before = self.files()
         code, preview = self.main("--preview", "--governance", "on")
         self.assertEqual(code, 0, preview)
@@ -1123,10 +1124,87 @@ class PreviewTests(NonInteractiveCase):
                 self.assertEqual(self.main("--ledger", "off")[0], 0)
                 self.assertEqual(self.sent, [])
 
-    def test_the_preview_takes_no_key_file(self) -> None:
-        with self.assertRaises(SystemExit):
-            with redirect_stderr(StringIO()):
-                mezmo_setup.main(["--preview", "--key-file", str(self.key_file())])
+    def test_the_preview_takes_every_run_setup_takes(self) -> None:
+        # sd:13372: the skill gives the preview setup's own options. Governance, the keys saved or given and the
+        # credential named, crossed, before and after a first setup: where setup passes, the preview passes, names
+        # every file setup writes and the key governance then sends.
+        pat, service = mezmo_settings.PAT, mezmo_settings.GOVERNANCE
+        names = {pat: "personal access token", service: "governance service token"}
+        passed = 0
+        for rerun, was_on, governance, pat_is, service_is, named in itertools.product(
+                (False, True), (False, True), (None, "on", "off"), ("saved", "given", "no"), ("saved", "given", "no"),
+                (None, "pat", "service-token")):
+            if named and service_is == "given":
+                continue  # argparse refuses both, in setup and the preview
+            with self.subTest(rerun=rerun, was_on=was_on, governance=governance, pat=pat_is, service=service_is,
+                              named=named):
+                self.setUp()
+                accepts = self.answers()
+
+                def send(method, url, key, body, accepts=accepts):  # type: ignore[no-untyped-def]
+                    if method == "POST" and "/governance/" in url:
+                        return (201, {}) if url.endswith("/agent") else (200, {"approved": True})
+                    return accepts(method, url, key, body)
+
+                self.send = send
+                if rerun:
+                    self.assertEqual(self.main("--key-file", str(self.key_file()), "--delete-key-file")[0], 0)
+                    mezmo_settings.key_path(pat, PRODUCTION_HOST).unlink()
+                mezmo_settings.write_config({"ledger": True, "governance": {PRODUCTION_HOST: was_on},
+                                             "key_store": mezmo_settings.KEY_FILE})
+                for kind, where, key in ((pat, pat_is, KEY), (service, service_is, GOVERNANCE_KEY)):
+                    if where == "saved":
+                        mezmo_settings.write_key(mezmo_settings.KEY_FILE, kind, PRODUCTION_HOST, key)
+                mezmo_settings._cached_key.cache_clear()
+                given = (("--governance", governance) if governance else ()) \
+                    + (("--governance-credential", named) if named else ()) \
+                    + (("--key-file", str(self.key_file("sta_" + "c" * 32))) if pat_is == "given" else ()) \
+                    + (("--governance-key-file", str(self.key_file("sts_" + "d" * 32))) if service_is == "given" else ())
+                before, requests = self.files(), len(self.sent)
+                try:
+                    previewed, preview = self.main("--preview", *given)
+                except SystemExit as stopped:
+                    previewed, preview = stopped.code, "argparse refused it"
+                self.assertEqual(self.files(), before, "the preview wrote or deleted a file")
+                self.assertEqual(len(self.sent), requests, "the preview sent a request")
+                code, text = self.main(*given)
+                if code:
+                    continue
+                passed += 1
+                self.assertEqual(previewed, 0, preview)
+                for path in self.written_since(before):
+                    self.assertIn(path, preview)
+                mezmo_settings._cached_key.cache_clear()
+                sent = mezmo_settings.governance_key(PRODUCTION_HOST).kind
+                if mezmo_settings.governance_on_for(PRODUCTION_HOST) and (named or service_is == "given"):
+                    self.assertIn(f"It sends the {names[sent]}, as you chose.", preview)
+        self.assertGreater(passed, 80)
+
+    def test_the_preview_never_reads_a_key_file(self) -> None:
+        missing = str(self.dir.parent / "not-there")
+        code, preview = self.main("--preview", "--governance-key-file", missing, "--key-file", missing)
+        self.assertEqual(code, 0, preview)
+
+    def test_the_preview_refuses_a_service_key_file_setup_refuses(self) -> None:
+        # With a personal access token and governance off, setup has no use for a service key (sd:14195).
+        given = ("--governance", "off", "--key-file", str(self.key_file()),
+                 "--governance-key-file", str(self.key_file(GOVERNANCE_KEY)))
+        for argv in (("--preview", *given), given):
+            with self.subTest(argv=argv[0]):
+                code, text = self.main(*argv)
+                self.assertEqual(code, 1, text)
+                self.assertIn("--governance-key-file goes with governance on here", text)
+
+    def test_a_store_failure_after_a_refused_agent_names_both(self) -> None:
+        # The admin message explains the governance failure, so that failure is printed with it.
+        accepts = self.answers()
+        self.send = lambda method, url, key, body: (
+            (403, {}) if method == "POST" and url.endswith("/agent") else accepts(method, url, key, body))
+        with patch.object(mezmo_setup, "store_key", side_effect=mezmo_setup.SetupError("the store is locked")):
+            code, text = self.main("--key-file", str(self.key_file()), "--governance", "on")
+        self.assertEqual(code, 1, text)
+        store, refused, ask = (text.index(part) for part in ("FAIL  the store is locked", "FAIL  Mezmo", "admin"))
+        self.assertTrue(store < refused < ask, text)
 
 
 class ReviewFixTests(NonInteractiveCase):
@@ -2837,9 +2915,12 @@ class SkillTests(unittest.TestCase):
         # The inputs the setup command then takes, so the output kept it shows is what that command saves.
         self.assertIn("Give it the same options as the setup command below", step)
         self.assertIn("`--keep-output-for`", step)
-        # The token governance then sends is a choice too; the preview takes no key file, so the skill names its stand-in.
+        # The token governance then sends is a choice too, and a service key's file chooses one: the skill gives the
+        # preview setup's own option, not a stand-in that stops it with governance off.
         self.assertIn("`--governance-credential`", step)
-        self.assertIn("give the preview `--governance-credential service-token` instead", step)
+        self.assertIn("`--governance-key-file <path>`, `--keep-key`", step)
+        self.assertIn("It never opens the key file.", step)
+        self.assertNotIn("takes no key file", step)
         # Without it, the preview stops at a server setup did not write, as setup does.
         self.assertIn("`--replace-mcp`", step)
         self.assertIn("If they say no, stop: nothing was written.", step)

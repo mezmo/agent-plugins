@@ -854,6 +854,7 @@ def read_pat(choices: Choices, host: str, ask: bool, service: bool = False,
 # --governance-credential: the key kind each name chooses.
 CREDENTIAL_FLAG = {"pat": mezmo_settings.PAT, "service-token": mezmo_settings.GOVERNANCE}
 CREDENTIAL_NEEDS_GOVERNANCE = "--governance-credential goes with governance on: add --governance on"
+SERVICE_NEEDS_GOVERNANCE = "--governance-key-file goes with governance on here: add --governance on, or leave it out"
 
 
 def read_governance_switch(choices: Choices, host: str, ask: bool, was_on: bool) -> bool:
@@ -1019,8 +1020,7 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
             raise SetupError(CREDENTIAL_NEEDS_GOVERNANCE)
         if pat is not None and not governance and choices.governance_key_file is not None:
             # A key flag is saved or refused, never dropped: --delete-key-file would then delete it (sd:14195).
-            raise SetupError("--governance-key-file goes with governance on here: add --governance on, or leave it"
-                             " out")
+            raise SetupError(SERVICE_NEEDS_GOVERNANCE)
         ledger_kind = mezmo_settings.PAT if pat is not None else mezmo_settings.GOVERNANCE
         check_ledger(base + mezmo_settings.LEDGER_PATH, pat or service, send, ledger_kind)
         print(f"ok    Mezmo ({host}) accepted the {KEY_NAME[ledger_kind]}")
@@ -1087,6 +1087,9 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
         if early:
             tail += f", except that {early}"
         print(f"FAIL  {error}. {tail}.", file=sys.stderr)
+        if agent_failure:
+            # Passed over before this one: the admin lines explain it.
+            print(f"FAIL  {agent_failure}.", file=sys.stderr)
         for line in admin_lines:
             print(line, file=sys.stderr)
         return 1
@@ -1174,8 +1177,10 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
     return code
 
 
-def planned_writes(mcp_url: str, host: str, platform: Optional[str] = None) -> List[Tuple[str, str]]:
-    """(where, what) for each place setup writes for mcp_url's host, from the same functions setup writes with."""
+def planned_writes(mcp_url: str, host: str, platform: Optional[str] = None,
+                   service_given: bool = False) -> List[Tuple[str, str]]:
+    """(where, what) for each place setup writes for mcp_url's host, from the same functions setup writes with.
+    service_given: whether the run gives --governance-key-file."""
     old = mezmo_settings.read_config() or {}
     recorded = old.get("key_store") if old.get("key_store") in mezmo_settings.KEY_STORES else None
     best = mezmo_settings.best_store(platform or sys.platform)
@@ -1188,8 +1193,10 @@ def planned_writes(mcp_url: str, host: str, platform: Optional[str] = None) -> L
         *((where, f"the personal access token for {host}" if not index
            else f"the same token instead, only if {store_name(recorded or best)} refuses it")
           for index, where in enumerate(mezmo_settings.planned_key_locations(recorded, best, mezmo_settings.PAT, host))),
-        *((where, "only if you give setup a service token (--governance-key-file): that token, beside the personal"
-                  " access token or alone")
+        *((where, "the service token you give setup; with governance off, setup takes it only when no personal access"
+                  " token is saved or given" if service_given
+           else "only if you give setup a service token (--governance-key-file): that token, beside the personal"
+                " access token or alone")
           for where in mezmo_settings.planned_key_locations(recorded, best, mezmo_settings.GOVERNANCE, host)),
         (str(codex_config), f"the [mcp_servers.mezmo] table: {shown_url(mcp_url)}, with only "
                             f"{' and '.join(MCP_TOOLS)} turned on, run without asking{linked}"),
@@ -1238,8 +1245,8 @@ def switch_writes(choices: "Choices", host: Optional[str]) -> List[Tuple[str, st
 
 def preview(choices: "Choices") -> int:
     """Print what setup would change and what Mezmo records, for the inputs setup then takes (--mcp-url,
-    --keep-output-for, --ledger, --governance and --governance-credential). Reads only: writes nothing and sends
-    nothing."""
+    --keep-output-for, --ledger, --governance, --governance-credential and the key files, which it never opens).
+    Reads only: writes nothing and sends nothing."""
     old = mezmo_settings.read_config() or {}
     if old.get("unreadable"):
         # As setup stops: it never replaces a config.json it can't read.
@@ -1258,12 +1265,14 @@ def preview(choices: "Choices") -> int:
             url, api, host = setup_target(choices)
             if choices.governance_credential and choices.governance is False:
                 raise SetupError(CREDENTIAL_NEEDS_GOVERNANCE)
+            if choices.governance_key_file is not None and choices.key_file is not None and choices.governance is False:
+                raise SetupError(SERVICE_NEEDS_GOVERNANCE)
             taken = mcp_taken() if not choices.replace_mcp else None
             if taken:
                 print(f"FAIL  {taken}. Nothing was written. Remove it, or give --replace-mcp to replace it (config.toml"
                       " is backed up first).", file=sys.stderr)
                 return EXIT_MCP_TAKEN
-            rows = planned_writes(url, host)
+            rows = planned_writes(url, host, service_given=choices.governance_key_file is not None)
     except (SetupError, mezmo_settings.SettingsError) as error:
         print(f"FAIL  {error}. Nothing was written.", file=sys.stderr)
         return 1
@@ -1277,8 +1286,10 @@ def preview(choices: "Choices") -> int:
           " in /hooks:")
     for line in plugin_hooks():
         print(line)
+    # As read_governance: a service token's key file chooses it.
+    named = choices.governance_credential or (mezmo_settings.GOVERNANCE if choices.governance_key_file else None)
     for line in mezmo_settings.privacy_summary(api, "each tool call", planned, choices.governance, host, switches,
-                                               named=choices.governance_credential):
+                                               named=named):
         print(line)
     if choices.ledger is False:
         print("  The ledger is off, as you asked: none of the ledger's records are sent.")
@@ -1474,10 +1485,13 @@ def main(argv: Optional[list] = None) -> int:
     )
     args = parser.parse_args(argv)
     files = [path for path in (args.key_file, args.governance_key_file) if path is not None]
-    if (args.scan or args.remove or args.status or args.preview) and (files or args.delete_key_file):
+    if (args.scan or args.remove or args.status) and (files or args.delete_key_file):
         # Refused here, before the try: its finally deletes the key files, which these never read or save.
-        parser.error("--scan, --remove, --status and --preview take no key file: leave out --key-file,"
+        parser.error("--scan, --remove and --status take no key file: leave out --key-file,"
                      " --governance-key-file and --delete-key-file")
+    if args.preview and args.delete_key_file:
+        # It takes the key files, unopened, to show what a run with them writes; that run still needs them.
+        parser.error("--preview writes and deletes nothing: leave out --delete-key-file")
     if args.governance_credential and args.governance_key_file is not None:
         parser.error("--governance-key-file chooses the service token: leave out --governance-credential")
     try:
