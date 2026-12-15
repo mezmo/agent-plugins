@@ -127,7 +127,7 @@ stop: nothing was written.
 Check that the setup command exists and finds this plugin, inside the sandbox:
 
 ```bash
-grep -qsF '"cache" / "mezmo" / "mezmo")' ~/.mezmo/bin/mezmo-setup && echo ok
+test -x ~/.mezmo/bin/mezmo-setup && grep -qsF '"cache" / "mezmo" / "mezmo")' ~/.mezmo/bin/mezmo-setup && echo ok
 ```
 
 If it prints `ok`, ask the user to run this in a terminal, outside Codex:
@@ -138,8 +138,8 @@ If it prints `ok`, ask the user to run this in a terminal, outside Codex:
 
 For another Mezmo environment, add `--mcp-url <url>` to that command.
 
-If it prints nothing, the command doesn't exist yet or looks for the plugin's old name,
-`mezmo-governance`. Give them `python3 "<plugin root>/mezmo_setup.py"` with `<plugin root>` written
+If it prints nothing, the command doesn't exist yet, can't run, or looks for the plugin's
+old name, `mezmo-governance`. Give them `python3 "<plugin root>/mezmo_setup.py"` with `<plugin root>` written
 out: the one time you show the path. Once setup saves, `~/.mezmo/bin/mezmo-setup` works for next time.
 
 Add `--ledger off` if they want the ledger off (`--ledger on` turns it back on; otherwise it stays as saved), `--keep-key` to keep a saved token, `--governance on`

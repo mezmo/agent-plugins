@@ -745,6 +745,9 @@ class NonInteractiveTests(NonInteractiveCase):
             return REAL_RUN(["sh", "-c", check], capture_output=True, text=True, timeout=30, check=False).stdout
 
         self.assertEqual(ok(), "ok\n")
+        launcher.chmod(0o600)
+        self.assertEqual(ok(), "", "a command that can't run is not ok")
+        launcher.chmod(0o700)
         new = launcher.read_text(encoding="utf-8")
         old = new.replace('"mezmo" / "mezmo")', '"mezmo" / "mezmo-governance")')
         self.assertNotEqual(old, new)
