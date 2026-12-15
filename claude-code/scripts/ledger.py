@@ -51,11 +51,13 @@ from governance_hook import (
     HookContractError,
     RefuseRedirect,
     _locked,
+    _session_state,
     _setting,
     authorization_header,
     bounded_request_id,
     call_identity,
     governed,
+    held_investigation,
     load_config as load_governance_config,
     normalize_tool_call,
     refuse_exposed_token,
@@ -900,27 +902,6 @@ def tool_references(*, hook_input: Mapping[str, Any], read_at: str) -> List[Dict
         return [reference] if reference is not None else []
     except Exception:
         return []
-
-
-def _session_state(*, hook_input: Mapping[str, Any]) -> Dict[str, Any]:
-    """This session's state, or {} when there is none or it can't be read. Never raises."""
-    state: Any = {}
-    session_id = hook_input.get("session_id")
-    if isinstance(session_id, str) and session_id.strip():
-        try:
-            state = json.loads(session_state_path(session_id.strip()).read_text(encoding="utf-8"))
-        except Exception:
-            state = {}
-    return state if isinstance(state, dict) else {}
-
-
-def held_investigation(state: Mapping[str, Any]) -> Optional[str]:
-    """The id of the investigation the session state holds, or None."""
-    investigation = state.get("investigation")
-    investigation_id = investigation.get("investigation_id") if isinstance(investigation, dict) else None
-    if isinstance(investigation_id, str) and investigation_id.strip():
-        return investigation_id.strip()
-    return None
 
 
 def ledger_context(*, hook_input: Mapping[str, Any]) -> Dict[str, Any]:

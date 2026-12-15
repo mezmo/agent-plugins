@@ -760,6 +760,30 @@ class SessionStateTests(unittest.TestCase):
         self.assertEqual(hook.session_state_path("abc"), hook.DEFAULT_STATE_DIR / "abc.json")
         self.assertEqual(hook.DEFAULT_STATE_DIR.parts[-3:], (".mezmo", "governance", "sessions"))
 
+    def test_the_scope_names_the_investigation_the_session_holds(self) -> None:
+        # The ledger hook writes these from the investigation tools' replies. A closed investigation
+        # stays only among the closed ones.
+        investigation_id = "6b1b0e91958c5c840b48fc68"
+        held = {"investigation": {"investigation_id": investigation_id, "joined_at": "2026-12-15T10:00:00+00:00"}}
+        closed = {"closed_investigations": [{"investigation_id": investigation_id, "closed_at": "2026-12-15T11:00:00+00:00"}]}
+        cases = (
+            ("held", json.dumps(held), investigation_id),
+            ("closed", json.dumps(closed), None),
+            ("no state file", None, None),
+            ("unreadable", "{not json", None),
+        )
+        self.dir.mkdir(parents=True)
+        for name, text, expected in cases:
+            with self.subTest(name):
+                if text is None:
+                    self.state.unlink(missing_ok=True)
+                else:
+                    self.state.write_text(text)
+                scope = {"kind": "single", "session_id": "session-1"}
+                if expected is not None:
+                    scope["investigation_id"] = expected
+                self.assertEqual(hook.approval_payload(hook_event("PreToolUse"))["scope"], scope)
+
 
 
 @patch.dict(os.environ, environment(**ENV), clear=True)
