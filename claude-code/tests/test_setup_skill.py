@@ -1,7 +1,10 @@
+import os
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 SKILL = ROOT / "skills" / "setup" / "SKILL.md"
@@ -332,9 +335,11 @@ class GetStartedTests(unittest.TestCase):
         sys.path.insert(0, str(ROOT / "scripts"))
         import governance_hook
 
-        payload = governance_hook.approval_payload({
-            "hook_event_name": "PreToolUse", "session_id": session_id, "tool_use_id": "toolu_1", "tool_name": "Bash",
-            "tool_input": {"command": self.TEMPLATE.replace("<nonce>", nonce), "description": "Print the time"}})
+        # The payload reads the session's state for its investigation: an empty folder, not the developer's own.
+        with tempfile.TemporaryDirectory() as state, patch.dict(os.environ, {"MEZMO_GOVERNANCE_STATE_DIR": state}):
+            payload = governance_hook.approval_payload({
+                "hook_event_name": "PreToolUse", "session_id": session_id, "tool_use_id": "toolu_1", "tool_name": "Bash",
+                "tool_input": {"command": self.TEMPLATE.replace("<nonce>", nonce), "description": "Print the time"}})
         return {"request_id": payload["request_id"], "items": payload["items"], "created_at": created_at,
                 "evaluation": {"errors": list(errors), "recourse": recourse}}
 

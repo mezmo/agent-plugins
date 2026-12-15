@@ -34,6 +34,9 @@ import mezmo_setup
 
 # Before any test patches it out.
 REAL_CODEX_VERSION = mezmo_setup.codex_version
+# Setup's test call reads the session state, whose default folder is bound from the real home at import.
+_STATE_DIR = tempfile.TemporaryDirectory()
+os.environ["MEZMO_GOVERNANCE_STATE_DIR"] = _STATE_DIR.name
 
 KEY = "canary-key-5d1c8e0a"
 GOVERNANCE_KEY = "canary-governance-7b2f"
