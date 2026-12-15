@@ -101,8 +101,9 @@ status.
    Ask "what did my team's agents do on `checkout/prod` today?" or "who changed
    `checkout/prod`?": Claude reads that service's ledger entries for everyone in the account and
    groups them by person and agent itself, since `list_ledger_entries` has no person filter.
-   A change is a write call that ran: a denied, failed or not-run write shows as that, not as a
-   change.
+   For "who changed", it lists the write-classified calls that ran: a denied, failed or not-run write
+   shows as that. None of them proves a change: the ledger classifies a call by its command's words,
+   so an `echo` of a `kubectl` write can count as one.
    Each environment's URLs: [URLs for each Mezmo environment](../README.md#urls-for-each-mezmo-environment).
 5. **Investigate**: ask Claude to investigate an incident. It joins the incident's
    [investigation](#investigations) and reads the ledger first, so it sees what other agents and

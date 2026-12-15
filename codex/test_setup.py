@@ -2634,14 +2634,18 @@ class SkillTests(unittest.TestCase):
         step = text[text.index("## 8. Offer a first try"):]
         team = step[step.index("1. \"What did my team's agents"):step.index(" 2. ")]
         for part in ("Give each entry its `outcome`", "`access` is `write` and whose `outcome` is `ran`",
-                     "`not_run` (denied, or held and never run) or `failed`", "`decision.status`, never as a change",
+                     "`not_run` (denied, or held and never run) or `failed` as that, with its `decision.status`",
+                     "call them \"write-classified calls that ran\", never changes",
+                     "an `echo` of a `kubectl` write can count",
+                     "Say that something changed only when another source shows it",
                      "`no_result`, `running` or `unconfirmed` as not confirmed"):
             with self.subTest(part=part):
                 self.assertIn(part, team)
         self.assertNotIn("keep the entries whose `access` is `write`.", team)
+        self.assertNotIn("count as a change", team)
         readme = " ".join((ADAPTER_DIR / "README.md").read_text(encoding="utf-8").split())
-        self.assertIn("it counts only `write` calls that ran: a denied, failed or not-run write shows as that, not"
-                      " as a change.", readme)
+        self.assertIn("it lists the write-classified calls that ran: a denied, failed or not-run write shows as that."
+                      " None of them proves a change: the ledger classifies a call by its command's words", readme)
 
     def test_it_previews_what_setup_changes_before_handing_over_the_command(self) -> None:
         # sd:13381: the preview runs in the sandbox, and the person agrees before they run setup.
