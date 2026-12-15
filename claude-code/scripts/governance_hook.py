@@ -85,16 +85,17 @@ MAX_BASH_ARGS = 10
 ARGUMENT_NAME = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 ARGUMENT_NAME_MAX = 64
 
+# The option, since set --governance on keeps a recorded service token while its status lookup answers (sd:14335).
 ERROR_HINTS = {
     401: (
         "Mezmo rejected the token governance sends. Every Bash and MCP call is blocked, /mezmo:setup included: "
-        "type /mezmo:governance-off, then run /mezmo:setup governance with a current personal access token, which "
-        "moves governance to it: " + mezmo_settings.PAT_WHERE
+        "type /mezmo:governance-off, then run /mezmo:setup governance --governance-credential pat with a current "
+        "personal access token: " + mezmo_settings.PAT_WHERE
     ),
     403: (
         "Mezmo refused the token governance sends: it may lack Governance permissions. "
-        "Check it in Mezmo, or type /mezmo:governance-off, then run /mezmo:setup governance with another personal "
-        "access token, which moves governance to it: " + mezmo_settings.PAT_WHERE
+        "Check it in Mezmo, or type /mezmo:governance-off, then run /mezmo:setup governance --governance-credential "
+        "pat with another personal access token: " + mezmo_settings.PAT_WHERE
     ),
     "ENOAGENT": (
         "no agent is registered for this token. Every Bash and MCP call is blocked, /mezmo:setup included: type "

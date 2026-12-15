@@ -176,7 +176,7 @@ them.
 
 | Command | What it does |
 | --- | --- |
-| `/mezmo:setup [ledger\|governance\|telemetry\|all] [--mcp-url <url>] [--here]` | The only setup: the personal access token, the ledger, governance, telemetry, and another Mezmo environment for everywhere or only this directory |
+| `/mezmo:setup [ledger\|governance\|telemetry\|all] [--mcp-url <url>] [--here] [--governance-credential pat\|service-token]` | The only setup: the personal access token, the ledger, governance, telemetry, and another Mezmo environment for everywhere or only this directory |
 | `/mezmo:get-started` | Walks you from no setup to a first governed call: account, token, `/mezmo:setup governance`, then a test call. Claude also uses it when you ask it to set up Mezmo |
 | `/mezmo:test` | Checks your tokens and shows what's set up and where it sends |
 | `/mezmo:remove [mezmo\|here\|telemetry\|all]` | Undoes setup. Uninstalling the plugin doesn't |
@@ -788,7 +788,7 @@ environment by setting `MEZMO_MCP_URL` in the managed settings' `env`, which win
 | Calls go to the wrong Mezmo environment | `/mezmo:test` shows the MCP URL in use and the settings file that set it. Fix or remove `MEZMO_MCP_URL` there |
 | Every call blocked: no personal access token is saved | Governance is on without a token for this environment. `/mezmo:setup` is blocked too: type `/mezmo:governance-off`, then create one under **User Preferences > Access Tokens** and run `/mezmo:setup governance` |
 | One call blocked with "Your Mezmo trial has ended" or "Your Mezmo account is no longer active" | Mezmo answered `HTTP 402 EPAYMENTREQUIRED` or `HTTP 401 EACCOUNT`, so the plugin turned governance off for that environment and later calls run. Follow the message's link to continue with Mezmo, then run `/mezmo:setup governance` to turn it back on |
-| Tool calls blocked with `HTTP 401` | Mezmo Governance rejected the token, and `/mezmo:setup` is blocked too: type `/mezmo:governance-off`, then run `/mezmo:setup governance` with a current one |
+| Tool calls blocked with `HTTP 401` | Mezmo Governance rejected the token, and `/mezmo:setup` is blocked too: type `/mezmo:governance-off`, then run `/mezmo:setup governance` with a current one. Add `--governance-credential pat` to move governance from a service key to a personal access token |
 | Blocked with `ENOAGENT`, `EAGENTINACTIVE` or `EPOLICYUNASSIGNED` | The token works, but no active agent with a policy is bound to its service account |
 | Blocked with `approval still pending` | Nobody decided in time. Approve the call in Mezmo, and Claude's retry goes through |
 | `/mezmo:test` shows the ledger's last send failed with `HTTP 401` | The ledger rejected the personal access token: a wrong or expired one, or one for another environment. Run `/mezmo:setup` with a current one |

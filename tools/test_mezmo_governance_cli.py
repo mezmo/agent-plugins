@@ -1598,15 +1598,14 @@ class CommandTests(CliTestCase):
             with self.subTest(tail=tail):
                 self.assertEqual(line, f"{LAUNCHER} setup codex {tail}")
                 self.assertIsNone(command_problem(line))
-        # Once this run saved both keys, the retry still names the service token: without it, --governance on
-        # moves governance to the personal access token, whose agent's policy may differ.
+        # Once this run saved both keys, the retry still names the service token, the choice this run made.
         saved = "saved the keys for api.example.test in /h/.mezmo/config.json\nFAIL  the Mezmo MCP was not set up: x\n"
         self.assertEqual(cli.setup_stop(saved, ["--keep-key", *gov]).next_step,
                          f"{LAUNCHER} setup codex --governance on --governance-key-file /tmp/gov --keep-key")
 
     def test_a_retry_after_the_mcp_step_keeps_the_governance_key_file(self) -> None:
-        # The keys and settings were saved, then the MCP step failed. A retry without --governance-key-file
-        # would move governance to the personal access token's agent.
+        # The keys and settings were saved, then the MCP step failed. The retry names the service token, the choice
+        # this run made.
         saved = "saved the keys for api.example.test in /h/.mezmo/config.json\nFAIL  the Mezmo MCP was not set up: x\n"
         given = ["--governance", "on", "--key-file", "/tmp/pat", "--governance-key-file", "/tmp/gov"]
         stop = cli.setup_stop(saved, given)
@@ -1652,8 +1651,8 @@ class CommandTests(CliTestCase):
 
     def test_a_retry_after_the_keys_were_saved_and_the_settings_were_not_keeps_them(self) -> None:
         # Both keys were stored, then config.json could not be written. The retry keeps the saved personal access
-        # token and names the service token again, as FILE since --delete-key-file deleted it: without it,
-        # --governance on would move governance to the personal access token. A run that only turned a switch off
+        # token and names the service token again, as FILE since --delete-key-file deleted it: no choice was
+        # recorded, or an older one still is, so the retry makes it. A run that only turned a switch off
         # gave no key file: it runs as given.
         output = "FAIL  could not save /h/.mezmo/config.json: [Errno 28] No space left. The previous settings are unchanged.\n"
         given = ["--governance", "on", "--key-file", "/tmp/pat", "--governance-key-file", "/tmp/gov", "--delete-key-file"]

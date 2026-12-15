@@ -2084,9 +2084,9 @@ REFILL = (f"; --delete-key-file deleted the key files: write each key the next s
 def setup_line(options: Sequence[str], keep_key: bool) -> str:
     """setup codex again with every option given, value and all: --no-ledger left out would save the ledger as on.
     Only --keep-key is the retry's own: there once the keys are saved, gone when none is saved so a run can ask for one.
-    With --keep-key, --key-file goes: setup takes --keep-key or --key-file, never both. --keep-key keeps only the
-    personal access token, so --governance-key-file always stays: without it, --governance on moves governance to
-    the personal access token, whose agent's policy may differ from the service token's. A key
+    With --keep-key, --key-file goes: setup takes --keep-key or --key-file, never both. --governance-key-file always
+    stays: without it, a run whose service token was not saved could turn governance on with the personal access
+    token, whose agent's policy may differ from the service token's. A key
     file --delete-key-file deleted is never named: its option takes KEY_FILE_AGAIN, as a run with no file would take
     an older saved key off a terminal."""
     pairs = setup_pairs(options)
