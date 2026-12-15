@@ -1680,7 +1680,8 @@ class SettingsTests(LedgerTestCase):
                 if case == "off":
                     self.ledger = False
                 elif case == "no token":
-                    self.pat = None
+                    # Neither key: the ledger sends a service token alone too (sd:14195).
+                    self.pat, self.governance_key = None, None
                 self.save_settings()
                 if case == "not set up":
                     (self.dir / ".mezmo" / "config.json").unlink()
@@ -1751,8 +1752,11 @@ class SettingsTests(LedgerTestCase):
                 self.set_pat(pat)
                 for name in ("PreToolUse", "PostToolUse"):
                     self.assertEqual(self.sent_authorization(name), header)
-        # Never the governance service token, and nothing without a personal access token.
+        # The governance service token only without a personal access token (sd:14195), and nothing without either.
         self.use_governance()
+        self.set_pat(None)
+        self.assertEqual(ledger.load_ledger_config().key, "sts_test")
+        self.governance_key = None
         self.set_pat(None)
         self.assertIsNone(ledger.load_ledger_config())
 
@@ -2363,6 +2367,8 @@ class RefusedTests(LedgerTestCase):
         for case in ("off", "no token"):
             with self.subTest(case=case):
                 self.ledger, self.pat = case != "off", None if case == "no token" else LEDGER_KEY
+                # Neither key: the ledger sends a service token alone too (sd:14195).
+                self.governance_key = None if case == "no token" else "sts_test"
                 self.save_settings()
                 fake = self.fake()
                 self.assertFalse(self.refuse(fake))
@@ -2556,6 +2562,8 @@ class EndGovernanceRefusalTests(LedgerTestCase):
         for case in ("off", "no token"):
             with self.subTest(case=case):
                 self.ledger, self.pat = case != "off", None if case == "no token" else LEDGER_KEY
+                # Neither key: the ledger sends a service token alone too (sd:14195).
+                self.governance_key = None if case == "no token" else "sts_test"
                 self.save_settings()
                 if True:
                     answer, stdout, stderr, exit_now = self.end()

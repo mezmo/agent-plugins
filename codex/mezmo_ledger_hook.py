@@ -321,11 +321,11 @@ def governance_configured() -> bool:
 
 
 def ledger_configured() -> bool:
-    """Whether Mezmo ledger sending is on: turned on, with a personal access token for the host."""
+    """Whether Mezmo ledger sending is on: turned on, with a personal access token or service token for the host."""
     if not mezmo_settings.ledger_enabled():
         return False
     try:
-        return mezmo_settings.key_for(mezmo_settings.PAT, mezmo_settings.CODEX).value is not None
+        return mezmo_settings.api_key(mezmo_settings.client_scope(mezmo_settings.CODEX)).value is not None
     except mezmo_settings.SettingsError:
         return True  # load_ledger_config says why it is off
 
@@ -334,7 +334,7 @@ def load_ledger_config() -> Optional[LedgerConfig]:
     """The ledger settings, or None when sending is off or the settings aren't safe to use.
 
     The URL is the ledger on the API host derived from the MCP URL, and the key is the personal access
-    token saved for that host; with none, sending is off.
+    token saved for that host, else its governance service token; with neither, sending is off.
     """
     if not mezmo_settings.ledger_enabled():
         return None
@@ -343,7 +343,8 @@ def load_ledger_config() -> Optional[LedgerConfig]:
     except mezmo_settings.SettingsError as error:
         print(f"Mezmo ledger sending is off: {error}", file=sys.stderr)
         return None
-    key = mezmo_settings.saved_key(mezmo_settings.PAT, urlparse(url).netloc).value
+    # The personal access token, else the governance service token: the ledger takes either.
+    key = mezmo_settings.api_key(urlparse(url).netloc).value
     if key is None:
         return None
     # The messages name the setting, never its value.

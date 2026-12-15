@@ -19,12 +19,11 @@ https://api.mezmo.com/governance/workflow/authorize
 Post-tool hooks only append a local JSONL file. They do not call the
 Governance service. The Claude Code and Codex plugins can also send each
 call's start and result to the Mezmo ledger service, at `/v1/audit/events` on
-the Mezmo API next to their MCP URL, once their setup saves a personal access
-token. Neither plugin reads the variables below: setup saves one personal
-access token, for the ledger, MCP and governance, for one Mezmo environment.
-A governance service token saved by an older setup is sent instead until
-`/mezmo:setup governance` (Claude Code) or setup `--governance on` (Codex)
-moves governance to the personal access token. The ledger is a separate hook
+the Mezmo API next to their MCP URL, once their setup saves a token. Neither plugin reads the variables below: setup saves a personal
+access token (`sta_...`), a Mezmo service key (`sts_...`, the governance
+service token) or both for one Mezmo environment,
+and records which one governance sends there; the ledger and MCP send the
+personal access token, else the service token. The ledger is a separate hook
 that never blocks a call; for a call governance refuses, the governance hook sends the one ledger
 record itself (see [claude-code/README.md](../claude-code/README.md#ledger)
 and [codex/README.md](../codex/README.md#ledger)).

@@ -57,6 +57,9 @@ def account_answer(url, headers):  # type: ignore[no-untyped-def]
     oid = ACCOUNT_IDS.setdefault(name, f"{len(ACCOUNT_IDS) + 1:024x}")
     if url.endswith("/v3/auth/token"):
         return 200, json.dumps({"data": [{"account_id": oid}]})
+    if url.endswith("/v3/auth/account"):
+        # The accounts the key's caller is in: a service key's one account (mezmo_settings.listed_account).
+        return 200, json.dumps({"data": [{"account": name.lower(), "company": f"{name} Co"}]})
     return 200, json.dumps({"data": {"account": name.lower(), "company": f"{name} Co"}})
 
 
@@ -196,14 +199,14 @@ class AccountSetupTests(SetupTestCase):
         mezmo_env.save_key(str(self.home), ms.GOVERNANCE, "sts_stage", f"{self.HOST}#stage")
         api = FakeApi()
         with patch.dict(os.environ, {"MEZMO_MCP_URL": self.INT, "MEZMO_ACCOUNT": "stage"}):
-            code, out, err = self.run_setup("set", "--governance", "on", send=api)
+            code, out, err = self.run_setup("set", "--governance", "on", "--governance-credential", "pat", send=api)
         self.assertEqual(code, 0, err)
         self.assertIn(f"governance on for {self.HOST}, account stage", out)
         # Governance runs on the stage account's own personal access token: its agent and test call, then the hooks.
         self.assertEqual({auth for _, _, auth, _ in api.calls}, {"Token " + token("stage")})
         self.assertEqual(api.paths()[-2:], [("POST", "/v3/governance/agent"),
                                             ("POST", "/governance/workflow/authorize")])
-        self.assertIn(f"governance for {self.HOST}, account stage now uses the personal access token", out)
+        self.assertIn(f"governance for {self.HOST}, account stage now sends the personal access token", out)
         self.assertEqual(ms.governance_key(f"{self.HOST}#stage").key.value, token("stage"))
         self.assertNotIn(token("stage"), out + err)
         self.assertTrue(ms.governance_on_for(f"{self.HOST}#stage"))
@@ -428,14 +431,14 @@ class AccountSetupTests(SetupTestCase):
         # doesn't move it away from its token.
         ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
         self.run_setup("url", "--mcp-url", self.INT)
-        token = "sta_" + "d" * 40
+        token = globals()["token"]("Dproj")  # an account id never looks like a key (sd:14195)
         with patch.object(setup.mc, "read_clipboard", return_value=token):
             code, out, err = self.run_setup("save-key", "--kind", "pat", "--from-clipboard", "--here",
                                             send=FakeSend((202, '{"accepted": 0}')))
         self.assertEqual(code, 0, err)
-        self.assertEqual(self.local(), {"MEZMO_ACCOUNT": "d" * 40, "MEZMO_MCP_URL": self.INT})
+        self.assertEqual(self.local(), {"MEZMO_ACCOUNT": "dproj", "MEZMO_MCP_URL": self.INT})
         self.run_setup("url", "--mcp-url", DEV)
-        self.assertEqual(setup.current_scope(None, None, self.cwd), f"{self.HOST}#{'d' * 40}")
+        self.assertEqual(setup.current_scope(None, None, self.cwd), f"{self.HOST}#dproj")
 
     def test_a_clipboard_that_isnt_a_token_of_that_kind_is_never_sent(self) -> None:
         ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
@@ -498,7 +501,8 @@ class AccountSetupTests(SetupTestCase):
                                         send=FakeSend((404, "{}")))
         self.assertEqual(code, 0, err)
         api = FakeApi()
-        code, out, err = self.run_setup("set", "--governance", "on", "--mcp-url", self.INT, send=api)
+        code, out, err = self.run_setup("set", "--governance", "on", "--mcp-url", self.INT, "--governance-credential",
+                                        "pat", send=api)
         self.assertEqual(code, 0, out + err)
         self.assertTrue(ms.governance_on_for(f"{self.HOST}#dev"))
         self.assertFalse(ms.governance_on_for(self.HOST))
@@ -732,9 +736,11 @@ class CheckAndStatusTests(SetupTestCase):
                                  host="api.mezmo.com")
         code, out, _ = self.run_setup("check")
         self.assertEqual(code, 1)
-        # Governance runs on the personal access token: no other is asked for.
-        self.assertIn("User Preferences > Access Tokens", out)
-        self.assertNotIn("Organization > API Keys", out)
+        # Governance runs on the personal access token: no other is asked for. The ledger takes either.
+        governance = [line for line in out.splitlines() if "governance is on" in line]
+        self.assertIn("User Preferences > Access Tokens", governance[0])
+        self.assertNotIn("Organization > API Keys", governance[0])
+        self.assertIn("no personal access token or governance service token is saved", out)
 
     def test_status_shows_the_url_its_source_and_never_a_key(self) -> None:
         mezmo_env.write_settings(str(self.home), governance=False, ledger=True, pat="sta_status_secret_value",
@@ -825,10 +831,12 @@ class ReviewFixTests(SetupTestCase):
 
     def test_a_failed_write_never_moves_keys_already_in_a_store(self) -> None:
         ms.write_config({"ledger": True, "governance": False, "key_store": ms.KEYCHAIN})
-        with patch.object(ms, "write_key", side_effect=ms.SettingsError("the Keychain did not take the key")):
+        # No personal access token saved, so the service token is checked against the ledger too (sd:14195).
+        with patch.object(ms, "write_key", side_effect=ms.SettingsError("the Keychain did not take the key")), \
+                patch.object(ms, "saved_key", return_value=ms.Setting(None, "")):
             code, out, err = self.run_setup("save-key", "--kind", "governance", "--key-file",
-                                            self.key_file(token("g", "sts")),
-                                            "--delete-key-file", send=FakeSend((404, "{}")))
+                                            self.key_file(token("g", "sts")), "--delete-key-file",
+                                            send=FakeSend((404, "{}"), (202, '{"accepted": 0}')))
         self.assertEqual(code, 1)
         self.assertIn("Nothing was saved", err)
         self.assertEqual(ms.read_config()["key_store"], ms.KEYCHAIN)
@@ -893,9 +901,16 @@ NEW_PAT = token("new_key_canary_7b2f9c41")
 class FakeApi:
     """The Mezmo API for setup, by method and path, as JSON text; records each request with its body."""
 
-    def __init__(self, **answers) -> None:  # type: ignore[no-untyped-def]
+    def __init__(self, post_authorize=None, **answers) -> None:  # type: ignore[no-untyped-def]
+        # post_authorize: the test call's answer, when it differs from the status lookup's on the same path.
+        self.post_authorize = post_authorize
+        # Both keys in account a1 unless a test says otherwise: /v3/auth/account/<id> is the token's account, and
+        # /v3/auth/account the service key's (sd:14195).
         self.answers = {"/v1/audit/events": (202, {"accepted": 0}),
-                        "/v3/auth/token": (200, {"data": [{"user_id": "64f1c2e5a1b2c3d4e5f6a7b8"}]}),
+                        "/v3/auth/token": (200, {"data": [{"user_id": "64f1c2e5a1b2c3d4e5f6a7b8",
+                                                           "account_id": "64f1c2e5a1b2c3d4e5f6a7b9"}]}),
+                        "/v3/auth/account/64f1c2e5a1b2c3d4e5f6a7b9": (200, {"data": {"account": "a1"}}),
+                        "/v3/auth/account": (200, {"data": [{"account": "a1"}]}),
                         "/v3/governance/agent": (201, {}),
                         "/governance/workflow/authorize": (200, {"approved": True}), **answers}
         self.calls: list = []
@@ -903,11 +918,17 @@ class FakeApi:
     def __call__(self, method, url, headers, body=None, timeout=None):  # type: ignore[no-untyped-def]
         path = "/" + url.split("://", 1)[1].split("/", 1)[1].split("?")[0]
         self.calls.append((method, path, headers.get("Authorization"), json.loads(body) if body else None))
-        status, answer = self.answers[path]
+        status, answer = (self.post_authorize if method == "POST" and path == "/governance/workflow/authorize"
+                          and self.post_authorize else self.answers[path])
         return status, json.dumps(answer)
 
     def paths(self) -> list:
         return [(method, path) for method, path, _, _ in self.calls]
+
+
+def revoked_service_token_api() -> FakeApi:
+    """FakeApi where Mezmo rejects the service token's status lookup (GET, 401); the test call (POST) passes."""
+    return FakeApi(**{"/governance/workflow/authorize": (401, {})}, post_authorize=(200, {"approved": True}))
 
 
 class OneKeyGovernanceTests(SetupTestCase):
@@ -940,10 +961,11 @@ class OneKeyGovernanceTests(SetupTestCase):
         self.assertEqual(api.calls[1][3]["user_id"], "64f1c2e5a1b2c3d4e5f6a7b8")
         self.assertIn("governance on for api.mezmo.com", out)
         self.assertTrue(ms.governance_on_for("api.mezmo.com"))
-        # The hooks send the same token. With no older service token there is no move to name or record.
+        # The hooks send the same token, the choice recorded with the switch; the older list kept in step.
         self.assertEqual(ms.governance_key("api.mezmo.com").key.value, PAT)
-        self.assertNotIn("older setup", out)
-        self.assertNotIn(ms.ON_PAT, ms.read_config())
+        self.assertNotIn("now sends", out)
+        self.assertEqual(ms.read_config()[ms.CREDENTIAL], {"api.mezmo.com": ms.PAT})
+        self.assertEqual(ms.read_config()[ms.ON_PAT], ["api.mezmo.com"])
         self.assert_no_token_written_or_shown(out, err)
 
     def test_a_failed_test_call_leaves_governance_off_and_names_who_fixes_it(self) -> None:
@@ -1095,12 +1117,13 @@ class OneKeyGovernanceTests(SetupTestCase):
         self.assertEqual(ms.saved_key(ms.PAT, "api.mezmo.com").value, NEW_PAT)
         self.assert_no_token_written_or_shown(out, err)
 
-    def test_an_older_setups_service_token_keeps_working_until_setup_runs_again(self) -> None:
+    def test_an_older_setups_service_token_keeps_working_after_the_update(self) -> None:
         mezmo_env.save_key(str(self.home), ms.GOVERNANCE, "sts_older_setup", "api.mezmo.com")
         ms.write_config({"ledger": True, "governance": {"api.mezmo.com": True}, "key_store": ms.KEY_FILE})
         self.assertEqual(ms.governance_key("api.mezmo.com").key.value, "sts_older_setup")
         code, out, _ = self.run_setup("status")
-        self.assertIn("Governance service token for api.mezmo.com, from an older setup: ", out)
+        self.assertIn("Governance service token for api.mezmo.com: ", out)
+        self.assertIn("Governance for api.mezmo.com sends: the governance service token, while it is saved", out)
 
     def test_a_revoked_service_token_gives_way_to_the_personal_access_token_and_stays_saved(self) -> None:
         import governance_hook
@@ -1112,25 +1135,25 @@ class OneKeyGovernanceTests(SetupTestCase):
         hint = governance_hook.ERROR_HINTS[401]
         self.assertIn("/mezmo:governance-off, then run /mezmo:setup governance", hint)
         self.run_setup("set", "--governance", "off")
-        api = FakeApi()
+        api = revoked_service_token_api()
         code, out, err = self.run_setup("set", "--governance", "on", send=api)
         self.assertEqual(code, 0, err)
+        self.assertIn("rejected the service token (HTTP 401)", out)
         self.assertTrue(ms.governance_on_for("api.mezmo.com"))
-        self.assertEqual(ms.read_config()[ms.ON_PAT], ["api.mezmo.com"])
-        # The service token stays saved: a plugin not yet updated reads only it (the base hooks'
-        # saved_key(GOVERNANCE, host)), so it keeps working. Setup says how to remove it by hand.
-        path = ms.key_path(ms.GOVERNANCE, "api.mezmo.com")
+        self.assertEqual(ms.governance_credential(ms.read_config(), "api.mezmo.com"), ms.PAT)
+        # The service token stays saved, and setup offers no removal: neither key is removed unasked (sd:14195).
         ms._cached_key.cache_clear()
         self.assertEqual(ms.saved_key(ms.GOVERNANCE, "api.mezmo.com").value, "sts_revoked")
-        self.assertIn(f"once the Claude Code and Codex plugins are both updated, remove it: rm {path}", out)
-        self.assertIn("may differ from the older setup's agent's policy", out)
+        self.assertIn("The service token stays saved", out)
+        self.assertNotIn("remove it", out)
+        self.assertIn("may differ from the service token's agent's policy", out)
         # The next governed call sends the personal access token the test call passed with.
         self.assertEqual(api.calls[-1][2], f"Token {PAT}")
         chosen = ms.governance_key("api.mezmo.com")
         self.assertEqual((chosen.kind, chosen.key.value, chosen.problem), (ms.PAT, PAT, ""))
         self.assertEqual(governance_hook.load_config().access_key, PAT)
         code, status_out, _ = self.run_setup("status")
-        self.assertIn("Not sent: governance uses the personal access token", status_out)
+        self.assertIn("Governance for api.mezmo.com sends: the personal access token", status_out)
         self.assertNotIn("FAIL", status_out)
         # The choice is this host's: another environment's service token still wins there.
         mezmo_env.save_key(str(self.home), ms.GOVERNANCE, "sts_dev_setup", "api.use.dev.mezmo.it")
@@ -1144,50 +1167,41 @@ class OneKeyGovernanceTests(SetupTestCase):
         mezmo_env.save_key(str(self.home), ms.GOVERNANCE, "sts_older_setup", "api.mezmo.com")
         with patch.object(ms, "write_config", side_effect=OSError("disk full")), \
                 patch.object(sys, "stderr", io.StringIO()):
-            code, out, err = self.run_setup("set", "--governance", "on", send=FakeApi())
+            code, out, err = self.run_setup("set", "--governance", "on", "--governance-credential", "pat",
+                                            send=FakeApi())
         self.assertEqual(code, 1, out)
         self.assertTrue(ms.key_path(ms.GOVERNANCE, "api.mezmo.com").exists())
         self.assertFalse(ms.governance_on_for("api.mezmo.com"))
         # The switch and the choice go in one write: neither was saved.
         self.assertNotIn(ms.ON_PAT, ms.read_config())
+        self.assertNotIn(ms.CREDENTIAL, ms.read_config())
         self.assertEqual(ms.governance_key("api.mezmo.com").kind, ms.GOVERNANCE)
-        code, out, err = self.run_setup("set", "--governance", "on",
+        code, out, err = self.run_setup("set", "--governance", "on", "--governance-credential", "pat",
                                         send=FakeApi(**{"/v3/governance/agent": (409, {"code": "ECONFLICT"})}))
         self.assertEqual(code, 0, err)
         self.assertTrue(ms.governance_on_for("api.mezmo.com"))
         self.assertTrue(ms.key_path(ms.GOVERNANCE, "api.mezmo.com").exists())
         self.assertEqual(ms.governance_key("api.mezmo.com").key.value, PAT)
 
-    def test_a_service_token_saved_after_the_move_is_sent_again(self) -> None:
+    def test_saving_a_key_keeps_the_recorded_choice(self) -> None:
         mezmo_env.save_key(str(self.home), ms.GOVERNANCE, "sts_older_setup", "api.mezmo.com")
-        code, out, err = self.run_setup("set", "--governance", "on", send=FakeApi())
+        code, out, err = self.run_setup("set", "--governance", "on", "--governance-credential", "pat", send=FakeApi())
         self.assertEqual(code, 0, err)
         self.assertEqual(ms.governance_key("api.mezmo.com").kind, ms.PAT)
         with patch.object(sys, "stderr", io.StringIO()):
             code, out, err = self.run_setup("save-key", "--kind", "governance", "--key-file",
-                                            ReviewFixTests.key_file(self, token("new_service_token", "sts")), "--delete-key-file",
+                                            ReviewFixTests.key_file(self, token("new_service_token", "sts")),
+                                            "--delete-key-file",
                                             send=FakeApi(**{"/governance/workflow/authorize": (404, {})}))
         self.assertEqual(code, 0, err)
+        # Saved, and governance still sends the personal access token: set --governance-credential switches.
+        ms._cached_key.cache_clear()
+        self.assertEqual(ms.saved_key(ms.GOVERNANCE, "api.mezmo.com").value, token("new_service_token", "sts"))
         chosen = ms.governance_key("api.mezmo.com")
-        self.assertEqual((chosen.kind, chosen.key.value), (ms.GOVERNANCE, token("new_service_token", "sts")))
-        self.assertNotIn(ms.ON_PAT, ms.read_config())
+        self.assertEqual((chosen.kind, chosen.key.value), (ms.PAT, PAT))
         self.assertTrue(ms.governance_on_for("api.mezmo.com"))
         self.assertNotIn(token("new_service_token", "sts"), out + err)
         self.assert_no_token_written_or_shown(out, err)
-
-    def test_the_removal_commands_name_the_store_and_never_the_token(self) -> None:
-        saved = ms.Setting("sts_older_setup", "")
-        for store, command in ((ms.KEYCHAIN, "security delete-generic-password -s "),
-                               (ms.SECRET_TOOL, "secret-tool clear service ")):
-            with self.subTest(store=store), patch.object(ms, "key_store", return_value=store), \
-                    patch.object(ms, "saved_key", return_value=saved):
-                commands = ms.service_token_removal("api.mezmo.com")
-                self.assertEqual(len(commands), 1, commands)
-                self.assertTrue(commands[0].startswith(command), commands)
-                self.assertIn(ms.keychain_account(ms.GOVERNANCE, "api.mezmo.com"), commands[0])
-                self.assertNotIn("sts_older_setup", commands[0])
-        # None saved: nothing to remove.
-        self.assertEqual(ms.service_token_removal("api.mezmo.com"), [])
 
     def test_a_user_id_with_a_trailing_newline_is_refused(self) -> None:
         def send(user_id: str):  # type: ignore[no-untyped-def]
@@ -1221,9 +1235,9 @@ class OneKeyGovernanceTests(SetupTestCase):
 
     def test_moving_to_the_personal_access_token_says_the_policy_may_differ(self) -> None:
         mezmo_env.save_key(str(self.home), ms.GOVERNANCE, "sts_older_setup", "api.mezmo.com")
-        code, out, err = self.run_setup("set", "--governance", "on", send=FakeApi())
+        code, out, err = self.run_setup("set", "--governance", "on", "--governance-credential", "pat", send=FakeApi())
         self.assertEqual(code, 0, err)
-        self.assertIn("may differ from the older setup's agent's policy", out)
+        self.assertIn("may differ from the service token's agent's policy", out)
 
     def test_a_reply_cut_short_is_a_network_failure(self) -> None:
         import http.client
@@ -1270,21 +1284,32 @@ class OneKeyGovernanceTests(SetupTestCase):
         self.break_the_older_setups_service_token()
         with patch.object(sys, "stderr", io.StringIO()):
             code, out, _ = self.run_setup("status")
-        self.assertIn("Governance service token for api.mezmo.com, from an older setup: can't be used:", out)
+        self.assertIn("Governance service token for api.mezmo.com: can't be used:", out)
         self.assertIn("chmod 600", out)
         with patch.object(sys, "stderr", io.StringIO()):
             code, out, _ = self.run_setup("check", send=FakeApi())
         self.assertEqual(code, 0, out)
-        self.assertIn("Warning: an older setup's governance service token:", out)
-        # With governance on already, a new personal access token is saved without an agent: the hooks don't send it.
+        self.assertIn("Warning: the governance service token:", out)
+        # With governance on the unreadable token, a new personal access token waits for the fix: its account must be
+        # compared with the token governance sends, never read as none (sd:14195).
         ms.write_config({"ledger": True, "governance": {"api.mezmo.com": True}, "key_store": ms.KEY_FILE})
+        with patch.object(sys, "stderr", io.StringIO()):
+            code, out, err = self.run_setup("save-key", "--kind", "pat", "--key-file",
+                                            ReviewFixTests.key_file(self, NEW_PAT), "--delete-key-file", send=FakeApi())
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("chmod 600", out + err)
+        self.assertEqual(ms.saved_key(ms.PAT, "api.mezmo.com").value, PAT)
+        # Governance off, as /mezmo:governance-off leaves it, the save is the recovery: nothing reads the other token.
+        ms.write_config({"ledger": True, "governance": {"api.mezmo.com": False}, "key_store": ms.KEY_FILE})
         api = FakeApi()
         with patch.object(sys, "stderr", io.StringIO()):
             code, out, err = self.run_setup("save-key", "--kind", "pat", "--key-file",
                                             ReviewFixTests.key_file(self, NEW_PAT), "--delete-key-file", send=api)
         self.assertEqual(code, 0, err)
+        ms.write_config({"ledger": True, "governance": {"api.mezmo.com": True}, "key_store": ms.KEY_FILE})
         # The ledger check, then the token's account lookup; no agent registration.
-        self.assertEqual(api.paths(), [("POST", "/v1/audit/events"), ("GET", "/v3/auth/token")])
+        self.assertEqual(api.paths(), [("POST", "/v1/audit/events"), ("GET", "/v3/auth/token"),
+                                       ("GET", "/v3/auth/account/64f1c2e5a1b2c3d4e5f6a7b9")])
         with patch.object(sys, "stderr", io.StringIO()):
             code, out, _ = self.run_setup("status")
         self.assertIn("FAIL: governance is on, but", out)
@@ -1294,16 +1319,24 @@ class OneKeyGovernanceTests(SetupTestCase):
             code, out, _ = self.run_setup("check", send=FakeApi())
         self.assertEqual(code, 1, out)
         self.assertIn("chmod 600", out)
+        # Setup run again stops with the reason: an unreadable key is no answer either way (sd:14195).
+        before = (self.home / ".mezmo" / "config.json").read_text(encoding="utf-8")
+        with patch.object(sys, "stderr", io.StringIO()):
+            code, out, err = self.run_setup("set", "--governance", "on", send=FakeApi())
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("chmod 600", out + err)
+        self.assertEqual((self.home / ".mezmo" / "config.json").read_text(encoding="utf-8"), before)
+        # Asked for, the personal access token runs governance; the unreadable token stays saved.
         api = FakeApi()
         with patch.object(sys, "stderr", io.StringIO()):
-            code, out, err = self.run_setup("set", "--governance", "on", send=api)
+            code, out, err = self.run_setup("set", "--governance", "on", "--governance-credential", "pat", send=api)
         self.assertEqual(code, 0, err)
         self.assertTrue(ms.key_path(ms.GOVERNANCE, "api.mezmo.com").exists())
         self.assertEqual(ms.governance_key("api.mezmo.com").key.value, NEW_PAT)
         with patch.object(sys, "stderr", io.StringIO()):
             code, status_out, _ = self.run_setup("status")
         self.assertNotIn("FAIL", status_out)
-        self.assertIn("Not sent: governance uses the personal access token", status_out)
+        self.assertIn("Governance for api.mezmo.com sends: the personal access token", status_out)
         self.assert_no_token_written_or_shown(out, err, status_out)
 
     def test_check_sends_the_test_call_while_governance_runs_on_the_personal_access_token(self) -> None:
@@ -1321,13 +1354,14 @@ class OneKeyGovernanceTests(SetupTestCase):
         mezmo_env.save_key(str(self.home), ms.GOVERNANCE, "sts_older_setup", "api.mezmo.com")
         code, out, _ = self.run_setup("status")
         self.assertIn("Governance for api.mezmo.com: off", out)
-        self.assertIn("Governance service token for api.mezmo.com, from an older setup: ", out)
+        self.assertIn("Governance service token for api.mezmo.com: ", out)
+        self.assertNotIn("older setup", out)
         self.assertNotIn("sts_older_setup", out)
         api = FakeApi(**{"/governance/workflow/authorize": (401, {})})
         with patch.object(sys, "stderr", io.StringIO()):
             code, out, _ = self.run_setup("check", send=api)
         self.assertEqual(code, 0, out)
-        self.assertIn("Warning: an older setup's governance service token: ", out)
+        self.assertIn("Warning: the governance service token: ", out)
         self.assertIn("rejected the service token (HTTP 401)", out)
 
     def test_on_without_any_token_says_to_save_the_personal_access_token(self) -> None:
@@ -1536,7 +1570,7 @@ class HiddenPromptTests(SetupTestCase):
         text = " ".join(skill.read_text(encoding="utf-8").split())
         rule = text[text.index("The same token, or none"):text.index("Otherwise nothing was saved")]
         receipt = re.search(r"`(ok saved the personal access token)`", rule).group(1)
-        token = "sta_" + "e" * 40
+        token = globals()["token"]("Eproj")  # an account id never looks like a key (sd:14195)
         for _ in range(2):  # the first save, then the same token again
             with patch("getpass.getpass", lambda prompt="": token), patch.object(sys, "stdin", Stdin(True)):
                 code, out, err = self.run_setup("save-key", "--kind", "pat", "--mcp-url", DEV, "--here",
@@ -1545,7 +1579,7 @@ class HiddenPromptTests(SetupTestCase):
         lines = [" ".join(line.split()) for line in out.splitlines() if line.strip()]
         found = [line for line in lines if line.startswith(receipt)]
         self.assertEqual(len(found), 1, out)
-        self.assertIn(f"for {self.host}, account {'e' * 40}", found[0])
+        self.assertIn(f"for {self.host}, account eproj", found[0])
         self.assertNotEqual(lines[-1], found[0])  # the project's settings line comes after it
         # The rule finds the receipt wherever it is, never by its place in the output.
         for positional in ("last line", "first line", "final line", "line the command printed"):
@@ -1669,6 +1703,555 @@ class HiddenPromptTests(SetupTestCase):
             code, _, err = self.run_setup("save-key", "--kind", "pat", "--delete-key-file")
         self.assertEqual(code, 1)
         self.assertIn("--delete-key-file needs --key-file", err)
+
+
+class EqualCredentialTests(SetupTestCase):
+    """A personal access token and a governance service token are equal credentials: setup records the one
+    governance uses per host and never drops the other (sd:14195, LOG-25823)."""
+
+    HOST = "api.example.test"
+    URL = "https://mcp.example.test/mcp"
+    SERVICE = token("service_canary", "sts")
+
+    def setUp(self) -> None:
+        super().setUp()
+        ms.write_config({"ledger": True, "governance": {self.HOST: True}, "key_store": ms.KEY_FILE})
+        mezmo_env.save_key(str(self.home), ms.PAT, PAT, self.HOST)
+        mezmo_env.save_key(str(self.home), ms.GOVERNANCE, self.SERVICE, self.HOST)
+
+    def api(self, **answers):  # type: ignore[no-untyped-def]
+        """The Mezmo API on HOST: a service token's status lookup answers 404. Every request goes to HOST."""
+        api = FakeApi(**{"/governance/workflow/authorize": (404, {}), **answers})
+
+        def send(method, url, headers, body=None, timeout=None):  # type: ignore[no-untyped-def]
+            self.assertTrue(url.startswith(f"https://{self.HOST}/"), url)
+            if method == "POST" and url.split("?")[0].endswith("/governance/workflow/authorize"):
+                return 200, json.dumps({"approved": True})
+            return api(method, url, headers, body, timeout)
+
+        send.calls = api.calls  # type: ignore[attr-defined]
+        return send
+
+    def set_on(self, *flags: str, send=None):  # type: ignore[no-untyped-def]
+        return self.run_setup("set", "--governance", "on", "--mcp-url", self.URL, *flags, send=send or self.api())
+
+    def sent(self) -> tuple:
+        ms._cached_key.cache_clear()
+        chosen = ms.governance_key(self.HOST)
+        return chosen.kind, chosen.key.value
+
+    def assert_both_saved(self) -> None:
+        ms._cached_key.cache_clear()
+        self.assertEqual(ms.saved_key(ms.PAT, self.HOST).value, PAT)
+        self.assertEqual(ms.saved_key(ms.GOVERNANCE, self.HOST).value, self.SERVICE)
+
+    def test_setup_run_again_keeps_governance_on_the_service_token(self) -> None:
+        for run in (1, 2):
+            with self.subTest(run=run):
+                send = self.api()
+                code, out, err = self.set_on(send=send)
+                self.assertEqual(code, 0, out + err)
+                # No agent is registered for the personal access token: the service token is checked and kept,
+                # once both keys are found in one account (sd:14195).
+                self.assertEqual([(method, path, auth) for method, path, auth, _ in send.calls],
+                                 [("GET", "/governance/workflow/authorize", f"Token {self.SERVICE}"),
+                                  ("GET", "/v3/auth/account", f"Token {self.SERVICE}"),
+                                  ("GET", "/v3/auth/token", f"Token {PAT}"),
+                                  ("GET", "/v3/auth/account/64f1c2e5a1b2c3d4e5f6a7b9", f"Token {PAT}")])
+                self.assertEqual(self.sent(), (ms.GOVERNANCE, self.SERVICE))
+                self.assertEqual(ms.governance_credential(ms.read_config(), self.HOST), ms.GOVERNANCE)
+                self.assert_both_saved()
+
+    def test_the_credential_flag_switches_and_keeps_both_keys(self) -> None:
+        code, out, err = self.set_on("--governance-credential", "pat")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.sent(), (ms.PAT, PAT))
+        self.assertIn("The service token stays saved", out)
+        self.assertNotIn("remove it", out)
+        self.assert_both_saved()
+        # A rerun with no flag keeps the personal access token.
+        code, out, err = self.set_on()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.sent(), (ms.PAT, PAT))
+        code, out, err = self.set_on("--governance-credential", "service-token")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.sent(), (ms.GOVERNANCE, self.SERVICE))
+        self.assertIn("The personal access token stays saved", out)
+        self.assert_both_saved()
+
+    def test_a_chosen_credential_that_is_not_saved_saves_nothing(self) -> None:
+        mezmo_env.save_key(str(self.home), ms.GOVERNANCE, None, self.HOST)
+        before = ms.config_path().read_text()
+        code, out, err = self.set_on("--governance-credential", "service-token")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("save-key --kind governance", err)
+        self.assertIn("Nothing was saved", err)
+        self.assertEqual(ms.config_path().read_text(), before)
+
+    def test_a_failed_settings_write_keeps_the_previous_choice(self) -> None:
+        self.assertEqual(self.set_on("--governance-credential", "pat")[0], 0)
+        before = ms.config_path().read_text()
+        with patch.object(ms, "write_config", side_effect=OSError("disk full")):
+            code, out, err = self.set_on("--governance-credential", "service-token")
+        self.assertEqual(code, 1, out + err)
+        self.assertEqual(ms.config_path().read_text(), before)
+        self.assertEqual(self.sent(), (ms.PAT, PAT))
+        self.assert_both_saved()
+
+    def test_status_shows_the_service_token_as_a_normal_choice(self) -> None:
+        self.assertEqual(self.set_on()[0], 0)
+        code, out, _ = self.run_setup("status", "--mcp-url", self.URL)
+        self.assertNotIn("older setup", out)
+        self.assertNotIn("remove it", out)
+        self.assertIn(f"Governance service token for {self.HOST}: ", out)
+        self.assertIn(f"Governance for {self.HOST} sends: the governance service token", out)
+        self.assertNotIn(self.SERVICE, out)
+
+    def test_check_names_the_service_token_without_an_older_setup(self) -> None:
+        ms.write_config({"ledger": True, "governance": {self.HOST: False}, "key_store": ms.KEY_FILE})
+        code, out, _ = self.run_setup("check", "--mcp-url", self.URL, send=self.api())
+        self.assertNotIn("older setup", out)
+        self.assertIn("governance service token", out)
+
+    def test_a_service_token_alone_runs_the_ledger_and_its_save_checks_the_ledger(self) -> None:
+        mezmo_env.save_key(str(self.home), ms.PAT, None, self.HOST)
+        mezmo_env.save_key(str(self.home), ms.GOVERNANCE, None, self.HOST)
+        send = self.api()
+        code, out, err = self.run_setup("save-key", "--kind", "governance", "--mcp-url", self.URL, "--key-file",
+                                        ReviewFixTests.key_file(self, self.SERVICE), "--delete-key-file", send=send)
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(("POST", "/v1/audit/events", f"Token {self.SERVICE}"),
+                      [(method, path, auth) for method, path, auth, _ in send.calls])
+        ms._cached_key.cache_clear()
+        self.assertEqual(ms.api_key(self.HOST).value, self.SERVICE)
+        code, out, _ = self.run_setup("status", "--mcp-url", self.URL)
+        self.assertIn("The ledger and Mezmo MCP send the governance service token", out)
+
+
+class RoundFourClassTests(SetupTestCase):
+    """Review round 4 (sd:14195): a service key's account (B1), an explicit credential never falls back (B2), and an
+    unreadable key stops setup (B3)."""
+
+    INT = "https://mcp.use.int.logdna.net/mcp"
+    HOST = "api.use.int.logdna.net"
+
+    def save_service_key(self, key: str, *args: str, send=None):  # type: ignore[no-untyped-def]
+        return self.run_setup("save-key", "--kind", "governance", "--mcp-url", self.INT, *args, "--key-file",
+                              ReviewFixTests.key_file(self, key), "--delete-key-file",
+                              send=send or FakeSend((404, "{}"), (202, '{"accepted": 0}')))
+
+    def test_a_service_key_for_another_account_than_the_one_named_is_refused(self) -> None:
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
+        code, out, err = self.save_service_key(token("Prod", "sts"), "--account", "int")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("this governance service token is for account prod, not int", out + err)
+        self.assertIn("Nothing was saved", out + err)
+        self.assertIsNone(ms.saved_key(ms.GOVERNANCE, f"{self.HOST}#int").value)
+        self.assertIsNone(ms.saved_key(ms.GOVERNANCE, f"{self.HOST}#prod").value)
+
+    def test_a_service_key_in_the_named_account_is_saved(self) -> None:
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
+        key = token("Int", "sts")
+        code, out, err = self.save_service_key(key, "--account", "int")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(ms.saved_key(ms.GOVERNANCE, f"{self.HOST}#int").value, key)
+
+    def test_a_service_key_mezmo_wont_place_is_not_saved_for_a_named_account(self) -> None:
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
+        for answer in ((403, "{}"), (200, '{"data": []}'), (200, "not json"),
+                       (200, '{"data": [{"account": "int"}, {"account": "prod"}]}')):
+            with self.subTest(answer=answer):
+                send = FakeSend((404, "{}"), ("auth", answer), (202, '{"accepted": 0}'))
+                code, out, err = self.save_service_key(token("Int", "sts"), "--account", "int", send=send)
+                self.assertEqual(code, 1, out + err)
+                self.assertIn("which account this governance service token is in", out + err)
+                self.assertNotIn("ok    it is account", out + err)
+                self.assertIsNone(ms.saved_key(ms.GOVERNANCE, f"{self.HOST}#int").value)
+
+    def test_a_service_key_from_another_account_than_the_saved_personal_access_token_is_refused(self) -> None:
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
+        pat = token("Int")
+        self.assertEqual(AccountSetupTests.save_pat(self, pat)[0], 0)
+        self.assertEqual(ms.token_account(ms.read_config(), self.HOST)[0], "int")
+        code, out, err = self.save_service_key(token("Prod", "sts"), send=FakeSend((404, "{}")))
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("for account prod, not int, the one the personal access token uses", out + err)
+        self.assertIsNone(ms.saved_key(ms.GOVERNANCE, self.HOST).value)
+
+    def test_an_explicit_service_token_mezmo_refuses_never_falls_back(self) -> None:
+        ms.write_config({"ledger": True, "governance": {"api.mezmo.com": True}, "key_store": ms.KEY_FILE})
+        mezmo_env.save_key(str(self.home), ms.PAT, PAT, "api.mezmo.com")
+        mezmo_env.save_key(str(self.home), ms.GOVERNANCE, "sts_refused", "api.mezmo.com")
+        before = (self.home / ".mezmo" / "config.json").read_text(encoding="utf-8")
+        api = revoked_service_token_api()
+        code, out, err = self.run_setup("set", "--governance", "on", "--governance-credential", "service-token",
+                                        send=api)
+        self.assertEqual(code, 1, out + err)
+        self.assertEqual((self.home / ".mezmo" / "config.json").read_text(encoding="utf-8"), before)
+        self.assertNotIn("/v3/governance/agent", [path for _, path in api.paths()])
+
+    def test_an_unreadable_personal_access_token_stops_setup_with_the_reason(self) -> None:
+        ms.write_config({"ledger": True, "governance": {"api.mezmo.com": False}, "key_store": ms.KEY_FILE})
+        mezmo_env.save_key(str(self.home), ms.PAT, PAT, "api.mezmo.com")
+        (self.home / ".mezmo" / "keys" / "api.mezmo.com.pat").chmod(0o644)
+        ms._cached_key.cache_clear()
+        before = (self.home / ".mezmo" / "config.json").read_text(encoding="utf-8")
+        with patch.object(sys, "stderr", io.StringIO()):
+            code, out, err = self.run_setup("set", "--governance", "on", "--governance-credential", "pat",
+                                            send=FakeApi())
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("chmod 600", out + err)
+        self.assertIn("Fix that", out + err)
+        self.assertEqual((self.home / ".mezmo" / "config.json").read_text(encoding="utf-8"), before)
+
+
+class RoundFiveClassTests(SetupTestCase):
+    """Review round 5 (sd:14195): one account for every credential a host uses (B1), an account lookup never shows
+    a key (B2), and the advisories folded in: --here for a service key, an unreached lookup named as such."""
+
+    HOST = "api.mezmo.com"
+    ALPHA, BETA = token("Alpha"), token("Beta", "sts")
+
+    def both_saved(self, on_pat: bool = False) -> str:
+        data = {"ledger": True, "governance": {self.HOST: False}, "key_store": ms.KEY_FILE}
+        ms.write_config(ms.with_governance_on_pat(data, self.HOST) if on_pat else data)
+        mezmo_env.save_key(str(self.home), ms.PAT, self.ALPHA, self.HOST)
+        mezmo_env.save_key(str(self.home), ms.GOVERNANCE, self.BETA, self.HOST)
+        return (self.home / ".mezmo" / "config.json").read_text(encoding="utf-8")
+
+    def config_text(self) -> str:
+        return (self.home / ".mezmo" / "config.json").read_text(encoding="utf-8")
+
+    def save_key(self, kind: str, key: str, *args: str, send=None):  # type: ignore[no-untyped-def]
+        return self.run_setup("save-key", "--kind", kind, *args, "--key-file", ReviewFixTests.key_file(self, key),
+                              "--delete-key-file", send=send)
+
+    def test_set_governance_on_refuses_a_service_token_in_another_account_than_the_personal_access_token(self) -> None:
+        # HTTP 404 from governance says the token works, not whose it is.
+        for asked in ((), ("--governance-credential", "service-token")):
+            with self.subTest(asked=asked):
+                before = self.both_saved()
+                code, out, err = self.run_setup("set", "--governance", "on", *asked, send=FakeSend((404, "{}")))
+                self.assertEqual(code, 1, out + err)
+                self.assertIn("this governance service token is for account beta, not alpha", out + err)
+                self.assertIn("Nothing was saved", out + err)
+                self.assertEqual(self.config_text(), before)
+
+    def test_the_old_server_fallback_refuses_a_service_token_in_another_account(self) -> None:
+        before = self.both_saved(on_pat=True)
+        api = FakeApi(**{"/v3/governance/agent": (400, {"code": "EINVAL", "message": "Bad Request"}),
+                         "/governance/workflow/authorize": (404, {}),
+                         "/v3/auth/account": (200, {"data": [{"account": "beta"}]})})
+        code, out, err = self.run_setup("set", "--governance", "on", send=api)
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("for account beta, not a1", out + err)
+        self.assertEqual(self.config_text(), before)
+
+    def test_a_personal_access_token_in_another_account_than_the_service_token_governance_sends_is_refused(
+            self) -> None:
+        ms.write_config({"ledger": True, "governance": {self.HOST: True}, "key_store": ms.KEY_FILE})
+        mezmo_env.save_key(str(self.home), ms.GOVERNANCE, self.BETA, self.HOST)
+        code, out, err = self.save_key("pat", self.ALPHA, send=FakeSend((202, '{"accepted": 0}'), (404, "{}")))
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("this governance service token is for account beta, not alpha", out + err)
+        self.assertIsNone(ms.saved_key(ms.PAT, self.HOST).value)
+
+    def test_a_service_key_is_checked_against_the_saved_personal_access_tokens_live_account(self) -> None:
+        # No account recorded for the saved token (an older setup, or Codex replaced it): it is looked up.
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
+        mezmo_env.save_key(str(self.home), ms.PAT, self.ALPHA, self.HOST)
+        code, out, err = self.save_key("governance", self.BETA, send=FakeSend((404, "{}")))
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("for account beta, not alpha", out + err)
+        self.assertIsNone(ms.saved_key(ms.GOVERNANCE, self.HOST).value)
+
+    def test_an_account_lookup_never_shows_a_key(self) -> None:
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
+        for echoed in (self.BETA, "sts_" + "a" * 40, "sta_" + "b" * 40):
+            with self.subTest(echoed=echoed):
+                answer = ("auth", (200, json.dumps({"data": [{"account": echoed}]})))
+                code, out, err = self.save_key("governance", self.BETA, "--account", "int",
+                                               send=FakeSend((404, "{}"), answer, (202, '{"accepted": 0}')))
+                self.assertEqual(code, 1, out + err)
+                self.assertNotIn(echoed, out + err)
+                self.assertNotIn(echoed[4:], out + err)
+
+    def test_an_unreached_account_lookup_is_named_as_such(self) -> None:
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
+        answer = ("auth", OSError("connection refused"))
+        code, out, err = self.save_key("governance", self.BETA, "--account", "int",
+                                       send=FakeSend((404, "{}"), answer, (202, '{"accepted": 0}')))
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("Couldn't reach Mezmo", out + err)
+        self.assertNotIn("permission", out + err)
+        self.assertIsNone(ms.saved_key(ms.GOVERNANCE, f"{self.HOST}#int").value)
+
+    def test_save_key_here_names_the_service_keys_account(self) -> None:
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
+        code, out, err = self.save_key("governance", self.BETA, "--here",
+                                       send=FakeSend((404, "{}"), (202, '{"accepted": 0}')))
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(AccountSetupTests.local(self)["MEZMO_ACCOUNT"], "beta")
+        self.assertEqual(ms.saved_key(ms.GOVERNANCE, f"{self.HOST}#beta").value, self.BETA)
+
+
+class OldServerTests(SetupTestCase):
+    """A Mezmo server older than ai-governance-service 9.18.0 has no agents for a personal access token: it
+    answers their registration 400 EINVAL. Governance runs there on a saved service token (sd:14191)."""
+
+    HOST = "api.example.test"
+    URL = "https://mcp.example.test/mcp"
+    SERVICE = "sts_old_server_canary_3e7a"
+
+    def setUp(self) -> None:
+        super().setUp()
+        ms.write_config({"ledger": True, "governance": {self.HOST: False}, "key_store": ms.KEY_FILE})
+        mezmo_env.save_key(str(self.home), ms.PAT, PAT, self.HOST)
+
+    def api(self, check: tuple = (404, {})):  # type: ignore[no-untyped-def]
+        """The old server: registration refused, a service token's status lookup answered check. Every request
+        must go to this host."""
+        api = FakeApi(**{"/v3/governance/agent": (400, {"code": "EINVAL", "message": "Bad Request"}),
+                         "/governance/workflow/authorize": check})
+
+        def send(method, url, headers, body=None, timeout=None):  # type: ignore[no-untyped-def]
+            self.assertTrue(url.startswith(f"https://{self.HOST}/"), url)
+            return api(method, url, headers, body, timeout)
+
+        send.calls = api.calls  # type: ignore[attr-defined]
+        return send
+
+    def test_an_asked_personal_access_token_never_falls_back_on_an_old_server(self) -> None:
+        # An explicit --governance-credential never falls back (sd:14195): the old server's refusal stops setup.
+        mezmo_env.save_key(str(self.home), ms.GOVERNANCE, self.SERVICE, self.HOST)
+        ms.write_config({"ledger": True, "governance": {self.HOST: False}, "key_store": ms.KEY_FILE})
+        before = (self.home / ".mezmo" / "config.json").read_text(encoding="utf-8")
+        send = self.api()
+        code, out, err = self.run_setup("set", "--governance", "on", "--mcp-url", self.URL,
+                                        "--governance-credential", "pat", send=send)
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("9.18.0", out + err)
+        self.assertEqual((self.home / ".mezmo" / "config.json").read_text(encoding="utf-8"), before)
+        self.assertNotIn("/governance/workflow/authorize", [path for _, path, _, _ in send.calls])
+
+    def test_on_runs_on_the_saved_service_token(self) -> None:
+        # The fallback runs only when no credential is named: here governance runs on the personal access token,
+        # as setup recorded it.
+        for on_pat in (True,):
+            with self.subTest(on_pat=on_pat):
+                mezmo_env.save_key(str(self.home), ms.GOVERNANCE, self.SERVICE, self.HOST)
+                data = {"ledger": True, "governance": {self.HOST: False}, "key_store": ms.KEY_FILE}
+                ms.write_config(ms.with_governance_on_pat(data, self.HOST))
+                send = self.api()
+                code, out, err = self.run_setup("set", "--governance", "on", "--mcp-url", self.URL, send=send)
+                self.assertEqual(code, 0, out + err)
+                self.assertIn("predates", out)
+                self.assertIn("9.18.0", out)
+                self.assertNotIn("API URL", out + err)
+                self.assertTrue(ms.governance_on_for(self.HOST))
+                self.assertFalse(ms.governance_on_pat(ms.read_config(), self.HOST))
+                chosen = ms.governance_key(self.HOST)
+                self.assertEqual((chosen.kind, chosen.key.value, chosen.problem), (ms.GOVERNANCE, self.SERVICE, ""))
+                # The token was registered with the personal access token, then the service token was checked.
+                self.assertEqual([(method, path, auth) for method, path, auth, _ in send.calls], [
+                    ("GET", "/v3/auth/token", f"Token {PAT}"), ("POST", "/v3/governance/agent", f"Token {PAT}"),
+                    ("GET", "/governance/workflow/authorize", f"Token {self.SERVICE}"),
+                    ("GET", "/v3/auth/account", f"Token {self.SERVICE}"), ("GET", "/v3/auth/token", f"Token {PAT}"),
+                    ("GET", "/v3/auth/account/64f1c2e5a1b2c3d4e5f6a7b9", f"Token {PAT}")])
+                self.assertNotIn(self.SERVICE, out + err)
+                self.assertNotIn(PAT, out + err)
+
+    def test_on_with_no_service_token_names_the_cause_and_saves_nothing(self) -> None:
+        before = ms.config_path().read_text()
+        send = self.api()
+        code, out, err = self.run_setup("set", "--governance", "on", "--mcp-url", self.URL, send=send)
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("9.18.0", out + err)
+        self.assertIn("save-key --kind governance", err)
+        self.assertIn("Nothing was saved", err)
+        self.assertNotIn("API URL", out + err)
+        self.assertEqual(ms.config_path().read_text(), before)
+        self.assertFalse(ms.governance_on_for(self.HOST))
+        self.assertEqual(len(send.calls), 2)
+
+    def test_on_with_a_refused_service_token_saves_nothing(self) -> None:
+        mezmo_env.save_key(str(self.home), ms.GOVERNANCE, self.SERVICE, self.HOST)
+        before = ms.config_path().read_text()
+        code, out, err = self.run_setup("set", "--governance", "on", "--mcp-url", self.URL,
+                                        send=self.api(check=(401, {})))
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("9.18.0", out + err)
+        self.assertIn("HTTP 401", err)
+        self.assertIn("Nothing was saved", err)
+        self.assertEqual(ms.config_path().read_text(), before)
+        self.assertFalse(ms.governance_on_for(self.HOST))
+
+    def test_a_failed_settings_write_after_the_check_saves_nothing_and_a_rerun_finishes(self) -> None:
+        # The switch and the drop from governance_on_personal_access_token go in one write.
+        mezmo_env.save_key(str(self.home), ms.GOVERNANCE, self.SERVICE, self.HOST)
+        ms.write_config(ms.with_governance_on_pat(ms.read_config(), self.HOST))
+        before = ms.config_path().read_text()
+        with patch.object(ms, "write_config", side_effect=OSError("disk full")):
+            code, out, err = self.run_setup("set", "--governance", "on", "--mcp-url", self.URL, send=self.api())
+        self.assertEqual(code, 1, out + err)
+        self.assertEqual(ms.config_path().read_text(), before)
+        self.assertFalse(ms.governance_on_for(self.HOST))
+        code, out, err = self.run_setup("set", "--governance", "on", "--mcp-url", self.URL, send=self.api())
+        self.assertEqual(code, 0, out + err)
+        self.assertTrue(ms.governance_on_for(self.HOST))
+        self.assertEqual(ms.governance_key(self.HOST).kind, ms.GOVERNANCE)
+
+    def test_a_replacement_token_the_old_server_refuses_is_never_saved(self) -> None:
+        # save-key registers a replacement token's agent before writing any key: the refusal leaves the saved
+        # token, the service token and config.json as they were.
+        mezmo_env.save_key(str(self.home), ms.GOVERNANCE, self.SERVICE, self.HOST)
+        ms.write_config(ms.with_governance_on_pat(
+            {"ledger": True, "governance": {self.HOST: True}, "key_store": ms.KEY_FILE}, self.HOST))
+        before = ms.config_path().read_text()
+        settings = self.home / ".claude" / "settings.json"
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(json.dumps({"env": {"MEZMO_MCP_URL": self.URL}}))
+        code, out, err = self.run_setup("save-key", "--kind", "pat", "--key-file",
+                                        ReviewFixTests.key_file(self, NEW_PAT), "--delete-key-file", send=self.api())
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("9.18.0", out + err)
+        self.assertIn("Nothing was saved", err)
+        self.assertNotIn(NEW_PAT, out + err)
+        ms._cached_key.cache_clear()
+        self.assertEqual(ms.saved_key(ms.PAT, self.HOST).value, PAT)
+        self.assertEqual(ms.saved_key(ms.GOVERNANCE, self.HOST).value, self.SERVICE)
+        self.assertEqual(ms.config_path().read_text(), before)
+
+    def test_a_newer_server_still_registers_on_the_personal_access_token(self) -> None:
+        mezmo_env.save_key(str(self.home), ms.GOVERNANCE, self.SERVICE, self.HOST)
+        code, out, err = self.run_setup("set", "--governance", "on", "--mcp-url", self.URL,
+                                        "--governance-credential", "pat", send=FakeApi())
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn("predates", out)
+        self.assertTrue(ms.governance_on_pat(ms.read_config(), self.HOST))
+        self.assertEqual(ms.governance_key(self.HOST).kind, ms.PAT)
+
+
+
+class RoundSixClassTests(SetupTestCase):
+    """Review round 6 (sd:14195): an unreadable key is never read as none (B1), a revoked service token never blocks
+    the personal access token that recovers from it (B2), and the advisories folded in."""
+
+    HOST = "api.mezmo.com"
+    ALPHA, BETA = token("Alpha"), token("Beta", "sts")
+    GOVERNANCE_OK = {"/governance/workflow/authorize": (404, {})}
+    save_key = RoundFiveClassTests.save_key
+    config_text = RoundFiveClassTests.config_text
+
+    def unreadable(self, kind: str) -> None:
+        (self.home / ".mezmo" / "keys" / f"{self.HOST}.{kind}").chmod(0o644)
+
+    def test_set_governance_on_the_service_token_stops_on_an_unreadable_personal_access_token(self) -> None:
+        # Read as none, the service token's account was never compared with it: another account's could bind.
+        for asked in ((), ("--governance-credential", "service-token")):
+            with self.subTest(asked=asked):
+                RoundFiveClassTests.both_saved(self)
+                self.unreadable(ms.PAT)
+                before = self.config_text()
+                with patch.object(sys, "stderr", io.StringIO()):
+                    code, out, err = self.run_setup("set", "--governance", "on", *asked, send=FakeApi())
+                self.assertEqual(code, 1, out + err)
+                # The stop names the fix, not just the read warning on stderr.
+                self.assertIn("chmod 600", (out + err).partition("Error:")[2])
+                self.assertIn("Nothing was saved", out + err)
+                self.assertEqual(self.config_text(), before)
+
+    def test_save_key_governance_stops_on_an_unreadable_personal_access_token(self) -> None:
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
+        mezmo_env.save_key(str(self.home), ms.PAT, self.ALPHA, self.HOST)
+        self.unreadable(ms.PAT)
+        with patch.object(sys, "stderr", io.StringIO()):
+            code, out, err = self.save_key("governance", self.BETA, send=FakeApi(**self.GOVERNANCE_OK))
+        self.assertEqual(code, 1, out + err)
+        # The stop names the fix, not just the read warning on stderr.
+        self.assertIn("chmod 600", (out + err).partition("Error:")[2])
+        self.assertFalse(ms.key_path(ms.GOVERNANCE, self.HOST).exists())
+
+    def test_status_and_the_notice_show_an_unreadable_personal_access_token_not_none(self) -> None:
+        ms.write_config({"ledger": True, "governance": {self.HOST: False}, "key_store": ms.KEY_FILE})
+        mezmo_env.save_key(str(self.home), ms.PAT, self.ALPHA, self.HOST)
+        self.unreadable(ms.PAT)
+        with patch.object(sys, "stderr", io.StringIO()):
+            code, out, _ = self.run_setup("status")
+        self.assertIn("Personal access token for api.mezmo.com: can't be used:", out)
+        self.assertIn("chmod 600", out)
+        self.assertNotIn("until one is saved", out)
+        import setup_notice
+        with patch.object(sys, "stderr", io.StringIO()):
+            message = setup_notice.notice(cwd=str(self.home), environ=dict(os.environ)) or ""
+        self.assertIn("chmod 600", message)
+        self.assertNotIn("has no personal access token", message)
+
+    def test_a_revoked_service_token_never_blocks_saving_a_personal_access_token(self) -> None:
+        # The recovery the setup skill asks for: only a revoked service token is saved, its account lookup says 401.
+        refused = FakeApi(**{"/v3/auth/account": (401, {}), "/governance/workflow/authorize": (401, {})})
+        for governance in (False, True):
+            with self.subTest(governance=governance):
+                ms.write_config({"ledger": True, "governance": {self.HOST: governance}, "key_store": ms.KEY_FILE})
+                mezmo_env.save_key(str(self.home), ms.GOVERNANCE, self.BETA, self.HOST)
+                ms.key_path(ms.PAT, self.HOST).unlink(missing_ok=True)
+                code, out, err = self.save_key("pat", self.ALPHA, send=refused)
+                self.assertEqual(code, 0, out + err)
+                self.assertEqual(ms.saved_key(ms.PAT, self.HOST).value, self.ALPHA)
+                if governance:
+                    self.assertIn("the governance service token governance sends was refused", out + err)
+
+    def test_the_old_server_fallback_stops_on_an_unreadable_service_token(self) -> None:
+        # Read as none, the old server's refusal hid the chmod 600 fix that gets the token back.
+        RoundFiveClassTests.both_saved(self, on_pat=True)
+        self.unreadable(ms.GOVERNANCE)
+        before = self.config_text()
+        api = FakeApi(**{"/v3/governance/agent": (400, {"code": "EINVAL", "message": "Bad Request"})})
+        with patch.object(sys, "stderr", io.StringIO()):
+            code, out, err = self.run_setup("set", "--governance", "on", send=api)
+        self.assertEqual(code, 1, out + err)
+        # The stop names the fix, not just the read warning on stderr.
+        self.assertIn("chmod 600", (out + err).partition("Error:")[2])
+        self.assertEqual(self.config_text(), before)
+
+    def test_save_key_here_resolves_the_account_before_the_ledger_check(self) -> None:
+        # The token for account a1 is saved there; --here moves the scope to a1, so no ledger check is owed.
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
+        mezmo_env.save_key(str(self.home), ms.PAT, self.ALPHA, f"{self.HOST}#a1")
+        api = FakeApi(**{**self.GOVERNANCE_OK, "/v3/auth/account": (200, {"data": [{"account": "a1"}]})})
+        code, out, err = self.run_setup("save-key", "--kind", "governance", "--here", "--key-file",
+                                        ReviewFixTests.key_file(self, self.BETA), "--delete-key-file", send=api)
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn(("POST", "/v1/audit/events"), api.paths())
+
+
+
+class RoundSevenClassTests(unittest.TestCase):
+    """Review round 7 (sd:14195): a last-send refusal names the token the ledger sends; the ledger check takes only
+    the number 0."""
+
+    LAST = {"ts": "2026-11-18T16:14:40.000000+00:00", "host": "api.example.test", "events": 2}
+
+    def test_a_last_send_refusal_names_the_token_the_ledger_sends(self) -> None:
+        for status in (401, 403):
+            with self.subTest(status=status):
+                worked, line = setup.describe_last_send({**self.LAST, "status": status}, kind=ms.GOVERNANCE)
+                self.assertFalse(worked)
+                self.assertIn("rejected the governance service token", line)
+                self.assertIn(ms.GOVERNANCE_WHERE, line)
+                self.assertNotIn("personal access token", line)
+                _, line = setup.describe_last_send({**self.LAST, "status": status})
+                self.assertIn("rejected the personal access token", line)
+
+    def test_the_ledger_check_takes_only_the_number_zero(self) -> None:
+        for body in ('{"accepted": false}', '{"accepted": 0.0}', '{"accepted": "0"}', "[]", "null"):
+            with self.subTest(body=body):
+                result = setup.check_pat("sts_" + "a" * 40, "https://api.example.test", FakeSend((202, body)),
+                                         "governance service token")
+                self.assertFalse(result.ok, result.detail)
+        result = setup.check_pat("sts_" + "a" * 40, "https://api.example.test", FakeSend((202, '{"accepted": 0}')),
+                                 "governance service token")
+        self.assertTrue(result.ok, result.detail)
 
 
 if __name__ == "__main__":

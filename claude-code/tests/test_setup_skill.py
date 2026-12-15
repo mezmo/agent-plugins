@@ -22,9 +22,12 @@ class SetupSkillTests(unittest.TestCase):
         self.assertIn("save-key --kind pat --from-clipboard", pat)
         self.assertNotIn("save-key --kind pat --key-file", pat)
         governance = self.text[self.text.index("## 5. "):self.text.index("## 6. ")]
-        # Governance runs on the personal access token: no second token to ask for.
-        self.assertNotIn("Organization > API Keys", governance)
-        self.assertNotIn("save-key --kind governance", governance)
+        # Governance runs on either token, a normal choice each (sd:14195); setup never removes one.
+        self.assertIn("**Settings > Organization > API Keys**", governance)
+        self.assertIn("save-key --kind governance", governance)
+        self.assertIn("--governance-credential pat|service-token", governance)
+        self.assertIn("Setup never removes either key", governance)
+        self.assertNotIn("older setup", governance)
         self.assertIn("set --governance on", governance)
         for fix in ("default policy", "deactivated", "agent:write", "service_account:read", "instance id"):
             self.assertIn(fix, governance)
@@ -198,6 +201,55 @@ class TestSkillTests(unittest.TestCase):
         self.assertIn("`mcp__plugin_mezmo_mezmo__get_ledger_investigation`", step)
         self.assertIn("Run /reload-plugins", step)
         self.assertNotIn("Restart Claude Code", step)
+
+
+class CredentialDocsTests(unittest.TestCase):
+    """The user docs say which token governance, the ledger and MCP take, how to choose and switch,
+    which goes when both are saved, the old-server fallback, and how to delete one (sd:14195)."""
+
+    @staticmethod
+    def flat(path: Path) -> str:
+        return " ".join(path.read_text(encoding="utf-8").split())
+
+    def test_each_readme_covers_every_credential_rule(self) -> None:
+        commands = {
+            ROOT / "README.md": "set --governance on --governance-credential service-token",
+            ROOT.parent / "codex" / "README.md": "--governance-credential pat",
+        }
+        for path, switch in commands.items():
+            with self.subTest(path=path.name, parent=path.parent.name):
+                text = self.flat(path)
+                for rule in ("`sts_...`", "`sta_...`", "**Settings > Organization > API Keys**",
+                             "**User Preferences > Access Tokens**", switch,
+                             "With both saved and none recorded" if "codex" in str(path)
+                             else "Both saved, no choice recorded",
+                             "ai-governance-service 9.18.0", "never deletes a token you didn't ask",
+                             "security delete-generic-password -s mezmo -a",
+                             "secret-tool clear service mezmo account", "rm ~/.mezmo/keys/",
+                             "sends: the governance service token", ", while it is saved"):
+                    self.assertIn(rule, text)
+
+    def test_the_codex_skill_lets_the_agent_pass_the_credential_flags(self) -> None:
+        # Round 7 (sd:14195): "Add nothing else" once kept the agent from the flags the README documents.
+        text = self.flat(ROOT.parent / "codex" / "skills" / "mezmo-setup" / "SKILL.md")
+        allowed = text[text.index("Add `--ledger off`"):text.index("Add nothing else")]
+        for flag in ("--governance-credential pat", "--governance-credential service-token",
+                     "--governance-key-file <path>"):
+            self.assertIn(flag, allowed)
+
+    def test_each_skill_names_both_tokens_and_the_old_server_fallback(self) -> None:
+        for path in (SKILL, ROOT / "skills" / "test" / "SKILL.md",
+                     ROOT.parent / "codex" / "skills" / "mezmo-setup" / "SKILL.md"):
+            with self.subTest(path=str(path.relative_to(ROOT.parent))):
+                text = self.flat(path)
+                self.assertIn("Settings > Organization > API Keys", text)
+                self.assertNotIn("older setup", text)
+        self.assertIn("ai-governance-service 9.18.0", self.flat(SKILL))
+        # The Codex skill names no version number (codex test_setup.SkillTests).
+        self.assertIn("older Mezmo server that refuses the personal access token an agent",
+                      self.flat(ROOT.parent / "codex" / "skills" / "mezmo-setup" / "SKILL.md"))
+        self.assertIn("`Governance for <host> sends: the personal access token`",
+                      self.flat(ROOT / "skills" / "test" / "SKILL.md"))
 
 
 class InvestigateSkillTests(unittest.TestCase):

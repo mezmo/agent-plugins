@@ -1,6 +1,6 @@
 ---
 name: test
-description: Check the Mezmo setup for Claude Code. Shows the MCP URL in effect and which settings file set it, the Mezmo environment it leads to, whether a personal access token (and an older setup's governance service token) is saved for it and which one governance sends, the ledger hook's last send, the governance hook's last result, a check of the saved tokens against Mezmo, the telemetry settings with a test of the ingestion key, and whether Mezmo MCP connects. Use when the user asks why a tool call was blocked by Mezmo Governance, whether the Mezmo ledger, governance, telemetry or MCP works, or why Claude data is missing in Mezmo.
+description: Check the Mezmo setup for Claude Code. Shows the MCP URL in effect and which settings file set it, the Mezmo environment it leads to, whether a personal access token or a Mezmo service key is saved for it and which one governance sends, the ledger hook's last send, the governance hook's last result, a check of the saved tokens against Mezmo, the telemetry settings with a test of the ingestion key, and whether Mezmo MCP connects. Use when the user asks why a tool call was blocked by Mezmo Governance, whether the Mezmo ledger, governance, telemetry or MCP works, or why Claude data is missing in Mezmo.
 argument-hint: "[--check-only] [--signals traces logs metrics|--all-signals]"
 allowed-tools:
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" status*)
@@ -23,8 +23,9 @@ Arguments: $ARGUMENTS
 
 2. Check the saved tokens against Mezmo. It sends the ledger an empty batch, which records
    nothing. With governance on the personal access token, it sends the test call setup sends,
-   which Mezmo Governance records as one decision. An older setup's service token gets a lookup
-   of a random decision, which records nothing; with governance off, a failure there is a warning:
+   which Mezmo Governance records as one decision. With governance on the service token, it gets a
+   lookup of a random decision, which records nothing; with governance off, a failure there is a
+   warning. A service token is a normal choice, not a leftover:
 
    ```bash
    python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" check
@@ -43,6 +44,8 @@ Arguments: $ARGUMENTS
    | `can't tell the Mezmo API from the MCP URL` | The URL's host must start with `mcp.`. Nothing is sent until it does. |
    | `Not set up` | Run `/mezmo:setup`. |
    | `Personal access token for <host>: none` | The ledger and Mezmo MCP are off in this environment. Tell the user to create a token in Mezmo under **User Preferences > Access Tokens**, then run `/mezmo:setup`. |
+   | `Governance service token for <host>: sts_...` | A Mezmo service key (from **Settings > Organization > API Keys**) is saved. It is a normal choice, as good as a personal access token, not a leftover. With no personal access token saved, the ledger and Mezmo MCP send it. |
+   | `Governance for <host> sends: the personal access token` (or `the governance service token`) | The token governance sends here, as setup recorded it. `, while it is saved` means no choice is recorded: the service key goes while it is saved, else the personal access token. To switch, the user runs `/mezmo:setup governance` and names the other token; setup keeps both saved. |
    | `rejected the personal access token` | A wrong or expired token, or one for another environment. Create a current one under **User Preferences > Access Tokens** and run `/mezmo:setup`. |
    | `Ledger: last send ..., HTTP 202` | The ledger hook's last send worked: each tool call is recorded. |
    | `FAIL: Ledger: last send ..., HTTP 401` (or `403`) | The ledger rejected the token. Records wait in the retry file and are resent once a working token is saved. |
@@ -56,7 +59,7 @@ Arguments: $ARGUMENTS
    | `Governance for <host>: off` | Bash and MCP tool calls in this Mezmo environment (or account) run without a check. `/mezmo:setup governance` turns it on here; other environments and accounts keep their own setting. |
    | `Also on for: ...` | Governance is on in those other Mezmo environments or accounts. Directories that use them need that environment's or account's personal access token. |
    | `FAIL: governance is on, but ...` | Every Bash and MCP call is blocked. Claude can't run `/mezmo:setup` either, so tell the user to type `/mezmo:governance-off`, fix what the line names (a missing personal access token comes from **User Preferences > Access Tokens**), then run `/mezmo:setup governance`. |
-   | `rejected the token governance sends` | The token is wrong or revoked, so every Bash and MCP call is blocked, `/mezmo:setup` included. Tell the user to type `/mezmo:governance-off`, then run `/mezmo:setup governance` with a current personal access token, which moves governance to it. |
+   | `rejected the token governance sends` | The token is wrong or revoked, so every Bash and MCP call is blocked, `/mezmo:setup` included. Tell the user to type `/mezmo:governance-off`, then run `/mezmo:setup governance` and save a current token of the kind the `sends:` line names, or choose the other saved token. |
    | `ENOAGENT`, `EAGENTINACTIVE` or `EPOLICYUNASSIGNED` in the last result | The token is valid, but Governance found no active agent with a policy for it. `ENOAGENT`: run `/mezmo:setup governance` again. `EAGENTINACTIVE`: the agent was deactivated, so a new personal access token is needed. `EPOLICYUNASSIGNED`: an admin sets a default policy in Mezmo Governance. |
    | `approval still pending` | The policy sent the call to a person, and nobody decided in time. Approving it in Mezmo Governance lets the same call through when Claude retries it. |
    | `Mezmo MCP: not connected` | Run `/reload-plugins`, or start a new session, after setup. If it still fails, the personal access token is missing or rejected (above). |

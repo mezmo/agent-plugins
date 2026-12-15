@@ -16,8 +16,8 @@ plugins repo, with these changes:
   Once on, it fails closed, as the adapter does: an unusable MCP URL or no saved key blocks
   every call.
 - mezmo_settings.py decides where to ask and with which key: the API host derived from the MCP
-  URL, and the key saved for that host (an older setup's governance service token, else the
-  personal access token).
+  URL, and the key setup chose for that host (mezmo_settings.governance_key: the personal access
+  token or the governance service token).
 - The service answers HTTP 207 while a person decides, with {approved, reason} on both the
   POST and the status GET. 207 means pending, whatever `approved` says. The adapter's
   {status: ...} poll body is still accepted.
@@ -157,8 +157,8 @@ def load_config() -> Optional[Config]:
     """The governance settings, or None when governance is off.
 
     On, it raises HookContractError when they can't be used: an MCP URL with no Mezmo API, or no
-    key saved for that API's host (an older setup's governance service token, else the personal
-    access token). The PreToolUse hook then blocks the call.
+    key saved for that API's host that setup chose (mezmo_settings.governance_key). The PreToolUse
+    hook then blocks the call.
     """
     if not enabled():
         return None

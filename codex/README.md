@@ -36,7 +36,8 @@ Mezmo needs Codex 0.174.0 or later (`brew upgrade --cask codex` or
 
    It asks for a personal access token (create one in Mezmo under User
    Preferences > Access Tokens), at a prompt that shows nothing, and whether
-   to turn on Mezmo Governance. It checks the token, saves it in the
+   to turn on Mezmo Governance. A Mezmo service key works in its place: see
+   [Setup](#setup). It checks the token, saves it in the
    Keychain, and connects the Mezmo MCP. Codex can't do this itself: its
    sandbox can't write `~/.mezmo`, Codex's `config.toml` or the Keychain. Then
    tell Codex it's done, and it checks what was saved. See [Setup](#setup).
@@ -65,6 +66,14 @@ in an agent transcript, and whether to turn on Mezmo Governance:
 ~/.mezmo/bin/mezmo-setup
 ```
 
+A Mezmo service key alone is enough: with no personal access token saved or
+given, setup runs governance, the ledger and the Mezmo MCP on the service key,
+checks it with an empty ledger batch and, with governance on, a status
+lookup, and records it as the token governance sends. Give it with
+`--governance-key-file <path>`, or press Enter at the token prompt when one is
+saved. With neither token, setup saves nothing and names both ways to give
+one.
+
 That launcher stays at the same path across plugin updates: it runs
 `mezmo_setup.py` from the newest version of the plugin in Codex's plugin
 cache, with any flags you give it. Setup writes it, and so does the
@@ -72,10 +81,47 @@ governance hook the first time it runs in a session before setup.
 
 | Token | Turns on | Where to create it |
 | --- | --- | --- |
-| Personal access token | The [ledger](#ledger) and the [Mezmo MCP](#the-mezmo-mcp). The ledger names you from it | Mezmo, **User Preferences > Access Tokens** |
-| Service token (older setups only) | [Governance](#fail-behavior), in place of the personal access token while it is saved | Mezmo, **Organization > API Keys** |
+| Personal access token (`sta_...`) | The [ledger](#ledger), the [Mezmo MCP](#the-mezmo-mcp) and [governance](#fail-behavior). The ledger names you from it | Mezmo, **User Preferences > Access Tokens** |
+| Mezmo service key (governance service token, `sts_...`) | [Governance](#fail-behavior), when you choose it. The ledger and the Mezmo MCP take it too | Mezmo, **Settings > Organization > API Keys** |
 
-With governance on and no `--governance-key-file`, setup registers an agent for
+Governance, the ledger and the Mezmo MCP each take either token. Setup
+records which one governance sends for each environment and keeps the other
+saved. A rerun keeps the recorded one. With both saved and none recorded, as
+after an update, governance sends the service key. The ledger and the Mezmo
+MCP send the personal access token, else the service key. To choose or switch:
+
+```bash
+~/.mezmo/bin/mezmo-setup --keep-key --governance on \
+  --governance-key-file <path>                        # saves an sts_... key and chooses it
+~/.mezmo/bin/mezmo-setup --keep-key --governance on \
+  --governance-credential pat                         # or: service-token
+```
+
+Add `--mcp-url <url>` for another environment. `--status` shows each saved
+token, masked, and the one governance sends:
+
+```
+governance for api.mezmo.com sends: the governance service token
+```
+
+`, while it is saved` after it means no choice is recorded yet.
+
+Setup never deletes a token you didn't ask it to; `--remove` deletes both,
+with the rest of this environment's setup. To delete one by hand, first switch
+governance to the other, then run the line for your key store (`<api host>` is
+the host `--status` names):
+
+```bash
+security delete-generic-password -s mezmo -a '<api host> governance'    # macOS Keychain
+secret-tool clear service mezmo account '<api host> governance'         # Linux keyring
+rm ~/.mezmo/keys/<api host>.governance                                  # key file
+```
+
+Use `pat` in place of `governance` for the personal access token. A deleted
+token that governance still sends blocks every call until you save it again
+or switch.
+
+With governance on the personal access token, setup registers an agent for
 the personal access token, named for your user and machine, with no policy, so
 Mezmo applies the account's default policy. The Claude Code plugin and a rerun
 reuse that agent. Setup then sends a test call and turns governance on only if
@@ -86,18 +132,33 @@ another agent with your instance id; or you create a new token for a
 deactivated agent. While governance runs on the token, a new token must pass
 that test call before setup saves anything.
 
+A Mezmo server older than ai-governance-service 9.18.0 has no agents for a
+personal access token and refuses the registration (`HTTP 400 EINVAL`). With
+no `--governance-credential` given, governance runs on a saved governance
+service token there: setup checks it, turns governance on with it and says
+why. With none saved, or with `--governance-credential pat`, governance stays
+as it was, and setup says to give one with `--governance-key-file`, or to ask
+for the upgrade.
+
+A named `--governance-credential` never gives way to the other token: when
+Mezmo refuses it, setup stops and changes nothing. The flag needs governance
+on. An unreadable key of either kind, such as one with mode `0644`, stops
+setup with the reason and the fix. With governance on the service token and
+a personal access token saved or given, setup asks Mezmo which account each
+is in, and refuses two accounts, or a key Mezmo won't place, before it saves
+anything. A named `--governance-credential` that fails its check saves
+nothing either.
+
 For a demo before LOG-25677 gives every account a default policy,
 `MEZMO_EXPERIMENTAL=admin-default-policy` lets setup put the agent on an
 allow-all policy with an admin key, as the
 [root README](../README.md#experimental-demo-flags) says. Off by default.
 
-An older setup's governance service token keeps working, with its agent's
-policy, through any rerun that doesn't give `--governance on`. With that flag,
-or once Mezmo refuses the saved service token, setup registers the personal
-access token's agent and, once its test call passes, moves governance to it.
-The new agent gets the account's default policy, which may differ. The
-service token stays saved, so a Claude Code plugin not yet updated keeps
-working; setup prints how to remove it once both plugins are updated.
+The service token keeps its agent's policy through every rerun. Once Mezmo
+refuses it, a rerun that names no credential registers the personal access
+token's agent and, once its test call passes, moves governance to it. The new
+agent gets the account's default policy, which may differ. The service token
+stays saved.
 
 At a terminal it asks for whatever its flags leave out. Without one, as when a
 script runs it, it asks nothing and needs a token from `--key-file` or
@@ -107,9 +168,10 @@ script runs it, it asks nothing and needs a token from `--key-file` or
 | --- | --- |
 | `--mcp-url URL` | Another Mezmo environment's MCP URL. Default: the one Codex uses now, else `https://mcp.mezmo.com/mcp` |
 | `--key-file PATH` | Read the personal access token from a private file: mode `0600`, not a symlink, in a folder only you can write to, such as your home folder. `python3 mezmo_key_file.py create-key-file` makes an empty one and prints its path |
-| `--keep-key` | Use the personal access token saved for this environment |
+| `--keep-key` | Use the tokens saved for this environment; a saved service key alone is enough |
 | `--governance on\|off` | Turn Mezmo Governance on or off for this MCP URL's Mezmo environment only; others keep their own setting. Default: as saved, else off. Once Codex setup has run, turning it or the ledger off with no other option only saves that switch: no token prompt, nothing sent to Mezmo, nothing else changed |
-| `--governance-key-file PATH` | Read an older setup's governance service token from a private file |
+| `--governance-key-file PATH` | Read a governance service token from a private file; governance then sends it |
+| `--governance-credential pat\|service-token` | The saved token governance sends for this environment. Default: the one it sends now |
 | `--delete-key-file` | Delete the key files afterwards, on failure too |
 | `--ledger on\|off` | Turn the ledger on or off. Default: as saved, else on |
 | `--no-ledger` | The same as `--ledger off` |
@@ -212,7 +274,7 @@ default_tools_approval_mode = "auto"
   Code on the same machine too. Governance is on or off per Mezmo environment,
   like its token, so it applies to Claude Code only where it uses the same
   environment.
-- Codex uses one personal access token per Mezmo environment, so one account
+- Codex uses one token of each kind per Mezmo environment, so one account
   per environment on a machine. The Claude Code plugin can name an account
   per directory (`MEZMO_ACCOUNT`); Codex has no per-directory settings to
   name one.
@@ -511,7 +573,7 @@ Codex treats exit 2 as a block.
 ## Ledger
 
 The ledger keeps a record of the tool calls Codex makes. It is on once
-[Setup](#setup) saves a personal access token, and off when setup was run
+[Setup](#setup) saves a personal access token or a service key, and off when setup was run
 with `--ledger off`. When it is on, Mezmo gets one record when each tool call is requested and one
 when it ends. It records every tool Codex runs a hook for (matcher `.*`):
 `apply_patch`, `Bash`, MCP tools, `update_plan` and the other local tools.
@@ -551,8 +613,9 @@ Each record also names the service and environment the call touched, such as
 worked out from the kubectl commands in a Bash call or from an MCP tool's name
 and arguments, with `prod` when no namespace or environment is given.
 
-The ledger is on once setup saves a personal access token, and sends to
-`<API>/v1/audit/events` with it, where `<API>` comes from the MCP URL (see
+The ledger is on once setup saves a personal access token or a service key,
+and sends to `<API>/v1/audit/events` with the personal access token, else the
+service key, where `<API>` comes from the MCP URL (see
 [Setup](#setup)). The ledger service takes the account and the person from
 the token, so there is nothing else to set. `--ledger off` turns it off. The
 token is sent as `Authorization: Token <token>`, or as given when it starts
@@ -686,8 +749,8 @@ the path of `ledger_investigation.py`.
 It sends `opened` with `opened_by: "alert"`, then runs the command in its
 place with `MEZMO_LEDGER_INCIDENT_KEY` set, and `MEZMO_LEDGER_LAUNCHED` set to
 a one-time claim, so `launch` exits with the command's exit code. It uses the same settings as the hooks: what setup
-saved. With the ledger off, or no personal access token for the environment,
-it runs nothing.
+saved. With the ledger off, or no token for the environment, it runs
+nothing.
 An `opened` that can't be sent is saved for retry and the command still runs.
 
 The first session to see the claim joins the investigation, as `join` would,
@@ -806,7 +869,8 @@ and an MCP `initialize` call with the key.
   can't be read now. Create one in Mezmo under User Preferences > Access Tokens and run
   `~/.mezmo/bin/mezmo-setup` in a terminal, or turn governance off there.
 - **"Mezmo isn't set up"**: ask Codex to set up Mezmo. You need a personal
-  access token from Mezmo, under User Preferences > Access Tokens.
+  access token from Mezmo, under User Preferences > Access Tokens, or a Mezmo
+  service key, under Settings > Organization > API Keys.
   `doctor codex` warns about this too.
 - **The Mezmo MCP's tools are missing**: Codex connects to MCP servers when a
   session starts. Start a new session after setup adds or changes the MCP.
