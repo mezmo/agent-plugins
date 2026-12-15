@@ -1,3 +1,5 @@
+import re
+import sys
 import unittest
 from pathlib import Path
 
@@ -153,6 +155,56 @@ class SetupSkillTests(unittest.TestCase):
         # The team view and the Governance view come first: the ruling on sd:13360.
         self.assertIn("my team's agents", offers[1])
         self.assertIn("last Governance decision and which role can approve it", offers[2])
+
+    def test_the_team_view_groups_one_services_entries_by_person_and_agent(self) -> None:
+        # sd:13372. list_ledger_entries takes target or session_id, from_time, to_time, limit and utc_offset, and no
+        # person, user or agent filter (mcp-service crates/mcp-service/src/tools/ledger.rs:46-61): the agent groups
+        # the entries itself, by each entry's person and agent (ledger.rs:198-210).
+        team = self.offers()[1]
+        for part in ("`target`", "`from_time`", "`utc_offset`", "`limit`", "takes no person or agent filter",
+                     "group its `entries` by `person.name` and `agent` yourself", "`access` is `write`",
+                     "\"Who changed", "`truncated`"):
+            with self.subTest(part=part):
+                self.assertIn(part, team)
+        named = set(re.findall(r"`([a-z_]+)` ", team.split("(", 1)[1]))
+        self.assertLessEqual(named & {"user", "user_id", "person", "email", "agent_id"}, set())
+
+    def test_the_managed_settings_file_is_where_the_preview_says(self) -> None:
+        # The preview names <cwd>/MANAGED_OUTPUT; the skill's My organization step writes that file.
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import claude_code_otel
+        self.assertIn(f"managed --from-clipboard <flags> --output ./{claude_code_otel.MANAGED_OUTPUT}", self.text)
+
+    def test_who_changed_counts_only_the_writes_that_ran(self) -> None:
+        # The ledger keeps access=write on a denied or not-run call (scripts/ledger.py:1312-1329, 1356), and each
+        # entry carries an outcome: ran, failed, not_run, no_result, running or unconfirmed (mcp-service
+        # crates/mcp-service/src/tools/ledger.rs:63-76). A denied rollout must not read as a person's change.
+        team = self.offers()[1]
+        for part in ("Give each entry its `outcome`", "`access` is `write` and whose `outcome` is `ran`",
+                     "`not_run` (denied, or held and never run) or `failed`", "`decision.status`, never as a change",
+                     "`no_result`, `running` or `unconfirmed` as not confirmed"):
+            with self.subTest(part=part):
+                self.assertIn(part, team)
+        self.assertNotIn("keep the entries whose `access` is `write`.", team)
+        readme = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
+        self.assertIn("A change is a write call that ran: a denied, failed or not-run write shows as that, not as a"
+                      " change.", readme)
+
+    def test_it_previews_what_setup_changes_and_asks_before_the_first_write(self) -> None:
+        # sd:13381: the preview comes before the first command that writes.
+        preview = self.text.index('mezmo_setup.py" preview [--mcp-url <url>] [--here]')
+        for writer in ('mezmo_setup.py" url ', 'mezmo_setup.py" save-key ', 'mezmo_setup.py" set '):
+            with self.subTest(writer=writer):
+                self.assertLess(preview, self.text.index(writer))
+        step = self.text[preview:self.text.index("## 2. The environment")]
+        self.assertIn("It reads only and writes nothing.", step)
+        self.assertIn("If they say no, stop: nothing was written.", step)
+
+    def test_the_preview_takes_the_output_list_before_set_saves_it(self) -> None:
+        # The output kept is what the preview shows: the same list goes to the preview, then to set.
+        preview = self.text.index('mezmo_setup.py" preview --keep-output-for "mezmo,Bash"')
+        self.assertLess(preview, self.text.index('mezmo_setup.py" set --keep-output-for "mezmo,Bash"'))
+        self.assertIn("[--keep-output-for <list>] [--governance on]", self.text)
 
     def offered(self, ledger: bool, governance: bool) -> list:
         """The offers the closing yields for a mode: its first three whose switch is on, whatever tools are loaded."""

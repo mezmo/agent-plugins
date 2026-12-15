@@ -271,17 +271,30 @@ def read_settings(path: pathlib.Path) -> Dict[str, Any]:
     return settings
 
 
+# Where the skill's "My organization" step writes the managed-settings document, in its working directory.
+MANAGED_OUTPUT = "mezmo-managed-settings.json"
+
+
+def settings_target(path: pathlib.Path) -> pathlib.Path:
+    """The file write_settings writes: a dotfiles symlink stays pointing at the real file."""
+    return path.resolve() if path.is_symlink() else path
+
+
+def backup_path(path: pathlib.Path, stamp: str) -> pathlib.Path:
+    """Where write_settings keeps the file as it was, beside the file it writes."""
+    return path.with_name(f"{path.name}.mezmo-backup-{stamp}")
+
+
 def write_settings(path: pathlib.Path, settings: Mapping[str, Any]) -> Optional[pathlib.Path]:
     """Write settings atomically. Returns the backup of the previous file, if there was one."""
-    if path.is_symlink():
-        path = path.resolve()  # keep a dotfiles symlink pointing at the real file
+    path = settings_target(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     mode = 0o600
     backup = None
     if path.exists():
         mode = stat.S_IMODE(path.stat().st_mode)
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-        backup = path.with_name(f"{path.name}.mezmo-backup-{stamp}")
+        backup = backup_path(path, stamp)
         shutil.copyfile(path, backup)
         os.chmod(backup, 0o600)
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
