@@ -1321,10 +1321,12 @@ def check_codex_plugin(report: Report, plugins: list, hooks: Optional[list], why
     for plugin in old:
         # Renamed to mezmo in 0.14.0. Codex keeps the old one, hooks and all, and never says it gets no more updates.
         # It goes last, so its governance hook runs until the new one is trusted.
-        new, remove = f"mezmo@{plugin.partition('@')[2]}", f"codex plugin remove {plugin}"
+        # Setup comes after: the saved mezmo-setup command looks only for the old one until setup writes it again.
+        new = f"mezmo@{plugin.partition('@')[2]}"
+        remove = f"codex plugin remove {plugin}, and ask Codex to set up Mezmo again (your tokens stay)"
         if len(old) < len(plugins):
-            report.line("warn", "Codex plugin name", f"{plugin}, the plugin's old name, is installed beside the new one,"
-                        " so every Mezmo hook runs twice", f"trust all five hooks of {new} in /hooks, then run {remove}")
+            report.line("warn", "Codex plugin name", f"{plugin}, the plugin's old name, is installed beside the new one:"
+                        " once you trust both, every Mezmo hook runs twice", f"trust all five hooks of {new} in /hooks, then run {remove}")
         else:
             report.line("warn", "Codex plugin name", f"{plugin} is the plugin's old name and gets no updates",
                         f"run codex plugin marketplace upgrade {new.partition('@')[2]}, then codex plugin add {new}, start"
