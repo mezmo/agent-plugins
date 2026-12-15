@@ -70,7 +70,7 @@ call before you connect it to anything. You need Python 3.9+ and Claude Code
    Claude reports `Mezmo Governance denied this exact tool call: mock policy:
    claude_code:Bash is denied`. Ask it to read a file: it runs without reaching the mock,
    because the Claude Code plugin only sends Bash and MCP tool calls.
-5. To stop, run `/mezmo:governance-off` in that session: it turns off only
+5. To stop, run `/mezmo:off` in that session: it turns off only
    the mock's environment. Do not run `/mezmo:remove`, which deletes
    `~/.mezmo/config.json`, your real setup included.
 
@@ -269,7 +269,7 @@ daily work.
    policy below denies it.
 3. In Mezmo Governance, assign the policy above to that agent. Setup saves
    its governance switch in `~/.mezmo/config.json`, so run
-   `/mezmo:governance-off` when the check is done. It works under this
+   `/mezmo:off` when the check is done. It works under this
    policy; `/mezmo:setup` and `/mezmo:test` do not.
 4. Ask it to read a file: it runs, and nothing reaches Mezmo Governance,
    which only checks Bash and MCP tool calls. (With the ledger on, the read
@@ -634,7 +634,7 @@ in your local audit log.
 
 This installs at user scope, for every project, which is right: the install
 scope doesn't pick a Mezmo environment or account, setup does. Then run
-`/mezmo:setup`: it asks you to copy a Mezmo personal access token (User
+`/mezmo:setup`, or ask Claude to set up Mezmo: it asks you to copy a Mezmo personal access token (User
 Preferences > Access Tokens) and reads it from the clipboard. It keeps the token
 in the system credential store, turns on the ledger and connects Mezmo MCP
 with it, so you can ask Claude to investigate and it reads the ledger first.
@@ -642,10 +642,15 @@ Governance is optional: `/mezmo:setup governance` turns it on with the same
 token. `/mezmo:test` shows the ledger's last send.
 
 For a project in another Mezmo environment or account, run
-`/mezmo:setup --here` in that project: its environment and account then apply
+`/mezmo:setup --here` in that project, or ask Claude to "set up Mezmo for this
+directory with this MCP URL": its environment and account then apply
 there only, so one directory per environment or account works. The plugin
 reads none of the variables below: setup is its only configuration, and
-`MEZMO_MCP_URL` picks another Mezmo environment. Details:
+`MEZMO_MCP_URL` picks another Mezmo environment. Only you can turn governance
+or the ledger off (`/mezmo:off`, `/mezmo:off ledger`) or undo setup
+(`/mezmo:remove`); see
+[what Claude can change](claude-code/README.md#what-claude-can-change), limits
+included. Details:
 [claude-code/](claude-code/).
 
 ### Codex CLI, Copilot CLI and Droid
@@ -765,7 +770,7 @@ Not every plugin sends only that, and not only to the Governance service:
   status display also posts an empty body to that endpoint once per session
   to check the ingestion key. See [claude-code/README.md](claude-code/README.md#telemetry).
 - Claude Code's ledger sending is on once `/mezmo:setup` saves a personal
-  access token, unless setup turned it off. It sends the ledger service, at the
+  access token, until `/mezmo:off ledger` turns it off. It sends the ledger service, at the
   Mezmo API next to the MCP URL plus `/v1/audit/events`, a record when each
   tool call is requested and one when it ends. Bash and MCP calls
   carry their arguments and the result or error, each cut at 4,096

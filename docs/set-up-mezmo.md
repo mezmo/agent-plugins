@@ -14,9 +14,13 @@ Three rules hold throughout:
   Mezmo's own decision on the call is proof: read it through the Mezmo MCP,
   as [section 3](#3-the-first-governed-call) says. A local file or a status
   line is not proof.
-- **Don't run setup yourself.** Hand the person the setup command below.
-  In Claude Code `/mezmo:setup` is for the person only: you never run it.
-  In Codex it runs in their own terminal.
+- **Connect and protect; never weaken.** In Claude Code you run setup
+  yourself, through the plugin's `setup` skill, which asks the person
+  before it writes. In Codex, setup runs in the person's own terminal:
+  hand them the command. Turning Governance or the ledger off, removing
+  the setup, and moving to an environment or account that Governance
+  doesn't check are for the person alone. Give them the command, and
+  never run it for them.
 
 [All plugins](https://github.com/mezmo/agent-plugins#readme) lists every
 agent and framework Mezmo supports.
@@ -126,7 +130,7 @@ Needs Python 3.9 or later and Claude Code 2.1.295 or later.
 
    Then the person runs `/reload-plugins`, or starts a new session.
 2. **See what this session uses.** Run the plugin's status, with no
-   `--mcp-url`: the `get-started` skill gives the command. Its `MCP URL:`
+   `--mcp-url`: the `setup` skill gives the command. Its `MCP URL:`
    line names the environment this session's calls go to, unless a
    `This session still uses <url>` line follows: then the session still
    goes to that URL. The environment is the one the person named; with
@@ -137,20 +141,22 @@ Needs Python 3.9 or later and Claude Code 2.1.295 or later.
    Otherwise, never skip setup: go on with step 3.
 3. **The account and the token**, as in section 2: ask the account
    question first.
-4. **The person runs setup.** Ask them to type this in Claude Code:
+4. **Run setup.** Use the plugin's `setup` skill with the argument
+   `governance`. The person can also type it:
 
    ```text
    /mezmo:setup governance
    ```
 
-   For another environment, add `--mcp-url <url>`. Claude can't run this
-   command: only the person can. Setup never takes the token in the chat: tell the person to copy it when setup asks, and setup reads it from the clipboard or prints a command that asks for it at a hidden prompt in their own terminal. A token pasted in the chat stays in the conversation's transcript, goes to the model provider and stays in the local session log. Setup checks the token with Mezmo, turns on the ledger, connects the Mezmo MCP and registers a
+   For another environment, add `--mcp-url <url>`, with a URL the person
+   gave you; for this directory only, add `--here`. The skill shows what
+   it will write and asks the person before it goes on. Setup never takes the token in the chat: tell the person to copy it when setup asks, and setup reads it from the clipboard or prints a command that asks for it at a hidden prompt in their own terminal. A token pasted in the chat stays in the conversation's transcript, goes to the model provider and stays in the local session log. Setup checks the token with Mezmo, turns on the ledger, connects the Mezmo MCP and registers a
    Governance agent for the token, with no policy of its own. It turns
    Governance on only after a test call passes.
 5. **If setup prints `FAIL`**, relay the line: it names the fix and who
    makes it. With no default policy, a Mezmo admin sets one in Mezmo
    Governance, or assigns the agent a policy if it is already
-   registered. Then the person runs `/mezmo:setup governance` again.
+   registered. Then run setup again.
    This holds for an existing account too.
 6. **A new session.** The person starts a new session, which reads what
    setup saved. `/reload-plugins` is not enough after setup for another
@@ -161,8 +167,8 @@ Needs Python 3.9 or later and Claude Code 2.1.295 or later.
    `mcp__plugin_mezmo_mezmo__list_governance_decision` and
    `mcp__plugin_mezmo_mezmo__get_governance_decision`. If Mezmo has no
    decision for the call, run status again, with no `--mcp-url`:
-   - `Governance for <host>: off`: the person runs
-     `/mezmo:setup governance` for that environment.
+   - `Governance for <host>: off`: ask the person whether to turn it on
+     for that environment, then run setup again with `governance`.
    - `This session still uses ...`: the person starts a new session.
    - Governance on: this session has not loaded the plugin's hooks. The
      person starts a new session, then you try again.
@@ -170,7 +176,8 @@ Needs Python 3.9 or later and Claude Code 2.1.295 or later.
      person runs `/reload-plugins`, then you try again.
 
 If every call is blocked, Claude can't run setup either. The person types
-`/mezmo:governance-off`, then `/mezmo:setup governance` again.
+`/mezmo:off`, then asks for setup again, or types
+`/mezmo:setup governance`.
 
 Details: [Claude Code plugin](https://github.com/mezmo/agent-plugins/tree/main/claude-code).
 

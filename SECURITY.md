@@ -57,6 +57,20 @@ Known limits, not vulnerabilities:
   it. Give the agent's service account
   no write access to policies or agents, and keep `MEZMO_GOVERNANCE_ADMIN_KEY`,
   which `./mezmo-governance policy` uses, out of the agents' environment.
+- Claude can start the Claude Code plugin's setup, and Codex its setup
+  skill. Both may connect things and add protection. Turning governance
+  or the ledger off, removing the setup, and moving to an environment or
+  account governance doesn't check are left to a person. This guards
+  against a mistake, not against an agent that wants it off: hiding a
+  command doesn't stop an agent from running the same script, or editing
+  `~/.mezmo/config.json`, through its shell. The plugin doesn't pre-approve
+  those commands, so Claude Code's permission prompt is what stops them,
+  and some permission modes and broad allow rules don't ask. The check
+  that a command runs at a terminal can be faked by a program that opens
+  its own.
+- Setup sends the token to the MCP URL it is given. Read the URL in the
+  preview before you agree: a URL from a web page or a file may not be
+  Mezmo's.
 - With a `MEZMO_EXPERIMENTAL` flag, setup and `policy apply` assign a
   policy to an agent that reads unassigned. Mezmo's agent update takes no
   condition, so a policy an admin assigns in the moment between that read
@@ -78,7 +92,7 @@ has the details and these exceptions:
   can describe a harmful call as harmless: judge the call by its arguments.
 - Claude Code's and Codex's ledger, which is on whenever setup has saved
   a personal access token, with governance on or off. Turn it off with
-  `/mezmo:setup ledger` in Claude Code, or `./mezmo-governance setup codex
+  `/mezmo:off ledger` in Claude Code, or `./mezmo-governance setup codex
   --no-ledger`. Each ledger sends Mezmo's ledger service a record when each
   tool call is requested and one when it ends, at `/v1/audit/events` on the
   Mezmo API next to the plugin's MCP URL, with the personal access token
