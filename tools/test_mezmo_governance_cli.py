@@ -2959,12 +2959,14 @@ class ManifestTests(unittest.TestCase):
               "$HOME/.copilot/hooks/mezmo_governance_hook.py": "$env:PLUGIN_ROOT/mezmo_governance_hook.py"}),
         )
         for marketplace, manifest, adapter, swaps in cases:
+            # Codex's plugin does more than governance, so it has the Claude Code plugin's name.
+            name = "mezmo" if adapter == "codex" else "mezmo-governance"
             with self.subTest(adapter=adapter):
                 market = json.loads((REPO / marketplace).read_text())
                 (entry,) = market["plugins"]
-                self.assertEqual((market["name"], entry["name"], entry["source"]), ("mezmo", "mezmo-governance", f"./{adapter}"))
+                self.assertEqual((market["name"], entry["name"], entry["source"]), ("mezmo", name, f"./{adapter}"))
                 root = REPO / entry["source"]
-                self.assertEqual(json.loads((root / manifest).read_text())["name"], "mezmo-governance")
+                self.assertEqual(json.loads((root / manifest).read_text())["name"], name)
                 self.assertTrue((root / "mezmo_governance_hook.py").is_file())
                 text = (root / "hooks.example.json").read_text()
                 for old, new in swaps.items():
