@@ -779,6 +779,27 @@ class CheckAndStatusTests(SetupTestCase):
         self.assertLess(signup, token)
         self.assertLess(token, out.index("/mezmo:setup", token))
 
+    def test_status_for_a_named_environment_sends_the_person_back_to_that_environment(self) -> None:
+        # The bare command would check the dev token with the saved environment's Mezmo. It repeats no URL: status
+        # shows one without its query, and can't tell --here, so a rebuilt command could overwrite either.
+        for set_up in (False, True):
+            with self.subTest(set_up=set_up):
+                if set_up:
+                    mezmo_env.write_settings(str(self.home), governance=False, ledger=True, pat=None,
+                                             governance_key=None, host="api.mezmo.com")
+                code, out, _ = self.run_setup("status", "--mcp-url", DEV)
+                self.assertEqual(code, 0, out)
+                self.assertIn("https://app.use.dev.mezmo.it/account/signup?utm_source=claude-code-plugin", out)
+                self.assertIn("then run /mezmo:setup again, with the same options", out)
+                self.assertEqual("Not set up" in out, not set_up)
+                if not set_up:
+                    self.assertIn("Not set up: run /mezmo:setup, with the same options.", out)
+                self.assertNotIn("/mezmo:setup --mcp-url", out)
+                self.assertNotIn("same options", self.run_setup("status")[1])
+        out = self.run_setup("status", "--mcp-url", "https://user:s3cretpw@mcp.use.dev.mezmo.it/mcp?key=canary")[1]
+        for secret in ("s3cretpw", "canary"):
+            self.assertNotIn(secret, out)
+
     def test_status_names_the_calling_session_for_the_ledger_read(self) -> None:
         # sd:12350: list_ledger_entries reads one session's calls; Claude Code gives Bash the id.
         ms.write_config({"ledger": True, "governance": False})
