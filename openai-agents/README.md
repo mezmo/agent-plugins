@@ -189,6 +189,9 @@ governance = MezmoGovernance(
 
 `arguments` is the JSON object the model sent for the call.
 
+The guardrail blocks a call from an MCP server or SDK namespace named
+`openai_agents`, in any case: its tools would pass as built-ins.
+
 ## Troubleshooting
 
 `doctor` does not check this library: its setup lives in app code. The
