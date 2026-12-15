@@ -154,6 +154,12 @@ Once Codex setup has run, a run with only `--governance off` or `--ledger off` j
 it asks for no token, sends nothing to Mezmo and changes nothing else. To replace a token too, run
 setup without them first.
 
+Only the user may take protection away. `--governance off`, `--ledger off`, `--no-ledger`, `--remove`,
+and `--mcp-url` for an environment without governance while it is on for the one Codex uses now: give
+them the command for their own terminal, and never run it yourself, nor edit `~/.mezmo` or
+`config.toml` to the same effect. Before such a move, offer to bring governance along with
+`--governance on`. Without a terminal, setup refuses the move and saves nothing.
+
 Tell them what it asks, in order: the personal access token, which they paste at a prompt that shows
 nothing, then press Enter; and whether to turn on Mezmo Governance. On a rerun, Enter at a token
 prompt keeps the one already saved; with only a service key saved, Enter skips the personal access

@@ -1356,6 +1356,78 @@ class PerEnvironmentGovernanceTests(NonInteractiveCase):
         self.assertTrue(mezmo_settings.governance_enabled(mezmo_settings.CODEX))
 
 
+class LeavingGovernanceTests(NonInteractiveCase):
+    """sd:14376: without a terminal, setup never moves Codex from an environment governance checks to one it doesn't."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        code, text = self.main("--key-file", str(self.key_file()), "--governance-key-file",
+                               str(self.key_file(GOVERNANCE_KEY)), "--governance", "on")
+        self.assertEqual(code, 0, text)
+        self.before = self.state()
+
+    def state(self) -> dict:
+        return {str(path): path.read_bytes() for root in (self.dir, self.codex) for path in sorted(root.rglob("*"))
+                if path.is_file()}
+
+    def move(self, *argv: str) -> tuple:
+        return self.main("--key-file", str(self.key_file()), "--mcp-url", DEV_MCP, *argv)
+
+    def assertStayed(self, code: int, text: str) -> None:
+        self.assertEqual(code, 1, text)
+        self.assertEqual(self.state(), self.before)
+        for words in (f"Codex uses {PRODUCTION_HOST} now, where Mezmo Governance is on", f"{DEV_HOST} with it off",
+                      "Add --governance on", "in your own terminal", "Nothing was saved"):
+            self.assertIn(words, text)
+
+    def test_a_move_that_leaves_governance_is_refused_before_any_request(self) -> None:
+        for extra in ((), ("--governance", "off"), ("--ledger", "off"), ("--governance", "off", "--ledger", "on")):
+            with self.subTest(extra=extra):
+                self.sent.clear()
+                self.assertStayed(*self.move(*extra))
+                self.assertEqual(self.sent, [])
+
+    def test_a_failed_governance_check_keeps_codex_where_it_was(self) -> None:
+        # With --governance on, a failed agent test saved the rest with governance off: the move still left it.
+        with patch.object(mezmo_setup, "agent_or_service_token",
+                          side_effect=mezmo_setup.SetupError("the account has no default policy")):
+            code, text = self.move("--governance", "on")
+        self.assertIn("the account has no default policy", text)
+        self.assertStayed(code, text)
+
+    def test_an_unreadable_entry_counts_as_governed_while_governance_is_on_anywhere(self) -> None:
+        # The hooks then check, and block, every call: --replace-mcp must not end that unasked.
+        (self.codex / "config.toml").write_text('[mcp_servers.mezmo]\nurl = "https://mcp.example.test:bad/mcp"\n')
+        self.before = self.state()
+        code, text = self.move("--replace-mcp")
+        self.assertEqual(code, 1, text)
+        self.assertIn("where Mezmo Governance is on", text)
+        self.assertEqual(self.state(), self.before)
+
+    def test_bringing_governance_along_or_a_person_at_a_terminal_moves(self) -> None:
+        code, text = self.move("--governance-key-file", str(self.key_file(GOVERNANCE_KEY)), "--governance", "on")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.config()["governance"][DEV_HOST], True)
+        # Back to production, where its own switch is still on, then to dev again: each is governed.
+        code, text = self.main("--keep-key", "--mcp-url", mezmo_settings.PRODUCTION_MCP_URL)
+        self.assertEqual(code, 0, text)
+
+        mezmo_settings.write_config({**self.config(), "governance": {PRODUCTION_HOST: True}})
+        prompts = []
+        with patch.object(mezmo_setup, "interactive", lambda: True), \
+                patch("builtins.input", lambda prompt: prompts.append(prompt) or ""):
+            code, text = self.move()
+        self.assertEqual(code, 0, text)
+        self.assertIn(f"Codex uses {PRODUCTION_HOST} now, where Mezmo Governance is on", text)
+        self.assertEqual(len(prompts), 1)
+        self.assertFalse(self.config()["governance"][DEV_HOST])
+
+    def test_a_move_between_environments_without_governance_is_as_before(self) -> None:
+        mezmo_settings.write_config({**self.config(), "governance": {PRODUCTION_HOST: False}})
+        code, text = self.move()
+        self.assertEqual(code, 0, text)
+
+
 class SwitchOffTests(NonInteractiveCase):
     """Turning governance or the ledger off needs no token and no request: a rejected token or an outage can't
     keep governance on, blocking every call."""

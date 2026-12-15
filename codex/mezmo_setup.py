@@ -935,6 +935,21 @@ def switch_only(old: dict, choices: Choices) -> bool:
     return bool(old) and switches_off_only(choices) and codex_set_up()
 
 
+def governed_elsewhere(host: str) -> str:
+    """What to say when Codex is in an environment governance checks and host is another one; "" otherwise. An MCP
+    URL that can't be read counts as checked while governance is on anywhere, as the hooks count it."""
+    now = mezmo_settings.client_api_host(mezmo_settings.CODEX)
+    if now == host or not mezmo_settings.governance_on_for(now):
+        return ""
+    return f"Codex uses {now or 'an MCP URL that cannot be read'} now, where Mezmo Governance is on"
+
+
+def stay_governed(host: str, governed: str) -> str:
+    """Why a run with no terminal doesn't move Codex to host, and the two ways on: only a person leaves governance."""
+    return (f"{governed}, and this would move it to {host} with it off. Only a person may do that. Add --governance on"
+            " to bring governance along, or run setup in your own terminal, where it asks you")
+
+
 def switch_off(old: dict, choices: Choices) -> int:
     """Save only the switches; the keys, the MCP entry and the launcher stay as they are."""
     config = dict(old)
@@ -995,6 +1010,12 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
                 " (config.toml is backed up first).", file=sys.stderr,
             )
             return EXIT_MCP_TAKEN
+        was_on = mezmo_settings.governance_decided(old, host) is True
+        governed = governed_elsewhere(host)
+        if governed and not (was_on if choices.governance is None else choices.governance):
+            if not ask:
+                raise SetupError(stay_governed(host, governed))
+            print(f"note  {governed}. For {host} it is off.")
         # Before any request: a bad flag or admin key file found after registration leaves an agent behind.
         mezmo_settings.experimental_preflight()
         # A governance service token alone runs governance, the ledger and the MCP (sd:14195); the personal access
@@ -1002,7 +1023,6 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
         pat, pat_kept = read_pat(choices, host, ask, service_saved_or_given(choices, host), mcp_url)
         service, service_kept = read_service(choices, host) if pat is None else (None, False)
         before = mezmo_settings.governance_key(host).kind
-        was_on = mezmo_settings.governance_decided(old, host) is True
         # The recorded personal access token is gone: only a named service token changes the choice.
         pat_recorded = (pat is None and choices.governance_credential is None
                         and mezmo_settings.governance_credential(old, host) == mezmo_settings.PAT)
@@ -1051,6 +1071,8 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
                 if was_on:
                     # On already: saving a token its agent can't use would block every call.
                     raise SetupError(f"{error}. Mezmo Governance is still on for {host}, as before") from error
+                if governed and not ask:
+                    raise SetupError(f"{error}. {stay_governed(host, governed)}") from error
                 # Off it stays; the ledger and the MCP are still set up. OSError: Mezmo Governance went unreached.
                 agent_failure, governance = str(error), False
         # Governance on the service token and the ledger on the personal access token, kept or new: both must be one
