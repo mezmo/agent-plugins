@@ -76,7 +76,7 @@ Tell the user, briefly:
 - **A Mezmo account.** Ask first: "Do you already have a Mezmo account?" Never assume the user needs
   to sign up, and never skip the question. Both answers lead to the same token and setup steps.
   - An existing account: they sign in to the Mezmo web app. If `--status` (step 1) shows a
-    governance service token for the host, setup keeps it for governance, as below.
+    `governance for <host> sends: the governance service token` line, setup keeps it there, as below.
   - A new account: they sign up at https://www.mezmo.com/platform/governance and verify their email.
     If colleagues already use Mezmo, they ask them for an invite rather than start a new account.
 - **A personal access token**, created in Mezmo under **User Preferences > Access Tokens**, or a
