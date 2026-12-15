@@ -1496,8 +1496,18 @@ def codex_dotenv() -> dict:
     return values
 
 
-# The header helper setup writes (codex/mezmo_mcp_headers.py).
-OWN_HEADER_HELPER = "mezmo_mcp_headers.py"
+# The header helper setup copies from codex/, with the settings loader it imports.
+OWN_HEADER_HELPER = ("mezmo_mcp_headers.py", "mezmo_settings.py")
+
+
+def is_own_header_helper(helper: str) -> bool:
+    """Whether HELPER is setup's own, as this checkout has it: both files byte for byte, since a name proves nothing."""
+    path = Path(helper.strip())
+    try:
+        return path.name == OWN_HEADER_HELPER[0] and all(
+            (path.parent / name).read_bytes() == (REPO / "codex" / name).read_bytes() for name in OWN_HEADER_HELPER)
+    except (OSError, ValueError):
+        return False
 
 
 def codex_mcp_headers(server: dict, version: Optional[tuple] = None) -> tuple:
@@ -1536,7 +1546,7 @@ def codex_mcp_headers(server: dict, version: Optional[tuple] = None) -> tuple:
             # Setup's own helper prints only a fixed reason, never the key. Another helper's stderr can print the
             # token or a variable Codex grants it, so it is never shown.
             last = (result.stderr.strip().splitlines() or [""])[-1]
-            if Path(helper.strip()).name == OWN_HEADER_HELPER and last:
+            if last and is_own_header_helper(helper):
                 return None, f"http_headers_helper exited {result.returncode}: {last}"
             return None, f"http_headers_helper exited {result.returncode}; run it by hand to see its error"
         try:
