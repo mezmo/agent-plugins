@@ -600,32 +600,51 @@ class Used(NamedTuple):
     scope: Optional[str]
 
 
-def used_scope(cwd: pathlib.Path, default: bool,
-               change: Optional[Tuple[pathlib.Path, Mapping[str, Optional[str]]]] = None) -> Used:
-    """What a new session uses in cwd, or with default in a project with no Mezmo settings of its own, read as
-    current_url and current_account read it. change: a settings file and the env names about to be written to it."""
+def settings_envs(cwd: pathlib.Path) -> list:
+    """(path, its env) for each settings file Claude Code reads in cwd, the one that decides first. One that can't
+    be read is left out."""
     import setup_notice
 
-    user, project = user_settings_path(), local_settings_path(cwd).parent
     envs = []
-    for path in setup_notice.settings_files(str(cwd), os.environ):
-        path = pathlib.Path(path)
-        if default and path.parent == project and path != user:
-            continue
+    for path in map(pathlib.Path, setup_notice.settings_files(str(cwd), os.environ)):
         try:
             env = _read_settings(path).get("env")
         except SetupError:
             continue
-        env = dict(env) if isinstance(env, dict) else {}
+        envs.append((path, dict(env) if isinstance(env, dict) else {}))
+    return envs
+
+
+def shells(cwd: pathlib.Path) -> list:
+    """The MEZMO_MCP_URL and MEZMO_ACCOUNT a new session may start with, before any settings file: this session's
+    own first. Claude Code puts the settings files' values in this session's environment, so one a file names is that
+    file's, never the shell's. One no file names may still be left over, from a file changed since or another
+    directory's, and a session started elsewhere lacks it: with and without it are both possible."""
+    envs = [env for _, env in settings_envs(cwd)]
+    url, account = ((os.environ.get(name) or "").strip() for name in (ms.MCP_URL_ENV, ms.ACCOUNT_ENV))
+    urls = [""] if any(str(env.get(ms.MCP_URL_ENV) or "").strip() for env in envs) else [url, ""]
+    accounts = [""] if any(ms.ACCOUNT_ENV in env for env in envs) else [account, ""]
+    return [{ms.MCP_URL_ENV: one, ms.ACCOUNT_ENV: other} for one in urls for other in accounts]
+
+
+def used_scope(cwd: pathlib.Path, default: bool,
+               change: Optional[Tuple[pathlib.Path, Mapping[str, Optional[str]]]] = None,
+               shell: Optional[Mapping[str, str]] = None) -> Used:
+    """What a new session uses in cwd, or with default in a project with no Mezmo settings of its own. change: a
+    settings file and the env names about to be written to it. shell: one of shells(), by default the first."""
+    shell = shells(cwd)[0] if shell is None else shell
+    user, project = user_settings_path(), local_settings_path(cwd).parent
+    envs = []
+    for path, env in settings_envs(cwd):
+        if default and path.parent == project and path != user:
+            continue
         if change is not None and path == change[0]:
             env = {name: value for name, value in {**env, **change[1]}.items() if value is not None}
         envs.append(env)
-    # This session's URL is the shell's, which the next one gets too, only while no settings file names one (UrlPlan).
-    shell = "" if settings_mcp_url(cwd)[0] else (os.environ.get(ms.MCP_URL_ENV) or "").strip()
     named = (str(env.get(ms.MCP_URL_ENV) or "").strip() for env in envs)
-    url = next((value for value in named if value), "") or shell or ms.PRODUCTION_MCP_URL
+    url = next((value for value in named if value), "") or shell[ms.MCP_URL_ENV] or ms.PRODUCTION_MCP_URL
     account = next((str(env.get(ms.ACCOUNT_ENV) or "") for env in envs if ms.ACCOUNT_ENV in env),
-                   os.environ.get(ms.ACCOUNT_ENV))
+                   shell[ms.ACCOUNT_ENV])
     try:
         checked = ms.check_account(account)
         return Used(url, checked, ms.key_scope(ms.api_host(url), checked))
@@ -633,12 +652,12 @@ def used_scope(cwd: pathlib.Path, default: bool,
         return Used(url, None, None)
 
 
-def url_argument(url: str, cwd: pathlib.Path) -> list:
-    """--mcp-url for a command setup prints, never with a query or fragment: it is left out where the settings files
-    name that URL already, else the reader puts it back."""
+def url_argument(url: str, cwd: Optional[pathlib.Path] = None) -> list:
+    """--mcp-url for a command setup prints, never with a query or fragment: the reader puts it back. With cwd, for a
+    command that otherwise reads the settings files, it is left out where they name that URL already."""
     if ms.shown_url(url) == url.strip():
         return ["--mcp-url", url.strip()]
-    return [] if settings_mcp_url(cwd)[0] == url.strip() else ["--mcp-url", "<the same MCP URL>"]
+    return [] if cwd and settings_mcp_url(cwd)[0] == url.strip() else ["--mcp-url", "<the same MCP URL>"]
 
 
 def terminal_line(cwd: pathlib.Path, argv: Sequence[str]) -> str:
@@ -652,10 +671,10 @@ def guard_move(cwd: pathlib.Path, path: pathlib.Path, values: Mapping[str, Optio
                terminal: Sequence[str], save: Optional[str] = None) -> None:
     """Stop before values are written to the settings file PATH when that moves this directory, or the user default,
     from a key scope governance checks to one it doesn't: only a person may end those checks. At a terminal they are
-    asked; with none, raises LeavesGovernance. move and terminal: this command's arguments as Claude runs it once
+    asked; with none, raises LeavesGovernance. Any of shells() a new session may start with counts. move and terminal: this command's arguments as Claude runs it once
     governance is on there, and as the user runs it. save: the kind of key the move saves, if it saves one."""
-    for default in (False, True):
-        before, after = used_scope(cwd, default), used_scope(cwd, default, (path, values))
+    for default, shell in ((default, shell) for default in (False, True) for shell in shells(cwd)):
+        before, after = used_scope(cwd, default, None, shell), used_scope(cwd, default, (path, values), shell)
         if before.scope != after.scope and ms.governance_on_for(before.scope) and not ms.governance_on_for(after.scope):
             break
     else:
@@ -838,8 +857,9 @@ def here_env(scope: str, url: str) -> Dict[str, Optional[str]]:
 
 
 def saved_environments(current: Mapping[str, Any], host: str) -> list:
-    """A line for each other environment and account config.json names, for a person choosing one: its MCP URL, its
-    account and whether governance is on. config.json holds API hosts, not URLs: each one's MCP URL is its
+    """A line for each other environment and account config.json names, for a person choosing one: its MCP URL, the
+    account --account selects it by, if it has one, and whether governance is on. The account its token belongs to is
+    no such name (--account with it leads elsewhere), so only that account's company is shown. config.json holds API hosts, not URLs: each one's MCP URL is its
     environment's standard one, https://mcp.<domain>/mcp. A host of another shape (a local test server) is left out."""
     names = set(ms.governance_hosts(dict(current)))
     for section in ("accounts", "governance_credential"):
@@ -852,9 +872,9 @@ def saved_environments(current: Mapping[str, Any], host: str) -> list:
         if not api.startswith("api.") or _host_of(url) != api:
             continue
         owner = ms.token_account(dict(current), scope)
-        lines.append(url + (f", account {account or owner[0]}" if account or owner else "")
-                     + (f", {owner[1]}" if owner and owner[1] else "")
-                     + f" (governance {'on' if ms.governance_on_for(scope) else 'off'})")
+        lines.append(url + (f", account {account}" if account else "")
+                     + f" (governance {'on' if ms.governance_on_for(scope) else 'off'}"
+                     + (f"; its token is from {owner[1]}" if owner and owner[1] else "") + ")")
     return lines
 
 
@@ -1573,7 +1593,7 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
                      else value or ms.PRODUCTION_MCP_URL)
             account, named = plan.account(args.account, after)
             values = {ms.MCP_URL_ENV: value, ms.ACCOUNT_ENV: named}
-            again = ["url", *(["--default"] if args.default else url_argument(value, cwd) if args.mcp_url else []),
+            again = ["url", *(["--default"] if args.default else url_argument(value) if args.mcp_url else []),
                      *(["--account", args.account] if args.account is not None else []),
                      *(["--here"] if args.here else [])]
             guard_move(cwd, path, values, move=again, terminal=again)
