@@ -2370,7 +2370,7 @@ class SkillTests(unittest.TestCase):
                     self.assertNotIn(local, text)
                 # An older setup's MCP entry lacks the decision reads: unknown, never a pass, and setup fixes it.
                 self.assertIn("unknown, not a pass", flat)
-                self.assertIn("older setup turned on only the ledger tools", flat)
+                self.assertIn("an earlier setup turned on only the ledger tools", flat)
         self.assertIn("`tool_namespace` `codex`", " ".join(skill.split()))
         command = template.replace("<nonce>", "k3f9q2x7m1ab")
 
@@ -2418,7 +2418,9 @@ class SkillTests(unittest.TestCase):
         self.assertIn("Never assume the user needs to sign up, and never skip the question", account)
         existing, new = account.index("An existing account:"), account.index("A new account:")
         self.assertLess(account.index(question), min(existing, new))
-        self.assertIn("governance service token for the host, from an older setup", account[existing:new])
+        # Setup keeps a saved service token for governance (sd:14195).
+        self.assertIn("`governance for <host> sends: the governance service token`", account[existing:new])
+        self.assertIn("setup keeps it there", account[existing:new])
         self.assertIn("verify their email", account[new:])
         self.assertIn("ask them for an invite rather than start a new account", account[new:])
         # Setup registers a new agent with no policy of its own: an existing account still meets the stop.
@@ -2426,8 +2428,10 @@ class SkillTests(unittest.TestCase):
         self.assertIn("an admin sets one in Mezmo Governance, or assigns the agent a policy if it is already registered",
                       text)
         self.assertIn("This holds for an existing account too.", text)
-        # The older-setup line the skill points at is the one --status prints.
-        self.assertIn('print(f"{name} for {host}, from an older setup: {shown}")', inspect.getsource(mezmo_setup.status))
+        # The line the skill points at is the one --status prints.
+        status = inspect.getsource(mezmo_setup.status)
+        self.assertIn('f"governance for {host} sends: {what}"', status)
+        self.assertIn('"the governance service token"', status)
 
     def test_setup_hands_the_user_one_terminal_command_that_asks_for_the_key(self) -> None:
         text = self.skills()["mezmo-setup"]

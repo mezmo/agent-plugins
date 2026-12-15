@@ -212,7 +212,7 @@ Needs Codex 0.174.0 or later.
    - No decision for the call: the person trusts the five Mezmo hooks in
      `/hooks`, or turns Governance on for this environment with setup.
      The `mezmo-setup` skill's `--status` shows whether it is on.
-   - The tools are missing: an older setup turned on only the ledger
+   - The tools are missing: an earlier setup turned on only the ledger
      tools. The person runs setup again, as in step 3, then quits Codex
      completely and starts it again.
 
