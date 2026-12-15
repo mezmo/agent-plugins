@@ -1,4 +1,5 @@
 import re
+import sys
 import unittest
 from pathlib import Path
 
@@ -161,6 +162,12 @@ class SetupSkillTests(unittest.TestCase):
                 self.assertIn(part, team)
         named = set(re.findall(r"`([a-z_]+)` ", team.split("(", 1)[1]))
         self.assertLessEqual(named & {"user", "user_id", "person", "email", "agent_id"}, set())
+
+    def test_the_managed_settings_file_is_where_the_preview_says(self) -> None:
+        # The preview names <cwd>/MANAGED_OUTPUT; the skill's My organization step writes that file.
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import claude_code_otel
+        self.assertIn(f"managed --from-clipboard <flags> --output ./{claude_code_otel.MANAGED_OUTPUT}", self.text)
 
     def test_who_changed_counts_only_the_writes_that_ran(self) -> None:
         # The ledger keeps access=write on a denied or not-run call (scripts/ledger.py:1312-1329, 1356), and each

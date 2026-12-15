@@ -23,6 +23,9 @@ from typing import Dict, Mapping, Optional, Sequence, Tuple
 MEZMO_OTEL_ENDPOINT = "https://logs.mezmo.com/otel"
 MEZMO_AUTH_HEADER = "apikey"
 KEY_ENV_VAR = "MEZMO_INGESTION_KEY"
+# create-key-file makes <temp folder>/mezmo-key-<random>/key.
+KEY_FOLDER_PREFIX = "mezmo-key-"
+KEY_FILE_NAME = "key"
 SIGNALS = ("traces", "logs", "metrics")
 
 _KEY_CHARS = frozenset(string.ascii_letters + string.digits + "-_.~+/")
@@ -261,9 +264,9 @@ def key_file_main(argv: Optional[Sequence[str]] = None) -> int:
         return 1
     try:
         if args.command == "create-key-file":
-            folder = pathlib.Path(tempfile.mkdtemp(prefix="mezmo-key-"))
+            folder = pathlib.Path(tempfile.mkdtemp(prefix=KEY_FOLDER_PREFIX))
             os.chmod(folder, 0o700)
-            path = folder / "key"
+            path = folder / KEY_FILE_NAME
             fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             os.close(fd)
             print(path)
@@ -273,6 +276,11 @@ def key_file_main(argv: Optional[Sequence[str]] = None) -> int:
     except (OSError, ValueError):
         print("Could not prepare or remove the private key file. Check permissions; never print its contents.", file=sys.stderr)
         return 1
+
+
+def planned_key_file() -> str:
+    """Where create-key-file makes its file, for the setup preview: a new private folder in the temp folder."""
+    return str(pathlib.Path(tempfile.gettempdir()) / f"{KEY_FOLDER_PREFIX}<random>" / KEY_FILE_NAME)
 
 
 def resolve_key(explicit: Optional[str], environ: Mapping[str, str] = os.environ) -> Optional[str]:

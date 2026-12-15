@@ -7,6 +7,7 @@ import itertools
 import json
 import os
 import pathlib
+import re
 import shlex
 import sys
 import subprocess
@@ -1504,6 +1505,82 @@ class PreviewTests(SetupTestCase):
                 self.assertEqual(len(keys), 1, keys)
                 self.assertIn(keys[0], shown)
                 self.assertIn(ms.keep_output_line(), out)
+
+    def test_the_preview_lists_what_each_telemetry_step_writes(self) -> None:
+        # The skill's telemetry steps run claude_code_otel.py: Just me writes the user settings, through a dotfiles
+        # link, and a timestamped backup beside them; My organization writes ./mezmo-managed-settings.json, which
+        # holds the ingestion key. Every file either writes is in the preview, for each state the settings are in.
+        import claude_code_otel
+        self.addCleanup(os.chdir, os.getcwd())
+        command = {"configure": ["configure"],
+                   "managed": ["managed", "--output", f"./{claude_code_otel.MANAGED_OUTPUT}"]}
+        for step, existing, linked in itertools.product(command, (False, True), (False, True)):
+            with self.subTest(step=step, existing=existing, linked=linked):
+                self.setUp()
+                os.chdir(self.cwd)
+                settings = self.home / ".claude" / "settings.json"
+                real = self.home / "dotfiles" / "settings.json" if linked else settings
+                real.parent.mkdir(parents=True, exist_ok=True)
+                settings.parent.mkdir(parents=True, exist_ok=True)
+                if existing:
+                    real.write_text("{}\n")
+                if linked:
+                    settings.symlink_to(real)
+                out = self.preview()
+                before = self.files()
+                environ = dict(os.environ, MEZMO_INGESTION_KEY="0123456789abcdef0123456789abcdef")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(claude_code_otel.main(command[step], environ=environ), 0)
+                written = [path for path in self.written_after(before) if not pathlib.Path(path).is_symlink()]
+                self.assertTrue(written)
+                listed = {os.path.realpath(line[2:].split(": ", 1)[0]) for line in out.splitlines()
+                          if line.startswith("  /")}
+                for path in written:
+                    shown = path.split(".mezmo-backup-")[0] + ".mezmo-backup-<UTC time>" \
+                        if ".mezmo-backup-" in path else path
+                    self.assertIn(os.path.realpath(shown), listed)
+
+    def test_the_preview_lists_the_private_key_file_and_a_first_pipelines_key(self) -> None:
+        # The skill's private-file fallback makes a file in a new temp folder; a first pipeline saves its source's
+        # access key in the key store setup chose.
+        import mezmo_common
+        import mezmo_pipeline
+        temp = self.home / "tmp"
+        temp.mkdir()
+        with patch.object(tempfile, "tempdir", str(temp)):
+            out = self.preview()
+            made = io.StringIO()
+            with contextlib.redirect_stdout(made):
+                self.assertEqual(mezmo_common.key_file_main(["create-key-file"]), 0)
+        self.assertIn(f"  {re.sub(r'mezmo-key-[^/]+', 'mezmo-key-<random>', made.getvalue().strip())}: ", out)
+        key = ReviewFixTests.key_file(self, PAT)
+        code, step_out, err = self.run_setup("save-key", "--kind", "pat", "--key-file", key, "--delete-key-file",
+                                             send=FakeApi())
+        self.assertEqual(code, 0, step_out + err)
+        saved: list = []
+
+        def apply(built, send, raw, base, ingest, save, out):  # type: ignore[no-untyped-def]
+            save(mezmo_pipeline.KEY_KIND.format("route-1"), "pipeline-key")
+            return 0
+        with patch.object(mezmo_pipeline, "apply", apply), patch.dict(os.environ, MEZMO_EXPERIMENTAL="first-pipeline"), \
+                patch.object(ms, "write_key", lambda store, kind, host, value: saved.append(
+                    ms.key_location(store, kind, host))):
+            code, step_out, err = self.run_setup("first-pipeline", "--source", "http", "--apply", send=FakeApi())
+        self.assertEqual(code, 0, step_out + err)
+        self.assertEqual(len(saved), 1, saved)
+        self.assertIn(f"  {saved[0].replace('route-1', '<route id>')}: ", out)
+
+    def test_hook_records_of_another_shape_leave_the_preview_whole(self) -> None:
+        root = self.home / "plugin"
+        (root / "hooks").mkdir(parents=True)
+        for hooks in ([], {"PreToolUse": [{"hooks": {"command": "x"}}]}, {"PreToolUse": [{"hooks": ["x", None]}]},
+                      {"PreToolUse": [{"matcher": "Bash", "hooks": [{"command": "scripts/ledger_hook.py"}, 7]}]}):
+            with self.subTest(hooks=hooks):
+                (root / "hooks" / "hooks.json").write_text(json.dumps({"hooks": hooks}))
+                with patch.object(setup, "PLUGIN_ROOT", root):
+                    out = self.preview()
+                self.assertIn("MCP server mezmo, at https://mcp.mezmo.com/mcp", out)
+                self.assertIn("What Mezmo records:", out)
 
     def test_an_unreadable_hooks_file_is_named_and_the_rest_still_shows(self) -> None:
         root = self.home / "plugin"

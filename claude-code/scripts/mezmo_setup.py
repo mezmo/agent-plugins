@@ -898,7 +898,24 @@ def planned_writes(cwd: pathlib.Path, url: str, scope: str, here: bool, mcp_url_
                                                     " only"))
     elif mcp_url_given:
         rows.append((str(user_settings_path()), f"env {ms.MCP_URL_ENV} and {ms.ACCOUNT_ENV}, for every project"))
-    rows.append((str(mc.default_settings_path()), "only if you set up telemetry: env OTEL_* and the ingestion key"))
+    rows.append((mc.planned_key_file(), "only if the clipboard can't be used: an empty private file you put one"
+                                        " token in; it is removed once read"))
+    rows.extend(telemetry_writes(cwd))
+    pipeline_key = ms.key_location(recorded or ms.best_store(), mezmo_pipeline.KEY_KIND.format("<route id>"), scope)
+    rows.append((pipeline_key, "only if you ask for a first pipeline and apply it: its source's access key"))
+    return rows
+
+
+def telemetry_writes(cwd: pathlib.Path) -> list:
+    """(where, what) for each file claude_code_otel.py writes in the skill's two telemetry steps."""
+    import claude_code_otel
+    settings = claude_code_otel.settings_target(mc.default_settings_path())
+    rows = [(str(settings), "only if you set up telemetry for Just me: env OTEL_* and the ingestion key")]
+    if settings.exists():
+        rows.append((str(claude_code_otel.backup_path(settings, "<UTC time>")),
+                     "with it, a private copy of that file as it was before"))
+    rows.append((str(cwd / claude_code_otel.MANAGED_OUTPUT), "only if you set up telemetry for My organization:"
+                 " env OTEL_* and the ingestion key, for an administrator to deploy; delete it once it's in place"))
     return rows
 
 
@@ -908,14 +925,19 @@ def plugin_parts(url: str) -> list:
     hooks_file = PLUGIN_ROOT / "hooks" / "hooks.json"
     try:
         hooks = json.loads(hooks_file.read_text(encoding="utf-8")).get("hooks") or {}
+        if not isinstance(hooks, dict):
+            raise ValueError("its hooks aren't an object")
     except (OSError, ValueError, AttributeError) as error:
         lines.append(f"  can't read {hooks_file}: {error}")
         hooks = {}
     scripts: Dict[str, Dict[str, list]] = {}
     for event, groups in hooks.items():
+        # A record of another shape is skipped, not a crash: the preview still shows the rest.
         for group in groups if isinstance(groups, list) else []:
-            for hook in group.get("hooks") or [] if isinstance(group, dict) else []:
-                found = re.search(r"scripts/([\w.]+\.py)", str(hook.get("command") or ""))
+            listed = group.get("hooks") if isinstance(group, dict) else None
+            for hook in listed if isinstance(listed, list) else []:
+                found = re.search(r"scripts/([\w.]+\.py)", str(hook.get("command") or "")) \
+                    if isinstance(hook, dict) else None
                 if found:
                     scripts.setdefault(found.group(1), {}).setdefault(str(group.get("matcher") or ""), []).append(event)
     for script, matchers in sorted(scripts.items()):
