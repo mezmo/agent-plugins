@@ -29,14 +29,18 @@ agent and framework Mezmo supports.
 
 ## 2. A Mezmo account and a personal access token
 
-The Claude Code and Codex plugins run on one personal access token. One
-flow serves both kinds of person; it forks only here.
+The Claude Code and Codex plugins can run on one personal access token.
+A Mezmo service key (`sts_...`) works too: the plugin's README says how
+to set one up. One flow serves both kinds of person; it forks only here.
 
 1. **Ask first: "Do you already have a Mezmo account?"** Never assume
    the person needs to sign up, and never skip the question.
 2. **An existing account:** the person signs in to the Mezmo web app.
-   - If status shows a governance service token for the host, from an
-     older setup, setup moves Governance to the personal access token.
+   - If status shows a
+     `Governance for <host> sends: the governance service token` line,
+     setup keeps it there. It switches to the personal access token only
+     when the person asks for that, or when Mezmo refuses the service
+     token.
 3. **A new account:** the person signs up at
    [mezmo.com/platform/governance](https://www.mezmo.com/platform/governance)
    and verifies their email. If colleagues already use Mezmo, they ask

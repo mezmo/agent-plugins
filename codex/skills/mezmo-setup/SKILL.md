@@ -223,7 +223,7 @@ in `/hooks` (step 6), or turns governance on for this environment with setup (st
 
 If the tools are missing, or Mezmo refuses the read, the result is unknown, not a pass. Tell the
 user Mezmo couldn't show the decision, and don't say the session is governed. The tools are missing
-when an older setup turned on only the ledger tools: the user runs setup again (step 4), then quits
+when an earlier setup turned on only the ledger tools: the user runs setup again (step 4), then quits
 Codex completely and starts it again. A refusal names what the token lacks.
 
 Then the user can ask Codex to investigate an incident: it reads the Mezmo ledger first.
