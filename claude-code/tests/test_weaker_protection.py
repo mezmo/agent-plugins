@@ -224,42 +224,72 @@ class MoveTests(ProtectionTestCase):
             with self.subTest(session=session, argv=argv), self.session(**session):
                 self.assertIn(f"Mezmo Governance is on for {PROD} and off", self.refused("url", *argv))
 
-    def test_no_user_wide_move_passes_that_ends_the_checks_of_a_project_with_no_settings(self) -> None:
+    def test_a_value_the_project_and_the_shell_both_name_still_counts_for_the_user_default(self) -> None:
+        # Claude Code's environment then holds one value for both, so the shell's own is unknown.
+        for governed, words in ((f"{PROD}#a1", f"{PROD}, account a1"), (DEV_HOST, DEV_HOST),
+                                (f"{DEV_HOST}#a1", f"{DEV_HOST}, account a1")):
+            with self.subTest(governed=governed), self.session(DEV, "a1"):
+                self.settings(self.local, DEV, "a1")
+                ms.write_config({**ms.read_config(), "governance": {governed: True}})
+                out = self.refused("url", "--mcp-url", INT)
+                self.assertIn(f"Mezmo Governance is on for {words} and off", out)
+                self.assertIn("the default for every project", out)
+
+    def losing(self, before: list, after: list) -> bool:
+        return any(ms.governance_on_for(old) and not ms.governance_on_for(new) for old, new in zip(before, after))
+
+    def test_a_user_wide_move_is_refused_exactly_when_some_new_session_would_lose_governance(self) -> None:
+        # A new session here, or in a project with no settings, from a shell that exports what this session holds, or
+        # only part of it. Each project value meets a session with the same one, another one and none.
         elsewhere = self.home / "elsewhere"
         elsewhere.mkdir()
-        moved = 0
+
+        def scopes(session_url, session_account) -> list:  # type: ignore[no-untyped-def]
+            found = []
+            for shell in itertools.product({session_url, None}, {session_account, None}):
+                with self.session(*shell):
+                    found += [setup.used_scope(folder, False).scope for folder in (self.cwd, elsewhere)]
+            return found
+
+        counts = {0: 0, setup.NEEDS_TERMINAL: 0}
         for url, account, session_url, session_account, governed in itertools.product(
-                (None, DEV), (None, "", "a1"), (None, DEV), (None, "a1"), (PROD, f"{PROD}#a1")):
+                (None, DEV), (None, "", "a1"), (None, DEV), (None, "a1"),
+                (PROD, f"{PROD}#a1", DEV_HOST, f"{DEV_HOST}#a1")):
             with self.subTest(url=url, account=account, session=(session_url, session_account), governed=governed):
                 self.user.unlink(missing_ok=True)
                 self.settings(self.local, url, account)
                 ms.write_config({**ms.read_config(), "governance": {governed: True}})
-                with self.session():
-                    before = setup.used_scope(elsewhere, False).scope
+                before = scopes(session_url, session_account)
                 with self.session(session_url, session_account):
                     code, out, err = self.run_setup("url", "--mcp-url", INT)
-                with self.session():
-                    after = setup.used_scope(elsewhere, False).scope
-                self.assertIn(code, (0, setup.NEEDS_TERMINAL), out + err)
-                if code == 0:
-                    moved += 1
-                    self.assertFalse(ms.governance_on_for(before) and not ms.governance_on_for(after), out)
-                elif account is not None and "the default for every project" in out:
-                    # The project decides its own account, so what this session holds refuses nothing user-wide.
-                    self.assertTrue(ms.governance_on_for(before), out)
-        self.assertGreater(moved, 0)
+                if code:
+                    self.settings(self.user, INT)  # what it refused to write
+                after = scopes(session_url, session_account)
+                self.assertEqual(code, setup.NEEDS_TERMINAL if self.losing(before, after) else 0, out + err)
+                counts[code] += 1
+        self.assertGreater(min(counts.values()), 0, counts)
 
-    def test_the_steps_end_in_the_move_with_an_account_from_the_shell(self) -> None:
-        ms.write_config({**ms.read_config(), "governance": {PROD: True, f"{PROD}#a1": True}})
-        with self.session(account="a1"), patch.object(setup.mc, "read_clipboard", return_value=token("pasted")):
-            for _ in range(3):
-                code, out, err = self.run_setup("url", "--mcp-url", DEV, send=self.api())
-                if code == 0:
-                    break
-                for step in self.commands(out)[:-1]:
-                    step_code, step_out, step_err = self.run_setup(*step, send=self.api())
-                    self.assertEqual(step_code, 0, step_out + step_err)
-            self.assertEqual(code, 0, out + err)
+    def test_the_steps_end_in_the_move_whatever_this_session_holds(self) -> None:
+        for project, session, governed in (
+                ((None, None), (None, "a1"), (PROD, f"{PROD}#a1")),
+                ((DEV, "a1"), (DEV, "a1"), (f"{PROD}#a1",)),
+                ((DEV, "a1"), (DEV, "a1"), (PROD, f"{PROD}#a1", DEV_HOST, f"{DEV_HOST}#a1"))):
+            with self.subTest(project=project, governed=governed), self.session(*session), \
+                    patch.object(setup.mc, "read_clipboard", return_value=token("pasted")):
+                self.user.unlink(missing_ok=True)
+                self.settings(self.local, *project)
+                ms.write_config({"ledger": True, "governance": dict.fromkeys(governed, True), "key_store": ms.KEY_FILE})
+                refusals = 0
+                while (result := self.run_setup("url", "--mcp-url", INT, send=self.api()))[0] == setup.NEEDS_TERMINAL:
+                    refusals += 1
+                    self.assertLessEqual(refusals, 2, result[1])
+                    self.assertFalse(self.user.exists())
+                    for step in self.commands(result[1])[:-1]:
+                        code, out, err = self.run_setup(*step, send=self.api())
+                        self.assertEqual(code, 0, out + err)
+                self.assertEqual(result[0], 0, result[1] + result[2])
+                self.assertGreater(refusals, 0)
+                self.assertEqual(json.loads(self.user.read_text())["env"][ms.MCP_URL_ENV], INT)
 
     def test_the_url_command_printed_again_always_names_its_url(self) -> None:
         # This directory names that URL already: left out, `url` alone stops, and with --account it keeps another URL.

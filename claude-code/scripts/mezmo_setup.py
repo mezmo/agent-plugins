@@ -616,14 +616,15 @@ def settings_envs(cwd: pathlib.Path) -> list:
 
 
 def shells(cwd: pathlib.Path) -> list:
-    """The MEZMO_MCP_URL and MEZMO_ACCOUNT a new session may start with, before any settings file: this session's
-    own first. Claude Code puts the settings files' values in this session's environment, so one a file names is that
-    file's, never the shell's. One no file names may still be left over, from a file changed since or another
-    directory's, and a session started elsewhere lacks it: with and without it are both possible."""
+    """The MEZMO_MCP_URL and MEZMO_ACCOUNT a new session may start with, before any settings file: each with the
+    value this session holds and without it, the likelier first. Claude Code puts the settings files' values in this
+    session's environment, so one that a file names is likely that file's, yet the shell may export the same. One no
+    file names is likely the shell's, yet may be left over, from a file changed since or another directory's. A
+    shell's value that a file replaces with another one is never seen here."""
     envs = [env for _, env in settings_envs(cwd)]
     url, account = ((os.environ.get(name) or "").strip() for name in (ms.MCP_URL_ENV, ms.ACCOUNT_ENV))
-    urls = [""] if any(str(env.get(ms.MCP_URL_ENV) or "").strip() for env in envs) else [url, ""]
-    accounts = [""] if any(ms.ACCOUNT_ENV in env for env in envs) else [account, ""]
+    urls = ["", url] if any(str(env.get(ms.MCP_URL_ENV) or "").strip() for env in envs) else [url, ""]
+    accounts = ["", account] if any(ms.ACCOUNT_ENV in env for env in envs) else [account, ""]
     return [{ms.MCP_URL_ENV: one, ms.ACCOUNT_ENV: other} for one in urls for other in accounts]
 
 
