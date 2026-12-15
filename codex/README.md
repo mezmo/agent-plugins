@@ -437,7 +437,7 @@ governance hook runs the whole time:
 1. `codex plugin marketplace upgrade mezmo`, then
    `codex plugin add mezmo@mezmo`.
 2. Start `codex`, run `/hooks`, and trust all five hooks of `mezmo@mezmo`.
-   Until you remove the old plugin, every Mezmo hook runs twice.
+   From then until you remove the old plugin, every Mezmo hook runs twice.
 3. `codex plugin remove mezmo-governance@mezmo`.
 4. Ask Codex to "set up Mezmo", and run the command it gives you. Your saved
    tokens and settings stay; setup rewrites `~/.mezmo/bin/mezmo-setup`, which

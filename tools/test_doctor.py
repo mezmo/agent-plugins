@@ -1802,7 +1802,7 @@ class CodexPluginTests(DoctorTestCase):
         line = self.assertStatus(result, "Codex plugin name", "warn")
         self.assertIn("mezmo-governance@mezmo is the plugin's old name and gets no updates", line)
         steps = ("codex plugin marketplace upgrade mezmo", "codex plugin add mezmo@mezmo", "/hooks",
-                 "codex plugin remove mezmo-governance@mezmo")
+                 "codex plugin remove mezmo-governance@mezmo", "ask Codex to set up Mezmo")
         places = [line.index(step) for step in steps]
         self.assertEqual(places, sorted(places), line)
         self.assertIn("hook is trusted", self.assertStatus(result, "Codex plugin trust", "ok"))
@@ -1812,8 +1812,11 @@ class CodexPluginTests(DoctorTestCase):
 
         line = self.assertStatus(self.doctor(), "Codex plugin name", "warn")
 
-        self.assertIn("every Mezmo hook runs twice", line)
-        self.assertIn("codex plugin remove mezmo-governance@mezmo", line)
+        # An untrusted hook doesn't run, so twice only once both are trusted.
+        self.assertIn("once you trust both, every Mezmo hook runs twice", line)
+        # The old plugin's ~/.mezmo/bin/mezmo-setup finds nothing once that plugin is gone; setup writes it again.
+        remove, setup = (line.index(step) for step in ("codex plugin remove mezmo-governance@mezmo", "ask Codex to set up Mezmo"))
+        self.assertLess(remove, setup, line)
         self.assertNotIn("codex plugin add", line)
 
     def test_the_new_plugin_name_alone_warns_of_nothing(self) -> None:
