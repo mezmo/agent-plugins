@@ -592,7 +592,7 @@ class AccountSetupTests(SetupTestCase):
         mezmo_env.save_key(str(self.home), ms.GOVERNANCE, "sts_int", f"{self.HOST}#int")
         self.run_setup("url", "--mcp-url", self.INT, "--account", "int", "--here")
         # This session still runs production, as on a first setup: --account names the directory's environment.
-        code, out, err = self.run_setup("set", "--governance", "on", "--account", "int")
+        code, out, err = self.run_setup("set", "--governance", "on", "--account", "int", send=FakeSend((404, "{}")))
         self.assertEqual(code, 0, err)
         self.assertIn(f"governance on for {self.HOST}, account int", out)
 
@@ -620,7 +620,7 @@ class SetTests(SetupTestCase):
         self.assertFalse(ms.governance_on_for("api.mezmo.com"))
         ms.write_config({**ms.read_config(), "key_store": ms.KEY_FILE})
         mezmo_env.save_key(str(self.home), ms.GOVERNANCE, "sts_prod", "api.mezmo.com")
-        code, out, _ = self.run_setup("set", "--governance", "on")
+        code, out, _ = self.run_setup("set", "--governance", "on", send=FakeSend((404, "{}")))
         self.assertIn("governance on for api.mezmo.com", out)
         self.assertTrue(ms.governance_on_for("api.mezmo.com"))
         self.run_setup("set", "--ledger", "off", "--governance", "off")
@@ -637,7 +637,7 @@ class SetTests(SetupTestCase):
         for host in ("api.mezmo.com", "api.use.dev.mezmo.it"):
             mezmo_env.save_key(str(self.home), ms.GOVERNANCE, "sts_" + host, host)
         self.run_setup("url", "--mcp-url", DEV, "--here")
-        code, out, _ = self.run_setup("set", "--governance", "on", "--mcp-url", DEV)
+        code, out, _ = self.run_setup("set", "--governance", "on", "--mcp-url", DEV, send=FakeSend((404, "{}")))
         self.assertIn("governance on for api.use.dev.mezmo.it", out)
         self.assertEqual(ms.read_config()["governance"], {"api.mezmo.com": False, "api.use.dev.mezmo.it": True})
         self.assertFalse(ms.governance_on_for("api.mezmo.com"))
@@ -645,7 +645,8 @@ class SetTests(SetupTestCase):
         self.assertFalse(ms.governance_on_for("api.use.int.logdna.net"))
         mezmo_env.save_key(str(self.home), ms.PAT, "sta_int", "api.use.int.logdna.net")
         self.assertFalse(ms.governance_on_for("api.use.int.logdna.net"))
-        self.run_setup("set", "--governance", "on", "--mcp-url", "https://mcp.mezmo.com/mcp")
+        self.run_setup("set", "--governance", "on", "--mcp-url", "https://mcp.mezmo.com/mcp",
+                       send=FakeSend((404, "{}")))
         self.run_setup("set", "--governance", "off", "--mcp-url", DEV)
         self.assertEqual(ms.read_config()["governance"], {"api.use.dev.mezmo.it": False, "api.mezmo.com": True})
         code, out, _ = self.run_setup("status")
@@ -663,7 +664,7 @@ class SetTests(SetupTestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("give --mcp-url", err)
         self.assertNotIn("governance", ms.read_config())
-        code, out, _ = self.run_setup("set", "--governance", "on", "--mcp-url", DEV)
+        code, out, _ = self.run_setup("set", "--governance", "on", "--mcp-url", DEV, send=FakeSend((404, "{}")))
         self.assertIn("governance on for api.use.dev.mezmo.it", out)
         code, out, _ = self.run_setup("set", "--governance", "off")
         self.assertEqual(code, 0)
@@ -679,7 +680,8 @@ class SetTests(SetupTestCase):
         with patch.dict(os.environ, {"MEZMO_MCP_URL": DEV}):
             # They disagree, so on needs --mcp-url; off acts on the session's, which the hooks check.
             self.assertEqual(self.run_setup("set", "--governance", "on")[0], 1)
-            code, out, _ = self.run_setup("set", "--governance", "on", "--mcp-url", DEV)
+            code, out, _ = self.run_setup("set", "--governance", "on", "--mcp-url", DEV,
+                                          send=FakeSend((404, "{}")))
             self.assertIn("governance on for api.use.dev.mezmo.it", out)
             code, out, _ = self.run_setup("set", "--governance", "off")
         self.assertIn("governance off for api.use.dev.mezmo.it", out)
@@ -1787,6 +1789,25 @@ class EqualCredentialTests(SetupTestCase):
         self.assertIn("save-key --kind governance", err)
         self.assertIn("Nothing was saved", err)
         self.assertEqual(ms.config_path().read_text(), before)
+
+    def test_a_lone_service_token_is_checked_before_governance_turns_on(self) -> None:
+        # Codex setup saves one with governance off after a ledger check alone: here Mezmo may still refuse it.
+        host = "api.use.dev.mezmo.it"
+        ms.write_config({"ledger": True, "key_store": ms.KEY_FILE})
+        mezmo_env.save_key(str(self.home), ms.GOVERNANCE, token("dev", "sts"), host)
+        before = ms.read_config()
+        for answer in ((403, "{}"), (401, "{}"), (500, "{}"), ("auth", OSError("unreached"))):
+            with self.subTest(answer=answer):
+                send = FakeSend(answer)
+                code, out, err = self.run_setup("set", "--governance", "on", "--mcp-url", DEV, send=send)
+                self.assertEqual(code, 1, out + err)
+                self.assertEqual(len(send.calls), 1)
+                self.assertIn("Nothing was saved", out + err)
+                self.assertNotIn("moves governance", out + err)
+                self.assertEqual(ms.read_config(), before)
+        code, out, err = self.run_setup("set", "--governance", "on", "--mcp-url", DEV, send=FakeSend((404, "{}")))
+        self.assertEqual(code, 0, out + err)
+        self.assertTrue(ms.governance_on_for(host))
 
     def test_a_recorded_choice_that_is_not_saved_never_gives_way_unasked(self) -> None:
         # The recorded token is gone and the other is saved: set --governance on keeps the choice and asks for an
