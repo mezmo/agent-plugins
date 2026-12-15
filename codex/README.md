@@ -539,7 +539,8 @@ Ask Codex "what did my team's agents do on `checkout/prod` today?" or "who
 changed `checkout/prod`?". It calls `list_ledger_entries` with that `target`
 and reads the calls everyone in the account made on that service. The tool
 has no person or agent filter, so Codex groups the entries by each entry's
-person and agent itself, and keeps only `write` calls for "who changed". It
+person and agent itself. For "who changed", it counts only `write` calls that
+ran: a denied, failed or not-run write shows as that, not as a change. It
 reads one service at a time, at most `limit` entries.
 `mezmo-setup --keep-output-for "mezmo,Bash"` sets it and `--keep-output-for
 default` goes back. Adding a tool makes whatever it prints part of the ledger,

@@ -162,6 +162,21 @@ class SetupSkillTests(unittest.TestCase):
         named = set(re.findall(r"`([a-z_]+)` ", team.split("(", 1)[1]))
         self.assertLessEqual(named & {"user", "user_id", "person", "email", "agent_id"}, set())
 
+    def test_who_changed_counts_only_the_writes_that_ran(self) -> None:
+        # The ledger keeps access=write on a denied or not-run call (scripts/ledger.py:1312-1329, 1356), and each
+        # entry carries an outcome: ran, failed, not_run, no_result, running or unconfirmed (mcp-service
+        # crates/mcp-service/src/tools/ledger.rs:63-76). A denied rollout must not read as a person's change.
+        team = self.offers()[1]
+        for part in ("Give each entry its `outcome`", "`access` is `write` and whose `outcome` is `ran`",
+                     "`not_run` (denied, or held and never run) or `failed`", "`decision.status`, never as a change",
+                     "`no_result`, `running` or `unconfirmed` as not confirmed"):
+            with self.subTest(part=part):
+                self.assertIn(part, team)
+        self.assertNotIn("keep the entries whose `access` is `write`.", team)
+        readme = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
+        self.assertIn("A change is a write call that ran: a denied, failed or not-run write shows as that, not as a"
+                      " change.", readme)
+
     def test_it_previews_what_setup_changes_and_asks_before_the_first_write(self) -> None:
         # sd:13381: the preview comes before the first command that writes.
         preview = self.text.index('mezmo_setup.py" preview [--mcp-url <url>] [--here]')

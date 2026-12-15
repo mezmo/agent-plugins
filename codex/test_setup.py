@@ -1849,6 +1849,22 @@ class SkillTests(unittest.TestCase):
             with self.subTest(part=part):
                 self.assertIn(part, team)
 
+    def test_who_changed_counts_only_the_writes_that_ran(self) -> None:
+        # The ledger keeps access=write on a denied or not-run call (mezmo_ledger_hook.py:1114-1123, 1142), and
+        # each entry carries an outcome (mcp-service crates/mcp-service/src/tools/ledger.rs:63-76).
+        text = " ".join(self.skills()["mezmo-setup"].split())
+        step = text[text.index("## 8. Offer a first try"):]
+        team = step[step.index("1. \"What did my team's agents"):step.index(" 2. ")]
+        for part in ("Give each entry its `outcome`", "`access` is `write` and whose `outcome` is `ran`",
+                     "`not_run` (denied, or held and never run) or `failed`", "`decision.status`, never as a change",
+                     "`no_result`, `running` or `unconfirmed` as not confirmed"):
+            with self.subTest(part=part):
+                self.assertIn(part, team)
+        self.assertNotIn("keep the entries whose `access` is `write`.", team)
+        readme = " ".join((ADAPTER_DIR / "README.md").read_text(encoding="utf-8").split())
+        self.assertIn("it counts only `write` calls that ran: a denied, failed or not-run write shows as that, not"
+                      " as a change.", readme)
+
     def test_it_previews_what_setup_changes_before_handing_over_the_command(self) -> None:
         # sd:13381: the preview runs in the sandbox, and the person agrees before they run setup.
         text = " ".join(self.skills()["mezmo-setup"].split())

@@ -194,8 +194,11 @@ two numbered one-line offers; the person picks one or none:
    `<service/env>`, `from_time` the start of today, `utc_offset` from `date +%z` and `limit` 500. It
    reads one service's calls by everyone in the account, and takes no person or agent filter, so
    group its `entries` by `person.name` and `agent` yourself, with no person for a headless run.
-   "Who changed `<service/env>`?" is the same call: keep the entries whose `access` is `write`. Say
-   so when `truncated` is true.) Ask for the service.
+   Give each entry its `outcome`. "Who changed `<service/env>`?" is the same call: count as a change
+   only an entry whose `access` is `write` and whose `outcome` is `ran`. Show a write whose `outcome`
+   is `not_run` (denied, or held and never run) or `failed` as that, with its `decision.status`, never
+   as a change; and one that is `no_result`, `running` or `unconfirmed` as not confirmed. Say so when
+   `truncated` is true.) Ask for the service.
 2. "Catch up on an incident." (`get_ledger_investigation` with its PagerDuty, Jira or Slack key.)
 
 With the ledger off or no MCP entry of setup's, offer none.
