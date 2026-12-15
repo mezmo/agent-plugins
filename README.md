@@ -420,6 +420,7 @@ changes. A name it does not know, `1` too, is refused before any request. Each s
 | `admin-policy-apply` | `policy apply` publishes the draft it writes, and for an agent with no policy creates one and assigns it | MEZMOPM-24 |
 | `scan` | Claude Code `mezmo_setup.py scan` and Codex `mezmo_setup.py --scan`: list what this machine could send to Mezmo and propose pipeline sources. Reads only. Off, it probes nothing, says how to turn it on and exits 1 | sd:13361 |
 | `first-pipeline` | Claude Code `mezmo_setup.py first-pipeline`: preview a first pipeline (an `http`, `fluent` or `mezmo-agent` source, a `compact-fields` transform, Log Analysis); `--apply` creates it with the personal access token, saves the source's access key in setup's key store, sends an `http` source one test event and checks pipeline health. A failure before the key is saved deletes the pipeline. `remove` does not delete that key yet | sd:13362 |
+| `signup-link` | Claude Code and Codex setup with no token saved: give the signup link, tagged `utm_source=claude-code-plugin` or `utm_source=codex-plugin`, before the token page. Off, setup gives the token page alone. The link leads to no signup form yet | LOG-25777 |
 
 The two `admin-` flags use an admin key that may write policies and
 agents. They read it from the file `MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE`

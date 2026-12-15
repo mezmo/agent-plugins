@@ -764,8 +764,7 @@ def read_pat(choices: Choices, host: str, ask: bool, service: bool = False,
              mcp_url: str = mezmo_settings.PRODUCTION_MCP_URL) -> Tuple[Optional[str], bool]:
     """(the personal access token, whether it is the one already saved for host). None when none is given or saved
     and service says a governance service token is, which then runs governance, the ledger and the MCP; unless the
-    run chose the personal access token. With neither, the signup link for mcp_url's Mezmo comes first, then the
-    token page."""
+    run chose the personal access token. With neither, no_token_steps says what to do for mcp_url's Mezmo."""
     if choices.key_file is not None:
         return read_key(choices.key_file), False
     saved = mezmo_settings.saved_key(mezmo_settings.PAT, host).value
@@ -798,7 +797,8 @@ def read_pat(choices: Choices, host: str, ask: bool, service: bool = False,
             == mezmo_settings.PAT else "everything")
     hint = (" (Enter keeps the saved one)" if saved
             else f" (Enter skips it: the governance service token runs {runs})" if service else "")
-    if not (saved or service or unreadable):
+    # The prompt names the token page itself. setup's preflight refused a misspelt flag, so this raises nothing.
+    if not (saved or service or unreadable) and mezmo_settings.experimental("signup-link"):
         for line in mezmo_settings.no_token_steps(mezmo_settings.CODEX, mcp_url, "paste it at the prompt below"):
             print(line)
     entered = mezmo_settings.ask_hidden(f"Mezmo personal access token for {host}{hint}; create one in Mezmo under User Preferences > Access Tokens (not shown): ")

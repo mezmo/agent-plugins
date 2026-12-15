@@ -1215,7 +1215,8 @@ class AccountTests(unittest.TestCase):
 
 
 class SignupLinkTests(unittest.TestCase):
-    """LOG-25780: with no token, setup gives the signup link, tagged with its source, then the token page."""
+    """LOG-25780: with no token, setup gives the token page; with the signup-link flag, the signup link, tagged
+    with its source, comes first."""
 
     def test_the_signup_link_is_the_web_app_beside_the_mcp_url_with_the_source_tag(self) -> None:
         for agent, url, link in (
@@ -1230,7 +1231,8 @@ class SignupLinkTests(unittest.TestCase):
                 self.assertEqual(ms.signup_url(agent, url), link)
 
     def test_no_token_steps_give_signup_first_then_the_token_page_then_come_back(self) -> None:
-        lines = ms.no_token_steps(ms.CODEX, "https://mcp.mezmo.com/mcp", "run setup again")
+        with patch.dict(os.environ, {"MEZMO_EXPERIMENTAL": "signup-link"}):
+            lines = ms.no_token_steps(ms.CODEX, "https://mcp.mezmo.com/mcp", "run setup again")
         text = "\n".join(lines)
         signup = text.index("https://app.mezmo.com/account/signup?utm_source=codex-plugin")
         token = text.index("User Preferences > Access Tokens")
@@ -1238,16 +1240,33 @@ class SignupLinkTests(unittest.TestCase):
         self.assertLess(signup, token)
         self.assertLess(token, back)
         self.assertIn("sign in at https://app.mezmo.com", text)
+        self.assertIn("[experimental: signup-link]", lines[0])
         self.assertTrue(all("\n" not in line for line in lines))
 
     def test_an_mcp_url_with_no_web_app_falls_back_to_the_token_page_alone(self) -> None:
-        lines = ms.no_token_steps(ms.CLAUDE_CODE, "https://mcp2.example.test/mcp", "run /mezmo:setup again")
+        with patch.dict(os.environ, {"MEZMO_EXPERIMENTAL": "signup-link"}):
+            lines = ms.no_token_steps(ms.CLAUDE_CODE, "https://mcp2.example.test/mcp", "run /mezmo:setup again")
         text = "\n".join(lines)
         self.assertNotIn("signup", text)
-        self.assertIn(ms.PAT_WHERE, text)
+        self.assertIn("User Preferences > Access Tokens", text)
         self.assertIn("run /mezmo:setup again", text)
         with self.assertRaises(ms.SettingsError):
             ms.signup_url(ms.CLAUDE_CODE, "https://mcp2.example.test/mcp")
+
+    def test_the_signup_link_is_off_unless_the_flag_names_it(self) -> None:
+        # The link leads to no signup form until the web app has one (LOG-25777).
+        for flags in ("", "scan"):
+            with self.subTest(flags=flags), patch.dict(os.environ, {"MEZMO_EXPERIMENTAL": flags}):
+                self.assertEqual(
+                    ms.no_token_steps(ms.CODEX, "https://mcp.mezmo.com/mcp", "run setup again"),
+                    ["Create one in Mezmo under User Preferences > Access Tokens, then run setup again."])
+
+    def test_a_misspelt_flag_is_named_beside_the_token_page(self) -> None:
+        with patch.dict(os.environ, {"MEZMO_EXPERIMENTAL": "signup"}):
+            text = "\n".join(ms.no_token_steps(ms.CODEX, "https://mcp.mezmo.com/mcp", "run setup again"))
+        self.assertIn("User Preferences > Access Tokens", text)
+        self.assertIn("MEZMO_EXPERIMENTAL names 'signup'", text)
+        self.assertNotIn("account/signup", text)
 
 
 class SharedCopyTests(unittest.TestCase):

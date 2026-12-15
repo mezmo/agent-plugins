@@ -146,9 +146,9 @@ project. If status shows a personal access token for this environment, offer to 
 switch, except on the different-account path or with `--here` when status shows no `Account:` line,
 or one whose account comes from somewhere other than this project's `.claude/settings.local.json`:
 then this project has no account of its own yet, so ask for its token and save it with `--here`. Otherwise,
-when status shows no token, give the user the signup link status printed first, for someone with no
-Mezmo account (it carries the plugin's source tag; give it as printed), then tell them to sign in
-and create one under **User Preferences > Access Tokens**, and come back with it.
+when status printed a signup link, give it to the user first, as printed, for someone with no Mezmo
+account (it is experimental and carries the plugin's source tag; never make one up). Then tell them
+to sign in to Mezmo and create one under **User Preferences > Access Tokens**, and come back with it.
 Then pass it through the clipboard:
 
 ```bash

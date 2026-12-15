@@ -84,9 +84,9 @@ governance hook the first time it runs in a session before setup.
 | Personal access token (`sta_...`) | The [ledger](#ledger), the [Mezmo MCP](#the-mezmo-mcp) and [governance](#fail-behavior). The ledger names you from it | Mezmo, **User Preferences > Access Tokens** |
 | Mezmo service key (governance service token, `sts_...`) | [Governance](#fail-behavior), when you choose it. The ledger and the Mezmo MCP take it too | Mezmo, **Settings > Organization > API Keys** |
 
-With neither token saved, setup and `--status` print the signup link first, for
-someone with no Mezmo account, tagged `utm_source=codex-plugin`, then the token
-page.
+With neither token saved, setup and `--status` say where to create one. For
+someone with no Mezmo account, they print a signup link first when
+`MEZMO_EXPERIMENTAL` names `signup-link` ([flags](../README.md#experimental-demo-flags)).
 
 Governance, the ledger and the Mezmo MCP each take either token. Setup
 records which one governance sends for each environment and keeps the other
