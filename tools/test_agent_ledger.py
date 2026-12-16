@@ -334,12 +334,14 @@ class AgentLedgerTests(unittest.TestCase):
         self.settings(governance=True)
         path = self.home / ".mezmo" / "config.json"
         config = json.loads(path.read_text())
-        path.write_text(json.dumps({**config, "agent_mcp_url": f"http://{self.host}/mcp"}))
+        path.write_text(json.dumps({**config, "agent_mcp_urls": {"droid": f"http://{self.host}/mcp"}}))
         result = self.run_hook(self.install("droid"), pre_argv, pre, {"MEZMO_MCP_URL": None})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(self.governance_requests()), 1, result.stdout + result.stderr)
         self.assertEqual([event["event"] for event in self.ledger_events()], ["agent.tool_call.started"])
-        for recorded in ({}, {"agent_mcp_url": ""}):
+        # None saved, an empty one, or only another agent's: this hook's environment is unknown.
+        for recorded in ({}, {"agent_mcp_urls": {"droid": ""}},
+                         {"agent_mcp_urls": {"cursor": f"http://{self.host}/mcp"}}):
             with self.subTest(recorded=recorded):
                 self.server.requests.clear()
                 path.write_text(json.dumps({**config, **recorded}))

@@ -31,7 +31,7 @@ type SavedGovernance = NonNullable<Awaited<ReturnType<Ledger["savedGovernance"]>
 
 async function savedGovernance(): Promise<SavedGovernance | null> {
   try {
-    return (await (await ledger)?.savedGovernance()) ?? null;
+    return (await (await ledger)?.savedGovernance(undefined, AGENT)) ?? null;
   } catch {
     return null;
   }

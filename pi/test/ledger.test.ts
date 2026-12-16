@@ -13,6 +13,7 @@ import {
   type LedgerCall,
   ledgerEvent,
   ledgerTarget,
+  PRODUCTION_MCP_URL,
   record,
   savedGovernance,
 } from "../ledger.ts";
@@ -291,8 +292,8 @@ test("a key that can't be read is never passed over for the other (shared fixtur
 
 test("with no MEZMO_MCP_URL the plugin follows the environment setup used, or blocks (sd:13342 round 5)", async (t) => {
   // OpenCode's service, or an app started from the Dock, gets no shell variables: the plugin reads the MCP URL
-  // setup recorded, never production, whose governance is off. With none recorded and governance on only for
-  // another environment, it can't tell where it is: on, with a problem, never off.
+  // setup recorded for its agent, never production, whose governance is off. With none recorded for it and
+  // governance on only for another environment, it can't tell where it is: on, with a problem, never off.
   const shell = {
     MEZMO_GOVERNANCE_URL: process.env.MEZMO_GOVERNANCE_URL,
     MEZMO_GOVERNANCE_TOKEN: process.env.MEZMO_GOVERNANCE_TOKEN,
@@ -314,19 +315,27 @@ test("with no MEZMO_MCP_URL the plugin follows the environment setup used, or bl
       delete process.env.MEZMO_MCP_URL;
       return fn();
     });
-  const recorded = await savedSettings(port, { ...config, agent_mcp_url: `http://${host}/mcp` });
-  assert.deepEqual(await clean(recorded, () => savedGovernance()), {
-    on: true,
-    url: `http://${host}/governance/workflow/authorize`,
-    token: FAKE_KEY,
+  const governed = { on: true, url: `http://${host}/governance/workflow/authorize`, token: FAKE_KEY };
+  // setup cursor on this (dev) environment with governance on, then setup pi on production with it off
+  // (round 6): each reads its own, so Pi is ungoverned on production and Cursor, here OpenCode, stays governed.
+  const two = await savedSettings(port, {
+    ...config,
+    governance: { [host]: true, "api.mezmo.com": false },
+    agent_mcp_urls: { opencode: `http://${host}/mcp`, pi: PRODUCTION_MCP_URL },
   });
-  assert.equal((await clean(recorded, () => ledgerTarget()))?.url, `http://${host}/v1/audit/events`);
-  for (const unknown of [config, { ...config, agent_mcp_url: "" }]) {
+  assert.deepEqual(await clean(two, () => savedGovernance(undefined, "opencode")), governed);
+  assert.equal((await clean(two, () => ledgerTarget("opencode")))?.url, `http://${host}/v1/audit/events`);
+  assert.deepEqual(await clean(two, () => savedGovernance(undefined, "pi")), { on: false });
+  for (const unknown of [
+    config,
+    { ...config, agent_mcp_urls: { opencode: "" } },
+    { ...config, agent_mcp_urls: { cursor: `http://${host}/mcp` } },
+  ]) {
     const home = await savedSettings(port, unknown);
-    const found = await clean(home, () => savedGovernance());
+    const found = await clean(home, () => savedGovernance(undefined, "opencode"));
     assert.ok(found && found.on && "problem" in found, JSON.stringify(found));
   }
   // Governance off everywhere: production is as good a guess as any, and nothing is governed.
   const off = await savedSettings(port, { ...config, governance: { [host]: false } });
-  assert.deepEqual(await clean(off, () => savedGovernance()), { on: false });
+  assert.deepEqual(await clean(off, () => savedGovernance(undefined, "opencode")), { on: false });
 });

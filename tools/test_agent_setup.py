@@ -25,7 +25,7 @@ from unittest import mock
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 import mezmo_governance_cli as cli  # noqa: E402
-from test_agent_ledger import StandIn  # noqa: E402
+from test_agent_ledger import CALLS, StandIn  # noqa: E402
 
 import mezmo_settings  # noqa: E402  (codex/, which the launcher put on sys.path)
 import mezmo_setup  # noqa: E402
@@ -395,6 +395,48 @@ class SetupTests(unittest.TestCase):
                         self.assertIn("can't be read", blocked)
                         self.assertIn("chmod 600", blocked)
                         self.assertNotIn(FAKE_TOKEN, blocked)
+
+    def test_a_second_agent_set_up_for_another_environment_moves_no_other(self) -> None:
+        # setup cursor on one environment with governance on, then setup pi on another with it off: each reads
+        # the URL setup saved for it, with no MEZMO_MCP_URL, so Cursor stays governed (sd:13342 round 6).
+        if not node_strips_types():
+            self.skipTest("needs node 22.18 or later")
+        stand_in = cli.Installer(lambda: None, list, list, "")
+        self.patch(cli, "INSTALLERS", {**cli.INSTALLERS, "pi": stand_in})
+        self.patch(cli.doctor, "binary_version", lambda path: (2, 5, 1))
+        self.patch(mezmo_setup, "connect_agent", mock.Mock(return_value=None))
+        other = StandIn()
+        threading.Thread(target=other.serve_forever, daemon=True).start()
+        self.addCleanup(other.server_close)
+        self.addCleanup(other.shutdown)
+        self.server.approved = True
+        self.typed.append(FAKE_TOKEN)
+        code, out, err = self.setup("cursor", "--governance", "on")
+        self.assertEqual(code, 0, out + err)
+        self.typed.append(FAKE_TOKEN)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(["setup", "pi", "--mcp-url", f"http://127.0.0.1:{other.server_address[1]}/mcp",
+                             "--governance", "off"])
+        self.assertEqual(code, 0, out.getvalue() + err.getvalue())
+        self.server.requests.clear()
+        other.requests.clear()
+        pre_argv, pre, _, _ = CALLS["cursor"]
+        hook = cli.doctor.cursor_dir() / "hooks" / "mezmo_governance_hook.py"
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.home),
+               "MEZMO_GOVERNANCE_AUDIT_LOG": str(self.scratch / "audit.jsonl")}
+        result = REAL_RUN([sys.executable, str(hook), *pre_argv], input=json.dumps(pre), capture_output=True,
+                          text=True, env=env, timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        asked = [r for r in self.server.requests if "/governance/workflow/authorize" in r["path"]]
+        self.assertEqual(len(asked), 1, result.stdout + result.stderr)
+        self.assertEqual(other.requests, [])
+        # Pi follows its own: governance off there, its events go there, and Cursor's environment hears nothing.
+        self.server.requests.clear()
+        self.assertIsNone(self.plugin_call("pi"))
+        self.assertEqual(self.server.requests, [])
+        self.assertEqual([r for r in other.requests if "/governance/" in r["path"]], [])
+        self.assertTrue(any(r["path"].startswith("/v1/audit/events") for r in other.requests))
 
     def test_opencode_installed_with_another_governance_url_then_set_up_runs_a_call(self) -> None:
         # install opencode with a dev, EU or mock MEZMO_GOVERNANCE_URL writes that URL and a {file:} token whose

@@ -399,7 +399,10 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
         # The hooks and plugins read their environment from here when they get no MEZMO_MCP_URL, as an app started
         # from the Dock or OpenCode's service does: without it they would read a dev or EU setup as production.
         # Scheme, host and path only: the API base needs no more, and a query or user name may hold a secret.
-        fresh[mezmo_agent_ledger.RECORDED_URL] = mezmo_settings.shown_url(url)
+        # Per agent: another agent set up for another environment keeps its own.
+        urls = fresh.get(mezmo_agent_ledger.RECORDED_URLS)
+        fresh[mezmo_agent_ledger.RECORDED_URLS] = {**(urls if isinstance(urls, dict) else {}),
+                                                   agent: mezmo_settings.shown_url(url)}
         if not kept and isinstance(fresh.get("accounts"), dict):
             # Claude Code's setup recorded which account the saved token is in, and shows that record as the
             # owner of whatever token is saved: a new token must not inherit it (codex/mezmo_setup.py does the

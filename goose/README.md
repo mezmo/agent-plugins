@@ -69,6 +69,8 @@ add `--mcp-url <url>`. Setup saves that URL in `~/.mezmo/config.json`,
 and the hook and the Ledger follow it, also when Goose
 starts with no shell variables. A `MEZMO_MCP_URL` set where it starts
 takes over.
+The URL is saved for this agent alone: setting up another agent for
+another environment leaves it as it is.
 
 Setup then prints the line that sets `MEZMO_MCP_TOKEN` from the key store,
 for your shell startup file. Add it, then quit Goose and start it again: it

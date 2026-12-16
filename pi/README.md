@@ -37,6 +37,8 @@ add `--mcp-url <url>`. Setup saves that URL in `~/.mezmo/config.json`,
 and the extension and the Ledger follow it, also when Pi
 starts with no shell variables. A `MEZMO_MCP_URL` set where it starts
 takes over.
+The URL is saved for this agent alone: setting up another agent for
+another environment leaves it as it is.
 
 Pi has no MCP client, so setup adds no Mezmo MCP server.
 

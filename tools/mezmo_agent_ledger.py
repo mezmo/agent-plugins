@@ -41,9 +41,10 @@ import mezmo_settings  # noqa: E402
 
 # Every client but Codex reads its MCP URL from MEZMO_MCP_URL, else production (mezmo_settings.mcp_url).
 CLIENT = "agent"
-# The MCP URL setup <agent> used, in config.json: an agent started from the Dock, or OpenCode's service, gets no
-# shell variables, so MEZMO_MCP_URL alone would read a dev or EU setup as production.
-RECORDED_URL = "agent_mcp_url"
+# The MCP URL setup <agent> used, per agent, in config.json: an agent started from the Dock, or OpenCode's service,
+# gets no shell variables, so MEZMO_MCP_URL alone would read a dev or EU setup as production. Per agent: setting up
+# a second agent for another environment must not move the first.
+RECORDED_URLS = "agent_mcp_urls"
 UNKNOWN_ENVIRONMENT = ("Mezmo Governance is on for an environment this hook can't tell it is in: run"
                        " ./mezmo-governance setup <agent> again")
 # Either one set keeps the hook on the variables, as before setup.
@@ -71,19 +72,34 @@ def saved_settings() -> bool:
     return mezmo_settings.read_config() is not None
 
 
+def hook_agent() -> str:
+    """The agent whose hook imported this module, as mezmo_ledger_hook reads it: the hook beside this file."""
+    import mezmo_governance_hook
+
+    return str(mezmo_governance_hook.AGENT)
+
+
+def recorded_url(config: Mapping[str, Any], agent: str) -> Optional[str]:
+    """The MCP URL setup <agent> recorded for AGENT, or None."""
+    urls = config.get(RECORDED_URLS)
+    found = urls.get(agent) if isinstance(urls, dict) else None
+    return found.strip() if isinstance(found, str) and found.strip() else None
+
+
 def mcp_url() -> str:
-    """The MCP URL this hook's environment comes from: MEZMO_MCP_URL, else the one setup recorded (RECORDED_URL),
-    else production. Raises SettingsError when neither names it and production has no governance switch while
-    another environment has governance on: the environment is unknown, and governance must block, never be off."""
+    """The MCP URL this hook's environment comes from: MEZMO_MCP_URL, else the one setup recorded for this hook's
+    agent (RECORDED_URLS), else production. Raises SettingsError when neither names it and production has no
+    governance switch while another environment has governance on: the environment is unknown, and governance must
+    block, never be off."""
     given = os.environ.get(mezmo_settings.MCP_URL_ENV, "").strip()
     if given:
         return given
     config = mezmo_settings.read_config()
     if not isinstance(config, dict) or config.get("unreadable"):
         return mezmo_settings.PRODUCTION_MCP_URL
-    recorded = config.get(RECORDED_URL)
-    if isinstance(recorded, str) and recorded.strip():
-        return recorded.strip()
+    recorded = recorded_url(config, hook_agent())
+    if recorded:
+        return recorded
     production = mezmo_settings.api_host(mezmo_settings.PRODUCTION_MCP_URL)
     if mezmo_settings.governance_decided(config, production) is None and any(
             mezmo_settings.governance_hosts(config).values()):
