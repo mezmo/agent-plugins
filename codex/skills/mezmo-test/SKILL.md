@@ -47,6 +47,8 @@ terminal, outside Codex:
 | `FAIL: governance is on, but ...` | Every tool call is blocked. Codex can't run setup either, so tell the user to turn governance off themselves (`$mezmo-off`), fix what the line names, then run `$mezmo-setup` again. |
 | `Codex MCP: not set up in ...` | The Mezmo MCP is off for Codex. Run `$mezmo-setup`. |
 | `Codex MCP: ... (not written by setup)` | Someone added a `mezmo` MCP server by hand. Setup replaces it only with `--replace-mcp`. |
+| `telemetry: on, to https://logs.mezmo.com/otel ...` | Codex sends its OpenTelemetry logs, traces and metrics to Mezmo, with the ingestion key from the key store. No data in Mezmo: Codex must restart after setup, and a Mezmo pipeline needs an **OpenTelemetry** source. If Codex warns `OTel headers helper failed`, no key is saved: run `~/.mezmo/bin/mezmo-setup --telemetry on` again. |
+| `telemetry: [otel] in ... (not written by setup)` | Someone else's OpenTelemetry settings. Setup leaves them alone. |
 | `FAIL: the mezmo entry ... is from an older setup` or `doesn't set MEZMO_CODEX_HELPER` | The Mezmo MCP gets no token. Run `$mezmo-setup` again, then quit Codex completely and start it again. |
 
 ## 3. Check the session

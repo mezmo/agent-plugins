@@ -2996,17 +2996,25 @@ class SkillTests(unittest.TestCase):
                 commands.append((name, line.split("&&", 1)[0].split("#", 1)[0].strip()))
         self.assertGreater(len({name for name, _ in commands}), 3, commands)
         stub = lambda *args, **kwargs: 0  # noqa: E731
-        with patch.dict(os.environ, {"MEZMO_EXPERIMENTAL": "scan,first-pipeline"}), \
-                patch.object(mezmo_setup, "setup", stub), patch.object(mezmo_setup, "status", stub), \
-                patch.object(mezmo_setup, "remove", stub), patch.object(mezmo_setup, "preview", stub), \
-                patch.object(mezmo_setup, "telemetry", stub, create=True), \
-                patch.object(mezmo_setup, "first_pipeline", stub, create=True), \
-                patch("mezmo_scan.report", stub):
+        # Every mode is a stub, and HOME and CODEX_HOME are empty folders: no command here reads or writes the
+        # developer's own ~/.mezmo or ~/.codex.
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        modes = ("setup", "status", "remove", "preview", "first_pipeline", "telemetry_on", "telemetry_off",
+                 "telemetry_preview")
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ, {"MEZMO_EXPERIMENTAL": "scan,first-pipeline", "HOME": scratch.name,
+                                                        "CODEX_HOME": str(Path(scratch.name) / ".codex")}))
+            stack.enter_context(patch.object(mezmo_settings, "settings_dir", lambda: Path(scratch.name) / ".mezmo"))
+            stack.enter_context(patch("mezmo_scan.report", stub))
+            for mode in modes:
+                stack.enter_context(patch.object(mezmo_setup, mode, stub))
             for name, line in commands:
                 values = {"<url>": DEV_MCP, "<path>": "/nonexistent/key", "<list>": "mezmo", "<type>": "http"}
                 argv = [values.get(word, word) for word in line.split()]
                 with self.subTest(skill=name, command=line), redirect_stderr(StringIO()):
                     self.assertEqual(mezmo_setup.main(argv), 0)
+            self.assertEqual(sorted(os.listdir(scratch.name)), [])
 
     def test_the_closing_offers_only_tries_that_use_the_tools_setup_enables(self) -> None:
         text = " ".join(self.skills()["mezmo-setup"].split())
@@ -3581,6 +3589,162 @@ class FirstPipelineTests(SettingsCase):
             mezmo_setup.main(["--first-pipeline", "--key-file", "/nonexistent/key"])
         with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
             mezmo_setup.main(["--apply"])
+
+
+INGESTION_KEY = "ingest-key-0123456789abcdef"
+OTHER_CONFIG = 'model = "gpt-5"\n\n[mcp_servers.other]\ncommand = "other"\n'
+
+
+class TelemetryTests(NonInteractiveCase):
+    """--telemetry on writes Codex's [otel] table to send to Mezmo, with the ingestion key in the key store and an
+    otel.headers_helper that prints it, so config.toml never holds the key; --telemetry off and --remove undo it."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        mezmo_settings.write_config({"key_store": mezmo_settings.KEY_FILE, "ledger": True})
+        self.codex.mkdir(parents=True, exist_ok=True)
+        (self.codex / "config.toml").write_text(OTHER_CONFIG, encoding="utf-8")
+
+    def run_main(self, *argv: str) -> tuple:
+        out = StringIO()
+        with redirect_stdout(out):
+            code = mezmo_setup.main(list(argv))
+        return code, out.getvalue() + self.stderr.getvalue()
+
+    def otel(self) -> dict:
+        import tomllib
+        return tomllib.loads(self.codex_config()).get("otel", {})
+
+    def test_on_writes_the_otel_table_and_keeps_the_key_out_of_it(self) -> None:
+        code, out = self.run_main("--telemetry", "on", "--ingestion-key-file", str(self.key_file(INGESTION_KEY)))
+        self.assertEqual(code, 0, out)
+        text = self.codex_config()
+        self.assertTrue(text.startswith(OTHER_CONFIG), text)
+        self.assertNotIn(INGESTION_KEY, text)
+        self.assertNotIn(INGESTION_KEY, out)
+        self.assertIn(mezmo_setup.OTEL_MARKER + "\n[otel]\n", text)
+        otel = self.otel()
+        for key, signal in (("exporter", "logs"), ("trace_exporter", "traces"), ("metrics_exporter", "metrics")):
+            with self.subTest(key=key):
+                self.assertEqual(otel[key], {"otlp-http": {"endpoint": f"https://logs.mezmo.com/otel/v1/{signal}",
+                                                           "protocol": "binary"}})
+        # Tool output stays out of telemetry, as the ledger keeps it out by default; prompts are off by default.
+        self.assertEqual(otel["tool_result"], {"max_bytes": 0})
+        self.assertNotIn("log_user_prompt", otel)
+        helper = Path(otel["headers_helper"])
+        self.assertTrue(helper.is_absolute())
+        self.assertEqual(helper.parent, self.dir / "codex-otel")
+        self.assertTrue(os.access(helper, os.X_OK))
+        self.assertEqual((self.codex / "config.toml.mezmo-backup").read_text(encoding="utf-8"), OTHER_CONFIG)
+        mezmo_settings._cached_key.cache_clear()
+        self.assertEqual(mezmo_settings.read_key(mezmo_settings.KEY_FILE, mezmo_setup.OTEL_KIND, mezmo_setup.OTEL_HOST),
+                         INGESTION_KEY)
+
+    def test_the_helper_prints_the_saved_key_as_codex_wants_it(self) -> None:
+        self.assertEqual(self.run_main("--telemetry", "on", "--ingestion-key-file",
+                                       str(self.key_file(INGESTION_KEY)))[0], 0)
+        helper = Path(self.otel()["headers_helper"])
+        # As Codex runs it: the installed copy, directly, from CODEX_HOME, with the person's environment.
+        result = REAL_RUN([str(helper)], cwd=self.codex, capture_output=True, text=True, timeout=30, check=False,
+                          env={**os.environ, "HOME": str(self.dir.parent)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"apikey": INGESTION_KEY})
+
+    def test_the_helper_without_a_key_exits_1_and_prints_no_headers(self) -> None:
+        self.assertEqual(self.run_main("--telemetry", "on", "--ingestion-key-file",
+                                       str(self.key_file(INGESTION_KEY)))[0], 0)
+        helper = Path(self.otel()["headers_helper"])
+        (self.dir / "keys" / f"{mezmo_setup.OTEL_HOST}.{mezmo_setup.OTEL_KIND}").unlink()
+        result = REAL_RUN([str(helper)], cwd=self.codex, capture_output=True, text=True, timeout=30, check=False,
+                          env={**os.environ, "HOME": str(self.dir.parent)})
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("telemetry", result.stderr)
+
+    def test_an_otel_table_setup_did_not_write_stops_it(self) -> None:
+        for mine in ('[otel]\nenvironment = "prod"\n', 'otel.environment = "prod"\n',
+                     '[otel.exporter.otlp-http]\nendpoint = "https://collector.example.test/v1/logs"\nprotocol = "json"\n'):
+            with self.subTest(mine=mine):
+                (self.codex / "config.toml").write_text(mine + OTHER_CONFIG if mine.startswith("otel.") else OTHER_CONFIG + mine,
+                                                        encoding="utf-8")
+                before = self.codex_config()
+                code, out = self.run_main("--telemetry", "on", "--ingestion-key-file", str(self.key_file(INGESTION_KEY)))
+                self.assertEqual(code, 1, out)
+                self.assertIn("setup did not write", out)
+                self.assertEqual(self.codex_config(), before)
+                self.assertFalse((self.dir / "keys").exists() and any((self.dir / "keys").iterdir()))
+
+    def test_before_setup_it_saves_nothing(self) -> None:
+        mezmo_settings.config_path().unlink()
+        code, out = self.run_main("--telemetry", "on", "--ingestion-key-file", str(self.key_file(INGESTION_KEY)))
+        self.assertEqual(code, 1, out)
+        self.assertIn("mezmo-setup", out)
+        self.assertEqual(self.codex_config(), OTHER_CONFIG)
+
+    def test_no_terminal_and_no_key_file_saves_nothing(self) -> None:
+        code, out = self.run_main("--telemetry", "on")
+        self.assertEqual(code, 1, out)
+        self.assertIn("--ingestion-key-file", out)
+        self.assertEqual(self.codex_config(), OTHER_CONFIG)
+
+    def test_a_key_an_http_header_cannot_carry_is_refused(self) -> None:
+        code, out = self.run_main("--telemetry", "on", "--ingestion-key-file", str(self.key_file("bad key\twith tab")))
+        self.assertEqual(code, 1, out)
+        self.assertEqual(self.codex_config(), OTHER_CONFIG)
+
+    def test_the_preview_shows_the_table_and_writes_nothing(self) -> None:
+        code, out = self.run_main("--preview", "--telemetry", "on")
+        self.assertEqual(code, 0, out)
+        self.assertIn("[otel]", out)
+        self.assertIn("https://logs.mezmo.com/otel/v1/logs", out)
+        self.assertIn(f"{mezmo_setup.OTEL_HOST}.{mezmo_setup.OTEL_KIND}", out)
+        self.assertEqual(self.codex_config(), OTHER_CONFIG)
+        self.assertFalse((self.dir / "codex-otel").exists())
+
+    def test_off_and_remove_take_out_only_what_setup_wrote(self) -> None:
+        for argv in (("--telemetry", "off"), ("--remove",)):
+            with self.subTest(argv=argv):
+                if not mezmo_settings.config_path().exists():
+                    mezmo_settings.write_config({"key_store": mezmo_settings.KEY_FILE, "ledger": True})
+                (self.codex / "config.toml").write_text(OTHER_CONFIG, encoding="utf-8")
+                self.assertEqual(self.run_main("--telemetry", "on", "--ingestion-key-file",
+                                               str(self.key_file(INGESTION_KEY)))[0], 0)
+                code, out = self.run_main(*argv)
+                self.assertEqual(code, 0, out)
+                self.assertEqual(self.codex_config(), OTHER_CONFIG)
+                self.assertFalse((self.dir / "keys" / f"{mezmo_setup.OTEL_HOST}.{mezmo_setup.OTEL_KIND}").exists())
+                self.assertFalse((self.dir / "codex-otel").exists())
+
+    def test_remove_deletes_the_key_from_the_store_config_json_named(self) -> None:
+        # --remove deletes config.json before it turns telemetry off; the key is in the store config.json named.
+        self.assertEqual(self.run_main("--telemetry", "on", "--ingestion-key-file",
+                                       str(self.key_file(INGESTION_KEY)))[0], 0)
+        with patch.object(mezmo_settings, "best_store", lambda platform=None: mezmo_settings.KEYCHAIN):
+            code, out = self.run_main("--remove")
+        self.assertEqual(code, 0, out)
+        self.assertFalse((self.dir / "keys" / f"{mezmo_setup.OTEL_HOST}.{mezmo_setup.OTEL_KIND}").exists())
+
+    def test_off_leaves_an_otel_table_setup_did_not_write(self) -> None:
+        mine = OTHER_CONFIG + '[otel]\nenvironment = "prod"\n'
+        (self.codex / "config.toml").write_text(mine, encoding="utf-8")
+        code, out = self.run_main("--telemetry", "off")
+        self.assertEqual(code, 0, out)
+        self.assertIn("setup did not write", out)
+        self.assertEqual(self.codex_config(), mine)
+
+    def test_status_names_the_telemetry_state(self) -> None:
+        self.run_main("--status")
+        self.assertIn("telemetry: off", self.run_main("--status")[1])
+        self.assertEqual(self.run_main("--telemetry", "on", "--ingestion-key-file",
+                                       str(self.key_file(INGESTION_KEY)))[0], 0)
+        self.assertIn("telemetry: on, to https://logs.mezmo.com/otel", self.run_main("--status")[1])
+
+    def test_telemetry_runs_alone(self) -> None:
+        for extra in (["--governance", "off"], ["--ledger", "on"], ["--status"], ["--keep-key"]):
+            with self.subTest(extra=extra), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                mezmo_setup.main(["--telemetry", "on", *extra])
+        with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+            mezmo_setup.main(["--ingestion-key-file", "/nonexistent/key"])
 
 if __name__ == "__main__":
     unittest.main()

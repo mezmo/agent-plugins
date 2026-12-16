@@ -199,8 +199,9 @@ script runs it, it asks nothing and needs a token from `--key-file` or
 | `--skip-codex-check` | Don't check the `codex` on `PATH`: for a Codex app or IDE extension that is 0.174.0 or later while that `codex` is older |
 | `--status` | Show what is saved, never a token; with `--mcp-url <url>`, for that environment |
 | `--preview` | List each file and key store entry setup writes (with the private file it falls back to if the keychain refuses the token), the hooks the plugin brings, and what Mezmo records (every tool call with its arguments, under your name or, with a service key alone, its service account; output only for the tools `keep_output_for` lists; in an investigation, what the agent writes between calls). Takes setup's other options, such as `--mcp-url`, `--keep-output-for`, `--ledger`, `--governance`, `--governance-credential` and the key files (which it never opens), and shows what setup writes with them: a run that only turns switches off writes `config.json` alone, and with an MCP URL that leads to no Mezmo environment, `--governance off` is for every environment. With no `--governance`, it says whether governance stays on as saved. It says which token governance sends (the one chosen or recorded, else a saved service key before the personal access token), how setup checks it, and when the other takes over. It stops where setup stops: at a `[mcp_servers.mezmo]` setup did not write, give it `--replace-mcp` too. A linked `config.toml` or `.env` is shown with the file setup writes through it. Refuses `--remove`, `--status`, `--scan` and `--delete-key-file`. Reads only: writes nothing and sends nothing. The setup skill shows it and asks before you run setup |
-| `--remove` | Delete this environment's tokens, `~/.mezmo/config.json` and the MCP entry setup wrote |
+| `--remove` | Delete this environment's tokens, `~/.mezmo/config.json`, and the MCP entry, `[otel]` table and ingestion key setup wrote |
 | `--scan` | List what this machine could send to Mezmo (Kubernetes contexts, Docker containers, cloud CLI profiles, collector configs, log folders) and propose Mezmo pipeline sources. Reads only and changes nothing; prints names, paths and source types, never a value. `--json` prints it as JSON. Experimental: runs only when `MEZMO_EXPERIMENTAL` names `scan` ([flags](../README.md#experimental-demo-flags)). Like `--remove` and `--status`, it refuses a key file option and leaves the file alone |
+| `--telemetry on` | Send Codex's OpenTelemetry logs, traces and metrics to Mezmo with an ingestion key kept in the key store: see [Telemetry](#telemetry). Runs alone; `--ingestion-key-file` reads the key from a private file; with `--preview`, writes nothing. `--telemetry off` takes it out |
 | `--first-pipeline` | Preview a first Mezmo pipeline (one source, one transform, the Log Analysis destination): the manifest and every call `--apply` makes; sends and saves nothing. `--source` names the source type (`http`, `fluent` or `mezmo-agent`); left out, the scan's first proposal it can build. With `--apply`, run in your own terminal, it creates the pipeline with the saved personal access token, saves the source's access key in the key store setup uses, sends one test event to an `http` source and checks pipeline health; a failure before the key is saved deletes the pipeline. The same module as Claude Code's `first-pipeline`. Experimental: runs only when `MEZMO_EXPERIMENTAL` names `first-pipeline` (and `scan` without `--source`) |
 
 Without a terminal, setup doesn't move Codex from an environment where
@@ -311,6 +312,47 @@ default_tools_approval_mode = "auto"
   per environment on a machine. The Claude Code plugin can name an account
   per directory (`MEZMO_ACCOUNT`); Codex has no per-directory settings to
   name one.
+
+### Telemetry
+
+`~/.mezmo/bin/mezmo-setup --telemetry on` sends Codex's own OpenTelemetry
+logs, traces and metrics to Mezmo, as Claude Code's telemetry setup does. It
+needs a Mezmo ingestion key (**Settings > API Keys > Ingestion Keys**) and a
+setup that has run once, whose key store it uses. It asks for the key at a
+prompt that doesn't show it, or reads a private file with
+`--ingestion-key-file`, and adds this table to `config.toml`:
+
+```toml
+# Written by Mezmo setup: run it with --telemetry off to delete this table, or again to change it.
+[otel]
+exporter = { otlp-http = { endpoint = "https://logs.mezmo.com/otel/v1/logs", protocol = "binary" } }
+trace_exporter = { otlp-http = { endpoint = "https://logs.mezmo.com/otel/v1/traces", protocol = "binary" } }
+metrics_exporter = { otlp-http = { endpoint = "https://logs.mezmo.com/otel/v1/metrics", protocol = "binary" } }
+headers_helper = "/Users/you/.mezmo/codex-otel/mezmo_otel_headers.py"
+tool_result = { max_bytes = 0 }
+```
+
+- `headers_helper` is Codex's `otel.headers_helper`: Codex runs it from
+  `CODEX_HOME` at startup and every 29 minutes, and sends the
+  `{"apikey": "<ingestion key>"}` it prints with each export. The key stays
+  in the key store, never in `config.toml`. Without a key the helper exits
+  1, and Codex pauses the export and warns.
+- `tool_result = { max_bytes = 0 }` keeps tool output out of
+  `codex.tool_result` records (Codex's default is 2048 bytes): output can
+  hold secrets or customer data. Prompts stay out by default
+  (`log_user_prompt`).
+- Setup backs up `config.toml` first. It stops, and saves nothing, at
+  `[otel]` settings it did not write. `--preview --telemetry on` shows the
+  table and where the key goes, and writes nothing.
+- Codex reads `[otel]` only from your own `config.toml`, never from a
+  project's, so telemetry is per machine.
+- `--telemetry off` deletes the table setup wrote, the key and the helper;
+  `--remove` does too. Quit Codex completely and start it again for either
+  to apply.
+
+Checked on Codex CLI 0.177.4 against a local OTLP collector: Codex ran the
+helper from `CODEX_HOME` and sent logs, traces and metrics, each with the
+helper's `apikey` header.
 
 Tested version: Codex CLI 0.162.1, run live against `tools/mock_governance.py`:
 `Bash` was denied, and with the guard a hook crash blocked the call. The

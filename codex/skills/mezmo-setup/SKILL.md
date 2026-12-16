@@ -329,3 +329,28 @@ with the saved personal access token, saves the source's access key in the store
 shown), sends one test event to an `http` source and checks pipeline health. A failure before the
 key is saved deletes the pipeline again. It is experimental: it runs only when `MEZMO_EXPERIMENTAL`
 names `first-pipeline` (and `scan` too, without `--source`).
+
+## 10. Optional: telemetry
+
+Only if the user asks to send Codex's own telemetry (OpenTelemetry logs, traces and metrics) to
+Mezmo. It needs a Mezmo **ingestion key**, from **Settings > API Keys > Ingestion Keys**, not the
+personal access token, and setup must have run once (step 4). Show what it writes, inside the
+sandbox:
+
+```bash
+python3 "<plugin root>/mezmo_setup.py" --preview --telemetry on
+```
+
+It shows the `[otel]` table setup adds to Codex's `config.toml`: each signal over OTLP/HTTP to
+`https://logs.mezmo.com/otel`, a `headers_helper` that reads the key from the key store, so
+`config.toml` never holds it, and no tool output. Prompts stay out too. If it says setup stops at
+OpenTelemetry settings it did not write, the user removes them first. Ask whether to go on; if yes,
+ask them to run this in their own terminal, outside Codex:
+
+```bash
+~/.mezmo/bin/mezmo-setup --telemetry on
+```
+
+It asks for the ingestion key at a prompt that doesn't show it (Enter keeps a saved one), backs up
+`config.toml` and writes the table. They quit Codex completely and start it again for it to apply.
+`~/.mezmo/bin/mezmo-setup --telemetry off` takes it out again, with the key.

@@ -13,6 +13,7 @@ passes, or on a governance service token: setup records which one per environmen
     python3 mezmo_setup.py --remove            # delete the settings, this environment's keys and the MCP entry
     python3 mezmo_setup.py --scan [--json]     # what this machine could send to Mezmo; reads only, changes nothing;
                                                # experimental: only when MEZMO_EXPERIMENTAL names scan
+    python3 mezmo_setup.py --telemetry on       # send Codex's OpenTelemetry to Mezmo ([otel]); --telemetry off undoes it
     python3 mezmo_setup.py --first-pipeline [--source http] [--apply]
                                                # preview, or with --apply create, a first pipeline (mezmo_pipeline.py);
                                                # experimental: only when MEZMO_EXPERIMENTAL names first-pipeline
@@ -39,6 +40,7 @@ import json
 import os
 import re
 import shutil
+import string
 import subprocess
 import sys
 import uuid
@@ -69,6 +71,17 @@ MCP_HEADER = re.compile(r"""^\s*\[\s*mcp_servers\s*\.\s*(?:mezmo|"mezmo"|'mezmo'
 TABLE_HEADER = re.compile(r"^\s*\[")
 HELPER_FILES = ("mezmo_mcp_headers.py", "mezmo_settings.py")
 EXIT_MCP_TAKEN = 4
+# Codex's OpenTelemetry export to Mezmo: the [otel] table setup writes, the ingestion key's entry in the key store
+# and the headers helper that prints it (mezmo_otel_headers.py names the same three), so config.toml holds no key.
+OTEL_ENDPOINT = "https://logs.mezmo.com/otel"
+OTEL_HOST = "logs.mezmo.com"
+OTEL_KIND = "otel-ingestion"
+OTEL_SIGNALS = (("exporter", "logs"), ("trace_exporter", "traces"), ("metrics_exporter", "metrics"))
+OTEL_MARKER = "# Written by Mezmo setup: run it with --telemetry off to delete this table, or again to change it."
+OTEL_HEADER = re.compile(r"""^\s*\[\s*(?:otel|"otel"|'otel')\s*(\.[^\]]*)?\]\s*(?:#.*)?$""")
+OTEL_FILES = ("mezmo_otel_headers.py", "mezmo_settings.py")
+# What an OTLP header list carries: the characters Claude Code's telemetry setup takes (mezmo_common.py).
+INGESTION_KEY_CHARS = frozenset(string.ascii_letters + string.digits + "-_.~+/")
 # The first Codex that hands the header helper only the variables its entry grants (http_headers_helper_env_vars).
 MIN_CODEX = (0, 174, 0)
 # The variables the MCP entry grants the helper: the one that proves the URL is setup's, Codex's home, and what
@@ -552,7 +565,12 @@ def mcp_block(url: str) -> List[str]:
 
 
 def mcp_tables(lines: List[str]) -> Tuple[List[Tuple[int, int]], bool]:
-    """([start, end) line ranges of [mcp_servers.mezmo] and its sub-tables, whether setup wrote them).
+    """([start, end) line ranges of [mcp_servers.mezmo] and its sub-tables, whether setup wrote them)."""
+    return owned_tables(lines, MCP_HEADER, MCP_MARKER)
+
+
+def owned_tables(lines: List[str], header: "re.Pattern[str]", marker: str) -> Tuple[List[Tuple[int, int]], bool]:
+    """([start, end) line ranges of the table header matches and its sub-tables, whether setup wrote them).
 
     A range starts at the marker line when there is one and leaves out the comments and blank lines
     that end it, which may belong to the next table."""
@@ -560,7 +578,7 @@ def mcp_tables(lines: List[str]) -> Tuple[List[Tuple[int, int]], bool]:
     owned = False
     index = 0
     while index < len(lines):
-        match = MCP_HEADER.match(lines[index])
+        match = header.match(lines[index])
         if not match:
             index += 1
             continue
@@ -570,7 +588,7 @@ def mcp_tables(lines: List[str]) -> Tuple[List[Tuple[int, int]], bool]:
         index = end
         while end > start + 1 and (not lines[end - 1].strip() or lines[end - 1].lstrip().startswith("#")):
             end -= 1
-        if start > 0 and lines[start - 1].strip() == MCP_MARKER:
+        if start > 0 and lines[start - 1].strip() == marker:
             start -= 1
             owned = owned or match.group(1) is None
         ranges.append((start, end))
@@ -673,28 +691,243 @@ def edit_mcp(url: Optional[str], replace: bool = False) -> Optional[Path]:
         raise SetupError(f"could not write {path}: {error}") from error
 
 
-def install_helper() -> None:
-    """Copy the header helper and the settings loader it imports to ~/.mezmo/codex-mcp, a path that a
-    plugin update does not move."""
-    folder = helper_dir()
+def otel_dir() -> Path:
+    return mezmo_settings.settings_dir() / "codex-otel"
+
+
+def otel_helper_command() -> str:
+    """The otel headers helper's absolute path: Codex runs an executable file directly, from CODEX_HOME."""
+    return str(otel_dir() / OTEL_FILES[0])
+
+
+def otel_block() -> List[str]:
+    """The [otel] table: each signal over OTLP/HTTP to Mezmo, the key from the helper, no tool output."""
+    lines = [OTEL_MARKER, "[otel]"]
+    for key, signal in OTEL_SIGNALS:
+        endpoint = toml_string(f"{OTEL_ENDPOINT}/v1/{signal}")
+        lines.append(f'{key} = {{ otlp-http = {{ endpoint = {endpoint}, protocol = "binary" }} }}')
+    lines.append(f"headers_helper = {toml_string(otel_helper_command())}")
+    # codex.tool_result records carry 2048 bytes of each tool's output by default; output can hold secrets or
+    # customer data, so none goes, as the ledger keeps it by default only for the Mezmo MCP server's tools.
+    lines.append("tool_result = { max_bytes = 0 }")
+    return lines
+
+
+def otel_taken(text: str, path: Path) -> Optional[str]:
+    """Why setup must not write [otel], or None: OpenTelemetry settings setup did not write."""
+    ranges, owned = owned_tables(text.splitlines(), OTEL_HEADER, OTEL_MARKER)
+    data = parse_toml(text, path)
+    if (ranges and not owned) or (data is not None and "otel" in data and not ranges):
+        return f"{path} already has OpenTelemetry settings ([otel]) that setup did not write"
+    return None
+
+
+def edit_otel(on: bool) -> Optional[Path]:
+    """Write the [otel] table, or with on False delete the one setup wrote. Every other line of config.toml stays as
+    it was. Returns the backup, or None when nothing changed. Raises SetupError for [otel] settings setup did not
+    write, when on."""
+    path, text = read_codex_config()
+    taken = otel_taken(text, path)
+    if taken:
+        if not on:
+            return None
+        raise SetupError(taken)
+    lines = text.splitlines()
+    ranges, _ = owned_tables(lines, OTEL_HEADER, OTEL_MARKER)
+    position = ranges[0][0] if ranges else len(lines)
+    for start, end in reversed(ranges):
+        del lines[start:end]
+        if start < position:
+            position -= end - start
+    if on:
+        block = otel_block()
+        if position == len(lines) and lines and lines[-1].strip():
+            block = [""] + block
+        lines[position:position] = block
+    while not on and lines and not lines[-1].strip():
+        lines.pop()
+    new = "\n".join(lines).rstrip("\n") + "\n" if lines else ""
+    if new == text:
+        return None
+    data = parse_toml(new, path)
+    if data is not None and on and (data.get("otel") or {}).get("headers_helper") != otel_helper_command():
+        raise SetupError(f"could not write [otel] into {path}; nothing was changed")
+    try:
+        return write_codex_config(path, text, new)
+    except OSError as error:
+        raise SetupError(f"could not write {path}: {error}") from error
+
+
+def otel_written() -> Optional[bool]:
+    """Whether config.toml has the [otel] setup wrote (True), [otel] settings it did not write (None), or none."""
+    try:
+        path, text = read_codex_config()
+        if otel_taken(text, path):
+            return None
+    except SetupError:
+        return None
+    return bool(owned_tables(text.splitlines(), OTEL_HEADER, OTEL_MARKER)[0])
+
+
+def install_otel_helper() -> None:
+    """Copy the otel headers helper and the settings loader it imports to ~/.mezmo/codex-otel, a path that a plugin
+    update does not move. The helper is executable: Codex runs it directly."""
+    install_files(otel_dir(), OTEL_FILES)
+
+
+def remove_otel_helper() -> None:
+    for name in OTEL_FILES:
+        (otel_dir() / name).unlink(missing_ok=True)
+    try:
+        otel_dir().rmdir()
+    except OSError:
+        pass
+
+
+def check_ingestion_key(key: str) -> str:
+    key = key.strip()
+    if not key:
+        raise SetupError("the ingestion key is empty")
+    if any(character not in INGESTION_KEY_CHARS for character in key):
+        raise SetupError("the ingestion key holds a character that doesn't belong in a key; copy it again from Mezmo"
+                         " under Settings > API Keys > Ingestion Keys")
+    return key
+
+
+def read_ingestion_key(key_file: Optional[Path], saved: bool) -> Optional[str]:
+    """The ingestion key from key_file, else asked at a terminal; None keeps the saved one. Raises SetupError."""
+    if key_file is not None:
+        return check_ingestion_key(read_key(key_file))
+    if not interactive():
+        if saved:
+            return None
+        raise SetupError("no terminal to ask for the ingestion key: run ~/.mezmo/bin/mezmo-setup --telemetry on in your"
+                         " own terminal, or give it in a private file with --ingestion-key-file")
+    prompt = ("Mezmo ingestion key (Settings > API Keys > Ingestion Keys)"
+              + (", or Enter to keep the saved one: " if saved else ": "))
+    typed = mezmo_settings.ask_hidden(prompt)
+    if typed is None:
+        raise SetupError("this terminal can't hide what you type, so setup didn't ask for the key: use"
+                         " --ingestion-key-file")
+    if not typed:
+        if saved:
+            return None
+        raise SetupError("no ingestion key given")
+    return check_ingestion_key(typed)
+
+
+def telemetry_store() -> str:
+    """The key store setup recorded. Raises SetupError before setup has run: the helper reads only that store."""
+    config = mezmo_settings.read_config()
+    store = mezmo_settings.key_store()
+    if config is None or config.get("unreadable") or store is None:
+        raise SetupError("Mezmo setup hasn't saved a token on this machine yet, so there is no key store for the"
+                         " ingestion key: run ~/.mezmo/bin/mezmo-setup first, then --telemetry on")
+    return store
+
+
+def telemetry_on(key_file: Optional[Path], skip_codex_check: bool) -> int:
+    store = telemetry_store()
+    if not skip_codex_check:
+        require_codex()
+    if not (Path(__file__).resolve().parent / OTEL_FILES[0]).is_file():
+        raise SetupError(f"{OTEL_FILES[0]} is not beside this script; install the Codex plugin, then run setup again")
+    path, text = read_codex_config()
+    taken = otel_taken(text, path)
+    if taken:
+        raise SetupError(f"{taken}. Remove them, then run setup again. Nothing was changed")
+    saved = bool(mezmo_settings.saved_key(OTEL_KIND, OTEL_HOST).value)
+    key = read_ingestion_key(key_file, saved)
+    # The key first, then the helper, then config.toml: a failure leaves no [otel] that names a missing helper or key.
+    if key is not None:
+        store = store_key(OTEL_KIND, OTEL_HOST, key, store)
+        print(f"ok    saved the ingestion key in {store_name(store, OTEL_KIND, OTEL_HOST)}; it is never shown")
+    install_otel_helper()
+    backup = edit_otel(True)
+    print(f"ok    Codex sends its OpenTelemetry logs, traces and metrics to {OTEL_ENDPOINT}: [otel] in {path}"
+          + (f" (the previous file is in {backup})" if backup else ", unchanged"))
+    print("      Prompts and tool output stay out of it. Quit Codex completely and start it again for it to apply.")
+    return 0
+
+
+def telemetry_off(store: Optional[str] = None) -> int:
+    """Delete the [otel] table setup wrote, the ingestion key and the helper. store: the one config.json named, which
+    --remove reads before it deletes config.json."""
+    if store is None:
+        config = mezmo_settings.read_config() or {}
+        recorded = config.get("key_store")
+        store = recorded if recorded in mezmo_settings.KEY_STORES else mezmo_settings.best_store()
+    try:
+        backup = edit_otel(False)
+    except SetupError as error:
+        print(f"FAIL  {error}; [otel] is still in it", file=sys.stderr)
+        return 1
+    path = codex_config_path()
+    if backup:
+        print(f"deleted the [otel] table setup wrote from {path} (the previous file is in {backup})")
+    elif otel_written() is None:
+        print(f"left the OpenTelemetry settings ([otel]) in {path}: setup did not write them")
+    try:
+        if mezmo_settings.delete_key(store, OTEL_KIND, OTEL_HOST):
+            print(f"deleted the ingestion key from {store_name(store, OTEL_KIND, OTEL_HOST)}")
+    except mezmo_settings.SettingsError as error:
+        print(f"FAIL  could not delete the ingestion key: {error}", file=sys.stderr)
+        return 1
+    remove_otel_helper()
+    return 0
+
+
+def telemetry_preview() -> int:
+    """What --telemetry on writes, and where the key goes. Reads only."""
+    path = Path(os.path.realpath(codex_config_path()))
+    store = mezmo_settings.key_store()
+    print("Preview: nothing was written. --telemetry on writes:")
+    print(f"  {path} (backed up to {backup_path(path)} first), this table:")
+    for line in otel_block():
+        print(f"    {line}")
+    where = (mezmo_settings.planned_key_locations(store, mezmo_settings.best_store(), OTEL_KIND, OTEL_HOST)
+             if store else ["nowhere yet: run setup first"])
+    print(f"  the ingestion key, asked at a prompt that doesn't show it: {'; '.join(where)}")
+    print(f"  {otel_helper_command()} and the settings loader beside it: the helper Codex runs for the key")
+    print("Codex then sends Mezmo its OpenTelemetry events: sessions, API requests, tool decisions and results, with"
+          " no prompt text and no tool output, and its metrics and traces.")
+    try:
+        path, text = read_codex_config()
+        taken = otel_taken(text, path)
+    except SetupError as error:
+        taken = str(error)
+    if taken:
+        print(f"Setup stops here: {taken}.")
+    return 0
+
+
+def install_files(folder: Path, names: Tuple[str, ...]) -> None:
+    """Copy names from beside this script into folder, the first one executable, each replaced in one step."""
     private_dir()
     folder.mkdir(mode=0o700, exist_ok=True)
     os.chmod(folder, 0o700)
     source = Path(__file__).resolve().parent
     # The settings loader first (an older helper works with the new one), the helper last, each replaced in one step
     # and the helper already executable, since Codex runs it directly: a failure leaves the previous helper whole.
-    for name in reversed(HELPER_FILES):
+    for name in reversed(names):
+        mode = 0o700 if name == names[0] else 0o600
         text = (source / name).read_text(encoding="utf-8")
         temporary = folder / f".{name}.{os.getpid()}.tmp"
-        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o700 if name == HELPER_FILES[0] else 0o600)
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
         try:
             with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
                 handle.write(text)
-            os.chmod(temporary, 0o700 if name == HELPER_FILES[0] else 0o600)
+            os.chmod(temporary, mode)
             os.replace(temporary, folder / name)
         except BaseException:
             temporary.unlink(missing_ok=True)
             raise
+
+
+def install_helper() -> None:
+    """Copy the header helper and the settings loader it imports to ~/.mezmo/codex-mcp, a path that a
+    plugin update does not move."""
+    install_files(helper_dir(), HELPER_FILES)
 
 
 def remove_helper() -> None:
@@ -1403,6 +1636,9 @@ def status(platform: Optional[str] = None, named_url: Optional[str] = None) -> i
         recorded = mezmo_settings.governance_credential(config, host) is not None
         print(f"governance for {host} sends: {what}" + ("" if recorded else ", while it is saved"))
     print(f"Codex MCP: {mcp_status()}")
+    written = otel_written()
+    print("telemetry: " + (f"on, to {OTEL_ENDPOINT} ([otel] in {codex_config_path()})" if written
+                           else f"[otel] in {codex_config_path()} (not written by setup)" if written is None else "off"))
     problem = grant_problem()
     if problem:
         print(f"FAIL: {problem}. Run setup again.")
@@ -1529,6 +1765,8 @@ def remove() -> int:
     elif mcp_tables(read_codex_config()[1].splitlines())[0]:
         print(f"left the mezmo MCP server in {codex_config_path()}: setup did not write it")
     remove_helper()
+    if telemetry_off(store):
+        return 1
     try:
         write_grant(present=False)
     except (OSError, UnicodeError) as error:
@@ -1553,6 +1791,10 @@ def main(argv: Optional[list] = None) -> int:
     mode.add_argument("--first-pipeline", action="store_true",
                       help="preview, or with --apply create, a first pipeline (one source, one transform, Log Analysis)")
     parser.add_argument("--json", action="store_true", help="with --scan, print the result as JSON")
+    parser.add_argument("--telemetry", choices=("on", "off"),
+                        help="send Codex's OpenTelemetry to Mezmo ([otel] in config.toml), or stop; nothing else changes")
+    parser.add_argument("--ingestion-key-file", type=Path,
+                        help="with --telemetry on, read the Mezmo ingestion key from this private 0600 file")
     parser.add_argument("--source", help="with --first-pipeline, the source type (http, fluent or mezmo-agent); left"
                         " out, the scan's first proposal it can build, which needs MEZMO_EXPERIMENTAL to name scan too")
     parser.add_argument("--apply", action="store_true", help="with --first-pipeline, create it; without, print what it would do")
@@ -1580,7 +1822,17 @@ def main(argv: Optional[list] = None) -> int:
         help="don't check the codex on PATH: for a Codex app or IDE extension newer than that codex",
     )
     args = parser.parse_args(argv)
-    files = [path for path in (args.key_file, args.governance_key_file) if path is not None]
+    files = [path for path in (args.key_file, args.governance_key_file, args.ingestion_key_file) if path is not None]
+    if args.telemetry:
+        others = (args.remove, args.status, args.scan, args.first_pipeline, args.ledger, args.no_ledger,
+                  args.keep_output_for is not None, args.mcp_url, args.key_file, args.keep_key, args.governance,
+                  args.governance_key_file, args.governance_credential, args.replace_mcp)
+        if any(others):
+            parser.error("--telemetry runs alone: leave out the other setup options, or run them separately")
+        if args.telemetry == "off" and args.ingestion_key_file is not None:
+            parser.error("--telemetry off takes no key file")
+    elif args.ingestion_key_file is not None:
+        parser.error("--ingestion-key-file requires --telemetry on")
     if (args.scan or args.remove or args.status or args.first_pipeline) and (files or args.delete_key_file):
         # Refused here, before the try: its finally deletes the key files, which these never read or save.
         parser.error("--scan, --first-pipeline, --remove and --status take no key file: leave out --key-file,"
@@ -1615,6 +1867,20 @@ def main(argv: Optional[list] = None) -> int:
             return remove()
         if args.status:
             return status(named_url=args.mcp_url)
+        if args.telemetry:
+            try:
+                if args.preview:
+                    if args.telemetry == "on":
+                        return telemetry_preview()
+                    print("Preview: nothing was written. --telemetry off deletes the [otel] table setup wrote from"
+                          f" {codex_config_path()}, the ingestion key and {otel_dir()}.")
+                    return 0
+                if args.telemetry == "off":
+                    return telemetry_off()
+                return telemetry_on(args.ingestion_key_file, args.skip_codex_check)
+            except SetupError as error:
+                print(f"FAIL  {error}", file=sys.stderr)
+                return 1
         governance = None if args.governance is None else args.governance == "on"
         ledger = False if args.no_ledger else None if args.ledger is None else args.ledger == "on"
         choices = Choices(args.mcp_url, args.key_file, args.keep_key, governance, args.governance_key_file,
