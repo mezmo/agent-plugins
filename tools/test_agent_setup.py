@@ -376,6 +376,23 @@ class SetupTests(unittest.TestCase):
                     self.assertEqual((folder / name).read_text(), "# the person's own file\n")
                     self.assertIn(name, shown.getvalue())
 
+    def test_an_agent_config_naming_a_key_twice_is_not_rewritten(self) -> None:
+        # The files install merges into, as setup runs it: json.loads keeps the last of two keys.
+        stand_in = cli.Installer(lambda: None, list, list, "")
+        self.patch(cli, "INSTALLERS", {**cli.INSTALLERS, "pi": stand_in})
+        self.patch(cli.doctor, "binary_version", lambda path: (2, 5, 1))
+        for agent, relative in (("cursor", ".cursor/hooks.json"), ("opencode", ".config/opencode/opencode.json")):
+            with self.subTest(agent=agent):
+                path = self.home / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                text = '{"theme": "dark", "theme": "light", "plugins": []}'
+                path.write_text(text)
+                self.save({"key_store": "file"}, FAKE_TOKEN)
+                code, out, err = self.setup(agent, "--governance", "off")
+                self.assertEqual(code, 1, out + err)
+                self.assertIn("twice", out + err)
+                self.assertEqual(path.read_text(), text)
+
     def test_a_copy_changed_since_setup_stays_and_an_upgrade_replaces_setups_own(self) -> None:
         source = self.scratch / "release" / "mezmo_settings.py"
         source.parent.mkdir()
