@@ -92,6 +92,8 @@ def parse(args: List[str]) -> Options:
             # Setup would read the last one, while a retry line quotes each: one never checked could hold a secret.
             raise ValueError(f"setup: give {name} once")
         seen.add(name)
+        if not OPTIONS[name] and value is not None:
+            raise ValueError(f"setup: {name} takes no value")
         if OPTIONS[name] and value is None:
             if not rest:
                 raise ValueError(f"setup: {name} needs a value")

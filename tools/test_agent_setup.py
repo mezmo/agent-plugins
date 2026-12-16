@@ -938,6 +938,16 @@ class SetupTests(unittest.TestCase):
         self.assertIn("stays on", out)
         connect.assert_not_called()
 
+    def test_a_switch_takes_no_value(self) -> None:
+        # Round 12: --preview=no and --no-ledger=false read as the bare flag; setup refuses them.
+        for option in ("--preview=no", "--no-ledger=false", "--no-ledger="):
+            with self.subTest(option=option):
+                self.save({"key_store": "file"}, FAKE_TOKEN)
+                code, out, err = self.setup("cursor", option)
+                self.assertEqual(code, 2, out + err)
+                self.assertIn("takes no value", err)
+                self.assertEqual(self.config(), {"key_store": "file"})
+
     def test_a_new_token_for_a_governed_host_is_registered_first(self) -> None:
         # Governance on the personal access token: the new one must have its agent before it replaces the old.
         for refused in (False, True):
