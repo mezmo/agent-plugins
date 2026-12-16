@@ -2416,6 +2416,40 @@ class TypeScriptAgentTests(DoctorTestCase):
         self.assertNotIn("OpenCode read it", result.stdout)
         self.assertStatus(result, "MEZMO_GOVERNANCE_TOKEN", "info")
 
+    def test_a_malformed_agent_config_fails_that_agent_and_the_doctor_goes_on(self) -> None:
+        # The settings check asks each agent which settings it reads; a config it can't parse is that agent's
+        # FAIL, never a traceback that ends the report for every agent (sd:13342).
+        self.agent("opencode", "opencode v2.5.1")
+        self.agent("pi", "1.3.0")
+        self.agent("cursor-agent", "2026.10.14")
+        for relative in (".config/opencode/opencode.json", ".pi/agent/settings.json"):
+            with self.subTest(relative=relative):
+                for other in (".config/opencode/opencode.json", ".pi/agent/settings.json"):
+                    (self.home / other).unlink(missing_ok=True)
+                self.write(relative, "{")
+                result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
+                self.assertNotIn("Traceback", result.stderr)
+                name = "OpenCode" if "opencode" in relative else "Pi"
+                line = self.assertStatus(result, f"{name} settings", "FAIL")
+                self.assertIn("could not parse", line)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                # The report went on: the next agents were checked.
+                self.assertTrue(self.lines(result, "Cursor"), result.stdout)
+
+    def test_an_unreadable_saved_config_fails_where_the_plugin_follows_it(self) -> None:
+        # ledger.ts blocks every call when ~/.mezmo/config.json can't be read (savedGovernance): no ok line.
+        self.agent("opencode", "opencode v2.5.1")
+        self.opencode_folder()
+        self.write(".config/opencode/opencode.json", {"plugins": [{"package": "./mezmo-governance"}]})
+        folder = self.home / ".mezmo"
+        folder.mkdir(mode=0o700)
+        (folder / "config.json").write_text("{")
+        result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
+        self.assertIn("can't be read", self.assertStatus(result, "OpenCode options", "FAIL"))
+        line = self.assertStatus(result, "saved settings", "FAIL")
+        self.assertIn("OpenCode", line)
+        self.assertEqual(result.returncode, 1, result.stdout)
+
     def test_opencode_2_problems_fail(self) -> None:
         self.agent("opencode", "opencode v2.0.25")
         self.opencode_folder()

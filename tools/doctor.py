@@ -676,11 +676,30 @@ def reads_saved_settings(agent: str) -> bool:
     return mezmo_agent_ledger.saved_settings()
 
 
+def saved_config_unreadable() -> bool:
+    """Whether ~/.mezmo/config.json is there but can't be read, which the hooks that follow it fail closed on."""
+    # The hooks' "ignoring config.json" warning would repeat here: the caller's line says it once.
+    with contextlib.redirect_stderr(io.StringIO()):
+        config = codex_settings.read_config()
+    return bool(config and config.get("unreadable"))
+
+
 def check_settings(report: Report, agents: tuple = ()) -> bool:
     """The shell variables the other agents read. Unset is a failure only when one of those is installed."""
     present = [agent for agent in agents if agent.readme not in OWN_SETUP and shutil.which(agent.binary)]
-    saved = [agent.name for agent in present if reads_saved_settings(agent.readme)]
-    readers = [agent.name for agent in present if agent.name not in saved]
+    saved, readers = [], []
+    for agent in present:
+        try:
+            (saved if reads_saved_settings(agent.readme) else readers).append(agent.name)
+        except Unknown as error:
+            # Its own config can't be parsed: that agent's FAIL; the report goes on for every other.
+            report.line("FAIL", f"{agent.name} settings", f"can't tell which Mezmo settings it reads: {error}",
+                        "fix the file, then run the doctor again", stops=False)
+    if saved and saved_config_unreadable():
+        # Their hooks fail closed on it, as ledger.ts and mezmo_agent_ledger.py do: every call is blocked.
+        report.line("FAIL", "saved settings", f"{shown(codex_settings.config_path())} can't be read, so"
+                    f" {', '.join(saved)} {'blocks' if len(saved) == 1 else 'block'} every call",
+                    "fix or delete it, then run ./mezmo-governance setup <agent> again", stops=False)
     ready = True
     for name, fix in (
         ("MEZMO_GOVERNANCE_URL", f"export MEZMO_GOVERNANCE_URL={DEFAULT_URL}"),
@@ -1955,6 +1974,12 @@ def check_opencode(report: Report, version: Optional[tuple]) -> Optional[list]:
             report.line("FAIL", "OpenCode plugin", f"{shown(folder)} has no index.ts", "copy the opencode folder as in opencode/README.md")
         saved = ((folder / "mezmo-governance" / "ledger.ts").is_file() and not opencode_governance_options(options)
                  and codex_settings.read_config() is not None)
+        if saved and saved_config_unreadable():
+            # ledger.ts savedGovernance: an unreadable config.json is governance on with a problem, every call blocked.
+            report.line("FAIL", "OpenCode options", f"none set, so the plugin follows {shown(codex_settings.config_path())},"
+                        " which can't be read: it blocks every call",
+                        "fix or delete it, then run ./mezmo-governance setup opencode again")
+            continue
         if saved:
             # setup opencode wrote no options: the plugin follows ~/.mezmo/config.json (ledger.ts savedGovernance).
             report.line("ok", "OpenCode options", f"none set; the plugin follows the settings setup saved in"
