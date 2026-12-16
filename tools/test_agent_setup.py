@@ -266,6 +266,38 @@ class SetupTests(unittest.TestCase):
                 self.assertIn("setup did not write", err)
                 self.assertEqual(tree(self.home), before)
 
+    def test_a_malformed_url_in_an_agents_entry_is_refused_cleanly(self) -> None:
+        # Round 16 advisory: an existing mezmo entry whose URL a URL parser refuses (an unclosed IPv6 bracket)
+        # raised ValueError through setup: a traceback, not a refusal. Now exit 1, nothing written, no traceback.
+        bad = "https://[mcp.dev.example.test/mcp"
+        entries = {
+            "cursor": json.dumps({"mcpServers": {"mezmo": {
+                "url": bad, "headers": {"Authorization": "Token ${env:MEZMO_MCP_TOKEN_MCP_DEV_EXAMPLE_TEST}"}}}}),
+            "goose": ("extensions:\n  mezmo:\n    name: mezmo\n    type: streamable_http\n"
+                      f'    uri: "{bad}"\n    headers:\n'
+                      '      Authorization: "Token ${MEZMO_MCP_TOKEN_MCP_DEV_EXAMPLE_TEST}"\n    enabled: true\n'),
+            "opencode": json.dumps({"mcp": {"servers": {"mezmo": {
+                "type": "remote", "url": bad,
+                "headers": {"Authorization": "Token {env:MEZMO_MCP_TOKEN_MCP_DEV_EXAMPLE_TEST}"}}}}}),
+        }
+        stand_in = cli.Installer(lambda: None, list, list, "")
+        for agent, text in entries.items():
+            with self.subTest(agent=agent):
+                self.setUp()
+                self.patch(cli, "INSTALLERS", {**cli.INSTALLERS, "opencode": stand_in})
+                self.save({"key_store": "file"}, FAKE_TOKEN)
+                path = self.home / MCP_FILES[agent]
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+                before = tree(self.home)
+                try:
+                    code, out, err = self.setup(agent, "--governance", "off")
+                except ValueError as error:
+                    self.fail(f"setup {agent} raised {error!r}")
+                self.assertEqual(code, 1, out + err)
+                self.assertIn("can't be read", err)
+                self.assertEqual(tree(self.home), before)
+
     # --- each agent ---------------------------------------------------------------------------------
 
     def test_each_agent_is_set_up(self) -> None:
