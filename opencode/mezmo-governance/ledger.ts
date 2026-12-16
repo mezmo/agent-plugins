@@ -8,7 +8,7 @@
 // and gives up waiting after that long. Nothing is kept for a retry.
 
 import { execFile } from "node:child_process";
-import { lstat, readFile } from "node:fs/promises";
+import { lstat, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -417,17 +417,34 @@ async function readKey(store: string, kind: string, host: string): Promise<KeyRe
   return store === "file" ? keyFile(join(settingsDir(), "keys", `${host.replaceAll(":", "_")}.${kind}`)) : NONE;
 }
 
-const cache = new Map<string, { at: number; key: Promise<KeyRead> }>();
+const cache = new Map<string, { at: number; stamp: string; key: Promise<KeyRead> }>();
 
-// One key of this kind saved for host, read at most once a minute.
-function cachedKey(store: string, kind: string, host: string): Promise<KeyRead> {
+// Which config.json this is: setup replaces it (a new file) after it saves a key, so a new one means the keys
+// may have changed too. "none" when it can't be read.
+async function configStamp(): Promise<string> {
+  try {
+    const info = await stat(join(settingsDir(), "config.json"), { bigint: true });
+    return `${info.dev}:${info.ino}:${info.mtimeNs}:${info.size}`;
+  } catch {
+    return "none";
+  }
+}
+
+// One key of this kind saved for host. A key file is read on each call: a stat and a small read. A keychain or
+// keyring key, which takes a process to read, at most once a minute while config.json stays the same one, so a
+// token setup swaps in is sent from the next call, never another account's for a minute (sd:14498).
+async function cachedKey(store: string, kind: string, host: string): Promise<KeyRead> {
+  if (store === "file") {
+    return readKey(store, kind, host);
+  }
   const name = `${settingsDir()}|${store}|${kind}|${host}`;
+  const stamp = await configStamp();
   const found = cache.get(name);
-  if (found && Date.now() - found.at < KEY_CACHE_MS) {
+  if (found && found.stamp === stamp && Date.now() - found.at < KEY_CACHE_MS) {
     return found.key;
   }
   const key = readKey(store, kind, host);
-  cache.set(name, { at: Date.now(), key });
+  cache.set(name, { at: Date.now(), stamp, key });
   return key;
 }
 

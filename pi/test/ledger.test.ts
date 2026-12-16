@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rename, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -422,4 +422,64 @@ test("another agent's setup is no consent: Pi and OpenCode send nothing until th
     assert.equal(await withHome(home, port, () => savedGovernance(undefined, agent)), null);
   }
   assert.deepEqual(seen, []);
+});
+
+test("a token setup swaps in is sent at once, from a key file or the keychain (sd:14498)", async (t) => {
+  // The key cache kept the old token for up to a minute: after setup saved account B's token, a running plugin
+  // sent the Ledger and Governance calls under account A. setup saves the key, then replaces config.json.
+  const names = ["HOME", "PATH", "MEZMO_MCP_URL", "MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN"];
+  const before = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  t.after(() => {
+    for (const [name, value] of Object.entries(before)) {
+      if (value === undefined) {
+        delete process.env[name];
+      } else {
+        process.env[name] = value;
+      }
+    }
+  });
+  delete process.env.MEZMO_GOVERNANCE_URL;
+  delete process.env.MEZMO_GOVERNANCE_TOKEN;
+  const host = "api.example.test";
+  const mcp = "https://mcp.example.test/mcp";
+  for (const store of ["file", "keychain"]) {
+    const home = await mkdtemp(join(tmpdir(), "mezmo-swap-"));
+    const bin = join(home, "bin");
+    await mkdir(join(home, ".mezmo", "keys"), { recursive: true, mode: 0o700 });
+    await mkdir(bin);
+    // A stand-in for macOS security: prints the token the keychain holds now.
+    await writeFile(join(bin, "security"), `#!/bin/sh\ncat "${join(home, "keychain")}"\n`);
+    await chmod(join(bin, "security"), 0o755);
+    process.env.HOME = home;
+    process.env.MEZMO_MCP_URL = mcp;
+    process.env.PATH = `${bin}:${before.PATH ?? ""}`;
+    const save = async (token: string) => {
+      if (store === "file") {
+        const path = join(home, ".mezmo", "keys", `${host}.pat`);
+        await writeFile(path, `${token}\n`);
+        await chmod(path, 0o600);
+      } else {
+        await writeFile(join(home, "keychain"), `${token}\n`);
+      }
+      // As mezmo_settings.write_config: a new file put in place.
+      const config = {
+        ledger: true,
+        key_store: store,
+        governance: { [host]: true },
+        governance_credential: { [host]: "pat" },
+        agent_mcp_urls: { pi: mcp },
+      };
+      await writeFile(join(home, ".mezmo", "config.json.new"), JSON.stringify(config));
+      await rename(join(home, ".mezmo", "config.json.new"), join(home, ".mezmo", "config.json"));
+    };
+    const sent = async () => {
+      const target = await ledgerTarget("pi");
+      const governance = await savedGovernance(undefined, "pi");
+      return `${store}: Ledger ${target?.key} Governance ${governance && "token" in governance ? governance.token : "-"}`;
+    };
+    await save("sts_fake-account-A-0001");
+    assert.equal(await sent(), `${store}: Ledger sts_fake-account-A-0001 Governance sts_fake-account-A-0001`);
+    await save("sts_fake-account-B-0002");
+    assert.equal(await sent(), `${store}: Ledger sts_fake-account-B-0002 Governance sts_fake-account-B-0002`);
+  }
 });
