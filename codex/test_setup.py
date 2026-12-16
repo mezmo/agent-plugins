@@ -1495,6 +1495,9 @@ class SwitchOffTests(NonInteractiveCase):
                     path.write_text(text, encoding="utf-8")
                     mezmo_settings.write_config(self.saved)
                     for argv in self.off_skill_commands():
+                        code, out = self.main("--preview", *argv)
+                        self.assertEqual(code, 0, out)
+                        self.assertNotIn("FAIL", out)
                         code, out = self.main(*argv)
                         self.assertEqual(code, 0, out)
                         self.assertEqual(path.read_text(encoding="utf-8"), text)
@@ -3936,7 +3939,10 @@ class TomlFormsTests(NonInteractiveCase):
                     else:
                         with self.assertRaises(mezmo_setup.SetupError):
                             mezmo_setup.edit_mcp(None)
-                        self.assertIsNotNone(mezmo_setup.mcp_taken())
+                        self.assertIn("in or beside the mezmo MCP server it wrote", mezmo_setup.mcp_taken())
+                        self.assertIn("with settings setup did not write", mezmo_setup.mcp_status())
+                        # Still setup's entry: its grant is checked, and this test wrote none.
+                        self.assertIn(mezmo_settings.CODEX_HELPER_GRANT, mezmo_setup.grant_problem())
                     self.assertEqual(self.codex_config(), before)
                     (self.codex / "config.toml.mezmo-backup").unlink(missing_ok=True)
 
