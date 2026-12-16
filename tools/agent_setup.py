@@ -352,8 +352,11 @@ def later_refusal(agent: str, url: str, host: str, config: dict, install: Callab
     if agent_mcp.mcp_agent(agent) is None:
         return None
     store = config.get("key_store") if config.get("key_store") in mezmo_settings.KEY_STORES else None
-    if agent == "opencode" and (store or mezmo_settings.best_store(platform)) != mezmo_settings.KEY_FILE:
-        return None  # No OpenCode entry is written for a token outside a key file (agent_mcp.opencode_auth).
+    if agent == "opencode" and store not in (None, mezmo_settings.KEY_FILE):
+        # No OpenCode entry is written for a token outside a key file (agent_mcp.opencode_auth), and a store
+        # config.json names never falls back to one (mezmo_setup.store_key). With none named, a keyring that
+        # does not answer falls back to a key file, so the entry may be written: it is checked.
+        return None
     try:
         agent_mcp.new_text(agent, url, agent_mcp.file_auth(host) if agent == "opencode" else None)
     except (mezmo_settings.SettingsError, OSError) as error:

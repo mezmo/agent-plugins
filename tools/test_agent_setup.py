@@ -794,21 +794,31 @@ class SetupTests(unittest.TestCase):
         # install can't read, or a Goose extension setup did not write is refused before the token prompt, so
         # ~/.mezmo and the agent's files stay byte for byte (sd:13342 round 8). Before, setup cursor for dev saved
         # the dev environment and installed the hook, then refused the MCP server: production calls went to dev.
+        # Round 9: with no store named, a keyring that does not answer falls back to a key file, so OpenCode's
+        # entry is checked too; a missing Pi refuses while the install is planned.
         own = {"mcpServers": {"mezmo": {"url": mezmo_settings.PRODUCTION_MCP_URL,
                                         "headers": {"Authorization": "Token my-own"}}}}
+        own_opencode = {"mcp": {"servers": {"mezmo": {"url": mezmo_settings.PRODUCTION_MCP_URL,
+                                                      "headers": {"Authorization": "Token my-own"}}}}}
+        keyring = {"best_store": mezmo_settings.KEYCHAIN}
+        stand_in = cli.Installer(lambda: None, list, list, "")
         cases = {
-            "own MCP server": ("cursor", ".cursor/mcp.json", json.dumps(own)),
-            "hooks.json not JSON": ("cursor", ".cursor/hooks.json", "{not json"),
+            "own MCP server": ("cursor", ".cursor/mcp.json", json.dumps(own), {}),
+            "hooks.json not JSON": ("cursor", ".cursor/hooks.json", "{not json", {}),
             "own Goose extension": ("goose", ".config/goose/config.yaml",
-                                    "extensions:\n  mezmo:\n    uri: https://mcp.mezmo.com/mcp\n"),
+                                    "extensions:\n  mezmo:\n    uri: https://mcp.mezmo.com/mcp\n", {}),
+            "OpenCode, keyring to file": ("opencode", ".config/opencode/opencode.json", json.dumps(own_opencode),
+                                          {**keyring, "installer": stand_in}),
+            "Pi not on PATH": ("pi", ".pi/agent/settings.json", "{}", {"which": None}),
         }
-        for name, (agent, relative, text) in cases.items():
+        for name, (agent, relative, text, case) in cases.items():
             with self.subTest(case=name):
                 shutil.rmtree(self.home)
                 self.home.mkdir()
                 # A production setup ran before: its config.json and key stay as they are.
-                self.save({"key_store": "file", "ledger": True, "governance": {"api.mezmo.com": True},
-                           "agent_mcp_urls": {"copilot": mezmo_settings.PRODUCTION_MCP_URL}})
+                saved = {"ledger": True, "governance": {"api.mezmo.com": True},
+                         "agent_mcp_urls": {"copilot": mezmo_settings.PRODUCTION_MCP_URL}}
+                self.save(saved if "best_store" in case else {**saved, "key_store": "file"})
                 production = self.home / ".mezmo" / "keys" / "api.mezmo.com.pat"
                 production.write_text(OLD_TOKEN + "\n")
                 production.chmod(0o600)
@@ -818,7 +828,18 @@ class SetupTests(unittest.TestCase):
                 before = tree(self.home)
                 self.prompts.clear()
                 self.typed[:] = [FAKE_TOKEN]
-                code, out, err = self.setup(agent, "--governance", "off")
+                with contextlib.ExitStack() as stack:
+                    if "best_store" in case:
+                        stack.enter_context(mock.patch.object(
+                            mezmo_settings, "best_store", lambda platform=None, store=case["best_store"]: store))
+                    if "installer" in case:
+                        stack.enter_context(mock.patch.object(
+                            cli, "INSTALLERS", {**cli.INSTALLERS, agent: case["installer"]}))
+                    if "which" in case:
+                        real = cli.shutil.which
+                        stack.enter_context(mock.patch.object(
+                            cli.shutil, "which", lambda name, *a, **k: None if name == agent else real(name, *a, **k)))
+                    code, out, err = self.setup(agent, "--governance", "off")
                 self.assertEqual(code, 1, out + err)
                 self.assertEqual(tree(self.home), before)
                 self.assertIn("Nothing was saved or changed", err)

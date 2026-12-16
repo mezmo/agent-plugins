@@ -878,7 +878,9 @@ def pi() -> Installer:
     def install() -> list:
         if installed():
             return []
-        return [Step(f"pi install {shown(source)}", (settings(),), lambda: run_cli(need("pi"), "install", str(source)))]
+        # Found while planning, so a dry run, and setup pi before its first write, refuse a missing Pi.
+        binary = need("pi")
+        return [Step(f"pi install {shown(source)}", (settings(),), lambda: run_cli(binary, "install", str(source)))]
 
     def uninstall() -> list:
         if source not in doctor.pi_packages():
