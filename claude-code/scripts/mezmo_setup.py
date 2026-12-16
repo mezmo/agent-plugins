@@ -1253,9 +1253,13 @@ def switch_target(args: argparse.Namespace, cwd: pathlib.Path) -> Tuple[str, Opt
                          "new Claude Code session") from error
     try:
         return url, ms.key_scope(ms.api_host(url), account)
-    except ms.SettingsError:
+    except ms.SettingsError as error:
         if args.governance == "on":
             raise
+        if args.mcp_url:
+            # A URL named here but unreadable names no environment: never read it as every environment.
+            raise SetupError(f"{error}. Nothing was changed: give the full MCP URL, starting with"
+                             " https://") from error
         return url, None
 
 
@@ -1585,6 +1589,10 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
             if env is not None and not isinstance(env, dict):
                 raise SetupError(f"{path} has an env that isn't an object; fix it, then run setup again.")
             kept = str((env or {}).get(ms.MCP_URL_ENV) or "").strip() or None
+            if kept is None and args.here:
+                # --account alone for this directory pins the URL it uses now, from a settings file: a later change
+                # to the user default then can't move it away from the account and token it was set up with.
+                kept = settings_mcp_url(cwd)[0]
             value = None if args.default else args.mcp_url.strip() if args.mcp_url else kept
             if value is not None:
                 ms.api_base(value)
@@ -1600,7 +1608,7 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
             guard_move(cwd, path, values, move=again, terminal=again)
             # One write: stopped between two, the directory would be on one environment with another's account.
             changed = set_env(path, values)
-            what = f"MEZMO_MCP_URL={value}" if value else f"no MEZMO_MCP_URL, so {after}"
+            what = f"MEZMO_MCP_URL={ms.shown_url(value)}" if value else f"no MEZMO_MCP_URL, so {ms.shown_url(after)}"
             what += (f" and MEZMO_ACCOUNT={account}" if account
                      else ", MEZMO_ACCOUNT empty to name none" if named == "" else ", no MEZMO_ACCOUNT")
             print(f"ok    {what} in {path}" + ("" if changed else ", already so"))
