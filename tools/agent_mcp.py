@@ -5,7 +5,8 @@ Each entry's Authorization header names the environment variable MEZMO_MCP_TOKEN
 so no file holds the token; setup then says how to set the variable from the key store. Setup's entry is the one
 whose header is exactly that reference: any other entry named mezmo is the person's own, and setup neither replaces
 nor removes it. Antigravity CLI and Pi get none: Antigravity can read an MCP header from neither a file nor the
-environment (sd:13272), and Pi has no MCP client.
+environment (sd:13272), and Pi has no MCP client. OpenCode's background service sees no shell variables, so its
+header names the 0600 key file setup saved ({file:}), and with the token in another store it gets no entry.
 
 Ported from build/sd-13270 (ruling #122007), where each row cites the agent's documentation.
 """
@@ -21,6 +22,7 @@ from typing import Any, Callable, List, NamedTuple, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "codex"))
 import mezmo_settings  # noqa: E402
+import mezmo_setup  # noqa: E402
 from mezmo_settings import SettingsError, write_private  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -77,7 +79,8 @@ MCP_AGENTS: Tuple[McpAgent, ...] = (
     # http server's headers from the environment.
     McpAgent("droid", "Droid", lambda: doctor.droid_dir() / "mcp.json", ("mcpServers",), "url",
              {"type": "http", "url": "{url}", "headers": {"Authorization": f"Token ${{{MCP_TOKEN_ENV}}}"}}),
-    # https://opencode.ai/docs/config/#variables: {env:NAME} in opencode.json; 2.x reads mcp.servers.<name>.
+    # https://opencode.ai/docs/config/#variables: {env:NAME} and {file:path} in opencode.json; 2.x reads
+    # mcp.servers.<name>. Setup writes {file:} (opencode_auth); this {env:} form is what it prints to add by hand.
     McpAgent("opencode", "OpenCode", lambda: doctor.opencode_dir() / "opencode.json", ("mcp", "servers"), "url",
              {"type": "remote", "url": "{url}", "headers": {"Authorization": f"Token {{env:{MCP_TOKEN_ENV}}}"}}),
     # https://goose-docs.ai/docs/guides/config-files: ~/.config/goose/config.yaml (Windows
@@ -102,19 +105,54 @@ def filled(value: Any, url: str) -> Any:
     return url if value == "{url}" else value
 
 
+def file_auth(host: str) -> str:
+    """OpenCode's Authorization for the key file of host: {file:} reads the file where OpenCode starts, its
+    background service too, so the token is never in the config."""
+    return f"Token {{file:{mezmo_settings.key_path(mezmo_settings.PAT, host)}}}"
+
+
+def _setup_auth(agent: McpAgent, value: object) -> bool:
+    """Whether value is an Authorization setup writes: the variable reference, or OpenCode's key file one."""
+    if value == agent.auth:
+        return True
+    found = re.fullmatch(r"Token \{file:(.+)\}", value) if agent.name == "opencode" and isinstance(value, str) else None
+    return found is not None and Path(found.group(1)).parent == mezmo_settings.settings_dir() / "keys"
+
+
+def opencode_auth(host: str, store: str) -> Tuple[Optional[str], Optional[str]]:
+    """(the Authorization for OpenCode's entry, None) when the token sits in a key file only its owner reads, else
+    (None, why there is no entry). OpenCode 2.x's background service sees no shell variables, so {env:} never
+    resolves there, and setup writes no token into a config file (ruling sd:122007): only a key file it already
+    keeps, mode 0600, can be named."""
+    if store != mezmo_settings.KEY_FILE:
+        return None, (f"OpenCode's background service sees no shell variables, and the token is in"
+                      f" {mezmo_setup.store_name(store)}, which OpenCode can't read; setup writes no token into a"
+                      " config file")
+    path = mezmo_settings.key_path(mezmo_settings.PAT, host)
+    try:
+        if not mezmo_settings.read_key_file(path):
+            return None, f"no token is saved in {path}"
+    except (OSError, ValueError) as error:
+        return None, f"the key file can't be named in OpenCode's config: {error}"
+    return file_auth(host), None
+
+
 def _owned(agent: McpAgent, entry: object) -> bool:
     headers = entry.get("headers") if isinstance(entry, dict) else None
-    return isinstance(headers, dict) and headers.get("Authorization") == agent.auth
+    return isinstance(headers, dict) and _setup_auth(agent, headers.get("Authorization"))
 
 
-def refreshed(agent: McpAgent, old: object, url: str) -> dict:
-    """The mezmo entry for url. A rerun changes only what setup owns, the URL and the Authorization reference: the
-    person's other fields, such as a timeout or enabled: false, stay."""
+def refreshed(agent: McpAgent, old: object, url: str, auth: Optional[str] = None) -> dict:
+    """The mezmo entry for url, with auth (else the agent's variable reference) as its Authorization. A rerun
+    changes only what setup owns, the URL and the Authorization: the person's other fields, such as a timeout or
+    enabled: false, stay."""
+    auth = auth or agent.auth
     entry = filled(agent.entry, url)
+    entry = {**entry, "headers": {**entry["headers"], "Authorization": auth}}
     if not isinstance(old, dict):
         return entry
     headers = old.get("headers") if isinstance(old.get("headers"), dict) else {}
-    return {**entry, **old, agent.url_key: url, "headers": {**headers, "Authorization": agent.auth}}
+    return {**entry, **old, agent.url_key: url, "headers": {**headers, "Authorization": auth}}
 
 
 def config_path(agent: McpAgent) -> Path:
@@ -179,7 +217,7 @@ def _json_text(data: dict) -> str:
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 
-def new_text(name: str, url: str) -> Tuple[Path, Optional[str]]:
+def new_text(name: str, url: str, auth: Optional[str] = None) -> Tuple[Path, Optional[str]]:
     """(the file, its text with setup's mezmo entry for url), or text None when the file already holds it.
     Raises SettingsError, with nothing changed, for a file it can't read or a mezmo entry setup did not write."""
     agent = mcp_agent(name)
@@ -195,15 +233,16 @@ def new_text(name: str, url: str) -> Tuple[Path, Optional[str]]:
     if "mezmo" in servers and not _owned(agent, servers["mezmo"]):
         raise SettingsError(f"{path} already has an MCP server named mezmo that setup did not write; nothing was"
                             " changed")
-    entry = refreshed(agent, servers.get("mezmo"), url)
+    entry = refreshed(agent, servers.get("mezmo"), url, auth)
     if servers.get("mezmo") == entry:
         return path, None
     return path, _json_text(_with_servers(data, agent.servers, {**servers, "mezmo": entry}))
 
 
-def set_agent_mcp(name: str, url: str) -> Optional[Path]:
-    """Write the agent's mezmo MCP entry for url. Returns the file when it changed. Raises SettingsError or OSError."""
-    path, text = new_text(name, url)
+def set_agent_mcp(name: str, url: str, auth: Optional[str] = None) -> Optional[Path]:
+    """Write the agent's mezmo MCP entry for url, with auth as its Authorization (else the agent's variable
+    reference). Returns the file when it changed. Raises SettingsError or OSError."""
+    path, text = new_text(name, url, auth)
     if text is None:
         return None
     write_agent_config(path, text)

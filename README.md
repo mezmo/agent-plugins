@@ -152,7 +152,8 @@ deny. `--port` sets the port (default 8787).
    access token: it asks for the token at a hidden prompt, checks it, saves it
    in the system credential store, turns the Ledger on, installs the hook and
    adds the Mezmo MCP server, whose entry names `MEZMO_MCP_TOKEN`, never the
-   token. It registers the agent with governance only if you turn governance
+   token (OpenCode's names the 0600 key file, and is left out when the token
+   is in another store). It registers the agent with governance only if you turn governance
    on. `--preview` lists each write and changes nothing. See the agent's
    README, section Set up.
 5. Install the plugin for your agent, from this repository. The install

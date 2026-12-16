@@ -185,7 +185,13 @@ class SetupTests(unittest.TestCase):
                     folder = self.home / HOOK_FOLDERS[agent]
                     for name in (cli.HOOK_FILE, *LEDGER_NAMES):
                         self.assertTrue((folder / name).is_file(), f"{folder / name} missing:\n{out}")
-                if agent in MCP_FILES:
+                if agent == "opencode":
+                    # The key store is a file: the header names it, and no variable is needed (round 6).
+                    text = (self.home / MCP_FILES[agent]).read_text()
+                    self.assertIn(f"Token {{file:{self.key_file()}}}", text)
+                    self.assertIn(self.url, text)
+                    self.assertNotIn("export MEZMO_MCP_TOKEN", out)
+                elif agent in MCP_FILES:
                     text = (self.home / MCP_FILES[agent]).read_text()
                     self.assertIn(ENV_REFERENCES[agent], text)
                     self.assertIn(self.url, text)
@@ -437,6 +443,51 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(self.server.requests, [])
         self.assertEqual([r for r in other.requests if "/governance/" in r["path"]], [])
         self.assertTrue(any(r["path"].startswith("/v1/audit/events") for r in other.requests))
+
+    def opencode_mcp_header(self) -> Optional[str]:
+        """The Authorization OpenCode's background service sends for the mezmo MCP entry, resolved as OpenCode
+        does with no shell variables: {file:} is the file's text, {env:} is empty. None with no entry."""
+        path = self.home / MCP_FILES["opencode"]
+        data = json.loads(path.read_text()) if path.is_file() else {}
+        entry = data.get("mcp", {}).get("servers", {}).get("mezmo")
+        if entry is None:
+            return None
+        value = entry["headers"]["Authorization"]
+        value = re.sub(r"\{file:(.+?)\}", lambda m: Path(m.group(1)).read_text().strip(), value)
+        return re.sub(r"\{env:[^}]+\}", "", value)
+
+    def test_opencode_mcp_reaches_mezmo_from_its_service_or_is_not_written(self) -> None:
+        # OpenCode 2.x's background service sees no shell variables: an {env:} header sends no token (round 6).
+        # A key file setup saved, mode 0600, is named with {file:}; any other store writes no entry, and setup
+        # says why and how to add it.
+        stand_in = cli.Installer(lambda: None, list, list, "")
+        self.patch(cli, "INSTALLERS", {**cli.INSTALLERS, "opencode": stand_in})
+        self.typed.append(FAKE_TOKEN)
+        code, out, err = self.setup("opencode", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.opencode_mcp_header(), f"Token {FAKE_TOKEN}")
+        self.assertEqual(self.key_file().stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(FAKE_TOKEN, (self.home / MCP_FILES["opencode"]).read_text())
+        self.assertNotIn(FAKE_TOKEN, out + err)
+        # A key file others may read is never named: OpenCode would send it, but setup says why it can't.
+        self.key_file().chmod(0o644)
+        auth, why = cli.agent_setup.agent_mcp.opencode_auth(self.host, mezmo_settings.KEY_FILE)
+        self.assertIsNone(auth)
+        self.assertIn("chmod 600", why or "")
+        for store in (mezmo_settings.KEYCHAIN, mezmo_settings.SECRET_TOOL):
+            with self.subTest(store=store):
+                shutil.rmtree(self.home)
+                self.home.mkdir()
+                mezmo_settings._cached_key.cache_clear()
+                self.typed.append(FAKE_TOKEN)
+                with mock.patch.object(mezmo_setup, "store_key", mock.Mock(return_value=store)):
+                    code, out, err = self.setup("opencode", "--governance", "off")
+                self.assertEqual(code, 0, out + err)
+                self.assertIsNone(self.opencode_mcp_header())
+                self.assertIn("no Mezmo MCP entry for OpenCode", out)
+                self.assertIn("sees no shell variables", out)
+                self.assertIn("opencode run --standalone", out)
+                self.assertNotIn(FAKE_TOKEN, out + err)
 
     def test_opencode_installed_with_another_governance_url_then_set_up_runs_a_call(self) -> None:
         # install opencode with a dev, EU or mock MEZMO_GOVERNANCE_URL writes that URL and a {file:} token whose

@@ -136,9 +136,11 @@ def planned(agent: str, url: str, host: str, platform: Optional[str] = None) -> 
                  for source in LEDGER_SOURCES]
     mcp = agent_mcp.mcp_agent(agent)
     if mcp is not None:
+        header = (f"naming {agent_mcp.MCP_TOKEN_ENV}" if agent != "opencode" else
+                  "naming the key file setup saves, only when the key store is a file; never the token")
         rows.append((str(agent_mcp.config_path(mcp)),
-                     f"the mezmo MCP server, {mezmo_settings.shown_url(url)}, its header naming"
-                     f" {agent_mcp.MCP_TOKEN_ENV}; never the token"))
+                     f"the mezmo MCP server, {mezmo_settings.shown_url(url)}, its header {header}"
+                     + ("; never the token" if agent != "opencode" else "")))
     return rows
 
 
@@ -430,11 +432,19 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
     if install(False):
         code = 1
     mcp = agent_mcp.mcp_agent(agent)
+    auth, why = (agent_mcp.opencode_auth(host, fresh["key_store"]) if agent == "opencode" else (None, None))
     if mcp is None:
         print(f"note  no Mezmo MCP entry for {label}: {agent_mcp.NO_MCP[agent]}")
+    elif why is not None:
+        print(f"note  no Mezmo MCP entry for {label}: {why}.")
+        print(f"      To add it yourself, start OpenCode with `opencode run --standalone` from a shell where"
+              f" {agent_mcp.MCP_TOKEN_ENV} is set, and add this under mcp.servers in {agent_mcp.config_path(mcp)}:")
+        print(f"      \"mezmo\": {json.dumps(agent_mcp.refreshed(mcp, None, mezmo_settings.shown_url(url)))}")
+        for line in agent_mcp.token_lines(host, fresh["key_store"]):
+            print(f"      {line}")
     else:
         try:
-            changed = agent_mcp.set_agent_mcp(agent, url)
+            changed = agent_mcp.set_agent_mcp(agent, url, auth)
         except (mezmo_settings.SettingsError, OSError) as error:
             print(f"FAIL  the Mezmo MCP was not set up: {error}", file=sys.stderr)
             code = 1
@@ -442,7 +452,10 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
             where = agent_mcp.config_path(mcp)
             print(f"ok    {label} {'now connects' if changed else 'already connects'} to the Mezmo MCP at"
                   f" {mezmo_settings.shown_url(url)} ({where})")
-            for line in agent_mcp.token_lines(host, fresh["key_store"]):
+            if auth is not None:
+                print(f"note  its header reads the token from the key file setup saved, which OpenCode's"
+                      f" background service reads too; no {agent_mcp.MCP_TOKEN_ENV} is needed")
+            for line in ([] if auth is not None else agent_mcp.token_lines(host, fresh["key_store"])):
                 print(f"next: {line}" if line.startswith("Set ") else f"      {line}")
     stale = stale_manual_copy(agent)
     if stale is not None:

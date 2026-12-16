@@ -49,8 +49,15 @@ for OpenCode in one run:
 - Only when every check passed does it write: the token in the macOS
   Keychain, the Linux keyring or a 0600 file, the Ledger switch in
   `~/.mezmo/config.json`, and the hook, as `install` does.
-- Then it adds the Mezmo MCP server to `mcp.servers` in ~/.config/opencode/opencode.json. The entry names the
-  variable `MEZMO_MCP_TOKEN`, never the token.
+- Then it adds the Mezmo MCP server to `mcp.servers` in
+  ~/.config/opencode/opencode.json, only when the token is in a 0600 key
+  file: the entry's header names that file (`{file:...}`), never the
+  token. OpenCode's background service reads the file; it sees no shell
+  variables, so a `{env:MEZMO_MCP_TOKEN}` header would send no token.
+  With the token in the Keychain or the keyring, setup writes no entry
+  and says why. It prints the entry to add yourself, for OpenCode
+  started with `opencode run --standalone` from a shell where
+  `MEZMO_MCP_TOKEN` is set, and the line that sets it.
 
 `--preview` lists each file and key-store write and changes nothing. A
 refused token or registration changes nothing. A saved token stays unless
@@ -65,10 +72,7 @@ takes over.
 The URL is saved for this agent alone: setting up another agent for
 another environment leaves it as it is.
 
-Setup then prints the line that sets `MEZMO_MCP_TOKEN` from the key store,
-for your shell startup file. Add it, then quit OpenCode and start it again: it
-reads the variable only at start. Do not type the token on a command line
-or into a config file.
+Do not type the token on a command line or into a config file.
 
 With the Ledger on, the OpenCode plugin records each tool call
 through `mezmo-governance/ledger.ts`, as application `mezmo-opencode-plugin`, with output
