@@ -108,6 +108,22 @@ def tree(root: Path) -> Dict[str, bytes]:
     return {str(path.relative_to(root)): path.read_bytes() for path in sorted(root.rglob("*")) if path.is_file()}
 
 
+# Every variable a path setup resolves can come from: HOME (POSIX), USERPROFILE (Windows' ~), APPDATA (Goose on
+# Windows), LOCALAPPDATA and XDG_CONFIG_HOME. Each points into the test's own folder, so no test reaches a real
+# config on any system (sd:13342 round 10).
+HOME_VARIABLES = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME")
+
+
+def isolated_env(home: Path) -> Dict[str, str]:
+    """The process environment for a test whose home is HOME: no Mezmo settings, no agent's config override, and
+    every home variable inside HOME."""
+    dropped = {"HOMEDRIVE", "HOMEPATH", *HOME_VARIABLES, *cli.doctor.CONFIG_OVERRIDES}
+    env = {key: value for key, value in os.environ.items() if not key.startswith("MEZMO_") and key not in dropped}
+    env.update({"HOME": str(home), "USERPROFILE": str(home), "APPDATA": str(home / "AppData" / "Roaming"),
+                "LOCALAPPDATA": str(home / "AppData" / "Local"), "XDG_CONFIG_HOME": str(home / ".config")})
+    return env
+
+
 class SetupTests(unittest.TestCase):
     def setUp(self) -> None:
         self.scratch = Path(tempfile.mkdtemp()).resolve()
@@ -120,10 +136,7 @@ class SetupTests(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
         self.host = f"127.0.0.1:{self.server.server_address[1]}"
         self.url = f"http://{self.host}/mcp"
-        env = {key: value for key, value in os.environ.items()
-               if not key.startswith("MEZMO_") and key not in cli.doctor.CONFIG_OVERRIDES}
-        env["HOME"] = str(self.home)
-        patcher = mock.patch.dict(os.environ, env, clear=True)
+        patcher = mock.patch.dict(os.environ, isolated_env(self.home), clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.typed: List[str] = []
@@ -1031,11 +1044,29 @@ class McpEntryTests(unittest.TestCase):
     def setUp(self) -> None:
         self.home = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, self.home, True)
-        env = {key: value for key, value in os.environ.items() if key not in cli.doctor.CONFIG_OVERRIDES}
-        env["HOME"] = str(self.home)
-        patcher = mock.patch.dict(os.environ, env, clear=True)
+        patcher = mock.patch.dict(os.environ, isolated_env(self.home), clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def test_every_path_setup_resolves_is_under_the_test_home(self) -> None:
+        # HOME alone left Windows' home (USERPROFILE) and Goose's APPDATA on the real profile (round 11).
+        import types
+
+        agent_setup, agent_mcp = cli.agent_setup, cli.agent_setup.agent_mcp
+        for name in HOME_VARIABLES:
+            self.assertTrue(Path(os.environ[name]).is_relative_to(self.home), name)
+        paths = {"settings": mezmo_settings.settings_dir()}
+        paths.update({f"{agent} hook": agent_setup.hook_folder(agent) for agent in agent_setup.AGENTS
+                      if agent_setup.hook_folder(agent) is not None})
+        paths.update({f"{agent.name} MCP": agent.config() for agent in agent_mcp.MCP_AGENTS})
+        paths.update({"pi": cli.doctor.pi_dir(), "opencode": cli.doctor.opencode_dir()})
+        # Goose's Windows folder, read through APPDATA: os.name stands in as "nt" for agent_mcp alone.
+        with mock.patch.object(agent_mcp, "os", types.SimpleNamespace(name="nt", environ=os.environ)):
+            paths["goose MCP on Windows"] = agent_mcp._goose()
+        self.assertGreaterEqual(len(paths), 15)
+        for what, path in paths.items():
+            with self.subTest(path=what):
+                self.assertTrue(Path(os.path.abspath(path)).is_relative_to(self.home), f"{what}: {path}")
 
     def test_entries_hold_only_the_env_reference(self) -> None:
         for agent, relative in MCP_FILES.items():
