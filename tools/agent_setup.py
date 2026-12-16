@@ -98,14 +98,21 @@ def parse(args: List[str]) -> Options:
                 raise ValueError("setup: --governance takes on or off")
             governance = value == "on"
         else:
+            if not (value or "").strip():
+                # An empty value is a mistake, such as an unset variable: never production in its place.
+                raise ValueError("setup: --mcp-url is empty; give the MCP URL, or leave the option out for"
+                                 " production")
             url = value
     return Options(preview, governance, url)
 
 
 def target(options: Options) -> Tuple[str, str, str]:
     """(MCP URL, API base, API host) for --mcp-url, else MEZMO_MCP_URL, else production. Raises SettingsError."""
-    url = (options.mcp_url or os.environ.get(mezmo_settings.MCP_URL_ENV, "").strip()
-           or mezmo_settings.PRODUCTION_MCP_URL)
+    variable = os.environ.get(mezmo_settings.MCP_URL_ENV)
+    if options.mcp_url is None and variable is not None and not variable.strip():
+        raise mezmo_settings.SettingsError(f"{mezmo_settings.MCP_URL_ENV} is set but empty; set it to the MCP URL,"
+                                           " or unset it for production")
+    url = (options.mcp_url or (variable or "").strip() or mezmo_settings.PRODUCTION_MCP_URL)
     return url, mezmo_settings.api_base(url), mezmo_settings.api_host(url)
 
 

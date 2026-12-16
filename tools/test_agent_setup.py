@@ -289,6 +289,24 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(self.prompts, [])
         self.assertEqual(tree(self.home), {})
 
+    def test_an_empty_mcp_url_is_refused_not_read_as_production(self) -> None:
+        # `--mcp-url "$DEV_MCP_URL"` with the variable empty, or MEZMO_MCP_URL="": refused before any prompt or
+        # request, never production in its place (sd:13342 round 5).
+        for args, env in ((["--mcp-url", ""], {}), (["--mcp-url=  "], {}), ([], {"MEZMO_MCP_URL": ""})):
+            for as_json in ((), ("--json",)):
+                with self.subTest(args=args, env=env, json=bool(as_json)):
+                    out, err = io.StringIO(), io.StringIO()
+                    with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), \
+                            contextlib.redirect_stderr(err):
+                        code = cli.main(["setup", "cursor", *args, *as_json])
+                    shown = out.getvalue() + err.getvalue()
+                    self.assertEqual(code, 2, shown)
+                    self.assertIn("empty", shown)
+                    self.assertNotIn("mcp.mezmo.com", shown)
+        self.assertEqual(self.prompts, [])
+        self.assertEqual(self.server.requests, [])
+        self.assertEqual(tree(self.home), {})
+
     def test_an_option_given_twice_is_refused_before_any_retry_names_it(self) -> None:
         # The retry line quotes every word given, while setup reads the last of a repeated option: a first
         # --mcp-url holding a secret was never checked, yet went into nextStep (sd:13342 round 4).
