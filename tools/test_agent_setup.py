@@ -789,6 +789,41 @@ class SetupTests(unittest.TestCase):
         self.assertNotIn(FAKE_TOKEN, out + err)
         self.assertEqual(tree(self.home), {})
 
+    def test_a_refusal_after_the_checks_leaves_every_file_as_it_was(self) -> None:
+        # Every write comes after every check: a person's own production mezmo MCP server, a hooks.json the
+        # install can't read, or a Goose extension setup did not write is refused before the token prompt, so
+        # ~/.mezmo and the agent's files stay byte for byte (sd:13342 round 8). Before, setup cursor for dev saved
+        # the dev environment and installed the hook, then refused the MCP server: production calls went to dev.
+        own = {"mcpServers": {"mezmo": {"url": mezmo_settings.PRODUCTION_MCP_URL,
+                                        "headers": {"Authorization": "Token my-own"}}}}
+        cases = {
+            "own MCP server": ("cursor", ".cursor/mcp.json", json.dumps(own)),
+            "hooks.json not JSON": ("cursor", ".cursor/hooks.json", "{not json"),
+            "own Goose extension": ("goose", ".config/goose/config.yaml",
+                                    "extensions:\n  mezmo:\n    uri: https://mcp.mezmo.com/mcp\n"),
+        }
+        for name, (agent, relative, text) in cases.items():
+            with self.subTest(case=name):
+                shutil.rmtree(self.home)
+                self.home.mkdir()
+                # A production setup ran before: its config.json and key stay as they are.
+                self.save({"key_store": "file", "ledger": True, "governance": {"api.mezmo.com": True},
+                           "agent_mcp_urls": {"copilot": mezmo_settings.PRODUCTION_MCP_URL}})
+                production = self.home / ".mezmo" / "keys" / "api.mezmo.com.pat"
+                production.write_text(OLD_TOKEN + "\n")
+                production.chmod(0o600)
+                path = self.home / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+                before = tree(self.home)
+                self.prompts.clear()
+                self.typed[:] = [FAKE_TOKEN]
+                code, out, err = self.setup(agent, "--governance", "off")
+                self.assertEqual(code, 1, out + err)
+                self.assertEqual(tree(self.home), before)
+                self.assertIn("Nothing was saved or changed", err)
+                self.assertEqual(self.prompts, [], out + err)
+
     def test_refused_registration_writes_nothing(self) -> None:
         self.typed.append(FAKE_TOKEN)
         refuse = mock.Mock(side_effect=mezmo_setup.SetupError("Mezmo refused the agent (HTTP 403)"))

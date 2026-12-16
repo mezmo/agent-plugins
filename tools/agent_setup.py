@@ -14,7 +14,9 @@ passed does it write: the token in the key store, ~/.mezmo/config.json, the Ledg
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -325,6 +327,30 @@ def check_governance_key(base: str, host: str, token: str, kept: bool, send: Cal
         print(f"ok    both tokens are account {mezmo_setup.same_account(base, token, now.key.value, send)}")
 
 
+def later_refusal(agent: str, url: str, host: str, config: dict, install: Callable[[bool], int],
+                  platform: Optional[str]) -> Optional[str]:
+    """Why a later write of setup <agent> would refuse, or None. Every check comes before the first write: a
+    refusal after config.json names the environment would leave the hook governed and recorded there, though
+    the command failed. The install plans its steps (install(True) writes nothing) and the MCP entry's new text is
+    computed, as the writes will; neither is kept."""
+    planned_steps = io.StringIO()
+    with contextlib.redirect_stdout(planned_steps):
+        failed = install(True)
+    if failed:
+        lines = [line[6:].strip() for line in planned_steps.getvalue().splitlines() if line.startswith("FAIL  ")]
+        return f"the hook can't be installed: {'; '.join(lines) or 'install refused'}"
+    if agent_mcp.mcp_agent(agent) is None:
+        return None
+    store = config.get("key_store") if config.get("key_store") in mezmo_settings.KEY_STORES else None
+    if agent == "opencode" and (store or mezmo_settings.best_store(platform)) != mezmo_settings.KEY_FILE:
+        return None  # No OpenCode entry is written for a token outside a key file (agent_mcp.opencode_auth).
+    try:
+        agent_mcp.new_text(agent, url, agent_mcp.file_auth(host) if agent == "opencode" else None)
+    except (mezmo_settings.SettingsError, OSError) as error:
+        return f"the Mezmo MCP can't be set up: {error}"
+    return None
+
+
 def run(agent: str, args: List[str], install: Callable[[bool], int], *,
         ask: Optional[Callable[[str], str]] = None, ask_hidden: Optional[Callable[[str], str]] = None,
         send: Optional[Callable] = None, platform: Optional[str] = None) -> int:
@@ -360,6 +386,10 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
         return 1
     if foreign:
         print(f"FAIL  {foreign_files_message(foreign)}. Nothing was saved.", file=sys.stderr)
+        return 1
+    refusal = later_refusal(agent, url, host, config, install, platform)
+    if refusal is not None:
+        print(f"FAIL  {refusal}. Nothing was saved or changed.", file=sys.stderr)
         return 1
     was_on = mezmo_settings.governance_decided(config, host) is True
     earlier = mezmo_settings.saved_key(mezmo_settings.PAT, host).value
