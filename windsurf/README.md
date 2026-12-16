@@ -89,11 +89,23 @@ for Windsurf in one run:
   `~/.mezmo/config.json`, and the hook, as `install` does.
 - Then it adds the Mezmo MCP server to ~/.config/devin/mcp_config.json. The entry names the
   variable `MEZMO_MCP_TOKEN`, never the token.
+  The header reads `Token ${env:MEZMO_MCP_TOKEN}`. The Devin docs name
+  this file for Devin Desktop
+  (https://docs.devin.ai/desktop/devin-local/customizations) and document
+  `${env:VAR}` for its OAuth fields
+  (https://docs.devin.ai/cli/extensibility/mcp/configuration), both read
+  2026-12-15, but not for `headers`. Devin CLI 3000.17.16 sent the
+  expanded value in the header on 2026-12-15; Devin Desktop itself was not
+  tried.
 
 `--preview` lists each file and key-store write and changes nothing. A
 refused token or registration changes nothing. A saved token stays unless
 you answer yes to replacing it. Setup never turns governance off: the
 switch is per Mezmo environment and shared with Claude Code and Codex.
+
+For a Mezmo environment other than production, such as a dev setup,
+add `--mcp-url <url>`. Setup then prints the `MEZMO_MCP_URL` line to
+set where Windsurf starts: the hook and the Ledger follow it.
 
 Setup then prints the line that sets `MEZMO_MCP_TOKEN` from the key store,
 for your shell startup file. Add it, then quit Windsurf and start it again: it
