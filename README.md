@@ -722,6 +722,134 @@ adapter can bundle an older CLI, which ignores `onFailure: "block"`. Point the
 adapter at your installed `claude` with `CLAUDE_CODE_EXECUTABLE`. See
 [docs/live-testing.md](docs/live-testing.md#zed).
 
+## What each agent gets
+
+Each cell is yes, partial, no or n/a. A number points to the note below the
+tables: why, and whether the agent lacks the hook or event (a platform
+limit) or the feature is not built yet.
+
+Coding agents:
+
+| Feature | [Claude Code](claude-code/) | [Codex](codex/) | [Cursor](cursor/) | [Gemini CLI](gemini-cli/) | [Copilot](copilot/) | [Windsurf](windsurf/) | [Goose](goose/) | [Droid](droid/) | [Pi](pi/) | [Antigravity](antigravity/) | [OpenCode](opencode/) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Governance check before a tool call | partial: shell, MCP (1) | partial: shell, file, MCP (2) | partial: all, not cloud agents (3) | yes: all | yes: all | partial: shell, file, MCP (4) | yes: all | yes: all | yes: all | yes: all | yes: all |
+| Fails closed on a plugin crash or timeout | yes | partial (5) | yes | partial (5) | partial (5) | yes | yes | partial (5) | yes | yes | partial (6) |
+| Approval holds (Send for Approval) honored | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes |
+| Ledger record of calls | yes | yes | yes | no (7) | yes | yes | yes | yes | yes | yes | yes |
+| Ledger records a failure with its error text | yes | partial (8) | yes | no (7) | partial (9) | partial (10) | partial (11) | yes | yes | yes | yes |
+| `keep_output_for` (tool output kept) | yes | yes | yes | no (7) | yes | partial (10) | no (11) | yes | yes | no (12) | yes |
+| Mezmo MCP connected by setup | yes | yes | yes | no (7) | yes | yes | yes | yes | no (13) | no (14) | partial (15) |
+| `mezmo-governance setup <agent>` | no (16) | yes | yes | no (7) | yes | yes | yes | yes | yes | yes | yes |
+| Personal access token entered at a hidden prompt | yes | yes | yes | no (7) | yes | yes | yes | yes | yes | yes | yes |
+| A token for each environment; several environments | yes | partial (17) | partial (18) | no (7) | partial (18) | partial (18) | partial (18) | partial (18) | partial (18) | partial (18) | partial (18) |
+| `doctor` checks it | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes |
+| Governance and Ledger off are person-only | yes | partial (19) | no (20) | no (7) | no (20) | no (20) | no (20) | no (20) | no (20) | no (20) | no (20) |
+| Install method | plugin | plugin or hooks file | hooks file | extension or hooks file | plugin or hooks file | hooks file | plugin | plugin or hooks file | extension | hooks file | plugin |
+
+Agent SDKs:
+
+| Feature | [Agent SDK](claude-agent-sdk/) | [LangChain](langchain/) | [Mastra](mastra/) | [OpenAI Agents](openai-agents/) | [Strands](strands/) |
+| --- | --- | --- | --- | --- | --- |
+| Governance check before a tool call | yes: all | partial (21) | partial (22) | partial (23) | yes: all |
+| Fails closed on a plugin crash or timeout | yes | yes | yes | yes | yes |
+| Approval holds (Send for Approval) honored | yes | yes | yes | yes | yes |
+| Ledger record of calls | no (24) | no (24) | no (24) | no (24) | yes |
+| Ledger records a failure with its error text | no (24) | no (24) | no (24) | no (24) | partial (25) |
+| `keep_output_for` (tool output kept) | no (24) | no (24) | no (24) | no (24) | no (25) |
+| Mezmo MCP connected by setup | no (26) | no (26) | no (26) | no (26) | no (26) |
+| `mezmo-governance setup <agent>` | no (26) | no (26) | no (26) | no (26) | no (26) |
+| Personal access token entered at a hidden prompt | no (27) | no (27) | no (27) | no (27) | no (27) |
+| A token for each environment; several environments | partial (28) | yes | partial (28) | yes | partial (28) |
+| `doctor` checks it | no (29) | no (29) | no (29) | no (29) | no (30) |
+| Governance and Ledger off are person-only | n/a (31) | n/a (31) | n/a (31) | n/a (31) | n/a (31) |
+| Install method | package (Python) or copied files (TypeScript) | package | copied files | package | package |
+
+"Person-only" guards against a mistake, not against an agent with a shell:
+it can still edit `~/.mezmo/config.json`. See
+[what Claude can change](claude-code/README.md#what-claude-can-change).
+
+1. Not built: the plugin's hook matches Bash and MCP calls only, so Read,
+   Edit, Write and the other built-in tools run with no check. Not filed.
+2. Platform limit: Codex runs no hook for a hosted tool such as
+   `WebSearch` (Codex 0.167.0).
+3. Platform limit: Cursor cloud agents do not load `~/.cursor/hooks.json`;
+   they run ungoverned unless the project's `.cursor/hooks.json` has the
+   hook.
+4. Platform limit: Windsurf has no hook for grep and find, `write_to_file`,
+   web search, URL reads, git commit, deploy or subagents, and Restricted
+   Mode loads no hooks (language server 1.126.0).
+5. Platform limit: the agent has no fail-closed setting. The `|| exit 2`
+   guard blocks a crash, but a hook the agent kills at its timeout lets
+   the tool run. Codex and Droid also skip a hook you have not trusted.
+6. Platform limit: OpenCode runs every tool when the plugin fails to load;
+   `opencode plugin list` shows `-` for it on 2.x.
+7. Not built: Gemini CLI has no setup, Ledger or Mezmo MCP. Its consumer
+   plans ended on 2026-06-18 and Antigravity CLI replaces it, so its setup
+   was cancelled (sd:13273). It is governed with `MEZMO_GOVERNANCE_URL` and
+   `MEZMO_GOVERNANCE_TOKEN` from the shell, and follows a saved governance
+   off.
+8. Platform limit: Codex runs `PostToolUse` only for a call it counts as
+   successful, so a failed call records `started` only, or `ran` with no
+   exit status (Codex 0.167.0).
+9. Platform limit: VS Code's Local harness sends no `postToolUseFailure`
+   event, so a failed call there is not recorded as failed. Copilot CLI
+   records it.
+10. Platform limit: of Windsurf's post hooks only `post_mcp_tool_use`
+    carries a result, so only MCP output and MCP failures are recorded.
+11. Platform limit: Goose 1.54.0 sends no tool result. The
+    `PostToolUseFailure` event records the failure, with no error text.
+12. Platform limit: Antigravity CLI's `PostToolUse` sends no tool result,
+    only a failed tool's error text.
+13. Platform limit: Pi has no MCP client.
+14. Platform limit: Antigravity CLI can read an MCP header from neither a
+    file nor the environment.
+15. Platform limit: OpenCode's service sees no shell variables, so the
+    entry reads the token from a 0600 key file. With the token in the
+    Keychain or secret-tool, setup writes no entry.
+16. Not needed: `/mezmo:setup` sets up Claude Code from inside it. It
+    reads the token from the clipboard, or prints a command for your
+    terminal that asks for it at a hidden prompt.
+17. Not built: Codex saves a token for each environment but uses one
+    environment per Codex home; an account for each directory is
+    sd:14404.
+18. Partly built: setup saves a token for each environment, but each agent
+    uses the one environment setup last recorded for it. Run setup again
+    with `--mcp-url` to move it. One environment per directory: not filed.
+19. Not built: the `mezmo-setup` skill leaves `--governance off`,
+    `--ledger off` and `--remove` to you, but the script takes them without
+    a terminal. Not filed.
+20. Not built: `setup <agent> --governance off --mcp-url <url>` and
+    `--ledger off` run without a terminal, so an agent can run them. Not
+    filed.
+21. Platform limit: tools the model provider runs itself, such as web
+    search or code execution, never reach the middleware. A remote MCP
+    tool of that kind is refused.
+22. Platform limit: provider-executed tools, a direct `execute` call and
+    the tools `prepareStep` returns fire no Mastra hook (`@mastra/core`
+    1.77.0). `governTools` gates the last two.
+23. Platform limit: the SDK runs input guardrails only for function
+    tools, so OpenAI's hosted tools run ungated. Hosted MCP and the local
+    shell, computer and patch tools are refused.
+24. Not built: these libraries send nothing to the Ledger. Not filed.
+25. Not built: Strands' Ledger records each call's outcome, but neither
+    its error text nor its output. Not filed.
+26. Not built: the app's own code connects MCP servers and sets the
+    library up; there is no setup for it. Not filed.
+27. Not built: the libraries read a Governance service token from the
+    app's environment, and Strands also a personal access token for the
+    Ledger. The READMEs save it with the key store's own hidden prompt
+    (`security add-generic-password -w`). Moving them to the personal
+    access token is in sd:13342's title and not built.
+28. Not built: Mastra, the TypeScript Agent SDK hooks and Strands read one
+    environment from the process environment. The Python Agent SDK hooks,
+    LangChain and OpenAI Agents take an endpoint and key per instance. Not
+    filed.
+29. Not built: these libraries are set up in app code, so `doctor` skips
+    them; `examples/check.sh` runs each example. Not filed.
+30. Not built: sd:13521 onboards Strands into `doctor`.
+31. The app's code and environment turn these on and off; there is no
+    switch for an agent to use.
+
 ## Settings
 
 | Variable | Required | Default |

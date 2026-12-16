@@ -232,9 +232,16 @@ Details: [Codex plugin](https://github.com/mezmo/agent-plugins/tree/main/codex).
 
 ## Other agent
 
-The other hook plugins and SDKs below get Mezmo Governance only, with no
-ledger and no Mezmo MCP. They use a Governance service account token,
-not a personal access token. Follow the README for the agent:
+What each agent gets, and why a feature is missing, is in the
+[feature table](https://github.com/mezmo/agent-plugins#what-each-agent-gets).
+
+Cursor, Antigravity CLI, Copilot, Goose, Droid, Windsurf, Pi and OpenCode
+get the ledger, Mezmo Governance and, except Antigravity CLI and Pi, the
+Mezmo MCP. Hand the person `./mezmo-governance setup <agent>` to run in
+their own terminal, from a checkout of the repository: it asks for the
+personal access token at a prompt that shows nothing. Gemini CLI and the
+SDKs get Mezmo Governance only, with a Governance service account token.
+Follow the README for the agent:
 
 - Coding agents:
   [Cursor](https://github.com/mezmo/agent-plugins/tree/main/cursor),
@@ -255,8 +262,8 @@ not a personal access token. Follow the README for the agent:
   can also record the ledger. Its README says which token each feature
   takes.
 
-The person sets the token in their own shell or config file, as the README
-says. Don't ask for it.
+For Gemini CLI and the SDKs, the person sets the token in their own
+shell, read from their key store, as the README says. Don't ask for it.
 
 ## Rules after setup
 

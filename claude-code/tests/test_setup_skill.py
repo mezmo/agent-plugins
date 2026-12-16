@@ -646,7 +646,12 @@ class GetStartedTests(unittest.TestCase):
     def test_the_guide_links_all_plugins_and_every_other_agent(self) -> None:
         self.assertIn("[All plugins](https://github.com/mezmo/agent-plugins#readme)", self.guide)
         other = self.guide[self.guide.index("## Other agent"):self.guide.index("## Rules after setup")]
-        self.assertIn("get Mezmo Governance only, with no ledger", other)
+        flat = " ".join(other.split())
+        # The eight agents setup covers get the ledger; Gemini CLI and the SDKs stay on Governance alone.
+        self.assertIn("get the ledger, Mezmo Governance", flat)
+        self.assertIn("`./mezmo-governance setup <agent>`", flat)
+        self.assertIn("Gemini CLI and the SDKs get Mezmo Governance only", flat)
+        self.assertIn("(https://github.com/mezmo/agent-plugins#what-each-agent-gets)", flat)
         # Strands is the exception: its README takes the personal access token for the ledger.
         self.assertIn("(Python)](" + self.GITHUB + "strands) can also record the ledger", other)
         strands = (self.REPO / "strands" / "README.md").read_text(encoding="utf-8")
