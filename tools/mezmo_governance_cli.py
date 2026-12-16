@@ -1337,6 +1337,12 @@ def live_env(scratch: Path, names: Optional[list] = None) -> dict:
             raise Failure(f"set {name} in this shell, as for the hooks")
     if names is None or any(name in doctor.OWN_SETUP for name in names):
         env.update(stand_in(scratch, env["MEZMO_GOVERNANCE_URL"].strip(), env["MEZMO_GOVERNANCE_TOKEN"].strip()))
+    else:
+        # The other hooks read the variables for governance, but their Ledger reads ~/.mezmo (setup <agent>):
+        # a home with no settings keeps the smoke calls out of the real Ledger.
+        empty = scratch / "no-ledger-home"
+        empty.mkdir(parents=True, exist_ok=True)
+        env["HOME"] = str(empty)
     if not (env.get("MEZMO_GOVERNANCE_TIMEOUT_SECONDS") or "").strip():
         # A call held for approval then reports pending after 15 s, not 590.
         env["MEZMO_GOVERNANCE_TIMEOUT_SECONDS"] = "15"

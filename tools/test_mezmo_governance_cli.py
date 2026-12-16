@@ -2087,10 +2087,14 @@ class LiveSmokeTests(CliTestCase):
                 self.assertIn("only follow a URL Mezmo setup derives", str(raised.exception))
         # Checking only other agents, a URL they accept is fine, and no stand-in home is made.
         url = "https://api.mezmo.com/governance/workflow/authorize?response_type=poll"
-        with mock.patch.dict(os.environ, {"MEZMO_GOVERNANCE_URL": url, "MEZMO_GOVERNANCE_TOKEN": CANARY}):
+        user = {"MEZMO_GOVERNANCE_URL": url, "MEZMO_GOVERNANCE_TOKEN": CANARY, "HOME": str(self.tmp / "user-home")}
+        with mock.patch.dict(os.environ, user):
             env = cli.live_env(self.tmp / "scratch", ["cursor"])
             self.assertEqual(env["MEZMO_GOVERNANCE_URL"], url)
             self.assertFalse((self.tmp / "scratch" / "home").exists())
+            # Their Ledger reads ~/.mezmo: the smoke's home holds no settings, so it records nothing real.
+            self.assertNotEqual(env["HOME"], os.environ.get("HOME"))
+            self.assertFalse((Path(env["HOME"]) / ".mezmo").exists())
             for names in (["cursor", "codex"], ["claude-code"], None):
                 with self.subTest(names=names), self.assertRaises(cli.Failure):
                     cli.live_env(self.tmp / "scratch", names)
