@@ -68,7 +68,8 @@ except ImportError:  # pragma: no cover
 MCP_TOOLS = ("get_ledger_investigation", "list_ledger_entries", "list_governance_decision", "get_governance_decision")
 MCP_MARKER = "# Written by Mezmo setup: run it again to change this table, or with --remove to delete it."
 MCP_HEADER = re.compile(r"""^\s*\[\s*mcp_servers\s*\.\s*(?:mezmo|"mezmo"|'mezmo')\s*(\.[^\]]*)?\]\s*(?:#.*)?$""")
-TABLE_HEADER = re.compile(r"^\s*\[")
+MCP_ROOT = ("mcp_servers", "mezmo")
+BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
 HELPER_FILES = ("mezmo_mcp_headers.py", "mezmo_settings.py")
 EXIT_MCP_TAKEN = 4
 # Codex's OpenTelemetry export to Mezmo: the [otel] table setup writes, the ingestion key's entry in the key store
@@ -80,6 +81,7 @@ OTEL_SIGNALS = (("exporter", "logs"), ("trace_exporter", "traces"), ("metrics_ex
 OTEL_MARKER = "# Written by Mezmo setup: run it with --telemetry off to delete this table, or again to change it."
 OTEL_HEADER = re.compile(r"""^\s*\[\s*(?:otel|"otel"|'otel')\s*(\.[^\]]*)?\]\s*(?:#.*)?$""")
 OTEL_FILES = ("mezmo_otel_headers.py", "mezmo_settings.py")
+OTEL_ROOT = ("otel",)
 # What an OTLP header list carries: the characters Claude Code's telemetry setup takes (mezmo_common.py).
 INGESTION_KEY_CHARS = frozenset(string.ascii_letters + string.digits + "-_.~+/")
 # The first Codex that hands the header helper only the variables its entry grants (http_headers_helper_env_vars).
@@ -566,24 +568,152 @@ def mcp_block(url: str) -> List[str]:
 
 def mcp_tables(lines: List[str]) -> Tuple[List[Tuple[int, int]], bool]:
     """([start, end) line ranges of [mcp_servers.mezmo] and its sub-tables, whether setup wrote them)."""
-    return owned_tables(lines, MCP_HEADER, MCP_MARKER)
+    return owned_tables(lines, MCP_HEADER, MCP_MARKER, MCP_ROOT)
 
 
-def owned_tables(lines: List[str], header: "re.Pattern[str]", marker: str) -> Tuple[List[Tuple[int, int]], bool]:
-    """([start, end) line ranges of the table header matches and its sub-tables, whether setup wrote them).
+def toml_key(line: str, index: int) -> Tuple[Tuple[str, ...], int]:
+    """The dotted key at line[index:] as its parts, and the index after it. Raises ValueError on no key."""
+    parts: List[str] = []
+    while True:
+        while index < len(line) and line[index] in " \t":
+            index += 1
+        if line.startswith('"', index):
+            end = index + 1
+            while end < len(line) and line[end] != '"':
+                end += 2 if line[end] == "\\" else 1
+            if end >= len(line):
+                raise ValueError("unclosed key")
+            parts.append(json.loads(line[index:end + 1]))
+            index = end + 1
+        elif line.startswith("'", index):
+            end = line.find("'", index + 1)
+            if end < 0:
+                raise ValueError("unclosed key")
+            parts.append(line[index + 1:end])
+            index = end + 1
+        else:
+            match = BARE_KEY.match(line, index)
+            if not match:
+                raise ValueError("no key")
+            parts.append(match.group(0))
+            index = match.end()
+        while index < len(line) and line[index] in " \t":
+            index += 1
+        if not line.startswith(".", index):
+            return tuple(parts), index
+        index += 1
+
+
+def toml_definitions(text: str) -> List[Tuple[int, Tuple[str, ...], str]]:
+    """(line index, full key path, "table", "array" or "key") for each table header and key in config.toml.
+
+    Read line by line, without a TOML parser, so it works on every Python setup runs on (tomllib is 3.11+): it skips
+    comments, strings, multi-line strings and the lines of a multi-line array. A key's path includes its table's,
+    so `[otel]` then `environment = 1`, `otel.environment = 1` and `otel = { environment = 1 }` all name otel."""
+    found: List[Tuple[int, Tuple[str, ...], str]] = []
+    table: Tuple[str, ...] = ()
+    closing: Optional[str] = None  # the delimiter of an open multi-line string
+    depth = 0  # open brackets and braces of a value that goes on to the next line
+    for number, line in enumerate(text.splitlines()):
+        index = 0
+        if closing is None and depth == 0:
+            stripped = line.lstrip()
+            index = len(line) - len(stripped)
+            if not stripped or stripped.startswith("#"):
+                continue
+            try:
+                if stripped.startswith("["):
+                    array = stripped.startswith("[[")
+                    path, _ = toml_key(line, index + (2 if array else 1))
+                    table = path
+                    found.append((number, path, "array" if array else "table"))
+                    continue
+                path, index = toml_key(line, index)
+            except (ValueError, UnicodeError):
+                continue
+            found.append((number, table + path, "key"))
+            index = line.find("=", index) + 1 if "=" in line[index:] else len(line)
+        while index < len(line):
+            if closing is not None:
+                end = line.find(closing, index)
+                if end < 0:
+                    break
+                index, closing = end + 3, None
+                continue
+            char = line[index]
+            if line.startswith(('"""', "'''"), index):
+                closing, index = line[index:index + 3], index + 3
+            elif char == '"':
+                index += 1
+                while index < len(line) and line[index] != '"':
+                    index += 2 if line[index] == "\\" else 1
+                index += 1
+            elif char == "'":
+                end = line.find("'", index + 1)
+                index = len(line) if end < 0 else end + 1
+            elif char == "#":
+                break
+            else:
+                depth += (char in "[{") - (char in "]}")
+                index += 1
+        depth = max(depth, 0)
+    return found
+
+
+def foreign_lines(text: str, root: Tuple[str, ...], marker: str) -> List[int]:
+    """The line numbers of definitions of root, or in it, that setup did not write: a table or key under root
+    outside setup's marked [root] table (a dotted key, an inline table, a sub-table, an array of tables), or a
+    key or array of tables that makes a table on root's path anything but a table setup can add root to."""
+    lines = text.splitlines()
+    found: List[int] = []
+    mine = False
+    for number, path, kind in toml_definitions(text):
+        under = path[:len(root)] == root
+        if kind == "table":
+            mine = path == root and number > 0 and lines[number - 1].strip() == marker
+            if under and not mine:
+                found.append(number + 1)
+        elif kind == "array":
+            mine = False
+            if under or root[:len(path)] == path:
+                found.append(number + 1)
+        elif not mine and (under or root[:len(path)] == path):
+            found.append(number + 1)
+    return found
+
+
+def mixed_tables(text: str, path: Path, header: "re.Pattern[str]", marker: str, root: Tuple[str, ...],
+                 name: str) -> Optional[str]:
+    """Why setup must not delete its own table for root, or None: something it did not write is in or beside it,
+    such as a sub-table someone added, which a line-wise delete would take along or leave broken."""
+    lines = text.splitlines()
+    ranges, _ = owned_tables(lines, header, marker, root)
+    foreign = foreign_lines(text, root, marker)
+    if foreign and any(lines[start].strip() == marker for start, _ in ranges):
+        return (f"{path} has settings setup did not write in or beside the {name} it wrote (line {foreign[0]}): remove"
+                " them, or the whole table, yourself. Nothing was changed")
+    return None
+
+
+def owned_tables(lines: List[str], header: "re.Pattern[str]", marker: str,
+                 root: Tuple[str, ...]) -> Tuple[List[Tuple[int, int]], bool]:
+    """([start, end) line ranges of the table header matches and its sub-tables, whether setup wrote them: only
+    when nothing else defines root, so a sub-table someone added stops setup instead of going with its table.
 
     A range starts at the marker line when there is one and leaves out the comments and blank lines
     that end it, which may belong to the next table."""
     ranges: List[Tuple[int, int]] = []
     owned = False
     index = 0
+    # Only real table headers: a line like [otel] inside a multi-line string or array is not one.
+    headers = {number for number, _, kind in toml_definitions("\n".join(lines)) if kind != "key"}
     while index < len(lines):
-        match = header.match(lines[index])
+        match = header.match(lines[index]) if index in headers else None
         if not match:
             index += 1
             continue
         start, end = index, index + 1
-        while end < len(lines) and not TABLE_HEADER.match(lines[end]):
+        while end < len(lines) and end not in headers:
             end += 1
         index = end
         while end > start + 1 and (not lines[end - 1].strip() or lines[end - 1].lstrip().startswith("#")):
@@ -592,7 +722,7 @@ def owned_tables(lines: List[str], header: "re.Pattern[str]", marker: str) -> Tu
             start -= 1
             owned = owned or match.group(1) is None
         ranges.append((start, end))
-    return ranges, owned
+    return ranges, owned and not foreign_lines("\n".join(lines), root, marker)
 
 
 def parse_toml(text: str, path: Path) -> Optional[dict]:
@@ -618,15 +748,22 @@ def read_codex_config() -> Tuple[Path, str]:
 def mcp_taken() -> Optional[str]:
     """Why setup must not write the MCP entry, or None: an [mcp_servers.mezmo] setup did not write."""
     path, text = read_codex_config()
+    parse_toml(text, path)
+    return mcp_foreign(text, path)
+
+
+def mcp_foreign(text: str, path: Path) -> Optional[str]:
+    """Why setup must not write or replace the MCP entry in text, or None. Read line by line, on every Python."""
     lines = text.splitlines()
-    ranges, owned = mcp_tables(lines)
-    data = parse_toml(text, path)
-    defined = bool(ranges) or (data is not None and "mezmo" in (data.get("mcp_servers") or {}))
-    if defined and not owned:
-        return f"{path} already has an MCP server named mezmo that setup did not write"
-    if data is not None and "mezmo" in (data.get("mcp_servers") or {}) and not ranges:
-        return f"{path} defines the mezmo MCP server in a form setup cannot edit"
-    return None
+    ranges, _ = mcp_tables(lines)
+    foreign = foreign_lines(text, MCP_ROOT, MCP_MARKER)
+    if not foreign:
+        return None
+    in_tables = [number for number in foreign if any(start < number <= end for start, end in ranges)]
+    if len(in_tables) < len(foreign):
+        line = next(number for number in foreign if number not in in_tables)
+        return f"{path} defines the mezmo MCP server in a form setup cannot edit (line {line})"
+    return f"{path} already has an MCP server named mezmo that setup did not write (line {foreign[0]})"
 
 
 def backup_path(path: Path) -> Path:
@@ -665,11 +802,17 @@ def edit_mcp(url: Optional[str], replace: bool = False) -> Optional[Path]:
     path, text = read_codex_config()
     parse_toml(text, path)
     lines = text.splitlines()
-    ranges, owned = mcp_tables(lines)
-    if ranges and not owned and not replace:
-        if url is None:
-            return None
-        raise SetupError(f"{path} already has an MCP server named mezmo that setup did not write")
+    ranges, _ = mcp_tables(lines)
+    taken = mcp_foreign(text, path)
+    if url is None:
+        mixed = mixed_tables(text, path, MCP_HEADER, MCP_MARKER, MCP_ROOT, "mezmo MCP server")
+        if mixed:
+            raise SetupError(mixed)
+    if taken and url is None:
+        return None
+    if taken and (not replace or "cannot edit" in taken):
+        # --replace-mcp replaces the tables; a dotted key or inline table is not a block of lines to replace.
+        raise SetupError(taken)
     position = ranges[0][0] if ranges else len(lines)
     for start, end in reversed(ranges):
         del lines[start:end]
@@ -716,10 +859,10 @@ def otel_block() -> List[str]:
 
 def otel_taken(text: str, path: Path) -> Optional[str]:
     """Why setup must not write [otel], or None: OpenTelemetry settings setup did not write."""
-    ranges, owned = owned_tables(text.splitlines(), OTEL_HEADER, OTEL_MARKER)
-    data = parse_toml(text, path)
-    if (ranges and not owned) or (data is not None and "otel" in data and not ranges):
-        return f"{path} already has OpenTelemetry settings ([otel]) that setup did not write"
+    parse_toml(text, path)
+    foreign = foreign_lines(text, OTEL_ROOT, OTEL_MARKER)
+    if foreign:
+        return f"{path} already has OpenTelemetry settings ([otel]) that setup did not write (line {foreign[0]})"
     return None
 
 
@@ -729,12 +872,16 @@ def edit_otel(on: bool, original: Optional[str] = None) -> Optional[Path]:
     write, when on."""
     path, text = read_codex_config()
     taken = otel_taken(text, path)
+    if not on:
+        mixed = mixed_tables(text, path, OTEL_HEADER, OTEL_MARKER, OTEL_ROOT, "[otel] table")
+        if mixed:
+            raise SetupError(mixed)
     if taken:
         if not on:
             return None
         raise SetupError(taken)
     lines = text.splitlines()
-    ranges, _ = owned_tables(lines, OTEL_HEADER, OTEL_MARKER)
+    ranges, _ = owned_tables(lines, OTEL_HEADER, OTEL_MARKER, OTEL_ROOT)
     position = ranges[0][0] if ranges else len(lines)
     for start, end in reversed(ranges):
         del lines[start:end]
@@ -767,7 +914,7 @@ def otel_written() -> Optional[bool]:
             return None
     except SetupError:
         return None
-    return bool(owned_tables(text.splitlines(), OTEL_HEADER, OTEL_MARKER)[0])
+    return bool(owned_tables(text.splitlines(), OTEL_HEADER, OTEL_MARKER, OTEL_ROOT)[0])
 
 
 def install_otel_helper() -> None:
@@ -953,7 +1100,8 @@ def mcp_status() -> str:
         return str(error)
     ranges, owned = mcp_tables(text.splitlines())
     if not ranges:
-        return f"not set up in {path}"
+        foreign = foreign_lines(text, MCP_ROOT, MCP_MARKER)
+        return f"set at line {foreign[0]} of {path} (not written by setup)" if foreign else f"not set up in {path}"
     match = re.search(r'^\s*url\s*=\s*"([^"]*)"', "\n".join(text.splitlines()[ranges[0][0]:ranges[0][1]]), re.M)
     url = match.group(1) if match else "no url"
     return f"{url} in {path}" + ("" if owned else " (not written by setup)")
@@ -1751,6 +1899,16 @@ def first_pipeline(source: Optional[str], apply: bool, mcp_url: Optional[str],
 
 
 def remove() -> int:
+    try:
+        # Before any key goes: a table of setup's with settings it did not write stops --remove whole.
+        path, text = read_codex_config()
+        mixed = (mixed_tables(text, path, MCP_HEADER, MCP_MARKER, MCP_ROOT, "mezmo MCP server")
+                 or mixed_tables(text, path, OTEL_HEADER, OTEL_MARKER, OTEL_ROOT, "[otel] table"))
+    except SetupError as error:
+        mixed = f"{error}. Nothing was changed"
+    if mixed:
+        print(f"FAIL  {mixed}.", file=sys.stderr)
+        return 1
     config = mezmo_settings.read_config() or {}
     # With config.json unreadable or gone, the keys are still where this machine keeps them.
     store = config.get("key_store") if config.get("key_store") in mezmo_settings.KEY_STORES else mezmo_settings.best_store()
@@ -1789,7 +1947,7 @@ def remove() -> int:
         return 1
     if backup:
         print(f"deleted the mezmo MCP server from {codex_config_path()} (the previous file is in {backup})")
-    elif mcp_tables(read_codex_config()[1].splitlines())[0]:
+    elif foreign_lines(read_codex_config()[1], MCP_ROOT, MCP_MARKER):
         print(f"left the mezmo MCP server in {codex_config_path()}: setup did not write it")
     remove_helper()
     if telemetry_off(store, original if backup else None, key=False):

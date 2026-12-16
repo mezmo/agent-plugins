@@ -27,9 +27,13 @@ to run the command in their own terminal, outside Codex:
   ```
 
 Once Codex setup has run, either one asks for no token, sends nothing to Mezmo and changes nothing
-else, so it works while governance blocks every call (a rejected, revoked or missing token). If
-`~/.mezmo/bin/mezmo-setup` is missing, setup has never run on this machine: there is nothing to turn
-off.
+else, so it works while governance blocks every call (a rejected, revoked or missing token).
+
+`~/.mezmo/bin/mezmo-setup` can be missing while Mezmo is on: after a file install, or when setup
+could not write it (it warned). Then give the same flags to the setup script the person has:
+`~/.codex/hooks/mezmo_setup.py` after a file install, else the plugin's copy at
+`<plugin root>/mezmo_setup.py`, where `<plugin root>` is the folder two levels above this file's
+folder: this file is `<plugin root>/skills/mezmo-off/SKILL.md`.
 
 Give the command as is, with no check first: while governance blocks every call, a check is blocked
 too.

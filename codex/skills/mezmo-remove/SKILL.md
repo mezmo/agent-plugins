@@ -25,8 +25,11 @@ Mezmo environment Codex uses now, the `[mcp_servers.mezmo]` and `[otel]` tables 
 ingestion key, and the line setup added to Codex's `.env`. It backs up `config.toml` first and prints where. Tokens saved for other
 Mezmo environments stay. A table setup did not write stays too: it says so.
 
-If `~/.mezmo/bin/mezmo-setup` is missing, setup has never run on this machine: there is nothing to
-remove.
+`~/.mezmo/bin/mezmo-setup` can be missing while Mezmo is on: after a file install, or when setup
+could not write it (it warned). Then give the same flags to the setup script the person has:
+`~/.codex/hooks/mezmo_setup.py` after a file install, else the plugin's copy at
+`<plugin root>/mezmo_setup.py`, where `<plugin root>` is the folder two levels above this file's
+folder: this file is `<plugin root>/skills/mezmo-remove/SKILL.md`. The same script with `--status` says whether anything is on.
 
 ## Only telemetry
 

@@ -25,7 +25,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import StringIO
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 from unittest.mock import patch
 
 import mezmo_key_file
@@ -3700,6 +3700,178 @@ INGESTION_KEY = "ingest-key-0123456789abcdef"
 OTHER_CONFIG = 'model = "gpt-5"\n\n[mcp_servers.other]\ncommand = "other"\n'
 
 
+def otel_table(text: str) -> dict:
+    """config.toml's [otel] table: with tomllib, else (Python 3.9 and 3.10) read from the one setup writes, whose
+    values are strings, numbers and one-line inline tables, so the telemetry tests run on every supported Python."""
+    try:
+        import tomllib
+    except ImportError:
+        lines = text.splitlines()
+        if "[otel]" not in lines:
+            return {}
+        table = {}
+        for line in lines[lines.index("[otel]") + 1:]:
+            if line.startswith("[") or not line.strip():
+                break
+            key, value = line.split(" = ", 1)
+            table[key] = json.loads(re.sub(r"([A-Za-z_][A-Za-z0-9_-]*) = ", r'"\1": ', value).replace(" }", "}"))
+        return table
+    return tomllib.loads(text).get("otel", {})
+
+
+FOREIGN_OTEL = (
+    'otel.environment = "prod"\n' + OTHER_CONFIG,
+    'otel = { environment = "prod" }\n' + OTHER_CONFIG,
+    '"otel".environment = "prod"\n' + OTHER_CONFIG,
+    OTHER_CONFIG + '\n[ otel ]\nenvironment = "prod"\n',
+    OTHER_CONFIG + '\n[otel.exporter.otlp-http]\nendpoint = "https://collector.example.test/v1/logs"\nprotocol = "json"\n',
+)
+FOREIGN_MCP = (
+    'mcp_servers.mezmo.url = "https://mcp.example.test/mcp"\n' + OTHER_CONFIG,
+    'model = "gpt-5"\nmcp_servers = { mezmo = { url = "https://mcp.example.test/mcp" } }\n',
+    'model = "gpt-5"\n\n[mcp_servers]\nmezmo = { url = "https://mcp.example.test/mcp" }\n',
+    'model = "gpt-5"\n\n[mcp_servers]\nmezmo.url = "https://mcp.example.test/mcp"\n',
+    OTHER_CONFIG + '\n[mcp_servers.mezmo.http_headers]\nX-Team = "a"\n',
+)
+# Look alike, but define neither: setup must take them as they are.
+NEITHER = (
+    'mcp_servers.another.url = "https://mcp.example.test/mcp"\n' + OTHER_CONFIG,
+    OTHER_CONFIG + 'notes = """\n[otel]\nmcp_servers.mezmo.url = 1\n"""\n# otel = 1\notel_extra = 1\n',
+    OTHER_CONFIG + 'list = [\n  "[otel]",\n  { otel = 1 },\n]\n',
+    OTHER_CONFIG + '\n[profiles.work.otel]\nenvironment = "prod"\n',
+)
+
+
+class TomlFormsTests(NonInteractiveCase):
+    """config.toml can define [otel] or [mcp_servers.mezmo] in any TOML form: a table, a dotted key, an inline table,
+    a sub-table. Setup edits it line by line, so it must find each form, with tomllib and without (Python 3.9 and
+    3.10 have none), and never add a second definition or delete what someone else wrote."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        mezmo_settings.write_config({"key_store": mezmo_settings.KEY_FILE, "ledger": True})
+        self.codex.mkdir(parents=True, exist_ok=True)
+
+    def parsers(self) -> Iterator[str]:
+        for name, value in (("tomllib", mezmo_setup.tomllib), ("line-wise", None)):
+            if name == "tomllib" and value is None:
+                continue
+            with patch.object(mezmo_setup, "tomllib", value):
+                yield name
+
+    def write(self, text: str) -> None:
+        (self.codex / "config.toml").write_text(text, encoding="utf-8")
+
+    def keys(self) -> list:
+        return sorted(path.name for path in (self.dir / "keys").iterdir()) if (self.dir / "keys").exists() else []
+
+    def run_main(self, *argv: str) -> tuple:
+        out = StringIO()
+        with redirect_stdout(out):
+            code = mezmo_setup.main(list(argv))
+        return code, out.getvalue() + self.stderr.getvalue()
+
+    def test_the_line_reader_takes_any_text_without_raising(self) -> None:
+        # Extremes: unclosed strings and brackets, escapes, empty and huge keys, nesting, stray delimiters.
+        import random
+        pieces = ['[', ']', '[[', ']]', '{', '}', '"', "'", '"""', "'''", '\\', '=', '.', '#', '\n', ' ', 'otel',
+                  'mcp_servers', 'mezmo', 'a' * 5000, '\u00e9', '\x00', '1e999', ',']
+        generator = random.Random(14404)
+        for _ in range(2000):
+            text = "".join(generator.choice(pieces) for _ in range(generator.randint(0, 40)))
+            for root, marker in ((mezmo_setup.OTEL_ROOT, mezmo_setup.OTEL_MARKER),
+                                 (mezmo_setup.MCP_ROOT, mezmo_setup.MCP_MARKER)):
+                found = mezmo_setup.foreign_lines(text, root, marker)
+                self.assertTrue(all(1 <= number <= len(text.splitlines()) for number in found), text)
+
+    def test_the_line_reader_names_what_tomllib_names(self) -> None:
+        try:
+            import tomllib
+        except ImportError:
+            self.skipTest("needs tomllib (Python 3.11+) to compare with")
+        for text in FOREIGN_OTEL + FOREIGN_MCP + NEITHER:
+            with self.subTest(text=text):
+                data = tomllib.loads(text)
+                servers = data.get("mcp_servers")
+                self.assertEqual(bool(mezmo_setup.foreign_lines(text, mezmo_setup.OTEL_ROOT, mezmo_setup.OTEL_MARKER)),
+                                 "otel" in data)
+                self.assertEqual(bool(mezmo_setup.foreign_lines(text, mezmo_setup.MCP_ROOT, mezmo_setup.MCP_MARKER)),
+                                 isinstance(servers, dict) and "mezmo" in servers)
+
+    def test_telemetry_on_refuses_otel_in_any_form_before_saving_the_key(self) -> None:
+        for parser in self.parsers():
+            for text in FOREIGN_OTEL:
+                with self.subTest(parser=parser, text=text):
+                    self.write(text)
+                    code, out = self.run_main("--telemetry", "on", "--ingestion-key-file",
+                                              str(self.key_file(INGESTION_KEY)))
+                    self.assertEqual(code, 1, out)
+                    self.assertIn("setup did not write", out)
+                    self.assertEqual(self.codex_config(), text)
+                    self.assertEqual(self.keys(), [])
+
+    def test_the_mcp_entry_is_refused_in_any_form(self) -> None:
+        for parser in self.parsers():
+            for text in FOREIGN_MCP:
+                with self.subTest(parser=parser, text=text):
+                    self.write(text)
+                    self.assertIsNotNone(mezmo_setup.mcp_taken())
+                    with self.assertRaises(mezmo_setup.SetupError):
+                        mezmo_setup.edit_mcp(DEV_MCP)
+                    self.assertIsNone(mezmo_setup.edit_mcp(None))
+                    self.assertEqual(self.codex_config(), text)
+                    if not text.startswith(OTHER_CONFIG):
+                        # --replace-mcp replaces tables; a dotted key or inline table stays the person's to remove.
+                        with self.assertRaises(mezmo_setup.SetupError):
+                            mezmo_setup.edit_mcp(DEV_MCP, replace=True)
+                        self.assertEqual(self.codex_config(), text)
+
+    def test_look_alikes_are_neither(self) -> None:
+        for parser in self.parsers():
+            for text in NEITHER:
+                with self.subTest(parser=parser, text=text):
+                    self.write(text)
+                    self.assertIsNone(mezmo_setup.mcp_taken())
+                    code, out = self.run_main("--telemetry", "on", "--ingestion-key-file",
+                                              str(self.key_file(INGESTION_KEY)))
+                    self.assertEqual(code, 0, out)
+                    self.assertTrue(self.codex_config().startswith(text))
+                    self.assertEqual(self.run_main("--telemetry", "off")[0], 0)
+                    self.assertEqual(self.codex_config(), text)
+
+    def test_off_and_remove_keep_a_sub_table_someone_added_to_setups_otel(self) -> None:
+        for parser in self.parsers():
+            with self.subTest(parser=parser):
+                self.write(OTHER_CONFIG)
+                self.assertEqual(self.run_main("--telemetry", "on", "--ingestion-key-file",
+                                               str(self.key_file(INGESTION_KEY)))[0], 0)
+                with (self.codex / "config.toml").open("a", encoding="utf-8") as handle:
+                    handle.write('\n[otel.resource]\nservice = "team-a"\n')
+                before = self.codex_config()
+                for argv in (("--telemetry", "off"), ("--remove",)):
+                    code, out = self.run_main(*argv)
+                    self.assertEqual(code, 1, out)
+                    self.assertIn("line", out)
+                    self.assertEqual(self.codex_config(), before)
+                    self.assertTrue(mezmo_settings.config_path().exists())
+                    self.assertIn(f"{mezmo_setup.OTEL_HOST}.{mezmo_setup.OTEL_KIND}", self.keys())
+
+    def test_remove_keeps_a_sub_table_someone_added_to_setups_mcp_entry(self) -> None:
+        for parser in self.parsers():
+            with self.subTest(parser=parser):
+                self.write(OTHER_CONFIG)
+                self.assertIsNotNone(mezmo_setup.edit_mcp(DEV_MCP))
+                with (self.codex / "config.toml").open("a", encoding="utf-8") as handle:
+                    handle.write('\n[mcp_servers.mezmo.http_headers]\nX-Team = "a"\n')
+                before = self.codex_config()
+                code, out = self.run_main("--remove")
+                self.assertEqual(code, 1, out)
+                self.assertEqual(self.codex_config(), before)
+                self.assertTrue(mezmo_settings.config_path().exists())
+                with self.assertRaises(mezmo_setup.SetupError):
+                    mezmo_setup.edit_mcp(None)
+                self.assertEqual(self.codex_config(), before)
+
 class TelemetryTests(NonInteractiveCase):
     """--telemetry on writes Codex's [otel] table to send to Mezmo, with the ingestion key in the key store and an
     otel.headers_helper that prints it, so config.toml never holds the key; --telemetry off and --remove undo it."""
@@ -3717,8 +3889,7 @@ class TelemetryTests(NonInteractiveCase):
         return code, out.getvalue() + self.stderr.getvalue()
 
     def otel(self) -> dict:
-        import tomllib
-        return tomllib.loads(self.codex_config()).get("otel", {})
+        return otel_table(self.codex_config())
 
     def test_on_writes_the_otel_table_and_keeps_the_key_out_of_it(self) -> None:
         code, out = self.run_main("--telemetry", "on", "--ingestion-key-file", str(self.key_file(INGESTION_KEY)))
