@@ -64,6 +64,10 @@ refused token or registration changes nothing. A saved token stays unless
 you answer yes to replacing it. Setup never turns governance off: the
 switch is per Mezmo environment and shared with Claude Code and Codex.
 
+For a Mezmo environment other than production, such as a dev setup,
+add `--mcp-url <url>`. Setup then prints the `MEZMO_MCP_URL` line to
+set where Goose starts: the hook and the Ledger follow it.
+
 Setup then prints the line that sets `MEZMO_MCP_TOKEN` from the key store,
 for your shell startup file. Add it, then quit Goose and start it again: it
 reads the variable only at start. Do not type the token on a command line
@@ -73,9 +77,10 @@ After setup the hook reads the saved token, so the variables below are
 not needed. With `MEZMO_GOVERNANCE_URL` or `MEZMO_GOVERNANCE_TOKEN` set,
 the hook uses those instead, as before. With the Ledger on, the hook
 records each tool call as application `mezmo-goose-plugin`, with output
-only for the tools `keep_output_for` lists. A Ledger failure never blocks
-a tool call. Mezmo's audit service refuses that name until LOG-25879
-ships, so until then no event is kept.
+only for the tools `keep_output_for` lists. A Code Mode or `delegate` call
+the hook denies itself is recorded as not run, with the reason. A Ledger
+failure never blocks a tool call. Mezmo's audit service refuses that name
+until LOG-25879 ships, so until then no event is kept.
 
 ## Install
 

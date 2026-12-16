@@ -198,6 +198,26 @@ class AgentLedgerTests(unittest.TestCase):
         (event,) = self.ledger_events()
         self.assertEqual(event["event"], "agent.tool_call.not_run")
 
+    def test_goose_early_denials_are_recorded_not_run(self) -> None:
+        # Goose's hook denies Code Mode scripts and subagents before it asks Mezmo: the Ledger still
+        # shows each, governance on or off.
+        for tool in ("code_execution__execute_bash", "delegate"):
+            for governance in (True, False):
+                with self.subTest(tool=tool, governance=governance):
+                    self.setUp()
+                    self.settings(governance=governance)
+                    event = {"event": "PreToolUse", "session_id": "s1", "tool_call_id": "t1", "tool_name": tool,
+                             "tool_input": {"command": "ls"}}
+                    result = self.run_hook(self.install("goose"), [], event)
+                    self.assertEqual(json.loads(result.stdout)["decision"], "block")
+                    self.assertEqual(self.governance_requests(), [])
+                    (recorded,) = self.ledger_events()
+                    self.assertEqual(recorded["event"], "agent.tool_call.not_run")
+                    self.assertEqual(recorded["application"]["name"], "mezmo-goose-plugin")
+                    output = json.loads(recorded["extra"]["output"])
+                    self.assertEqual(output["outcome"], "blocked")
+                    self.assertIn("cannot check", output["reason"])
+
     def test_governance_off_lets_the_call_run_and_records_it(self) -> None:
         for agent, (pre_argv, pre, _, _) in CALLS.items():
             with self.subTest(agent=agent):

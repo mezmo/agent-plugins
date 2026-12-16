@@ -1033,20 +1033,24 @@ def handle_pre_tool_use(
     sleep: Sleeper,
 ) -> dict[str, Any] | None:
     tool_call = normalize_tool_call(event)
+    early = None
     if tool_call.namespace in (AGENT, "code_execution") and (
         tool_call.name in CODE_MODE_SCRIPT_TOOLS
     ):
-        return deny_output(
+        early = (
             f"Mezmo Governance cannot check the tool calls inside a Code Mode "
             f"script, so it denies {tool_call.name}. Turn Code Mode off: run "
             f"`goose configure`, choose Toggle Extensions, and disable Code Mode."
         )
-    if tool_call.namespace == AGENT and tool_call.name in SUBAGENT_TOOLS:
-        return deny_output(
+    elif tool_call.namespace == AGENT and tool_call.name in SUBAGENT_TOOLS:
+        early = (
             f"Mezmo Governance cannot check the tool calls a {tool_call.name} "
             f"subagent makes, so it denies {tool_call.name}. Ask Goose to do the "
             f"task itself."
         )
+    if early is not None:
+        ledger_record(event, "not_run", outcome="blocked", reason=early, decided=False)
+        return deny_output(early)
     if governance_off():
         ledger_record(event, "started", decided=False)
         return None
