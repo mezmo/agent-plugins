@@ -549,8 +549,15 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
         older = mezmo_settings.api_host(url)
         token, kept = read_token(host, ask, ask_hidden, interactive, older if older != host else None)
         setup_output.keep_secret(token)
-        mezmo_setup.check_ledger(base + mezmo_settings.LEDGER_PATH, token, send)
-        print(f"ok    the Ledger took the personal access token for {host}")
+        # The switch as the final write saves it (fresh["ledger"] below). Turning recording off, or leaving it off,
+        # never needs the Ledger to answer: a Ledger that is down would keep it on (round 24). Governance's checks
+        # below still run.
+        ledger_off = options.ledger is False or (options.ledger is None and config.get("ledger") is False)
+        if ledger_off:
+            print(f"note  the Ledger will be off, so setup did not check the token with it for {host}")
+        else:
+            mezmo_setup.check_ledger(base + mezmo_settings.LEDGER_PATH, token, send)
+            print(f"ok    the Ledger took the personal access token for {host}")
         governance = options.governance
         if governance is None:
             governance = was_on or (interactive and ask_yes(

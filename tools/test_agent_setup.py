@@ -1372,6 +1372,49 @@ class SetupTests(unittest.TestCase):
                     self.assertIn("Nothing was saved or changed", err)
                     self.assertEqual(tree(self.home), before)
 
+    def test_turning_the_ledger_off_never_needs_the_ledger_up(self) -> None:
+        # sd:13342 round 24: setup --ledger off checked the token with the Ledger first, so with the Ledger down
+        # (503) it stopped before it saved the switch: recording could not be turned off. A Ledger left off, as
+        # saved, is the same. Governance's own checks still run.
+        cases = {
+            "--ledger off, new token": (("--ledger", "off"), {}, True),
+            "--no-ledger, kept token": (("--no-ledger",), {}, False),
+            "saved off, kept token": ((), {"ledger": False}, False),
+            "--no-ledger, governance on": (("--no-ledger",), {"governance": {"HOST": True},
+                                                              "governance_credential": {"HOST": "pat"}}, False),
+        }
+        for name, (flags, saved, new) in cases.items():
+            with self.subTest(case=name):
+                self.setUp()
+                config = {key: ({self.host: value["HOST"]} if isinstance(value, dict) else value)
+                          for key, value in saved.items()}
+                self.save({"key_store": "file", **config}, OLD_TOKEN)
+                self.server.ledger_status = 503
+                connect = mock.Mock(return_value=None)
+                self.patch(mezmo_setup, "connect_agent", connect)
+                self.answers.append("y" if new else "")
+                if new:
+                    self.typed.append(FAKE_TOKEN)
+                code, out, err = self.setup("cursor", *flags)
+                ledger = [r for r in self.server.requests if r["path"].startswith("/v1/audit/events")]
+                self.assertEqual(code, 0, f"exit {code} config ledger {self.config().get('ledger')}: {out + err}")
+                self.assertIs(self.config()["ledger"], False)
+                self.assertEqual(ledger, [])
+                self.assertEqual(self.key_file().read_text().strip(), FAKE_TOKEN if new else OLD_TOKEN)
+                self.assertEqual(connect.call_count, int("governance" in saved))
+
+    def test_turning_governance_off_never_needs_governance_up(self) -> None:
+        # Round 24's class: a step that turns a feature off must not first need that feature's service. With
+        # Governance down (503), --governance off sends it nothing and turns it off.
+        self.save({"key_store": "file", "governance": {self.host: True},
+                   "governance_credential": {self.host: "pat"}}, OLD_TOKEN)
+        self.server.governance_status = 503
+        self.answers.append("")
+        code, out, err = self.setup("cursor", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+        self.assertIsNot(mezmo_settings.governance_decided(self.config(), self.host), True)
+        self.assertEqual([r for r in self.server.requests if "/governance/" in r["path"]], [])
+
     def test_governance_on_a_service_token_it_cannot_send_is_no_success(self) -> None:
         # Governance on, sending the service token: one that is not saved, or can't be read, blocks every
         # governed call, so setup must not end ok, whether it keeps the token or replaces it (sd:13342 round 4).
