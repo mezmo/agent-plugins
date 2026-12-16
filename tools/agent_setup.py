@@ -161,6 +161,29 @@ def copy_ledger_files(agent: str) -> List[Path]:
     return written
 
 
+def manual_copy_without_ledger(agent: str) -> Optional[Path]:
+    """A Pi extension copied by hand (pi/README.md) that lacks ledger.ts, or None. `pi install` of this folder and
+    install opencode, which refreshes every file, bring it themselves."""
+    if agent != "pi":
+        return None
+    folder = doctor.pi_dir() / "extensions" / "mezmo-governance"
+    if folder.is_dir() and not (folder / "ledger.ts").is_file():
+        return folder
+    return None
+
+
+def check_new_token(base: str, host: str, token: str, send: Callable) -> None:
+    """Governance is on for host and token replaces the saved personal access token: check it as Codex setup does
+    before it is saved (codex/mezmo_setup.py check_keys_in_use, agent_or_service_token). Raises SetupError."""
+    now = mezmo_settings.governance_key(host)
+    if now.kind == mezmo_settings.PAT:
+        # Governance sends this token next: it needs its agent, or every governed call is blocked.
+        mezmo_setup.connect_agent(base, token, send, host)
+    elif now.key.value:
+        # Governance stays on the service token: another account's token would get this account's tool calls.
+        print(f"ok    both tokens are account {mezmo_setup.same_account(base, token, now.key.value, send)}")
+
+
 def run(agent: str, args: List[str], install: Callable[[bool], int], *,
         ask: Optional[Callable[[str], str]] = None, ask_hidden: Optional[Callable[[str], str]] = None,
         send: Optional[Callable] = None, platform: Optional[str] = None) -> int:
@@ -183,6 +206,11 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
         return install(True)
     interactive = mezmo_settings.terminal()
     config = mezmo_settings.read_config() or {}
+    if config.get("unreadable"):
+        # Writing over it would lose what Claude Code and Codex saved there (codex/mezmo_setup.py does the same).
+        print(f"FAIL  {mezmo_settings.config_path()} can't be read. Fix or delete it, then run setup {agent} again."
+              " Nothing was saved.", file=sys.stderr)
+        return 1
     was_on = mezmo_settings.governance_decided(config, host) is True
     try:
         token, kept = read_token(host, ask, ask_hidden, interactive)
@@ -199,6 +227,8 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
             governance = True
         if governance and not was_on:
             mezmo_setup.connect_agent(base, token, send, host)
+        elif was_on and not kept:
+            check_new_token(base, host, token, send)
     except (mezmo_setup.SetupError, mezmo_settings.SettingsError, OSError) as error:
         print(f"FAIL  {error}. Nothing was saved or changed.", file=sys.stderr)
         for line in getattr(error, "lines", []) or []:
@@ -212,7 +242,9 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
             print(f"ok    saved the personal access token for {host} in {mezmo_setup.store_name(store)}")
         # Claude Code or Codex setup may have changed it while this run waited at a prompt: read it again.
         current = mezmo_settings.read_config() or {}
-        fresh = dict(config if current.get("unreadable") else current)
+        if current.get("unreadable"):
+            raise mezmo_settings.SettingsError(f"{mezmo_settings.config_path()} became unreadable; fix or delete it")
+        fresh = dict(current)
         fresh["key_store"] = store or mezmo_settings.best_store(platform)
         fresh["ledger"] = True
         if governance and not was_on:
@@ -248,7 +280,11 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
                   f" {mezmo_settings.shown_url(url)} ({where})")
             for line in agent_mcp.token_lines(host, fresh["key_store"]):
                 print(f"next: {line}" if line.startswith("Set ") else f"      {line}")
-    if agent in TS_PLUGINS:
+    stale = manual_copy_without_ledger(agent)
+    if stale is not None:
+        print(f"next: copy pi/ledger.ts into {stale}: the Pi extension there records nothing in the Ledger without"
+              " it, and setup does not change a copy made by hand")
+    elif agent in TS_PLUGINS:
         print(f"note  {TS_PLUGINS[agent]} records in the Ledger with the saved token; its governance check still"
               " reads MEZMO_GOVERNANCE_URL and its key as its README says")
     if url != mezmo_settings.PRODUCTION_MCP_URL:

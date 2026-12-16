@@ -107,6 +107,16 @@ def _owned(agent: McpAgent, entry: object) -> bool:
     return isinstance(headers, dict) and headers.get("Authorization") == agent.auth
 
 
+def refreshed(agent: McpAgent, old: object, url: str) -> dict:
+    """The mezmo entry for url. A rerun changes only what setup owns, the URL and the Authorization reference: the
+    person's other fields, such as a timeout or enabled: false, stay."""
+    entry = filled(agent.entry, url)
+    if not isinstance(old, dict):
+        return entry
+    headers = old.get("headers") if isinstance(old.get("headers"), dict) else {}
+    return {**entry, **old, agent.url_key: url, "headers": {**headers, "Authorization": agent.auth}}
+
+
 def config_path(agent: McpAgent) -> Path:
     """The file setup writes: a link's target."""
     return Path(os.path.realpath(agent.config()))
@@ -174,7 +184,7 @@ def new_text(name: str, url: str) -> Tuple[Path, Optional[str]]:
     if "mezmo" in servers and not _owned(agent, servers["mezmo"]):
         raise SettingsError(f"{path} already has an MCP server named mezmo that setup did not write; nothing was"
                             " changed")
-    entry = filled(agent.entry, url)
+    entry = refreshed(agent, servers.get("mezmo"), url)
     if servers.get("mezmo") == entry:
         return path, None
     return path, _json_text(_with_servers(data, agent.servers, {**servers, "mezmo": entry}))
@@ -205,11 +215,9 @@ def token_lines(host: str, store: str) -> List[str]:
         f"  export {MCP_TOKEN_ENV}=\"$({read})\"",
     ]
     if sys.platform == "darwin":
-        lines += [
-            "An editor started from the Dock or a menu doesn't see shell variables: start it from a terminal, or run"
-            " this once per login:",
-            f"  launchctl setenv {MCP_TOKEN_ENV} \"$({read})\"",
-        ]
+        # Not launchctl setenv: it puts the token on a command line and in every app started after it.
+        lines.append("An editor started from the Dock or a menu doesn't see shell variables: start it from a"
+                     " terminal with its own command (such as cursor, code or devin-desktop).")
     lines.append("Then quit the agent completely and start it again: it reads the variable only when it starts.")
     return lines
 # A YAML config is edited as text, so the user's comments, order and keys stay. Only a plain block
@@ -357,6 +365,21 @@ def _read_yaml(path: Path) -> str:
         raise SettingsError(f"{path} can't be read ({error}); nothing was changed") from error
 
 
+def _yaml_set_field(lines: List[str], block: Tuple[int, int], name: str, value: str) -> None:
+    """Set the field name of the block entry at lines[block[0]:block[1]] to value, in place, or add it first."""
+    start, stop = block
+    fields = [i for i in range(start + 1, stop) if _yaml_content(lines[i]) and not _yaml_item(lines[i])]
+    if not fields:
+        raise SettingsError("the mezmo entry has no fields")
+    indent = min(_yaml_indent(lines[i]) for i in fields)
+    for i in fields:
+        match = YAML_KEY.match(lines[i].rstrip("\n"))
+        if _yaml_indent(lines[i]) == indent and match and _yaml_scalar(match.group(2)) == name:
+            lines[i] = f"{' ' * indent}{name}: {json.dumps(value)}\n"
+            return
+    lines.insert(start + 1, f"{' ' * indent}{name}: {json.dumps(value)}\n")
+
+
 def yaml_set(path: Path, agent: McpAgent, entry: dict) -> str:
     """path's text with the agent's servers key holding setup's mezmo entry. Raises SettingsError."""
     found = _yaml_servers(path, _read_yaml(path), agent.servers[0])
@@ -369,7 +392,8 @@ def yaml_set(path: Path, agent: McpAgent, entry: dict) -> str:
     elif found.flow_empty:
         lines[found.header:found.header + 1] = [f"{agent.servers[0]}:\n", *_yaml_lines({"mezmo": entry}, 2)]
     elif found.mezmo is not None:
-        lines[found.mezmo[0]:found.mezmo[1]] = _yaml_lines({"mezmo": entry}, found.child or 2)
+        # Setup's own entry: only its URL changes; the person's other fields, such as enabled: false, stay.
+        _yaml_set_field(lines, found.mezmo, agent.url_key, entry[agent.url_key])
     else:
         lines[found.end:found.end] = _yaml_lines({"mezmo": entry}, found.child or 2)
     text = "".join(lines)

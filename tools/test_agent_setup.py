@@ -159,6 +159,19 @@ class SetupTests(unittest.TestCase):
                 if agent in ("opencode", "pi"):
                     self.assertIn("records in the Ledger with the saved token", out)
 
+    def test_a_manual_pi_copy_without_ledger_ts_is_named(self) -> None:
+        # Pi loads a copy under extensions/ as it is: setup says what to copy, not that it records.
+        stand_in = cli.Installer(lambda: "manual", list, list, "")
+        self.patch(cli, "INSTALLERS", {**cli.INSTALLERS, "pi": stand_in})
+        folder = self.home / ".pi" / "agent" / "extensions" / "mezmo-governance"
+        folder.mkdir(parents=True)
+        (folder / "mezmo-governance.ts").write_text("// a copy\n")
+        self.save({"key_store": "file"}, FAKE_TOKEN)
+        code, out, err = self.setup("pi", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(f"copy pi/ledger.ts into {folder}", out)
+        self.assertNotIn("records in the Ledger with the saved token", out)
+
     def test_preview_writes_nothing(self) -> None:
         before = tree(self.home)
         code, out, err = self.setup("cursor", "--preview")
@@ -292,6 +305,58 @@ class SetupTests(unittest.TestCase):
         self.assertIn("stays on", out)
         connect.assert_not_called()
 
+    def test_a_new_token_for_a_governed_host_is_registered_first(self) -> None:
+        # Governance on the personal access token: the new one must have its agent before it replaces the old.
+        for refused in (False, True):
+            with self.subTest(refused=refused):
+                self.setUp()
+                self.save({"key_store": "file", "governance": {self.host: True}}, OLD_TOKEN)
+                connect = mock.Mock(side_effect=mezmo_setup.SetupError("Mezmo refused the agent") if refused else None)
+                self.patch(mezmo_setup, "connect_agent", connect)
+                self.answers.append("y")
+                self.typed.append(FAKE_TOKEN)
+                code, out, err = self.setup("cursor")
+                connect.assert_called_once()
+                self.assertEqual(connect.call_args.args[1], FAKE_TOKEN)
+                self.assertEqual(code, 1 if refused else 0, out + err)
+                self.assertEqual(self.key_file().read_text().strip(), OLD_TOKEN if refused else FAKE_TOKEN)
+
+    def test_a_new_token_beside_a_service_token_must_be_its_account(self) -> None:
+        # Governance on a saved service token: a token from another account would get this one's records.
+        for other in (False, True):
+            with self.subTest(other_account=other):
+                self.setUp()
+                self.save({"key_store": "file", "governance": {self.host: True}}, OLD_TOKEN)
+                service = self.home / ".mezmo" / "keys" / f"{self.host.replace(':', '_')}.governance"
+                service.write_text("sts_fake-service-token-0003\n")
+                service.chmod(0o600)
+                mezmo_settings._cached_key.cache_clear()
+                same = mock.Mock(side_effect=mezmo_setup.SetupError("the two tokens are in two accounts")
+                                 if other else None, return_value="acct")
+                connect = mock.Mock(return_value=None)
+                self.patch(mezmo_setup, "same_account", same)
+                self.patch(mezmo_setup, "connect_agent", connect)
+                self.answers.append("y")
+                self.typed.append(FAKE_TOKEN)
+                code, out, err = self.setup("cursor")
+                same.assert_called_once()
+                self.assertEqual(same.call_args.args[1:3], (FAKE_TOKEN, "sts_fake-service-token-0003"))
+                connect.assert_not_called()
+                self.assertEqual(code, 1 if other else 0, out + err)
+                self.assertEqual(self.key_file().read_text().strip(), OLD_TOKEN if other else FAKE_TOKEN)
+
+    def test_unreadable_settings_are_refused_before_any_write(self) -> None:
+        mezmo = self.home / ".mezmo"
+        mezmo.mkdir(mode=0o700)
+        (mezmo / "config.json").write_text("{bad")
+        before = tree(self.home)
+        self.typed.append(FAKE_TOKEN)
+        code, out, err = self.setup("cursor", "--governance", "off")
+        self.assertEqual(code, 1)
+        self.assertIn("can't be read", err)
+        self.assertEqual(tree(self.home), before)
+        self.assertEqual([r for r in self.server.requests], [])
+
     def test_governance_question_defaults_to_no(self) -> None:
         self.typed.append(FAKE_TOKEN)
         connect = mock.Mock(return_value=None)
@@ -343,6 +408,43 @@ class McpEntryTests(unittest.TestCase):
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
                 self.assertIsNone(cli.agent_setup.agent_mcp.set_agent_mcp(agent, self.URL))
 
+    def test_a_rerun_changes_only_the_url_and_keeps_the_persons_fields(self) -> None:
+        mcp = cli.agent_setup.agent_mcp
+        moved = "https://mcp.dev.example.test/mcp"
+        for agent, relative in MCP_FILES.items():
+            if agent == "goose":
+                continue
+            with self.subTest(agent=agent):
+                path = self.home / relative
+                spec = mcp.mcp_agent(agent)
+                mcp.set_agent_mcp(agent, self.URL)
+                data = json.loads(path.read_text())
+                entry = mcp._servers(data, spec.servers)["mezmo"]
+                entry["timeout"] = 99
+                entry["disabled"] = True
+                entry["headers"]["X-Extra"] = "kept"
+                path.write_text(json.dumps(data))
+                self.assertEqual(mcp.set_agent_mcp(agent, moved), path)
+                after = mcp._servers(json.loads(path.read_text()), spec.servers)["mezmo"]
+                self.assertEqual((after["timeout"], after["disabled"], after["headers"]["X-Extra"]), (99, True, "kept"))
+                self.assertEqual(after[spec.url_key], moved)
+                self.assertEqual(after["headers"]["Authorization"], spec.auth)
+
+    def test_a_goose_rerun_keeps_a_disabled_extension_off(self) -> None:
+        mcp = cli.agent_setup.agent_mcp
+        path = self.home / MCP_FILES["goose"]
+        mcp.set_agent_mcp("goose", self.URL)
+        text = path.read_text().replace("enabled: true", "enabled: false  # off for now").replace(
+            "timeout: 300", "timeout: 42")
+        path.write_text(text)
+        self.assertEqual(mcp.set_agent_mcp("goose", "https://mcp.dev.example.test/mcp"), path)
+        after = path.read_text()
+        self.assertIn("enabled: false  # off for now", after)
+        self.assertIn("timeout: 42", after)
+        self.assertIn('uri: "https://mcp.dev.example.test/mcp"', after)
+        self.assertNotIn(self.URL, after)
+        self.assertIsNone(mcp.set_agent_mcp("goose", "https://mcp.dev.example.test/mcp"))
+
     def test_other_servers_stay(self) -> None:
         for agent, relative in MCP_FILES.items():
             if agent == "goose":
@@ -383,6 +485,18 @@ class McpEntryTests(unittest.TestCase):
         with self.assertRaises(cli.agent_setup.mezmo_settings.SettingsError):
             cli.agent_setup.agent_mcp.set_agent_mcp("cursor", self.URL)
         self.assertEqual(path.read_text(), "{ // a comment\n}")
+
+    def test_no_instruction_puts_the_token_on_a_command_line(self) -> None:
+        # launchctl setenv takes the value as an argument, and hands it to every app started after it.
+        mcp = cli.agent_setup.agent_mcp
+        for platform in ("darwin", "linux"):
+            for store in mezmo_settings.KEY_STORES:
+                with self.subTest(platform=platform, store=store), mock.patch.object(sys, "platform", platform):
+                    lines = mcp.token_lines("api.example.test", store)
+                    self.assertFalse([line for line in lines if "launchctl" in line], lines)
+                    commands = [line.strip() for line in lines if "$(" in line]
+                    self.assertTrue(commands)
+                    self.assertTrue(all(line.startswith(f"export {mcp.MCP_TOKEN_ENV}=") for line in commands), commands)
 
     def test_no_entry_for_antigravity_or_pi(self) -> None:
         for agent in ("antigravity", "pi"):
