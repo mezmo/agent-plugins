@@ -986,6 +986,25 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual([prompt for prompt in self.prompts if "api.mezmo.com" in prompt
                                   or "hidden" in prompt], [])
 
+    def test_a_config_naming_a_key_twice_is_refused_before_any_write(self) -> None:
+        # Round 13: json.loads kept the last agent_mcp_urls, and setup rewrote config.json without Cursor's URL.
+        self.save({"key_store": "file"}, FAKE_TOKEN)
+        path = self.home / ".mezmo" / "config.json"
+        text = ('{"key_store": "file", "agent_mcp_urls": {"cursor": "%s"},'
+                ' "agent_mcp_urls": {"droid": "%s"}}' % (self.url, self.url))
+        path.write_text(text)
+        for agent in ("cursor", "droid"):
+            with self.subTest(agent=agent):
+                code, out, err = self.setup(agent, "--governance", "off")
+                self.assertEqual(code, 2, out + err)
+                self.assertIn('the key "agent_mcp_urls" appears twice', err)
+                self.assertEqual(path.read_text(), text)
+                self.assertFalse((self.home / ".cursor").exists())
+        # The hooks read it as unreadable: governance fails closed, the Ledger sends nothing.
+        with contextlib.redirect_stderr(io.StringIO()) as warned:
+            self.assertEqual(mezmo_settings.read_config(), {"unreadable": True})
+        self.assertIn("appears twice", warned.getvalue())
+
     def test_a_switch_takes_no_value(self) -> None:
         # Round 12: --preview=no and --no-ledger=false read as the bare flag; setup refuses them.
         for option in ("--preview=no", "--no-ledger=false", "--no-ledger="):

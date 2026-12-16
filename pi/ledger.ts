@@ -441,6 +441,40 @@ async function savedKey(store: string, host: string): Promise<string | null> {
   return (await cachedKey(store, "governance", host)).key;
 }
 
+// The first key a JSON object of TEXT, valid JSON, names twice, or null (mezmo_settings.no_duplicate_keys).
+export function duplicateKey(text: string): string | null {
+  const objects: (Set<string> | null)[] = [];
+  let expectKey = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "{" || c === "[") {
+      objects.push(c === "{" ? new Set() : null);
+      expectKey = c === "{";
+    } else if (c === "}" || c === "]") {
+      objects.pop();
+      expectKey = false;
+    } else if (c === ",") {
+      expectKey = objects.length > 0 && objects[objects.length - 1] !== null;
+    } else if (c === '"') {
+      let j = i + 1;
+      while (text[j] !== '"') {
+        j += text[j] === "\\" ? 2 : 1;
+      }
+      if (expectKey) {
+        const key: string = JSON.parse(text.slice(i, j + 1));
+        const keys = objects[objects.length - 1] as Set<string>;
+        if (keys.has(key)) {
+          return key;
+        }
+        keys.add(key);
+        expectKey = false;
+      }
+      i = j;
+    }
+  }
+  return null;
+}
+
 // config.json, or null when there is none; "unreadable" when it is there but no JSON object.
 async function readConfig(): Promise<Record<string, unknown> | null | "unreadable"> {
   let text: string;
@@ -451,6 +485,10 @@ async function readConfig(): Promise<Record<string, unknown> | null | "unreadabl
   }
   try {
     const config: unknown = JSON.parse(text);
+    if (duplicateKey(text) !== null) {
+      // JSON.parse keeps the last of two, as Python's json.loads would: mezmo_settings.read_config refuses it.
+      return "unreadable";
+    }
     return config && typeof config === "object" && !Array.isArray(config) ? (config as Record<string, unknown>) : "unreadable";
   } catch {
     return "unreadable";

@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import {
   application,
   apiBase,
+  duplicateKey,
   type LedgerCall,
   ledgerEvent,
   hostKey,
@@ -253,6 +254,30 @@ test("governance follows the saved settings as the Python hooks do (saved_settin
     assert.ok(found && found.on && "problem" in found, JSON.stringify(found));
     assert.ok(!JSON.stringify(found).includes(FAKE_KEY));
   }
+});
+
+test("a config.json naming a key twice reads as unreadable, as Python reads it (sd:13342 round 13)", async (t) => {
+  const shell = { URL: process.env.MEZMO_GOVERNANCE_URL, TOKEN: process.env.MEZMO_GOVERNANCE_TOKEN };
+  delete process.env.MEZMO_GOVERNANCE_URL;
+  delete process.env.MEZMO_GOVERNANCE_TOKEN;
+  t.after(() => {
+    for (const [name, value] of Object.entries(shell)) {
+      if (value !== undefined) {
+        process.env[`MEZMO_GOVERNANCE_${name}`] = value;
+      }
+    }
+  });
+  // JSON.parse keeps the last agent_mcp_urls: Pi's entry in the first would be lost. Python refuses the file
+  // (mezmo_settings.read_config): governance blocks, the Ledger sends nothing.
+  const home = await savedSettings(9, { ledger: true, key_store: "file", governance: { "127.0.0.1:9": true } });
+  const url = "http://127.0.0.1:9/mcp";
+  await writeFile(join(home, ".mezmo", "config.json"),
+    `{"ledger": true, "key_store": "file", "agent_mcp_urls": {"pi": "${url}"}, "agent_mcp_urls": {"droid": "${url}"}}`);
+  assert.equal(duplicateKey('{"a": {"x": 1}, "b": {"x": 2}}'), null);
+  assert.equal(duplicateKey('{"a": 1, "a": 2}'), "a");
+  assert.equal(await withHome(home, 9, () => ledgerTarget("pi")), null);
+  const found = await withHome(home, 9, () => savedGovernance(undefined, "pi"));
+  assert.ok(found && found.on && "problem" in found && found.problem.includes("can't be read"), JSON.stringify(found));
 });
 
 test("keys are read under the host setup saves them under (shared fixture, as Python saves)", async () => {
