@@ -75,6 +75,9 @@ class StandIn(ThreadingHTTPServer):
         self.approved = True
         self.ledger_status = 202
         self.ledger_delay = 0.0
+        # Governance's answer to the POST, and to a poll: 503 is unavailable, 207 sent for approval.
+        self.governance_status = 200
+        self.poll_answer: dict = {"status": "pending"}
         self.requests: List[dict] = []
 
 
@@ -89,8 +92,18 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/v1/audit/events"):
             time.sleep(self.server.ledger_delay)
             status, answer = self.server.ledger_status, {"accepted": len(body)}
+        elif self.server.governance_status != 200:
+            status, answer = self.server.governance_status, {"approved": False, "error": "unavailable"}
         else:
             status, answer = 200, {"approved": self.server.approved, "reason": "test policy"}
+        self.answer(status, answer)
+
+    def do_GET(self) -> None:  # noqa: N802
+        self.server.requests.append({"path": self.path, "authorization": self.headers.get("Authorization"),
+                                     "body": None})
+        self.answer(200, self.server.poll_answer)
+
+    def answer(self, status: int, answer: Any) -> None:
         data = json.dumps(answer).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -249,6 +262,30 @@ class AgentLedgerTests(unittest.TestCase):
         self.assertIn("deny", result.stdout)
         (event,) = self.ledger_events()
         self.assertEqual(event["event"], "agent.tool_call.not_run")
+
+    def test_a_call_governance_could_not_decide_keeps_the_decision_id_it_sent(self) -> None:
+        # Round 13: on an authorization error the not_run event got a fresh id, not the decision_id the hook
+        # POSTed, for the agents that give a call no stable id. Unavailable (503) and an approval that expired.
+        for agent, (pre_argv, pre, _, _) in CALLS.items():
+            for case in ("503", "expired"):
+                with self.subTest(agent=agent, case=case):
+                    self.setUp()
+                    self.settings(governance=True)
+                    if case == "503":
+                        self.server.governance_status = 503
+                    else:
+                        self.server.governance_status = 207
+                        self.server.poll_answer = {"status": "expired"}
+                    result = self.run_hook(self.install(agent), pre_argv, pre)
+                    self.assertNotEqual(result.stdout.strip(), "", result.stderr)
+                    posts = [r for r in self.governance_requests() if r["body"] is not None]
+                    self.assertEqual(len(posts), 1, self.server.requests)
+                    (event,) = self.ledger_events()
+                    self.assertEqual(event["event"], "agent.tool_call.not_run")
+                    sent = posts[0]["body"]["decision_id"]
+                    self.assertEqual(event["extra"]["decision_id"], sent)
+                    self.assertEqual(event["extra"]["call_id"], sent)
+                    self.assertEqual(event["extra"]["request_id"], posts[0]["body"]["request_id"])
 
     def test_goose_early_denials_are_recorded_not_run(self) -> None:
         # Goose's hook denies Code Mode scripts and subagents before it asks Mezmo: the Ledger still

@@ -1030,7 +1030,12 @@ def handle_pre_tool_use(
         ledger_record(event, "started", decided=False)
         return None
     payload = approval_payload(event)
-    decision = authorize(payload, http=http, clock=clock, sleep=sleep)
+    try:
+        decision = authorize(payload, http=http, clock=clock, sleep=sleep)
+    except Exception as error:
+        # The Ledger's not_run carries the decision id this request sent, as a denial does (handle_event).
+        error.mezmo_identity = payload  # type: ignore[attr-defined]
+        raise
     ledger_record(event, "started" if decision.approved else "not_run", outcome="denied",
                   reason=decision.reason, decided=True, identity=payload)
     if decision.approved:
@@ -1079,7 +1084,8 @@ def handle_event(
         try:
             return handle_pre_tool_use(event, http, clock, sleep)
         except Exception as error:
-            ledger_record(event, "not_run", outcome="blocked", reason=str(error))
+            ledger_record(event, "not_run", outcome="blocked", reason=str(error),
+                          identity=getattr(error, "mezmo_identity", None))
             return deny_output(
                 "Mezmo Governance could not authorize this exact tool call, so "
                 f"Droid blocked it: {error}"
