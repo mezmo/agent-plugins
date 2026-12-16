@@ -90,6 +90,12 @@ has the details and these exceptions:
   gives one ([which plugins](docs/protocol.md#optional-item-field)). Approvers
   see it next to the call's arguments. The model writes it, so a misled agent
   can describe a harmful call as harmless: judge the call by its arguments.
+- The ledger of an agent `./mezmo-governance setup <agent>` set up (Cursor,
+  GitHub Copilot, Antigravity CLI, OpenCode, Windsurf, Goose, Droid, Pi):
+  on once that setup saves a personal access token, unless the switch is
+  saved off (`setup <agent> --ledger off`). It sends every tool call's full
+  arguments and output only for the tools `keep_output_for` lists, as
+  Codex's does, without a retry file.
 - Claude Code's and Codex's ledger, which is on whenever setup has saved
   a personal access token, with governance on or off. Turn it off with
   `/mezmo:off ledger` in Claude Code, or `./mezmo-governance setup codex

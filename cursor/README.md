@@ -70,8 +70,11 @@ and governance from the variables.
 After setup the hook reads the saved token, so the variables below are
 not needed. With `MEZMO_GOVERNANCE_URL` or `MEZMO_GOVERNANCE_TOKEN` set,
 the hook uses those instead, as before. With the Ledger on, the hook
-records each tool call as application `mezmo-cursor-plugin`, with output
-only for the tools `keep_output_for` lists. A Ledger failure never blocks
+records each tool call as application `mezmo-cursor-plugin`, with
+every tool call's full arguments, not only Bash and MCP, and output
+only for the tools `keep_output_for` lists (the Mezmo MCP by default).
+Setup turns the Ledger on unless it is saved off; `./mezmo-governance
+setup cursor --ledger off` keeps it off, for every agent. A Ledger failure never blocks
 a tool call. Mezmo's audit service refuses that name until LOG-25879
 ships, so until then no event is kept.
 

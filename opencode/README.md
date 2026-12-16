@@ -80,8 +80,11 @@ Ledger: setting up another agent leaves it as it was, with no Ledger
 and governance from the variables.
 
 With the Ledger on, the OpenCode plugin records each tool call
-through `mezmo-governance/ledger.ts`, as application `mezmo-opencode-plugin`, with output
-only for the tools `keep_output_for` lists. It reads the saved token as
+through `mezmo-governance/ledger.ts`, as application `mezmo-opencode-plugin`, with
+every tool call's full arguments, not only Bash and MCP, and output
+only for the tools `keep_output_for` lists (the Mezmo MCP by default).
+Setup turns the Ledger on unless it is saved off; `./mezmo-governance
+setup opencode --ledger off` keeps it off, for every agent. It reads the saved token as
 the Python hooks do. A Ledger failure never blocks a tool call, and
 holds it at most 2 seconds. Mezmo's audit service refuses that name
 until LOG-25879 ships, so until then no event is kept.

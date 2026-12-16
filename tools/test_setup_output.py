@@ -79,6 +79,35 @@ class NoticeTests(unittest.TestCase):
         self.assertNotIn("arguments and output cut", text)
 
 
+    def test_setup_agent_names_what_that_agent_sends_the_ledger(self) -> None:
+        # setup <agent> turns the Ledger on, and the agent's hook sends every call's arguments and the listed
+        # tools' output: the notice says so for that agent, from the keys its events carry (round 11).
+        import agent_setup
+        import test_agent_ledger
+
+        cases = json.loads(test_agent_ledger.FIXTURE.read_text(encoding="utf-8"))
+        for agent in agent_setup.AGENTS:
+            label = agent_setup.LABELS[agent]
+            text = " ".join(so.agent_notice(agent, label).split())
+            with self.subTest(agent=agent):
+                self.assertNotIn("Ledger (Claude Code, Codex)", text)
+                self.assertIn(f"Ledger ({label})", text)
+                self.assertIn(f"setup {agent} --ledger off", text)
+                sent: set = set()
+                for case in cases:
+                    event = test_agent_ledger.python_event({**case["input"], "agent": agent})
+                    sent |= set(event) | set(event["extra"])
+                self.assertTrue({"arguments", "output", "message", "session_id"} <= sent, sent)
+                self.assertEqual(sent - set(so.LEDGER_FIELDS), set())
+                for key in sent:
+                    self.assertIn(so.LEDGER_SENDS[so.LEDGER_FIELDS[key]], text, key)
+
+    def test_setup_agent_prints_its_own_notice(self) -> None:
+        out = io.StringIO()
+        so.emit_notice(out, "cursor", "Cursor")
+        self.assertIn("Ledger (Cursor)", out.getvalue())
+        self.assertNotIn("Claude Code, Codex)", out.getvalue())
+
 RUN_JSON = """
 import subprocess, sys
 sys.path.insert(0, sys.argv[1])

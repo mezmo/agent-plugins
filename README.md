@@ -766,7 +766,8 @@ Before each tool call it governs (for Claude Code, each Bash and MCP tool
 call), the plugin sends Mezmo the tool name and its full arguments: the shell command, the file path, and for write tools the file
 content. It also sends the session id and the tool call id (Gemini CLI, Antigravity CLI, Copilot, Droid and Windsurf send a fresh random id per call, because they expose none; VS Code Local exposes one). Tool results are
 not sent to Mezmo: post-tool hooks only append a line to a local file. The
-ledger sending of Claude Code and Codex, below, is the one exception.
+ledger sending of Claude Code, Codex and the agents `setup <agent>` set up,
+below, is the one exception.
 
 Not every plugin sends only that, and not only to the Governance service:
 
@@ -805,6 +806,17 @@ Not every plugin sends only that, and not only to the Governance service:
   and `update_plan`, not only Bash and MCP calls. Turn it off with
   `./mezmo-governance setup codex --no-ledger`. See
   [codex/README.md](codex/README.md#ledger).
+- The ledger sending of Cursor, GitHub Copilot, Antigravity CLI, OpenCode,
+  Windsurf, Goose, Droid and Pi is on once `./mezmo-governance setup
+  <agent>` saves a personal access token, unless the Ledger switch is saved
+  off; `./mezmo-governance setup <agent> --ledger off` turns it off, for
+  every agent, Claude Code and Codex included. It sends the same records
+  as Codex, as application `mezmo-<agent>-plugin`: every tool call's full
+  arguments when it starts, not only Bash and MCP, and output only for the
+  tools `keep_output_for` lists (the Mezmo MCP by default), each cut at
+  4,096 characters, with the tool name, the start of its command and the
+  session and call ids. A record that can't be sent is dropped, not kept
+  for retry. Only an agent whose own setup ran sends.
 - Antigravity CLI sends its built-in tools' arguments as it gets them,
   including the model's `toolAction` and `toolSummary` notes. For every call,
   MCP calls too, the first of those that is set also goes as

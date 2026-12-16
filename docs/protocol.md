@@ -17,9 +17,10 @@ https://api.mezmo.com/governance/workflow/authorize
 | `GET` | `$MEZMO_GOVERNANCE_URL?decision_id=<id>` | After HTTP 207, HTTP 409, or a client timeout |
 
 Post-tool hooks only append a local JSONL file. They do not call the
-Governance service. The Claude Code and Codex plugins can also send each
-call's start and result to the Mezmo ledger service, at `/v1/audit/events` on
-the Mezmo API next to their MCP URL, once their setup saves a token. Neither plugin reads the variables below: setup saves a personal
+Governance service. The Claude Code and Codex plugins, and each agent
+`./mezmo-governance setup <agent>` set up, can also send each call's start
+and result to the Mezmo ledger service, at `/v1/audit/events` on the Mezmo
+API next to their MCP URL, once their setup saves a token. Neither plugin reads the variables below: setup saves a personal
 access token (`sta_...`), a Mezmo service key (`sts_...`, the governance
 service token) or both for one Mezmo environment,
 and records which one governance sends there; the ledger and MCP send the

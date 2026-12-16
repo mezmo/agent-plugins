@@ -2385,7 +2385,10 @@ def main(argv: Optional[list] = None) -> int:
         print(file=sys.stderr)
         print(HELP, end="", file=sys.stderr)
         return 2
-    if verb in ("install", "setup"):
+    if verb == "setup" and chosen and chosen[0] in agent_setup.AGENTS:
+        # On stderr, so --json stdout stays one object: what this agent's hook sends, before setup turns it on.
+        setup_output.emit_notice(agent=chosen[0], label=agent_setup.LABELS[chosen[0]])
+    elif verb in ("install", "setup"):
         setup_output.emit_notice()  # on stderr, so --json stdout stays one object
     if verb == "policy":
         command, handler = f"policy {parsed[0]}", lambda: policy(*parsed)

@@ -185,6 +185,16 @@ class SetupTests(unittest.TestCase):
     def key_file(self) -> Path:
         return self.home / ".mezmo" / "keys" / f"{self.host.replace(':', '_')}.pat"
 
+    def test_setup_names_what_the_agent_sends_before_it_turns_the_ledger_on(self) -> None:
+        # The notice said only Claude Code and Codex send to the Ledger (round 11); setup cursor turns it on.
+        self.save({"key_store": "file"}, FAKE_TOKEN)
+        code, out, err = self.setup("cursor", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+        text = " ".join(err.split())
+        self.assertIn("Ledger (Cursor)", text)
+        self.assertIn("setup cursor --ledger off", text)
+        self.assertNotIn("Ledger (Claude Code, Codex)", text)
+
     def test_a_rerun_reads_the_token_an_earlier_setup_saved_under_the_default_port(self) -> None:
         # Before round 10, setup <agent> --mcp-url https://mcp.mezmo.com:443/mcp saved the token under
         # api.mezmo.com:443, where no plugin reads it. A rerun saves that token again under api.mezmo.com.
