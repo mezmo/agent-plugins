@@ -650,6 +650,15 @@ def toml_key(line: str, index: int) -> Tuple[Tuple[str, ...], int]:
         index += 1
 
 
+def toml_lines(text: str) -> List[str]:
+    """config.toml's lines as TOML counts them: split at LF only, a CRLF's CR kept on its line. str.splitlines() also
+    splits at U+2028, U+2029 and other characters a TOML string may hold, and joining its lines changed them."""
+    if not text:
+        return []
+    lines = text.split("\n")
+    return lines[:-1] if text.endswith("\n") else lines
+
+
 def toml_definitions(text: str) -> List[Tuple[int, Tuple[str, ...], str]]:
     """(line index, full key path, "table", "array", "key" or "unreadable") for each table header and key in
     config.toml.
@@ -664,7 +673,7 @@ def toml_definitions(text: str) -> List[Tuple[int, Tuple[str, ...], str]]:
     closing: Optional[str] = None  # the delimiter of an open multi-line string
     depth = 0  # open brackets and braces of a value that goes on to the next line
     opened = 0  # the line where the open string or value started
-    for number, line in enumerate(text.splitlines()):
+    for number, line in enumerate(toml_lines(text)):
         index = 0
         if closing is None and depth == 0:
             opened = number
@@ -747,7 +756,7 @@ def foreign_lines(text: str, root: Tuple[str, ...], marker: str) -> List[int]:
     outside setup's marked [root] table (a dotted key, an inline table, a sub-table, an array of tables), a key
     inside that table other than the ones setup writes (SETUP_KEYS), or a key or array of tables that makes a
     table on root's path anything but a table setup can add root to."""
-    lines = text.splitlines()
+    lines = toml_lines(text)
     found: List[int] = []
     mine = False
     own = {(key,) for key in SETUP_KEYS[root]}
@@ -775,7 +784,7 @@ def mixed_tables(text: str, path: Path, header: "re.Pattern[str]", marker: str, 
                  name: str) -> Optional[str]:
     """Why setup must not delete its own table for root, or None: something it did not write is in or beside it,
     such as a sub-table someone added, which a line-wise delete would take along or leave broken."""
-    lines = text.splitlines()
+    lines = toml_lines(text)
     ranges, _ = owned_tables(lines, header, marker, root)
     foreign = foreign_lines(text, root, marker)
     if foreign and any(lines[start].strip() == marker for start, _ in ranges):
@@ -832,10 +841,12 @@ def parse_toml(text: str, path: Path) -> Optional[dict]:
 
 
 def read_codex_config() -> Tuple[Path, str]:
-    """(the real config.toml, its text), following a symlink so a dotfiles link stays a link."""
+    """(the real config.toml, its text), following a symlink so a dotfiles link stays a link. Line ends as they are:
+    a CRLF stays one when setup writes the file back."""
     path = Path(os.path.realpath(codex_config_path()))
     try:
-        return path, path.read_text(encoding="utf-8")
+        with open(path, encoding="utf-8", newline="") as handle:
+            return path, handle.read()
     except FileNotFoundError:
         return path, ""
     except (OSError, UnicodeError) as error:
@@ -851,7 +862,7 @@ def mcp_taken() -> Optional[str]:
 
 def mcp_foreign(text: str, path: Path) -> Optional[str]:
     """Why setup must not write or replace the MCP entry in text, or None. Read line by line, on every Python."""
-    lines = text.splitlines()
+    lines = toml_lines(text)
     ranges, _ = mcp_tables(lines)
     foreign = foreign_lines(text, MCP_ROOT, MCP_MARKER)
     if not foreign:
@@ -900,7 +911,7 @@ def edit_mcp(url: Optional[str], replace: bool = False) -> Optional[Path]:
     of config.toml stays as it was. Returns the backup, or None when nothing changed."""
     path, text = read_codex_config()
     parse_toml(text, path)
-    lines = text.splitlines()
+    lines = toml_lines(text)
     ranges, _ = mcp_tables(lines)
     taken = mcp_foreign(text, path)
     if url is None:
@@ -976,7 +987,7 @@ def edit_otel(on: bool) -> Optional[Path]:
         mixed = mixed_tables(text, path, OTEL_HEADER, OTEL_MARKER, OTEL_ROOT, "[otel] table")
         if mixed:
             raise SetupError(mixed)
-    lines = text.splitlines()
+    lines = toml_lines(text)
     ranges, _ = owned_tables(lines, OTEL_HEADER, OTEL_MARKER, OTEL_ROOT)
     if taken:
         if not on:
@@ -1017,7 +1028,7 @@ def otel_written() -> Optional[bool]:
             return None
     except SetupError:
         return None
-    return bool(owned_tables(text.splitlines(), OTEL_HEADER, OTEL_MARKER, OTEL_ROOT)[0])
+    return bool(owned_tables(toml_lines(text), OTEL_HEADER, OTEL_MARKER, OTEL_ROOT)[0])
 
 
 def install_otel_helper() -> None:
@@ -1198,11 +1209,11 @@ def mcp_status() -> str:
         path, text = read_codex_config()
     except SetupError as error:
         return str(error)
-    ranges, owned = mcp_tables(text.splitlines())
+    ranges, owned = mcp_tables(toml_lines(text))
     if not ranges:
         foreign = foreign_lines(text, MCP_ROOT, MCP_MARKER)
         return f"set at line {foreign[0]} of {path} (not written by setup)" if foreign else f"not set up in {path}"
-    match = re.search(r'^\s*url\s*=\s*"([^"]*)"', "\n".join(text.splitlines()[ranges[0][0]:ranges[0][1]]), re.M)
+    match = re.search(r'^\s*url\s*=\s*"([^"]*)"', "\n".join(toml_lines(text)[ranges[0][0]:ranges[0][1]]), re.M)
     url = match.group(1) if match else "no url"
     foreign = foreign_lines(text, MCP_ROOT, MCP_MARKER)
     added = f" (with settings setup did not write, line {foreign[0]})" if foreign else ""
@@ -1408,7 +1419,7 @@ def codex_set_up() -> bool:
     in or beside it don't count: turning governance or the ledger off writes only ~/.mezmo, so it must not stop on
     config.toml's tables."""
     try:
-        return mcp_tables(read_codex_config()[1].splitlines())[1]
+        return mcp_tables(toml_lines(read_codex_config()[1]))[1]
     except SetupError:
         return False
 
@@ -1913,7 +1924,7 @@ def grant_problem() -> Optional[str]:
         path, text = read_codex_config()
     except SetupError as error:
         return str(error)
-    lines = text.splitlines()
+    lines = toml_lines(text)
     ranges, owned = mcp_tables(lines)
     if not ranges or not owned:
         return None
@@ -2014,7 +2025,7 @@ def config_without_setup(text: str, path: Path) -> Tuple[str, List[str]]:
              or mixed_tables(text, path, OTEL_HEADER, OTEL_MARKER, OTEL_ROOT, "[otel] table"))
     if mixed:
         raise SetupError(mixed)
-    lines = text.splitlines()
+    lines = toml_lines(text)
     cut: List[Tuple[int, int]] = []
     said: List[str] = []
     for ranges, taken, name in ((mcp_tables(lines)[0], mcp_foreign(text, path), "the mezmo MCP server"),
@@ -2074,7 +2085,10 @@ def remove(named_url: Optional[str] = None) -> int:
             # Neither config.json nor an MCP entry: setup is not here, or a --remove already finished.
             print("note  no Mezmo setup is left that names an environment, so no environment's tokens were deleted")
     except mezmo_settings.SettingsError as error:
-        print(f"warn  {error}; this environment's tokens were not found, so they stay in the store", file=sys.stderr)
+        # An MCP URL that leads to no environment: which tokens to delete is unknown, so nothing goes.
+        print(f"FAIL  {str(error).rstrip('.')}. Give --mcp-url the MCP URL setup was given, or fix the one named."
+              " Nothing was changed.", file=sys.stderr)
+        return 1
     if host:
         for kind in mezmo_settings.KINDS:
             try:

@@ -680,6 +680,45 @@ class NonInteractiveTests(NonInteractiveCase):
                                  "fake-pat-0123")
                 mezmo_settings.delete_key(mezmo_settings.KEY_FILE, mezmo_settings.PAT, PRODUCTION_HOST)
 
+    def files(self) -> dict:
+        """Every file under ~/.mezmo and ~/.codex, with its text: what --remove may change."""
+        return {str(path): path.read_bytes() for folder in (self.dir, self.codex) if folder.exists()
+                for path in sorted(folder.rglob("*")) if path.is_file()}
+
+    def test_remove_checks_everything_before_it_deletes_anything(self) -> None:
+        # Each check --remove makes fails here once: it exits 1, and every key, config.json and config.toml stay.
+        code, text = self.main("--key-file", str(self.key_file()), "--mcp-url", DEV_MCP)
+        self.assertEqual(code, 0, text)
+        mezmo_settings.write_key(mezmo_settings.KEY_FILE, mezmo_setup.OTEL_KIND, mezmo_setup.OTEL_HOST, INGESTION_KEY)
+        path = self.codex / "config.toml"
+        written = path.read_text(encoding="utf-8")
+        config = self.config()
+        older = {key: value for key, value in config.items() if key != "codex_mcp_url"}
+        no_entry = written[:written.index(mezmo_setup.MCP_MARKER)]
+        cases = (
+            # (config.toml, config.json, extra argv)
+            ("bad --mcp-url, older config.json, no entry", no_entry, older, ("--mcp-url", "https://api.mezmo.com/mcp")),
+            ("--mcp-url over http", no_entry, older, ("--mcp-url", "http://mcp.mezmo.com/mcp")),
+            ("--mcp-url for another environment", written, config, ("--mcp-url", mezmo_settings.PRODUCTION_MCP_URL)),
+            ("bad --mcp-url beside the entry", written, config, ("--mcp-url", "not a url")),
+            ("no environment named", no_entry, older, ()),
+            ("entry URL unusable", written.replace(f'url = "{DEV_MCP}"', 'url = "not a url"'), config, ()),
+            ("recorded URL unusable", no_entry, {**older, "codex_mcp_url": "not a url"}, ()),
+            ("line setup can't read", written + "stray\n", config, ()),
+            ("setting added in setup's table", written.replace("[mcp_servers.mezmo]\n",
+                                                               "[mcp_servers.mezmo]\nstartup_timeout_sec = 30\n"),
+             config, ()),
+        )
+        for name, toml, settings, extra in cases:
+            with self.subTest(name):
+                path.write_text(toml, encoding="utf-8")
+                mezmo_settings.write_config(settings)
+                before = self.files()
+                code, text = self.main("--remove", *extra)
+                self.assertEqual(code, 1, text)
+                self.assertIn("Nothing was changed", text)
+                self.assertEqual(self.files(), before)
+
     def test_production_writes_the_mezmo_mcp_server_and_keeps_the_rest_of_config_toml(self) -> None:
         self.codex.mkdir()
         before = 'model = "x"\n\n[mcp_servers.other]\nurl = "https://other.example.test/mcp"\n'
@@ -4277,6 +4316,18 @@ class TelemetryTests(NonInteractiveCase):
                                  "fake-pat-0123")
                 self.assertEqual(self.codex_config(), OTHER_CONFIG)
                 mezmo_settings.delete_key(mezmo_settings.KEY_FILE, mezmo_settings.PAT, PRODUCTION_HOST)
+
+    def test_telemetry_edits_keep_unicode_line_separators_in_other_values(self) -> None:
+        # U+2028 and U+2029 are not TOML line breaks, nor is a CRLF a reason to rewrite a line: setup's edits leave
+        # every other line as it was, byte for byte.
+        path = self.codex / "config.toml"
+        original = 'note = "a\u2028b\u2029c"\r\n' + OTHER_CONFIG
+        path.write_bytes(original.encode("utf-8"))
+        code, out = self.run_main("--telemetry", "on", "--ingestion-key-file", str(self.key_file(INGESTION_KEY)))
+        self.assertEqual(code, 0, out)
+        self.assertTrue(path.read_bytes().startswith(original.encode("utf-8")), path.read_bytes()[:40])
+        self.assertEqual(self.run_main("--telemetry", "off")[0], 0)
+        self.assertEqual(path.read_bytes(), original.encode("utf-8"))
 
     def test_on_names_a_config_toml_it_creates(self) -> None:
         (self.codex / "config.toml").unlink()
