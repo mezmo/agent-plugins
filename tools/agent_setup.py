@@ -26,7 +26,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 from urllib.parse import urlsplit
 
 TOOLS = Path(__file__).resolve().parent
@@ -412,23 +412,57 @@ def opencode_split(url: str, host: str, store: Optional[str]) -> Optional[str]:
                 f" setup can't move it to {shown}: it writes that entry only for a token in a key file. Change the"
                 f" entry's url to {shown} and its header's variable to {agent_mcp.token_env(url)}, or remove the"
                 " entry, then run setup again")
+    import mezmo_governance_cli as cli  # here: it imports this module
+
+    key_file = doctor.env_dir("XDG_CONFIG_HOME", doctor.home() / ".config") / "mezmo" / "governance-key"
     plugins = data.get("plugins")
     for item in plugins if isinstance(plugins, list) else []:
         options = item.get("options") if isinstance(item, dict) else None
         package = item.get("package") if isinstance(item, dict) else None
         if not isinstance(options, dict) or not isinstance(package, str) or Path(package).name != "mezmo-governance":
             continue
+        # install drops its own two options when their key file is gone (install_options); what it keeps stays.
+        options = cli.install_options(options, key_file, path)
         governance = options.get("MEZMO_GOVERNANCE_URL")
         token = options.get("MEZMO_GOVERNANCE_TOKEN")
-        # The file as OpenCode reads it: ~/, {env:HOME} or relative to opencode.json's folder (doctor.opencode_file).
-        named = doctor.opencode_file(token, path)
-        # install_options drops install's two options when their key file is gone; kept, they take over.
-        if governance and token and (named is None or named.is_file()) and not same_environment(governance, host, False):
+        if not option_set(governance) and not option_set(token):
+            continue
+        # Either option set takes over from the saved settings (ledger.ts variablesSet), so the plugin then needs
+        # both, and a token file OpenCode can read (sd:14503): else it blocks every call after setup said ok.
+        missing = opencode_token_problem(token, path)
+        if not option_set(governance) or missing:
+            lacks = "MEZMO_GOVERNANCE_URL" if not option_set(governance) else f"a usable token: {missing}"
+            return (f"OpenCode's mezmo-governance plugin entry in {path} sets plugin options that take over from"
+                    f" what setup saves, but it has no {lacks}, so OpenCode would block every call. Remove"
+                    " MEZMO_GOVERNANCE_URL and MEZMO_GOVERNANCE_TOKEN from that entry's options, or set both,"
+                    " then run setup again")
+        if not same_environment(governance, host, False):
             return (f"OpenCode's plugin options in {path} send Mezmo Governance to"
                     f" {mezmo_settings.shown_url(str(governance))}, and they take over from what setup saves for"
                     f" {shown}. Remove MEZMO_GOVERNANCE_URL and MEZMO_GOVERNANCE_TOKEN from those options, or"
                     " run setup for that environment, then run setup again")
     return None
+
+
+def option_set(value: Any) -> bool:
+    """Whether OpenCode's plugin reads VALUE as set (ledger.ts variablesSet): a non-blank string or a number."""
+    return (isinstance(value, str) or (isinstance(value, (int, float)) and not isinstance(value, bool))) \
+        and str(value).strip() != ""
+
+
+def opencode_token_problem(token: Any, config: Path) -> Optional[str]:
+    """Why the token option gives OpenCode no token, or None: unset, or a {file:} (as OpenCode reads it,
+    doctor.opencode_file) that is missing, unreadable or blank. A failed read is no token, never a pass."""
+    if not option_set(token):
+        return "MEZMO_GOVERNANCE_TOKEN is not set"
+    named = doctor.opencode_file(token, config)
+    if named is None:
+        return None
+    try:
+        text = named.read_text()
+    except OSError as error:
+        return f"its {{file:}} {named} can't be read ({error.strerror or error})"
+    return None if text.strip() else f"its {{file:}} {named} is empty"
 
 
 def later_refusal(agent: str, url: str, host: str, config: dict, install: Callable[[bool], int],

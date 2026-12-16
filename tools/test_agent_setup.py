@@ -311,6 +311,49 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual(tree(self.home), before)
                 self.assertNotIn(FAKE_TOKEN, out + err)
 
+    def test_opencode_options_with_no_usable_token_are_refused(self) -> None:
+        # sd:14503: options that set either variable take over from the saved settings (ledger.ts variablesSet),
+        # so options with no usable token left the plugin blocking every call after a setup that said ok. Unless
+        # install drops them (install's own key file gone), setup refuses before any write.
+        stand_in = cli.Installer(lambda: None, list, list, "")
+        governance = "GOVERNANCE"  # this run's own environment, filled in below
+        cases = {
+            "URL alone": ({"MEZMO_GOVERNANCE_URL": governance}, False),
+            "token alone": ({"MEZMO_GOVERNANCE_TOKEN": "sts_fake-option-token-0008"}, False),
+            "custom file missing": ({"MEZMO_GOVERNANCE_URL": governance,
+                                     "MEZMO_GOVERNANCE_TOKEN": "{file:~/keys/missing}"}, False),
+            "custom file empty": ({"MEZMO_GOVERNANCE_URL": governance,
+                                   "MEZMO_GOVERNANCE_TOKEN": "{file:~/keys/empty}"}, False),
+            "custom file there": ({"MEZMO_GOVERNANCE_URL": governance,
+                                   "MEZMO_GOVERNANCE_TOKEN": "{file:~/keys/service}"}, True),
+            "install's file missing": ({"MEZMO_GOVERNANCE_URL": governance,
+                                        "MEZMO_GOVERNANCE_TOKEN": "{file:~/.config/mezmo/governance-key}"}, True),
+        }
+        for name, (options, ok) in cases.items():
+            with self.subTest(case=name):
+                self.setUp()
+                self.patch(cli, "INSTALLERS", {**cli.INSTALLERS, "opencode": stand_in})
+                self.save({"key_store": mezmo_settings.KEY_FILE})
+                (self.home / "keys").mkdir()
+                (self.home / "keys" / "empty").write_text("")
+                (self.home / "keys" / "service").write_text("sts_fake-service-token-0009\n")
+                path = self.home / MCP_FILES["opencode"]
+                path.parent.mkdir(parents=True, exist_ok=True)
+                options = {name: value.replace(governance, f"http://{self.host}/governance/workflow/authorize")
+                           for name, value in options.items()}
+                path.write_text(json.dumps({"plugins": [{"package": "./mezmo-governance", "options": options}]}))
+                before = tree(self.home)
+                self.typed.append(FAKE_TOKEN)
+                code, out, err = self.setup("opencode", "--governance", "off")
+                if ok:
+                    self.assertEqual(code, 0, out + err)
+                    continue
+                self.assertEqual(code, 1, out + err)
+                self.assertIn(str(path), err)
+                self.assertIn("Nothing was saved or changed.", err)
+                self.assertEqual(tree(self.home), before)
+                self.assertNotIn("sts_fake-option-token-0008", out + err)
+
     def test_every_mcp_entry_setup_wrote_moves_with_the_environment(self) -> None:
         # Round 17, the class: an environment switch moves the hooks (config.json) and the MCP entry together.
         # Each agent's production entry, in setup's own form, follows setup to another environment.
