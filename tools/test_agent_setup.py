@@ -193,6 +193,73 @@ class SetupTests(unittest.TestCase):
         folder = self.home / HOOK_FOLDERS["cursor"]
         self.assertEqual([name for name in LEDGER_NAMES if (folder / name).exists()], [])
 
+    # --- files setup did not write (sd:13342 round 2, class A) --------------------------------------
+
+    def test_a_helper_setup_did_not_write_stays(self) -> None:
+        # Each of the three files beside each Python hook: setup refuses before any write and names it, and
+        # uninstall keeps it.
+        for agent, relative in HOOK_FOLDERS.items():
+            for name in LEDGER_NAMES:
+                with self.subTest(agent=agent, name=name):
+                    shutil.rmtree(self.home)
+                    self.home.mkdir()
+                    folder = self.home / relative
+                    folder.mkdir(parents=True)
+                    (folder / name).write_text("# the person's own file\n")
+                    self.save({"key_store": "file"}, FAKE_TOKEN)
+                    before = tree(self.home)
+                    code, out, err = self.setup(agent, "--governance", "off")
+                    self.assertEqual(code, 1, out + err)
+                    self.assertIn(str(folder / name), err)
+                    self.assertEqual(tree(self.home), before)
+                    with contextlib.redirect_stdout(io.StringIO()) as shown:
+                        cli.main(["uninstall", agent])
+                    self.assertEqual((folder / name).read_text(), "# the person's own file\n")
+                    self.assertIn(name, shown.getvalue())
+
+    def test_a_copy_changed_since_setup_stays_and_an_upgrade_replaces_setups_own(self) -> None:
+        source = self.scratch / "release" / "mezmo_settings.py"
+        source.parent.mkdir()
+        source.write_text("# release 1\n")
+        sources = (*cli.agent_setup.LEDGER_SOURCES[:2], source)
+        self.patch(cli.agent_setup, "LEDGER_SOURCES", sources)
+        self.save({"key_store": "file"}, FAKE_TOKEN)
+        self.assertEqual(self.setup("cursor", "--governance", "off")[0], 0)
+        copy = self.home / HOOK_FOLDERS["cursor"] / "mezmo_settings.py"
+        # The next release: setup's own copy of release 1 is replaced.
+        source.write_text("# release 2\n")
+        code, out, err = self.setup("cursor", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(copy.read_text(), "# release 2\n")
+        # A copy the person changed is not.
+        copy.write_text("# release 2, changed\n")
+        source.write_text("# release 3\n")
+        code, out, err = self.setup("cursor", "--governance", "off")
+        self.assertEqual(code, 1, out + err)
+        self.assertEqual(copy.read_text(), "# release 2, changed\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["uninstall", "cursor"]), 0)
+        self.assertEqual(copy.read_text(), "# release 2, changed\n")
+        self.assertFalse((copy.parent / "mezmo_agent_ledger.py").exists())
+
+    def test_an_unreadable_saved_token_is_replaced_only_when_asked(self) -> None:
+        # A key file others can read: the store can't be read, yet a token is saved there.
+        self.save({"key_store": "file"}, OLD_TOKEN)
+        self.key_file().chmod(0o644)
+        self.answers.append("")
+        self.typed.append(FAKE_TOKEN)
+        code, out, err = self.setup("cursor", "--governance", "off")
+        self.assertEqual(code, 1, out + err)
+        self.assertEqual(self.key_file().read_text().strip(), OLD_TOKEN)
+        self.assertIn("Replace it? [y/N]", " ".join(self.prompts))
+        self.assertIn("chmod 600", err)
+
+        self.patch(mezmo_settings, "terminal", lambda: False)
+        mezmo_settings._cached_key.cache_clear()
+        code, out, err = self.setup("cursor", "--governance", "off")
+        self.assertEqual(code, 1, out + err)
+        self.assertEqual(self.key_file().read_text().strip(), OLD_TOKEN)
+
     # --- the token -------------------------------------------------------------------------------------
 
     def test_the_token_never_reaches_argv_output_or_a_config_file(self) -> None:
@@ -444,6 +511,29 @@ class McpEntryTests(unittest.TestCase):
         self.assertIn('uri: "https://mcp.dev.example.test/mcp"', after)
         self.assertNotIn(self.URL, after)
         self.assertIsNone(mcp.set_agent_mcp("goose", "https://mcp.dev.example.test/mcp"))
+
+    def test_a_config_naming_a_key_twice_is_not_rewritten(self) -> None:
+        # json.loads keeps the last of two keys: a rewrite would drop the first and what it holds.
+        for agent, relative in MCP_FILES.items():
+            if agent == "goose":
+                continue
+            keys = cli.agent_setup.agent_mcp.mcp_agent(agent).servers
+            for where in ("top", "servers"):
+                with self.subTest(agent=agent, where=where):
+                    path = self.home / relative
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    first = json.dumps({"existing": {"url": "https://example.test/first"}})
+                    second = json.dumps({"other": {"url": "https://example.test/second"}})
+                    if where == "top":
+                        inner = f'{{"{keys[-1]}": {first}, "{keys[-1]}": {second}}}'
+                    else:
+                        inner = f'{{"{keys[-1]}": {{"a": {{"url": "x"}}, "a": {{"url": "y"}}}}}}'
+                    for key in reversed(keys[:-1]):
+                        inner = f'{{"{key}": {inner}}}'
+                    path.write_text(inner)
+                    with self.assertRaisesRegex(cli.agent_setup.agent_mcp.SettingsError, "twice"):
+                        cli.agent_setup.agent_mcp.set_agent_mcp(agent, self.URL)
+                    self.assertEqual(path.read_text(), inner)
 
     def test_other_servers_stay(self) -> None:
         for agent, relative in MCP_FILES.items():

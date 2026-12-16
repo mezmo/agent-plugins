@@ -122,6 +122,17 @@ def config_path(agent: McpAgent) -> Path:
     return Path(os.path.realpath(agent.config()))
 
 
+def _no_duplicates(pairs: List[Tuple[str, Any]]) -> dict:
+    """A JSON object, refused when it names a key twice: json.loads keeps only the last, and the rewrite would
+    drop the others."""
+    data: dict = {}
+    for key, value in pairs:
+        if key in data:
+            raise ValueError(f"the key {json.dumps(key)} appears twice")
+        data[key] = value
+    return data
+
+
 def read_json_config(path: Path, servers: Tuple[str, ...]) -> dict:
     """The JSON object in path ({} when there is none), with the map at the SERVERS keys checked. Raises
     SettingsError for one that is not plain JSON, such as one with comments: setup never rewrites what it
@@ -133,7 +144,7 @@ def read_json_config(path: Path, servers: Tuple[str, ...]) -> dict:
     except (OSError, UnicodeError) as error:
         raise SettingsError(f"{path} can't be read ({error}); nothing was changed") from error
     try:
-        data = json.loads(text) if text.strip() else {}
+        data = json.loads(text, object_pairs_hook=_no_duplicates) if text.strip() else {}
     except ValueError as error:
         raise SettingsError(f"{path} can't be read as JSON ({error}); nothing was changed") from error
     inner = data

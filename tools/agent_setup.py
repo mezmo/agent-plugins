@@ -14,12 +14,14 @@ passed does it write: the token in the key store, ~/.mezmo/config.json, the Ledg
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Callable, List, NamedTuple, Optional, Tuple
+from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
 TOOLS = Path(__file__).resolve().parent
 REPO = TOOLS.parent
@@ -133,7 +135,14 @@ def read_token(host: str, ask: Callable[[str], str], ask_hidden: Optional[Callab
                interactive: bool) -> Tuple[str, bool]:
     """(the token to use, whether it is the one already saved). Raises SetupError with nothing to save."""
     saved = mezmo_settings.saved_key(mezmo_settings.PAT, host).value
-    if saved:
+    problem = "" if saved else mezmo_settings.key_problem(mezmo_settings.PAT, host)
+    if problem:
+        # A token is saved but can't be read: it may be the one Claude Code and Codex send, so it is replaced
+        # only when the person says so.
+        if not (interactive and ask_yes(
+                ask, f"A personal access token is saved for {host}, but {problem}. Replace it?", False)):
+            raise mezmo_setup.SetupError(f"the personal access token saved for {host} can't be read: {problem}")
+    elif saved:
         replace = interactive and ask_yes(ask, f"A personal access token is saved for {host}. Replace it?", False)
         if not replace:
             print(f"ok    keeping the personal access token saved for {host}")
@@ -146,19 +155,101 @@ def read_token(host: str, ask: Callable[[str], str], ask_hidden: Optional[Callab
     return mezmo_setup.check_key(typed), False
 
 
-def copy_ledger_files(agent: str) -> List[Path]:
-    """Copy the Ledger files beside the agent's hook. Returns the files written."""
+# Beside the copies, the hash of each file setup wrote: a later run replaces or deletes only those, or one that
+# already matches this release, so a file of the same name the person wrote or changed stays.
+LEDGER_RECORD = ".mezmo-ledger-files.json"
+
+
+def _digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def ledger_record(folder: Path) -> Dict[str, str]:
+    """{file name: hash of what setup wrote}, or {} when setup wrote none there. Raises OSError for one it can't
+    read: an unknown record proves no file is setup's."""
+    try:
+        text = (folder / LEDGER_RECORD).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    try:
+        data = json.loads(text)
+    except ValueError as error:
+        raise OSError(f"{folder / LEDGER_RECORD} can't be read as JSON ({error})") from error
+    if not isinstance(data, dict) or not all(isinstance(v, str) for v in data.values()):
+        raise OSError(f"{folder / LEDGER_RECORD} is not the record setup writes")
+    return data
+
+
+def setups_copy(path: Path, record: Dict[str, str]) -> bool:
+    """Whether the file at path is one setup may replace or delete: not there, this release's copy, or the
+    copy setup recorded writing. Raises OSError when it can't be read."""
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return True
+    source = next((s for s in LEDGER_SOURCES if s.name == path.name), None)
+    return (source is not None and data == source.read_bytes()) or record.get(path.name) == _digest(data)
+
+
+def foreign_ledger_files(agent: str) -> List[Path]:
+    """The files in the way of the Ledger copies: the person's own, or a copy changed since setup wrote it."""
     folder = hook_folder(agent)
     if folder is None:
         return []
+    record = ledger_record(folder)
+    return [folder / s.name for s in LEDGER_SOURCES if not setups_copy(folder / s.name, record)]
+
+
+def foreign_files_message(paths: List[Path]) -> str:
+    return (f"{', '.join(str(p) for p in paths)} {'was' if len(paths) == 1 else 'were'} not written by setup, or"
+            " changed since: move each aside or delete it, then run setup again")
+
+
+def _write_record(folder: Path, record: Dict[str, str]) -> None:
+    partial = folder / (LEDGER_RECORD + ".mezmo-partial")
+    partial.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(partial, folder / LEDGER_RECORD)
+
+
+def copy_ledger_files(agent: str) -> List[Path]:
+    """Copy the Ledger files beside the agent's hook. Returns the files written. Raises OSError, before any
+    write, for a file in the way that setup did not write (foreign_ledger_files)."""
+    folder = hook_folder(agent)
+    if folder is None:
+        return []
+    foreign = foreign_ledger_files(agent)
+    if foreign:
+        raise OSError(foreign_files_message(foreign))
     folder.mkdir(parents=True, exist_ok=True)
+    record = ledger_record(folder)
     written = []
     for source in LEDGER_SOURCES:
         destination = folder / source.name
-        if not destination.is_file() or destination.read_bytes() != source.read_bytes():
-            shutil.copyfile(source, destination)
+        data = source.read_bytes()
+        if not destination.is_file() or destination.read_bytes() != data:
+            # The copy first, then its hash: a stop between the two leaves this release's copy, which is setup's.
+            partial = destination.with_name(destination.name + ".mezmo-partial")
+            shutil.copyfile(source, partial)
+            os.replace(partial, destination)
             written.append(destination)
+        if record.get(source.name) != _digest(data):
+            record = {**record, source.name: _digest(data)}
+            _write_record(folder, record)
     return written
+
+
+def ledger_files_to_delete(agent: str) -> Tuple[List[Path], List[Path]]:
+    """(the Ledger copies uninstall may delete, with the record last; the files it keeps, not setup's)."""
+    folder = hook_folder(agent)
+    if folder is None:
+        return [], []
+    record = ledger_record(folder)
+    present = [folder / s.name for s in LEDGER_SOURCES if (folder / s.name).is_file()]
+    mine = [path for path in present if setups_copy(path, record)]
+    kept = [path for path in present if path not in mine]
+    if (folder / LEDGER_RECORD).is_file():
+        mine.append(folder / LEDGER_RECORD)
+    return mine, kept
 
 
 def manual_copy_without_ledger(agent: str) -> Optional[Path]:
@@ -210,6 +301,15 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
         # Writing over it would lose what Claude Code and Codex saved there (codex/mezmo_setup.py does the same).
         print(f"FAIL  {mezmo_settings.config_path()} can't be read. Fix or delete it, then run setup {agent} again."
               " Nothing was saved.", file=sys.stderr)
+        return 1
+    try:
+        foreign = foreign_ledger_files(agent)
+    except OSError as error:
+        print(f"FAIL  could not read the Ledger files beside {label}'s hook: {error}. Nothing was saved.",
+              file=sys.stderr)
+        return 1
+    if foreign:
+        print(f"FAIL  {foreign_files_message(foreign)}. Nothing was saved.", file=sys.stderr)
         return 1
     was_on = mezmo_settings.governance_decided(config, host) is True
     try:

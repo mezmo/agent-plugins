@@ -1048,11 +1048,18 @@ def installed_at(name: str) -> Optional[str]:
 
 
 def ledger_removal(name: str) -> list:
-    """Delete the Ledger files `setup <agent>` copied beside the agent's hook."""
+    """Delete the Ledger files `setup <agent>` copied beside the agent's hook; keep, and name, one it did not
+    write or that changed since."""
     folder = agent_setup.hook_folder(name) if name in agent_setup.AGENTS else None
     if folder is None:
         return []
-    return [step for source in agent_setup.LEDGER_SOURCES for step in hook_removal(folder / source.name, folder)]
+    try:
+        mine, kept = agent_setup.ledger_files_to_delete(name)
+    except OSError as error:
+        raise Failure(f"could not tell which Ledger files setup wrote: {error}; nothing changed") from error
+    for path in kept:
+        print(f"keep  {shown(path)}: setup {name} did not write it, or it changed since", flush=True)
+    return [step for path in mine for step in hook_removal(path, folder)]
 
 
 def change(verb: str, names: list, dry_run: bool, hints: bool = True) -> int:
