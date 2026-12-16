@@ -252,6 +252,11 @@ class DoctorTestCase(unittest.TestCase):
         return line
 
 
+def check_id_of(group: str, subject: str) -> str:
+    """The --check id doctor gives a line (doctor.check_id)."""
+    return f"{group}." + re.sub(r"[^a-z0-9]+", "-", subject.lower()).strip("-")
+
+
 class SettingsTests(DoctorTestCase):
     def test_missing_settings_fail_only_where_an_agent_reads_them(self) -> None:
         # No agent here reads the variables: the Claude Code and Codex plugins use their own setup.
@@ -308,6 +313,29 @@ class SettingsTests(DoctorTestCase):
         self.set_up_mezmo(governance=True)
         result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
         self.assertFalse(self.lines(result, "Droid saved settings"), result.stdout)
+
+    def test_a_smoke_filtered_run_fails_on_the_saved_settings_it_runs_with(self) -> None:
+        # Round 13: `--check smoke.droid-smoke` passed while settings.droid-saved-settings FAILed: the smoke gives
+        # the hook a key of its own, and the hook Droid runs blocks every call. Missing key, unreadable config.
+        for case in ("missing key", "unreadable config"):
+            with self.subTest(case=case):
+                self.setUp()
+                self.agent("droid", "0.244.0")
+                command = 'python3 "$HOME/.factory/hooks/mezmo_governance_hook.py" || exit 2'
+                self.write(".factory/hooks.json",
+                           {"PreToolUse": [{"hooks": [{"type": "command", "command": command}]}]})
+                self.copy_hook("droid", ".factory/hooks/mezmo_governance_hook.py")
+                self.copy_hook("tools", ".factory/hooks/mezmo_agent_ledger.py", "mezmo_agent_ledger.py")
+                self.set_up_mezmo(governance=True, pat=None, governance_key=None)
+                if case == "unreadable config":
+                    (self.home / ".mezmo" / "config.json").write_text("{")
+                full = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
+                subject = "Droid saved settings" if case == "missing key" else "saved settings"
+                self.assertStatus(full, subject, "FAIL")
+                result = self.doctor("--check", "smoke.droid-smoke", MEZMO_GOVERNANCE_URL=None,
+                                     MEZMO_GOVERNANCE_TOKEN=None)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(check_id_of("settings", subject), result.stdout)
 
     def test_an_agent_another_setup_left_alone_reads_the_variables(self) -> None:
         # setup copilot ran, setup cursor never did: Cursor's hook reads the variables, as before setup, so their

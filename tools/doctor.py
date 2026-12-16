@@ -695,6 +695,13 @@ def saved_config_unreadable() -> bool:
     return bool(config and config.get("unreadable"))
 
 
+def unkeyed(report: Report, names: list, subject: str) -> None:
+    """Mark NAMES' hooks as lacking the key they run with outside a smoke, by the FAIL line SUBJECT: finish() voids
+    the pass of each one's smoke on it, whatever --check shows."""
+    report.unkeyed = list(dict.fromkeys([*report.unkeyed, *names]))
+    report.unkeyed_ids.append(check_id(report.group, subject))
+
+
 def check_settings(report: Report, agents: tuple = ()) -> bool:
     """The shell variables the other agents read. Unset is a failure only when one of those is installed."""
     present = [agent for agent in agents if agent.readme not in OWN_SETUP and shutil.which(agent.binary)]
@@ -711,6 +718,9 @@ def check_settings(report: Report, agents: tuple = ()) -> bool:
         report.line("FAIL", "saved settings", f"{shown(codex_settings.config_path())} can't be read, so"
                     f" {', '.join(saved)} {'blocks' if len(saved) == 1 else 'block'} every call",
                     "fix or delete it, then run ./mezmo-governance setup <agent> again", stops=False)
+        # Their smokes give the hook a key of its own: finish() voids such a smoke's pass on this FAIL, as for an
+        # unset variable, also in a run --check filters to the smoke (round 13).
+        unkeyed(report, saved, "saved settings")
     elif saved:
         # The key the hook would send, resolved as the hook does: governance on with none to send blocks every call.
         for agent in present:
@@ -718,6 +728,7 @@ def check_settings(report: Report, agents: tuple = ()) -> bool:
             if problem:
                 report.line("FAIL", f"{agent.name} saved settings", f"{problem}, so {agent.name} blocks every call",
                             f"run ./mezmo-governance setup {agent.readme} again", stops=False)
+                unkeyed(report, [agent.name], f"{agent.name} saved settings")
     ready = True
     for name, fix in (
         ("MEZMO_GOVERNANCE_URL", f"export MEZMO_GOVERNANCE_URL={DEFAULT_URL}"),
@@ -735,8 +746,7 @@ def check_settings(report: Report, agents: tuple = ()) -> bool:
             if readers:
                 report.line("FAIL", name, f"not set, and {', '.join(readers)} read it", f"{fix}. {note}")
                 # Their smokes give the hook a key this shell lacks: finish() voids such a smoke's pass on this FAIL.
-                report.unkeyed = readers
-                report.unkeyed_ids.append(check_id(report.group, name))
+                unkeyed(report, readers, name)
             else:
                 also = f"; {', '.join(saved)} {'reads' if len(saved) == 1 else 'read'} the settings setup saved" if saved else ""
                 report.line("info", name, f"not set; no agent here reads it, so the check below is skipped{also}",
@@ -749,8 +759,7 @@ def check_settings(report: Report, agents: tuple = ()) -> bool:
                 report.line("FAIL", name, f"{shown_url(value)} {problem}", f"use {DEFAULT_URL}")
                 if readers:
                     # Their smokes point the hook at a URL of their own, not this one: void such a pass too.
-                    report.unkeyed = readers
-                    report.unkeyed_ids.append(check_id(report.group, name))
+                    unkeyed(report, readers, name)
                 ready = False
             else:
                 local = " (local mock)" if local_url(value) else ""
