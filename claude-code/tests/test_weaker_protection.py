@@ -78,6 +78,17 @@ class OffTests(ProtectionTestCase):
         self.assertIn("ledger off", out)
         self.assertFalse(ms.read_config()["ledger"])
 
+    def test_off_refuses_an_mcp_url_it_cannot_read_and_changes_nothing(self) -> None:
+        # A mistyped URL named no environment: read as none, it turned governance off for every one.
+        ms.write_config({**ms.read_config(), "governance": {PROD: True, DEV_HOST: True}})
+        before = self.state()
+        for url in ("mcp.use.dev.mezmo.it/mcp", "not a url"):
+            with self.subTest(url=url):
+                code, out, err = self.run_setup("off", "--mcp-url", url)
+                self.assertEqual(code, 1, out)
+                self.assertIn("Nothing was changed", err)
+                self.assertEqual(self.state(), before)
+
     def test_off_ledger_takes_no_environment_since_the_ledger_has_one_switch(self) -> None:
         before = self.state()
         for argv in (("--mcp-url", DEV), ("--account", "dev")):
@@ -315,6 +326,9 @@ class MoveTests(ProtectionTestCase):
             with patch.object(setup.mc, "read_clipboard", return_value=token("pasted")):
                 code, step_out, err = self.run_setup(*step, send=self.api())
             self.assertEqual(code, 0, step_out + err)
+            self.assertNotIn("query-part", step_out + err)
+        # This directory is pinned to that URL: a later change to the user default must not move it off its token.
+        self.assertEqual(json.loads(self.local.read_text())["env"][ms.MCP_URL_ENV], secret)
         after = setup.used_scope(self.cwd, False)
         self.assertEqual(after.url, secret)
         self.assertIn("#", after.scope)
