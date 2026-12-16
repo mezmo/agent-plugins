@@ -355,6 +355,38 @@ class SetupTests(unittest.TestCase):
                         self.assertIn("can be read", blocked)
                         self.assertNotIn(FAKE_TOKEN, blocked)
 
+    def test_opencode_installed_with_another_governance_url_then_set_up_runs_a_call(self) -> None:
+        # install opencode with a dev, EU or mock MEZMO_GOVERNANCE_URL writes that URL and a {file:} token whose
+        # file is not there; setup then drops both, never the token alone: a URL with no token is the variables'
+        # path, and the plugin would block every call (sd:13342 round 3).
+        if not node_strips_types():
+            self.skipTest("needs node 22.18 or later")
+        self.patch(cli.doctor, "binary_version", lambda path: (2, 5, 1))
+        self.patch(mezmo_setup, "connect_agent", mock.Mock(return_value=None))
+        config = self.home / ".config" / "opencode" / "opencode.json"
+        for governance in ("off", "on"):
+            with self.subTest(governance=governance):
+                shutil.rmtree(self.home)
+                self.home.mkdir()
+                self.server.approved = True
+                os.environ["MEZMO_GOVERNANCE_URL"] = f"http://{self.host}/governance/workflow/authorize"
+                try:
+                    with contextlib.redirect_stdout(io.StringIO()) as out:
+                        self.assertEqual(cli.main(["install", "opencode"]), 0, out.getvalue())
+                finally:
+                    del os.environ["MEZMO_GOVERNANCE_URL"]
+                written = json.loads(config.read_text())["plugins"][0]["options"]
+                self.assertEqual(set(written), {"MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN"})
+                self.typed.append(FAKE_TOKEN)
+                code, out, err = self.setup("opencode", "--governance", governance)
+                self.assertEqual(code, 0, out + err)
+                self.assertNotIn("options", json.loads(config.read_text())["plugins"][0])
+                self.server.requests.clear()
+                self.assertIsNone(self.plugin_call("opencode"))
+                asked = [r for r in self.server.requests if "/governance/workflow/authorize" in r["path"]]
+                expected = [] if governance == "off" else [f"Token {FAKE_TOKEN}"]
+                self.assertEqual([r["authorization"] for r in asked], expected)
+
     # --- files setup did not write (sd:13342 round 2, class A) --------------------------------------
 
     def test_a_helper_setup_did_not_write_stays(self) -> None:

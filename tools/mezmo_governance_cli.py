@@ -624,11 +624,13 @@ FOR_SETUP = False
 
 def install_options(options: dict, key_file: Path) -> dict:
     """The entry's options without the two install writes when its key file is not there: with them OpenCode
-    reads a token from a missing file and blocks every call; without them the plugin follows the saved settings."""
+    reads a token from a missing file and blocks every call; without them the plugin follows the saved settings.
+    Both go, whatever the URL (install writes MEZMO_GOVERNANCE_URL's dev, EU or mock value too): a URL left
+    alone is the variables' path with no token, and the plugin blocks every call (ledger.ts variablesSet)."""
     if options.get("MEZMO_GOVERNANCE_TOKEN") != f"{{file:{key_file}}}" or key_file.is_file():
         return options
-    return {name: value for name, value in options.items() if name != "MEZMO_GOVERNANCE_TOKEN"
-            and not (name == "MEZMO_GOVERNANCE_URL" and value == doctor.DEFAULT_URL)}
+    return {name: value for name, value in options.items()
+            if name not in ("MEZMO_GOVERNANCE_TOKEN", "MEZMO_GOVERNANCE_URL")}
 
 
 def ours(item: Any) -> bool:
