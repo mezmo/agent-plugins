@@ -8,8 +8,9 @@ passed does it write: the token in the key store, ~/.mezmo/config.json, the Ledg
 
 - The token is read with getpass only, never from an argument, a variable or a file, and never printed.
 - A token already saved for the environment is kept unless the person answers yes to replacing it.
-- Governance is only ever turned on here, never off: the switch is per environment and shared with Claude Code
-  and Codex, so turning it off for one agent would turn it off for them.
+- Governance is turned off here only when the person asks with --governance off and names the environment with
+  --mcp-url: the switch is per environment and shared with Claude Code and Codex, so turning it off for one agent
+  turns it off for them. Without --mcp-url, setup keeps it on and prints the command that names the environment.
 - With neither --mcp-url nor MEZMO_MCP_URL, setup uses the environment it recorded for the agent, so a rerun,
   --ledger on|off or --governance keeps a dev or EU setup there; production only when none is recorded.
 """
@@ -140,6 +141,11 @@ def recorded(agent: Optional[str]) -> Optional[str]:
     if not isinstance(config, dict) or config.get("unreadable"):
         return None
     return mezmo_agent_ledger.recorded_url(config, agent or "")
+
+
+def off_command(agent: str, url: str) -> str:
+    """The command that turns governance off in URL's environment, which it names: never another's."""
+    return f"./mezmo-governance setup {agent} --mcp-url {mezmo_settings.shown_url(url)} --governance off"
 
 
 def planned(agent: str, url: str, host: str, platform: Optional[str] = None) -> List[Tuple[str, str]]:
@@ -435,13 +441,15 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
         if governance is None:
             governance = was_on or (interactive and ask_yes(
                 ask, f"Check {label}'s tool calls with Mezmo Governance in {host}?", False))
-        if was_on and governance is False:
-            print(f"warn  Mezmo Governance stays on for {host}: it is one switch for every agent there, and setup"
-                  " never turns it off; `./mezmo-governance setup codex --governance off` turns it off for all")
+        turn_off = was_on and governance is False and options.mcp_url is not None
+        if was_on and governance is False and not turn_off:
+            # The command names this environment: Codex's setup would act on Codex's own, which may be another.
+            print(f"warn  Mezmo Governance stays on for {host}: it is one switch for every agent there."
+                  f" `{off_command(agent, url)}` turns it off there, for every agent")
             governance = True
         if governance and not was_on:
             mezmo_setup.connect_agent(base, token, send, host)
-        elif was_on:
+        elif was_on and not turn_off:
             check_governance_key(base, host, token, kept, send)
     except (mezmo_setup.SetupError, mezmo_settings.SettingsError, OSError) as error:
         print(f"FAIL  {error}. Nothing was saved or changed.", file=sys.stderr)
@@ -482,6 +490,8 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
         if governance and not was_on:
             fresh = mezmo_settings.with_governance(fresh, host, True)
             fresh = mezmo_settings.with_governance_credential(fresh, host, mezmo_settings.PAT)
+        elif turn_off:
+            fresh = mezmo_settings.with_governance(fresh, host, False)
         mezmo_settings.write_config(fresh)
     except (mezmo_setup.SetupError, mezmo_settings.SettingsError, OSError, subprocess.SubprocessError) as error:
         print(f"FAIL  {error}. Run setup {agent} again to finish.", file=sys.stderr)

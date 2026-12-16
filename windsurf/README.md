@@ -100,8 +100,11 @@ for Windsurf in one run:
 
 `--preview` lists each file and key-store write and changes nothing. A
 refused token or registration changes nothing. A saved token stays unless
-you answer yes to replacing it. Setup never turns governance off: the
-switch is per Mezmo environment and shared with Claude Code and Codex.
+you answer yes to replacing it. The governance switch is per Mezmo
+environment and shared with Claude Code and Codex, so setup turns it
+off only when you name the environment:
+`./mezmo-governance setup windsurf --mcp-url <url> --governance off`
+turns it off there, for every agent.
 
 For a Mezmo environment other than production, such as a dev setup,
 add `--mcp-url <url>`. Setup saves that URL in `~/.mezmo/config.json`,

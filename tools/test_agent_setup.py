@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import re
+import shlex
 import unittest
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -928,16 +929,6 @@ class SetupTests(unittest.TestCase):
         self.assertIs(config["governance"][self.host], True)
         self.assertEqual(self.key_file().read_text().strip(), FAKE_TOKEN)
 
-    def test_setup_never_turns_governance_off(self) -> None:
-        self.save({"key_store": "file", "ledger": False, "governance": {self.host: True}}, FAKE_TOKEN)
-        connect = mock.Mock(return_value=None)
-        self.patch(mezmo_setup, "connect_agent", connect)
-        code, out, err = self.setup("cursor", "--governance", "off")
-        self.assertEqual(code, 0, out + err)
-        self.assertIs(self.config()["governance"][self.host], True)
-        self.assertIn("stays on", out)
-        connect.assert_not_called()
-
     def setup_saved(self, agent: str, *options: str) -> tuple:
         """(exit code, stdout, stderr) of setup AGENT OPTIONS with no --mcp-url and no MEZMO_MCP_URL."""
         out, err = io.StringIO(), io.StringIO()
@@ -950,11 +941,37 @@ class SetupTests(unittest.TestCase):
         self.save({"key_store": "file", "governance": {self.host: governance, "api.mezmo.com": True},
                    "agent_mcp_urls": {"cursor": self.url}}, FAKE_TOKEN)
 
+    def test_governance_off_acts_only_where_the_run_names_the_environment(self) -> None:
+        # Round 12: the advice named `setup codex --governance off`, which acts on Codex's environment, maybe
+        # production. Without --mcp-url setup keeps governance on and prints a command that names this one;
+        # running exactly that command turns it off here and leaves production as it was.
+        self.save_dev_cursor(True)
+        connect = mock.Mock(return_value=None)
+        self.patch(mezmo_setup, "connect_agent", connect)
+        code, out, err = self.setup_saved("cursor", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+        self.assertIs(self.config()["governance"][self.host], True)
+        self.assertNotIn("setup codex", out + err)
+        found = re.search(r"`(\./mezmo-governance setup cursor [^`]*)`", out)
+        self.assertIsNotNone(found, out)
+        printed = shlex.split(found.group(1))
+        self.assertEqual(printed[:3], ["./mezmo-governance", "setup", "cursor"])
+        self.assertIn(self.url, printed)
+        out2, err2 = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out2), contextlib.redirect_stderr(err2):
+            code = cli.main(printed[1:])
+        self.assertEqual(code, 0, out2.getvalue() + err2.getvalue())
+        config = self.config()
+        self.assertIs(config["governance"][self.host], False)
+        self.assertIs(config["governance"]["api.mezmo.com"], True)
+        self.assertEqual(config["agent_mcp_urls"], {"cursor": self.url})
+        connect.assert_not_called()
+
     def test_each_printed_command_keeps_a_dev_set_up_agent_in_its_environment(self) -> None:
         # Round 12: `setup pi --ledger off` (pi/README.md) read no MCP URL and moved the agent to production.
         # With neither --mcp-url nor MEZMO_MCP_URL, setup uses the environment saved for the agent: each command
         # the READMEs, the notice and setup's own notes print for a set-up agent keeps it there.
-        for options in ([], ["--ledger", "off"], ["--ledger", "on"], ["--no-ledger"],
+        for options in ([], ["--ledger", "off"], ["--ledger", "on"], ["--no-ledger"], ["--governance", "off"],
                         ["--preview"]):
             with self.subTest(options=options):
                 self.setUp()
@@ -969,6 +986,7 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual([prompt for prompt in self.prompts if "api.mezmo.com" in prompt
                                   or "hidden" in prompt], [])
 
+    def test_a_switch_takes_no_value(self) -> None:
         # Round 12: --preview=no and --no-ledger=false read as the bare flag; setup refuses them.
         for option in ("--preview=no", "--no-ledger=false", "--no-ledger="):
             with self.subTest(option=option):
