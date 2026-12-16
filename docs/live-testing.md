@@ -390,6 +390,17 @@ the machine.
 cd codex && MEZMO_CODEX_LIVE="$(command -v codex)" python3 -m unittest test_setup.LiveCodexGrantTests
 ```
 
+## Codex telemetry
+
+`codex/test_setup.py` has an opt-in test that runs a real Codex (checked on 0.177.4) with the `[otel]`
+table `--telemetry on` writes, pointed at a stub on 127.0.0.1: logs, traces and metrics each arrive
+with the `apikey` header the helper read from the key store. It uses a temporary `CODEX_HOME` with no
+login and sends nothing off the machine.
+
+```bash
+cd codex && MEZMO_CODEX_LIVE="$(command -v codex)" python3 -m unittest test_setup.LiveCodexTelemetryTests
+```
+
 ## 6. Clean up
 
 ```bash

@@ -2802,6 +2802,66 @@ class LiveCodexGrantTests(NonInteractiveCase):
                 self.assertEqual(self.tokens(), [])
 
 
+
+@unittest.skipUnless(os.environ.get("MEZMO_CODEX_LIVE"), "set MEZMO_CODEX_LIVE to a Codex 0.174 or later to run")
+class LiveCodexTelemetryTests(NonInteractiveCase):
+    """With a real Codex: the [otel] table --telemetry on writes sends logs, traces and metrics, each with the
+    ingestion key the helper reads from the key store.
+
+    MEZMO_CODEX_LIVE names the codex binary. Nothing leaves this machine: the OTLP endpoint is a stub on 127.0.0.1,
+    and Codex runs with a temporary CODEX_HOME that holds no login, so it stops at "Not logged in" and flushes the
+    startup telemetry as it exits. With a stub model provider that fails the turn, 0.177.4 exported nothing.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.calls: list = []
+        calls = self.calls
+
+        class Stub(BaseHTTPRequestHandler):
+            def handle_any(self) -> None:
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                calls.append((self.path, self.headers.get("apikey")))
+                self.send_response(200 if self.path.startswith("/otel/") else 503)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            do_GET = do_POST = handle_any
+
+            def log_message(self, *args: Any) -> None:
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Stub)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        port = server.server_port
+        links = tempfile.TemporaryDirectory()
+        self.addCleanup(links.cleanup)
+        self.binary = Path(links.name) / "codex-live"
+        self.binary.symlink_to(os.environ["MEZMO_CODEX_LIVE"])
+        self.home = self.codex.parent
+        self.codex.mkdir(parents=True, exist_ok=True)
+        mezmo_settings.write_config({"key_store": mezmo_settings.KEY_FILE, "ledger": True})
+        with patch.object(mezmo_setup, "OTEL_ENDPOINT", f"http://127.0.0.1:{port}/otel"):
+            code, text = self.main("--telemetry", "on", "--skip-codex-check", "--ingestion-key-file",
+                                   str(self.key_file(INGESTION_KEY)))
+        self.assertEqual(code, 0, text)
+
+    def test_codex_sends_each_signal_with_the_saved_key(self) -> None:
+        env = {name: os.environ[name] for name in ("PATH", "TMPDIR", "USER", "LANG") if name in os.environ}
+        env.update(HOME=str(self.home), CODEX_HOME=str(self.codex))
+        try:
+            REAL_RUN([str(self.binary), "exec", "--skip-git-repo-check", "say hi"], cwd=self.home, env=env,
+                     stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=False)
+        except subprocess.TimeoutExpired:
+            pass
+        sent = {(path, key) for path, key in self.calls if path.startswith("/otel/")}
+        for signal in ("logs", "traces", "metrics"):
+            with self.subTest(signal=signal):
+                self.assertIn((f"/otel/v1/{signal}", INGESTION_KEY), sent)
+        self.assertNotIn(INGESTION_KEY, (self.codex / "config.toml").read_text(encoding="utf-8"))
+
 class EveryRequestFollowsTheMcpUrlTests(SettingsCase):
     """With Codex's MCP entry at dev, every request the hooks and setup make goes to dev's API, and nowhere else."""
 
