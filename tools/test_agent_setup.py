@@ -98,6 +98,11 @@ ENV_REFERENCES = {
 }
 
 
+def reference(agent: str, url: str) -> str:
+    """The Authorization setup writes for url: the agent's form, with the variable named for url's environment."""
+    return ENV_REFERENCES[agent].replace("MEZMO_MCP_TOKEN", cli.agent_setup.agent_mcp.token_env(url))
+
+
 def tree(root: Path) -> Dict[str, bytes]:
     """Every file under root, by relative path, with its bytes."""
     return {str(path.relative_to(root)): path.read_bytes() for path in sorted(root.rglob("*")) if path.is_file()}
@@ -193,7 +198,7 @@ class SetupTests(unittest.TestCase):
                     self.assertNotIn("export MEZMO_MCP_TOKEN", out)
                 elif agent in MCP_FILES:
                     text = (self.home / MCP_FILES[agent]).read_text()
-                    self.assertIn(ENV_REFERENCES[agent], text)
+                    self.assertIn(reference(agent, self.url), text)
                     self.assertIn(self.url, text)
                     self.assertIn("MEZMO_MCP_TOKEN", out)
                 else:
@@ -505,6 +510,45 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual(code, 0, out + err)
                 for line in (out + err).splitlines():
                     self.assertNotRegex(line, r"printf|echo |token>'|<[a-z ]*token>", line)
+
+    def test_two_agents_on_two_environments_each_send_their_own_token(self) -> None:
+        # setup cursor on one environment, then setup copilot on another, and the person follows both printed
+        # export lines in one shell startup file: each MCP header must read its own environment's token, never
+        # the other's (sd:13342 round 7). Cursor's entry starts in the older one-name form: a rerun takes it as
+        # setup's own and renames it.
+        other = StandIn()
+        threading.Thread(target=other.serve_forever, daemon=True).start()
+        self.addCleanup(other.server_close)
+        self.addCleanup(other.shutdown)
+        second = f"http://127.0.0.1:{other.server_address[1]}/mcp"
+        cursor = self.home / MCP_FILES["cursor"]
+        cursor.parent.mkdir(parents=True)
+        cursor.write_text(json.dumps({"mcpServers": {"mezmo": {"url": self.url, "headers": {
+            "Authorization": "Token ${env:MEZMO_MCP_TOKEN}"}}}}))
+        exports = []
+        for agent, url, token in (("cursor", self.url, FAKE_TOKEN), ("copilot", second, OLD_TOKEN)):
+            self.typed.append(token)
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = cli.main(["setup", agent, "--mcp-url", url, "--governance", "off"])
+            self.assertEqual(code, 0, out.getvalue() + err.getvalue())
+            exports += [line.strip() for line in out.getvalue().splitlines() if line.strip().startswith("export ")]
+        self.assertEqual(len(exports), 2, exports)
+        # Both lines in one startup file, as the person was told; then each header as its agent expands it.
+        script = "\n".join(exports) + "\nenv"
+        shell = REAL_RUN(["sh", "-c", script], capture_output=True, text=True, timeout=60, check=False,
+                         env={"PATH": os.environ.get("PATH", ""), "HOME": str(self.home)})
+        self.assertEqual(shell.returncode, 0, shell.stderr)
+        variables = dict(line.split("=", 1) for line in shell.stdout.splitlines() if "=" in line)
+        for agent, token in (("cursor", FAKE_TOKEN), ("copilot", OLD_TOKEN)):
+            data = json.loads((self.home / MCP_FILES[agent]).read_text())
+            header = data["mcpServers"]["mezmo"]["headers"]["Authorization"]
+            name = re.fullmatch(r"Token \$\{(?:env:)?([A-Z0-9_]+)\}", header)
+            self.assertIsNotNone(name, header)
+            self.assertEqual(variables.get(name.group(1)), token, (agent, header, exports))
+        self.assertEqual(cli.agent_setup.agent_mcp.token_env("https://mcp.mezmo.com/mcp"), "MEZMO_MCP_TOKEN")
+        self.assertEqual(cli.agent_setup.agent_mcp.token_env("https://user@mcp.use.dev.example.test:8443/mcp"),
+                         "MEZMO_MCP_TOKEN_MCP_USE_DEV_EXAMPLE_TEST_8443")
 
     def test_opencode_installed_with_another_governance_url_then_set_up_runs_a_call(self) -> None:
         # install opencode with a dev, EU or mock MEZMO_GOVERNANCE_URL writes that URL and a {file:} token whose
@@ -880,7 +924,7 @@ class McpEntryTests(unittest.TestCase):
                 path = self.home / relative
                 self.assertEqual(cli.agent_setup.agent_mcp.set_agent_mcp(agent, self.URL), path)
                 text = path.read_text()
-                self.assertIn(ENV_REFERENCES[agent], text)
+                self.assertIn(reference(agent, self.URL), text)
                 self.assertEqual(text.count("Authorization"), 1)
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
                 self.assertIsNone(cli.agent_setup.agent_mcp.set_agent_mcp(agent, self.URL))
@@ -905,7 +949,8 @@ class McpEntryTests(unittest.TestCase):
                 after = mcp._servers(json.loads(path.read_text()), spec.servers)["mezmo"]
                 self.assertEqual((after["timeout"], after["disabled"], after["headers"]["X-Extra"]), (99, True, "kept"))
                 self.assertEqual(after[spec.url_key], moved)
-                self.assertEqual(after["headers"]["Authorization"], spec.auth)
+                # The variable follows the environment: a rerun for another one names that one's.
+                self.assertEqual(after["headers"]["Authorization"], reference(agent, moved))
 
     def test_a_goose_rerun_keeps_a_disabled_extension_off(self) -> None:
         mcp = cli.agent_setup.agent_mcp

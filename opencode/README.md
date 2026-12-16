@@ -57,7 +57,8 @@ for OpenCode in one run:
   With the token in the Keychain or the keyring, setup writes no entry
   and says why. It prints the entry to add yourself, for OpenCode
   started with `opencode run --standalone` from a shell where
-  `MEZMO_MCP_TOKEN` is set, and the line that sets it.
+  `MEZMO_MCP_TOKEN` is set (for another environment, the variable named
+  for its MCP host), and the line that sets it.
 
 `--preview` lists each file and key-store write and changes nothing. A
 refused token or registration changes nothing. A saved token stays unless

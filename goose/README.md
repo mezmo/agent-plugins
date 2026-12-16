@@ -76,6 +76,9 @@ Setup then prints the line that sets `MEZMO_MCP_TOKEN` from the key store,
 for your shell startup file. Add it, then quit Goose and start it again: it
 reads the variable only at start. Do not type the token on a command line
 or into a config file.
+For another environment the variable is named for its MCP host, such
+as `MEZMO_MCP_TOKEN_MCP_DEV_EXAMPLE_TEST`, so agents set up for two
+environments never send one environment's token to the other.
 
 After setup the hook reads the saved token, so the variables below are
 not needed. With `MEZMO_GOVERNANCE_URL` or `MEZMO_GOVERNANCE_TOKEN` set,

@@ -151,10 +151,11 @@ deny. `--port` sets the port (default 8787).
    `./mezmo-governance setup <agent>` does steps 4 and 5 with a personal
    access token: it asks for the token at a hidden prompt, checks it, saves it
    in the system credential store, turns the Ledger on, installs the hook and
-   adds the Mezmo MCP server, whose entry names `MEZMO_MCP_TOKEN`, never the
-   token (OpenCode's names the 0600 key file, and is left out when the token
-   is in another store). It registers the agent with governance only if you turn governance
-   on. `--preview` lists each write and changes nothing. See the agent's
+   adds the Mezmo MCP server, whose entry names `MEZMO_MCP_TOKEN` (for another
+   environment, a variable named for its MCP host), never the token.
+   OpenCode's entry names the 0600 key file instead, and is left out when the
+   token is in another store. It registers the agent with governance only if
+   you turn governance on. `--preview` lists each write and changes nothing. See the agent's
    README, section Set up.
 5. Install the plugin for your agent, from this repository. The install
    governs every session of that agent on this machine, so try a new policy

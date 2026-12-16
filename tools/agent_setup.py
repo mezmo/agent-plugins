@@ -136,7 +136,7 @@ def planned(agent: str, url: str, host: str, platform: Optional[str] = None) -> 
                  for source in LEDGER_SOURCES]
     mcp = agent_mcp.mcp_agent(agent)
     if mcp is not None:
-        header = (f"naming {agent_mcp.MCP_TOKEN_ENV}" if agent != "opencode" else
+        header = (f"naming {agent_mcp.token_env(url)}" if agent != "opencode" else
                   "naming the key file setup saves, only when the key store is a file; never the token")
         rows.append((str(agent_mcp.config_path(mcp)),
                      f"the mezmo MCP server, {mezmo_settings.shown_url(url)}, its header {header}"
@@ -438,9 +438,9 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
     elif why is not None:
         print(f"note  no Mezmo MCP entry for {label}: {why}.")
         print(f"      To add it yourself, start OpenCode with `opencode run --standalone` from a shell where"
-              f" {agent_mcp.MCP_TOKEN_ENV} is set, and add this under mcp.servers in {agent_mcp.config_path(mcp)}:")
+              f" {agent_mcp.token_env(url)} is set, and add this under mcp.servers in {agent_mcp.config_path(mcp)}:")
         print(f"      \"mezmo\": {json.dumps(agent_mcp.refreshed(mcp, None, mezmo_settings.shown_url(url)))}")
-        for line in agent_mcp.token_lines(host, fresh["key_store"]):
+        for line in agent_mcp.token_lines(host, fresh["key_store"], agent_mcp.token_env(url)):
             print(f"      {line}")
     else:
         try:
@@ -454,8 +454,9 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
                   f" {mezmo_settings.shown_url(url)} ({where})")
             if auth is not None:
                 print(f"note  its header reads the token from the key file setup saved, which OpenCode's"
-                      f" background service reads too; no {agent_mcp.MCP_TOKEN_ENV} is needed")
-            for line in ([] if auth is not None else agent_mcp.token_lines(host, fresh["key_store"])):
+                      f" background service reads too; no {agent_mcp.token_env(url)} is needed")
+            for line in ([] if auth is not None else
+                         agent_mcp.token_lines(host, fresh["key_store"], agent_mcp.token_env(url))):
                 print(f"next: {line}" if line.startswith("Set ") else f"      {line}")
     stale = stale_manual_copy(agent)
     if stale is not None:

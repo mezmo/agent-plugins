@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The Mezmo MCP entry `setup <agent>` writes for Cursor, Windsurf, Copilot, Droid, Goose and OpenCode.
 
-Each entry's Authorization header names the environment variable MEZMO_MCP_TOKEN, in the form its agent expands,
+Each entry's Authorization header names the environment variable MEZMO_MCP_TOKEN (for another environment, one
+named for its MCP host: token_env), in the form its agent expands,
 so no file holds the token; setup then says how to set the variable from the key store. Setup's entry is the one
 whose header is exactly that reference: any other entry named mezmo is the person's own, and setup neither replaces
 nor removes it. Antigravity CLI and Pi get none: Antigravity can read an MCP header from neither a file nor the
@@ -18,6 +19,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 from typing import Any, Callable, List, NamedTuple, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "codex"))
@@ -97,12 +99,34 @@ def mcp_agent(name: str) -> Optional[McpAgent]:
     return next((agent for agent in MCP_AGENTS if agent.name == name), None)
 
 
-def filled(value: Any, url: str) -> Any:
+def token_env(url: str) -> str:
+    """The variable an MCP entry for url reads its token from: MEZMO_MCP_TOKEN for production, else one named for
+    the MCP host, such as MEZMO_MCP_TOKEN_MCP_DEV_EXAMPLE_TEST. Every agent reads its variable from the same shell
+    startup file: one name for two environments would send one environment's token to the other."""
+    netloc = urlsplit(url.strip()).netloc.rpartition("@")[2].lower()
+    if netloc == urlsplit(mezmo_settings.PRODUCTION_MCP_URL).netloc:
+        return MCP_TOKEN_ENV
+    return f"{MCP_TOKEN_ENV}_{re.sub(r'[^A-Z0-9]', '_', netloc.upper())}"
+
+
+def filled(value: Any, url: str, variable: str = MCP_TOKEN_ENV) -> Any:
+    """The entry template with url for "{url}" and variable for MEZMO_MCP_TOKEN."""
     if isinstance(value, dict):
-        return {key: filled(item, url) for key, item in value.items()}
+        return {key: filled(item, url, variable) for key, item in value.items()}
     if isinstance(value, list):
-        return [filled(item, url) for item in value]
-    return url if value == "{url}" else value
+        return [filled(item, url, variable) for item in value]
+    if value == "{url}":
+        return url
+    return value.replace(MCP_TOKEN_ENV, variable) if isinstance(value, str) else value
+
+
+def env_auth(agent: McpAgent, url: str) -> str:
+    """The Authorization of the agent's entry for url: its variable reference, named for url's environment."""
+    return agent.auth.replace(MCP_TOKEN_ENV, token_env(url))
+
+
+# Any variable name setup writes or wrote: MEZMO_MCP_TOKEN, or one named for a host.
+TOKEN_NAME = re.compile(MCP_TOKEN_ENV + r"(?:_[A-Z0-9_]+)?")
 
 
 def file_auth(host: str) -> str:
@@ -113,7 +137,8 @@ def file_auth(host: str) -> str:
 
 def _setup_auth(agent: McpAgent, value: object) -> bool:
     """Whether value is an Authorization setup writes: the variable reference, or OpenCode's key file one."""
-    if value == agent.auth:
+    pattern = re.escape(agent.auth).replace(MCP_TOKEN_ENV, TOKEN_NAME.pattern)
+    if isinstance(value, str) and re.fullmatch(pattern, value):
         return True
     found = re.fullmatch(r"Token \{file:(.+)\}", value) if agent.name == "opencode" and isinstance(value, str) else None
     return found is not None and Path(found.group(1)).parent == mezmo_settings.settings_dir() / "keys"
@@ -146,8 +171,8 @@ def refreshed(agent: McpAgent, old: object, url: str, auth: Optional[str] = None
     """The mezmo entry for url, with auth (else the agent's variable reference) as its Authorization. A rerun
     changes only what setup owns, the URL and the Authorization: the person's other fields, such as a timeout or
     enabled: false, stay."""
-    auth = auth or agent.auth
-    entry = filled(agent.entry, url)
+    auth = auth or env_auth(agent, url)
+    entry = filled(agent.entry, url, token_env(url))
     entry = {**entry, "headers": {**entry["headers"], "Authorization": auth}}
     if not isinstance(old, dict):
         return entry
@@ -226,7 +251,7 @@ def new_text(name: str, url: str, auth: Optional[str] = None) -> Tuple[Path, Opt
     path = config_path(agent)
     if agent.yaml:
         old = _read_yaml(path)
-        text = yaml_set(path, agent, filled(agent.entry, url))
+        text = yaml_set(path, agent, filled(agent.entry, url, token_env(url)))
         return path, None if text == old else text
     data = read_json_config(path, agent.servers)
     servers = _servers(data, agent.servers)
@@ -249,7 +274,7 @@ def set_agent_mcp(name: str, url: str, auth: Optional[str] = None) -> Optional[P
     return path
 
 
-def token_lines(host: str, store: str) -> List[str]:
+def token_lines(host: str, store: str, variable: str = MCP_TOKEN_ENV) -> List[str]:
     """How to set MEZMO_MCP_TOKEN from the store that holds the token, never the token itself."""
     if store == mezmo_settings.KEYCHAIN:
         read = (f"security find-generic-password -s {mezmo_settings.KEYCHAIN_SERVICE}"
@@ -260,9 +285,9 @@ def token_lines(host: str, store: str) -> List[str]:
     else:
         read = f"cat '{mezmo_settings.key_path(mezmo_settings.PAT, host)}'"
     lines = [
-        f"Set {MCP_TOKEN_ENV} in the shell startup file (such as ~/.zshrc) that starts the agent; it reads the token"
+        f"Set {variable} in the shell startup file (such as ~/.zshrc) that starts the agent; it reads the token"
         " from where setup saved it, so the token is never typed or written in a file:",
-        f"  export {MCP_TOKEN_ENV}=\"$({read})\"",
+        f"  export {variable}=\"$({read})\"",
     ]
     if sys.platform == "darwin":
         # Not launchctl setenv: it puts the token on a command line and in every app started after it.
@@ -403,7 +428,7 @@ def _yaml_field(lines: List[str], name: str) -> Optional[str]:
 def _yaml_owned(agent: McpAgent, found: _YamlServers) -> bool:
     if found.mezmo is None or not found.mezmo_block:
         return False
-    return _yaml_field(found.lines[found.mezmo[0] + 1:found.mezmo[1]], "Authorization") == agent.auth
+    return _setup_auth(agent, _yaml_field(found.lines[found.mezmo[0] + 1:found.mezmo[1]], "Authorization"))
 
 
 def _read_yaml(path: Path) -> str:
@@ -452,13 +477,18 @@ def yaml_set(path: Path, agent: McpAgent, entry: dict) -> str:
     elif found.flow_empty:
         lines[found.header:found.header + 1] = [f"{agent.servers[0]}:\n", *_yaml_lines({"mezmo": entry}, 2)]
     elif found.mezmo is not None:
-        # Setup's own entry: only its URL changes; the person's other fields, such as enabled: false, stay.
+        # Setup's own entry: only its URL and token variable change; the person's other fields, such as
+        # enabled: false, stay. The variable is named for the environment, in the header and env_keys alike.
         _yaml_set_field(lines, found.mezmo, agent.url_key, entry[agent.url_key])
+        variable = token_env(entry[agent.url_key])
+        start, stop = _yaml_servers(path, "".join(lines), agent.servers[0]).mezmo  # type: ignore[misc]
+        lines[start + 1:stop] = [TOKEN_NAME.sub(variable, line) for line in lines[start + 1:stop]]
     else:
         lines[found.end:found.end] = _yaml_lines({"mezmo": entry}, found.child or 2)
     text = "".join(lines)
     check = _yaml_servers(path, text, agent.servers[0])
-    if not _yaml_owned(agent, check) or _yaml_field(check.lines[check.mezmo[0]:check.mezmo[1]],  # type: ignore[index]
-                                                   agent.url_key) != entry[agent.url_key]:
+    block = check.lines[check.mezmo[0]:check.mezmo[1]] if check.mezmo is not None else []
+    if not _yaml_owned(agent, check) or _yaml_field(block, agent.url_key) != entry[agent.url_key] or \
+            _yaml_field(block, "Authorization") != entry["headers"]["Authorization"]:
         raise SettingsError(f"{path} could not be edited safely; nothing was changed")
     return text
