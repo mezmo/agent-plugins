@@ -30,6 +30,7 @@ from mezmo_settings import SettingsError, write_private  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import doctor  # noqa: E402
+import mezmo_agent_ledger  # noqa: E402
 
 MCP_TOKEN_ENV = "MEZMO_MCP_TOKEN"
 # The agents that get no MCP entry, and why, for setup's message and the READMEs.
@@ -134,8 +135,32 @@ def env_auth(agent: McpAgent, url: str) -> str:
     return agent.auth.replace(MCP_TOKEN_ENV, token_env(url))
 
 
-# Any variable name setup writes or wrote: MEZMO_MCP_TOKEN, or one named for a host.
+# A variable name of setup's form: MEZMO_MCP_TOKEN, or one named for a host. Only finds the name in setup's own
+# entry (_yaml_renamed); which names make an entry setup's is setup_names.
 TOKEN_NAME = re.compile(MCP_TOKEN_ENV + r"(?:_[A-Z0-9_]+)?")
+
+
+def setup_names(url: object) -> Tuple[str, ...]:
+    """The variable names setup writes or wrote for an entry whose URL is url: MEZMO_MCP_TOKEN, which every
+    version wrote for production and the first for every host, and url's own name with and without its hash (the
+    form before round 9). Any other name, such as MEZMO_MCP_TOKEN_BACKUP, is the person's (round 15)."""
+    names = [MCP_TOKEN_ENV]
+    if isinstance(url, str) and url.strip():
+        current = token_env(url)
+        names += [current, re.sub(r"_[0-9A-F]{8}$", "", current)]
+    return tuple(dict.fromkeys(names))
+
+
+def setup_key_files(url: object) -> Tuple[Path, ...]:
+    """The key files an OpenCode entry for url names when setup wrote it: the personal access token's file for its
+    API host, and for the form before round 10, which kept a default port (api.mezmo.com:443)."""
+    if not isinstance(url, str) or not url.strip():
+        return ()
+    try:
+        hosts = [mezmo_agent_ledger.host_key(url), mezmo_settings.api_host(url)]
+    except (SettingsError, ValueError):
+        return ()
+    return tuple(dict.fromkeys(mezmo_settings.key_path(mezmo_settings.PAT, host) for host in hosts))
 
 
 def file_auth(host: str) -> str:
@@ -144,13 +169,19 @@ def file_auth(host: str) -> str:
     return f"Token {{file:{mezmo_settings.key_path(mezmo_settings.PAT, host)}}}"
 
 
-def _setup_auth(agent: McpAgent, value: object) -> bool:
-    """Whether value is an Authorization setup writes: the variable reference, or OpenCode's key file one."""
-    pattern = re.escape(agent.auth).replace(MCP_TOKEN_ENV, TOKEN_NAME.pattern)
-    if isinstance(value, str) and re.fullmatch(pattern, value):
-        return True
-    found = re.fullmatch(r"Token \{file:(.+)\}", value) if agent.name == "opencode" and isinstance(value, str) else None
-    return found is not None and Path(found.group(1)).parent == mezmo_settings.settings_dir() / "keys"
+def _setup_auth(agent: McpAgent, value: object, urls: Tuple[object, ...]) -> bool:
+    """Whether value is an Authorization setup writes for an entry whose URL is one of urls (a YAML uri folded
+    onto several lines gives each): the reference to a name it generates (setup_names), or for OpenCode exactly
+    the key file it names (setup_key_files). A name or file of the person's, such as MEZMO_MCP_TOKEN_BACKUP,
+    makes the entry theirs: setup never rewrites it."""
+    if not isinstance(value, str):
+        return False
+    for url in urls or (None,):
+        if any(value == agent.auth.replace(MCP_TOKEN_ENV, name) for name in setup_names(url)):
+            return True
+        if agent.name == "opencode" and any(value == f"Token {{file:{path}}}" for path in setup_key_files(url)):
+            return True
+    return False
 
 
 def opencode_auth(host: str, store: str) -> Tuple[Optional[str], Optional[str]]:
@@ -173,7 +204,8 @@ def opencode_auth(host: str, store: str) -> Tuple[Optional[str], Optional[str]]:
 
 def _owned(agent: McpAgent, entry: object) -> bool:
     headers = entry.get("headers") if isinstance(entry, dict) else None
-    return isinstance(headers, dict) and _setup_auth(agent, headers.get("Authorization"))
+    return isinstance(headers, dict) and _setup_auth(agent, headers.get("Authorization"),
+                                                     (entry.get(agent.url_key),))  # type: ignore[union-attr]
 
 
 def refreshed(agent: McpAgent, old: object, url: str, auth: Optional[str] = None) -> dict:
@@ -437,7 +469,31 @@ def _yaml_field(lines: List[str], name: str) -> Optional[str]:
 def _yaml_owned(agent: McpAgent, found: _YamlServers) -> bool:
     if found.mezmo is None or not found.mezmo_block:
         return False
-    return _setup_auth(agent, _yaml_field(found.lines[found.mezmo[0] + 1:found.mezmo[1]], "Authorization"))
+    block = found.lines[found.mezmo[0] + 1:found.mezmo[1]]
+    return _setup_auth(agent, _yaml_field(block, "Authorization"), _yaml_texts(block, agent.url_key))
+
+
+def _yaml_texts(lines: List[str], name: str) -> Tuple[str, ...]:
+    """The text of the last `name:` field among lines: its one-line value, or each line of a value folded onto the
+    lines below it (`uri: >-`, or on the next line), unquoted."""
+    at = None
+    for i, line in enumerate(lines):
+        match = YAML_KEY.match(line.rstrip("\n"))
+        if match and _yaml_scalar(match.group(2)) == name:
+            at = i
+    if at is None:
+        return ()
+    value = (YAML_KEY.match(lines[at].rstrip("\n")).group(3) or "").strip()  # type: ignore[union-attr]
+    if value and not value.startswith(("|", ">", "#")):
+        return (_yaml_scalar(value),)
+    indent = _yaml_indent(lines[at])
+    texts = []
+    for line in lines[at + 1:]:
+        if line.strip() and _yaml_indent(line) <= indent:
+            break
+        if line.strip():
+            texts.append(_yaml_scalar(line.strip()) if not line.strip().startswith("#") else line.strip())
+    return tuple(texts)
 
 
 def _read_yaml(path: Path) -> str:

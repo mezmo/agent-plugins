@@ -234,6 +234,38 @@ class SetupTests(unittest.TestCase):
         config.write_text(config.read_text() + f"plugins:\n  {folder}:\n    enabled: false\n")
         self.assertTrue(any("enabled: false" in found for found in cli.doctor.goose_disabled(folder)))
 
+    def test_an_entry_naming_the_persons_own_variable_or_key_file_is_left_alone(self) -> None:
+        # Round 15: any MEZMO_MCP_TOKEN* name, or any file under ~/.mezmo/keys for OpenCode, read as setup's, so
+        # a dev entry of the person's with MEZMO_MCP_TOKEN_BACKUP got production's URL and Authorization.
+        dev = "https://mcp.dev.example.test/mcp"
+        # Each subtest's home differs: the key file's path goes in at the time of the write.
+        entries = {
+            "cursor": json.dumps({"mcpServers": {"mezmo": {
+                "url": dev, "headers": {"Authorization": "Token ${env:MEZMO_MCP_TOKEN_BACKUP}"}}}}, indent=2),
+            "goose": ("extensions:\n  mezmo:\n    name: mezmo\n    type: streamable_http\n"
+                      f'    uri: "{dev}"\n    headers:\n      Authorization: "Token ${{MEZMO_MCP_TOKEN_BACKUP}}"\n'
+                      "    env_keys: [MEZMO_MCP_TOKEN_BACKUP]\n    enabled: true\n"),
+            "opencode": json.dumps({"mcp": {"servers": {"mezmo": {
+                "type": "remote", "url": dev, "headers": {"Authorization": "Token {file:CUSTOM}"}}}}}, indent=2),
+        }
+        stand_in = cli.Installer(lambda: None, list, list, "")
+        for agent, text in entries.items():
+            with self.subTest(agent=agent):
+                self.setUp()
+                self.patch(cli, "INSTALLERS", {**cli.INSTALLERS, "opencode": stand_in})
+                self.save({"key_store": "file"}, FAKE_TOKEN)
+                custom = self.home / ".mezmo" / "keys" / "custom.pat"
+                custom.write_text("sts_fake-custom-token-0006\n")
+                custom.chmod(0o600)
+                path = self.home / MCP_FILES[agent]
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text.replace("CUSTOM", str(custom)))
+                before = tree(self.home)
+                code, out, err = self.setup(agent, "--governance", "off")
+                self.assertEqual(code, 1, out + err)
+                self.assertIn("setup did not write", err)
+                self.assertEqual(tree(self.home), before)
+
     # --- each agent ---------------------------------------------------------------------------------
 
     def test_each_agent_is_set_up(self) -> None:
@@ -1310,6 +1342,37 @@ class McpEntryTests(unittest.TestCase):
         path.write_text(path.read_text().replace(mcp.token_env(dash), "MEZMO_MCP_TOKEN_MCP_USE_DEV_EXAMPLE_TEST"))
         self.assertEqual(mcp.set_agent_mcp("goose", dash), path)
         self.assertEqual(path.read_text().count(mcp.token_env(dash)), 2)
+
+    def test_each_name_and_key_file_setup_wrote_still_counts_as_its_own(self) -> None:
+        # Round 15: setup owns an entry only by a name it generates for the entry's own host; every form an
+        # earlier version wrote is still one: MEZMO_MCP_TOKEN, the name without its hash, with it, and OpenCode's
+        # key file with and without the default port.
+        mcp = cli.agent_setup.agent_mcp
+        dev = "https://mcp.dev.example.test/mcp"
+        current = mcp.token_env(dev)
+        for older in ("MEZMO_MCP_TOKEN", current[:-9], current):
+            for agent, relative in MCP_FILES.items():
+                with self.subTest(older=older, agent=agent):
+                    path = self.home / relative
+                    mcp.set_agent_mcp(agent, dev)
+                    path.write_text(path.read_text().replace(current, older))
+                    mcp.set_agent_mcp(agent, mezmo_settings.PRODUCTION_MCP_URL)
+                    self.assertIn(mezmo_settings.PRODUCTION_MCP_URL, path.read_text())
+                    path.unlink()
+        ported = "https://mcp.dev.example.test:443/mcp"
+        path = self.home / MCP_FILES["opencode"]
+        for host in (cli.agent_setup.mezmo_agent_ledger.host_key(ported), mezmo_settings.api_host(ported)):
+            with self.subTest(key_file=host):
+                mcp.set_agent_mcp("opencode", ported, f"Token {{file:{mezmo_settings.key_path('pat', host)}}}")
+                self.assertEqual(mcp.set_agent_mcp("opencode", dev, mcp.file_auth("api.dev.example.test")), path)
+                path.unlink()
+        # A name for another host, or a file under the keys folder setup never names, is the person's.
+        for auth in ("Token ${env:MEZMO_MCP_TOKEN_MCP_OTHER_EXAMPLE_TEST}", "Token ${env:MEZMO_MCP_TOKEN_BACKUP}"):
+            with self.subTest(auth=auth):
+                cursor = self.home / MCP_FILES["cursor"]
+                cursor.write_text(json.dumps({"mcpServers": {"mezmo": {"url": dev, "headers": {"Authorization": auth}}}}))
+                with self.assertRaises(mezmo_settings.SettingsError):
+                    mcp.set_agent_mcp("cursor", dev)
 
     def test_a_rerun_renames_only_setups_token_reference(self) -> None:
         # A rerun for another environment renames setup's Authorization reference and the matching env_keys
