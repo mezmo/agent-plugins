@@ -768,8 +768,10 @@ Agent SDKs:
 it can still edit `~/.mezmo/config.json`. See
 [what Claude can change](claude-code/README.md#what-claude-can-change).
 
-1. Not built: the plugin's hook matches Bash and MCP calls only, so Read,
-   Edit, Write and the other built-in tools run with no check. Not filed.
+1. Planned: the MCP governance design widens the Claude Code hook in step
+   5 of 7. Today its matcher is Bash and MCP calls only
+   (`claude-code/hooks/hooks.json:9`), so Read, Edit, Write and the other
+   built-in tools run with no check.
 2. Platform limit: Codex runs no hook for a hosted tool such as
    `WebSearch` (Codex 0.167.0).
 3. Platform limit: Cursor cloud agents do not load `~/.cursor/hooks.json`;
