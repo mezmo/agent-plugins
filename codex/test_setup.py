@@ -3831,6 +3831,79 @@ class TomlFormsTests(NonInteractiveCase):
                 self.assertEqual(bool(mezmo_setup.foreign_lines(text, mezmo_setup.MCP_ROOT, mezmo_setup.MCP_MARKER)),
                                  isinstance(servers, dict) and "mezmo" in servers)
 
+    def test_a_server_named_with_a_unicode_escape_is_never_taken_for_setups(self) -> None:
+        # [mcp_servers."\U00000061"] is server a: removing setup's entry keeps it whole.
+        for parser in self.parsers():
+            for name in (r'"\U00000061"', r'"a"', r'"\x61"', r'"é"', r'"\t"'):
+                other = f'[mcp_servers.{name}]\nurl = "https://other.example.test/mcp"\n'
+                with self.subTest(parser=parser, name=name):
+                    mezmo_settings.write_config({"key_store": mezmo_settings.KEY_FILE, "ledger": True})
+                    self.write(OTHER_CONFIG)
+                    self.assertIsNotNone(mezmo_setup.edit_mcp(DEV_MCP))
+                    text = self.codex_config() + other
+                    if parser == "tomllib":
+                        try:
+                            mezmo_setup.tomllib.loads(text)
+                        except ValueError:
+                            continue  # not TOML on this Python (\x is TOML 1.1): parse_toml refuses it
+                    self.write(text)
+                    code, out = self.run_main("--remove")
+                    self.assertEqual(code, 0, out)
+                    self.assertEqual(self.codex_config(), OTHER_CONFIG + "\n" + other)
+
+    def test_a_line_the_reader_cannot_place_stops_every_writer(self) -> None:
+        # Not TOML, or a form the line reader can't read: setup changes nothing and deletes no key.
+        for parser in self.parsers():
+            for bad in (r'[mcp_servers."\U0011FFFF"]', r'[mcp_servers."\q"]', '[mcp_servers.other', 'stray',
+                        'x = """open', 'x = [1,'):
+                with self.subTest(parser=parser, bad=bad):
+                    mezmo_settings.write_config({"key_store": mezmo_settings.KEY_FILE, "ledger": True})
+                    self.write(OTHER_CONFIG)
+                    self.assertIsNotNone(mezmo_setup.edit_mcp(DEV_MCP))
+                    self.assertEqual(self.run_main("--telemetry", "on", "--ingestion-key-file",
+                                                   str(self.key_file(INGESTION_KEY)))[0], 0)
+                    before = self.codex_config() + bad + '\n[mcp_servers.other2]\nurl = "https://other.example.test/mcp"\n'
+                    self.write(before)
+                    for argv in (("--remove",), ("--telemetry", "off"),
+                                 ("--telemetry", "on", "--ingestion-key-file", str(self.key_file(INGESTION_KEY)))):
+                        code, out = self.run_main(*argv)
+                        self.assertEqual(code, 1, (argv, out))
+                        self.assertEqual(self.codex_config(), before)
+                        self.assertIn(f"{mezmo_setup.OTEL_HOST}.{mezmo_setup.OTEL_KIND}", self.keys())
+                        self.assertTrue(mezmo_settings.config_path().exists())
+                    for call in (lambda: mezmo_setup.edit_mcp(None), lambda: mezmo_setup.edit_mcp(DEV_MCP, replace=True),
+                                 lambda: mezmo_setup.edit_otel(False)):
+                        with self.assertRaises(mezmo_setup.SetupError):
+                            call()
+                        self.assertEqual(self.codex_config(), before)
+
+    def test_a_line_the_reader_cannot_place_never_widens_setups_table(self) -> None:
+        # Any line between setup's entry and the next server: removing the entry keeps that server, or stops.
+        import random
+        pieces = ['[', ']', '[[', ']]', '{', '}', '"', "'", '"""', "'''", '\\', '\\U', '\\u', '00000061', '=', '.',
+                  '#', ' ', 'mcp_servers', 'mezmo', 'url', 'é', '1', ',', 'mcp_servers.', '"\\U00000061"',
+                  '"\\u0061"', '"\\q"', "'a'"]
+        generator = random.Random(144044)
+        server = '[mcp_servers.other]\nurl = "https://other.example.test/mcp"\n'
+        self.write(OTHER_CONFIG)
+        self.assertIsNotNone(mezmo_setup.edit_mcp(DEV_MCP))
+        written = self.codex_config()
+        for parser in self.parsers():
+            for _ in range(600):
+                line = "".join(generator.choice(pieces) for _ in range(generator.randint(1, 12)))
+                if generator.random() < 0.5:
+                    line = "[" + line + "]"  # most often a header: the line a skip would let the range run past
+                text = written + line + "\n" + server
+                with self.subTest(parser=parser, line=line):
+                    self.write(text)
+                    try:
+                        mezmo_setup.edit_mcp(None)
+                    except mezmo_setup.SetupError:
+                        self.assertEqual(self.codex_config(), text)
+                        continue
+                    # Setup's table ends at the line it could not take for its own: that line stays, and what follows.
+                    self.assertTrue(self.codex_config().endswith(line + "\n" + server), self.codex_config())
+
     def test_telemetry_on_refuses_otel_in_any_form_before_saving_the_key(self) -> None:
         for parser in self.parsers():
             for text in FOREIGN_OTEL:
@@ -4068,6 +4141,41 @@ class TelemetryTests(NonInteractiveCase):
         self.assertEqual(backup.read_text(encoding="utf-8"), original)
         self.assertIn(str(backup), out)
         self.assertEqual(out.count("deleted the ingestion key"), 1, out)
+
+    def test_a_remove_stopped_at_config_toml_deletes_the_same_tokens_when_run_again(self) -> None:
+        # Fail the first or the second config.toml write (disk full), then run --remove until it finishes, and once
+        # more: the dev environment's tokens go, production's stay, whatever stopped where.
+        real = mezmo_setup.write_private
+        for fail_at in (1, 2):
+            with self.subTest(fail_at=fail_at):
+                mezmo_settings.write_config({"key_store": mezmo_settings.KEY_FILE, "ledger": True})
+                (self.codex / "config.toml").write_text(OTHER_CONFIG, encoding="utf-8")
+                self.assertEqual(self.run_main("--telemetry", "on", "--ingestion-key-file",
+                                               str(self.key_file(INGESTION_KEY)))[0], 0)
+                self.assertIsNotNone(mezmo_setup.edit_mcp(DEV_MCP))
+                for host in (DEV_HOST, PRODUCTION_HOST):
+                    mezmo_settings.write_key(mezmo_settings.KEY_FILE, mezmo_settings.PAT, host, "fake-pat-0123")
+                writes: list = []
+
+                def disk_full(path: Path, text: str) -> None:
+                    if Path(path).name == "config.toml":
+                        writes.append(path)
+                        if len(writes) == fail_at:
+                            raise OSError(28, "test: no space left on device")
+                    real(path, text)
+
+                with patch.object(mezmo_setup, "write_private", disk_full):
+                    code, out = self.run_main("--remove")
+                self.assertNotIn("Traceback", out)
+                for _ in range(2):
+                    code, out = self.run_main("--remove")
+                    self.assertEqual(code, 0, out)
+                # config.json is gone, so read the store itself.
+                self.assertIsNone(mezmo_settings.read_key(mezmo_settings.KEY_FILE, mezmo_settings.PAT, DEV_HOST))
+                self.assertEqual(mezmo_settings.read_key(mezmo_settings.KEY_FILE, mezmo_settings.PAT, PRODUCTION_HOST),
+                                 "fake-pat-0123")
+                self.assertEqual(self.codex_config(), OTHER_CONFIG)
+                mezmo_settings.delete_key(mezmo_settings.KEY_FILE, mezmo_settings.PAT, PRODUCTION_HOST)
 
     def test_on_names_a_config_toml_it_creates(self) -> None:
         (self.codex / "config.toml").unlink()

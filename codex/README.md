@@ -330,7 +330,13 @@ default_tools_approval_mode = "auto"
   setup did not write, or someone added a setting to the one it wrote,
   setup saves nothing and exits 4; `--replace-mcp` replaces it. Turning
   governance or the ledger off still works then: it writes only
-  `~/.mezmo/config.json`.
+  `~/.mezmo/config.json`. A line of `config.toml` that setup can't read
+  stops every change to the file, so a table it can't see never goes
+  with its own.
+- `--remove` settles what it deletes before it deletes anything, and
+  writes `config.toml` once, last: a run stopped anywhere still names
+  the same environment when you run it again, and a run with neither
+  `config.json` nor the MCP entry left deletes no environment's tokens.
 - For another Mezmo environment, give `--mcp-url`: the hooks follow it.
 - Only setup sets this server's URL, and a URL set anywhere else gets no
   token. Codex also reads `[mcp_servers.mezmo]` from profiles, `-c` overrides

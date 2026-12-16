@@ -577,6 +577,37 @@ def mcp_tables(lines: List[str]) -> Tuple[List[Tuple[int, int]], bool]:
     return owned_tables(lines, MCP_HEADER, MCP_MARKER, MCP_ROOT)
 
 
+TOML_ESCAPES = {"b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r", "e": "\x1b", '"': '"', "\\": "\\"}
+TOML_HEX_ESCAPES = {"x": 2, "u": 4, "U": 8}
+
+
+def toml_basic(body: str) -> str:
+    """The text of a one-line TOML basic string from between its quotes, escapes decoded (\\uXXXX and \\UXXXXXXXX
+    too, which JSON lacks). Raises ValueError on an escape TOML has not, so the line is unreadable, never skipped."""
+    out: List[str] = []
+    index = 0
+    while index < len(body):
+        if body[index] != "\\":
+            out.append(body[index])
+            index += 1
+            continue
+        code = body[index + 1:index + 2]
+        if code in TOML_ESCAPES:
+            out.append(TOML_ESCAPES[code])
+            index += 2
+            continue
+        width = TOML_HEX_ESCAPES.get(code, 0)
+        digits = body[index + 2:index + 2 + width]
+        if not width or len(digits) != width or any(char not in string.hexdigits for char in digits):
+            raise ValueError(f"no TOML escape \\{code}")
+        value = int(digits, 16)
+        if value > 0x10FFFF or 0xD800 <= value <= 0xDFFF:
+            raise ValueError("an escape for no Unicode character")
+        out.append(chr(value))
+        index += 2 + width
+    return "".join(out)
+
+
 def toml_key(line: str, index: int) -> Tuple[Tuple[str, ...], int]:
     """The dotted key at line[index:] as its parts, and the index after it. Raises ValueError on no key."""
     parts: List[str] = []
@@ -589,7 +620,7 @@ def toml_key(line: str, index: int) -> Tuple[Tuple[str, ...], int]:
                 end += 2 if line[end] == "\\" else 1
             if end >= len(line):
                 raise ValueError("unclosed key")
-            parts.append(json.loads(line[index:end + 1]))
+            parts.append(toml_basic(line[index + 1:end]))
             index = end + 1
         elif line.startswith("'", index):
             end = line.find("'", index + 1)
@@ -611,18 +642,23 @@ def toml_key(line: str, index: int) -> Tuple[Tuple[str, ...], int]:
 
 
 def toml_definitions(text: str) -> List[Tuple[int, Tuple[str, ...], str]]:
-    """(line index, full key path, "table", "array" or "key") for each table header and key in config.toml.
+    """(line index, full key path, "table", "array", "key" or "unreadable") for each table header and key in
+    config.toml.
 
     Read line by line, without a TOML parser, so it works on every Python setup runs on (tomllib is 3.11+): it skips
     comments, strings, multi-line strings and the lines of a multi-line array. A key's path includes its table's,
-    so `[otel]` then `environment = 1`, `otel.environment = 1` and `otel = { environment = 1 }` all name otel."""
+    so `[otel]` then `environment = 1`, `otel.environment = 1` and `otel = { environment = 1 }` all name otel.
+    A line it can't place (a key it can't decode, a header with no closing bracket, a key with no `=`, a string
+    or bracket still open at the end) is "unreadable", with path (): setup then changes nothing (unreadable_line)."""
     found: List[Tuple[int, Tuple[str, ...], str]] = []
     table: Tuple[str, ...] = ()
     closing: Optional[str] = None  # the delimiter of an open multi-line string
     depth = 0  # open brackets and braces of a value that goes on to the next line
+    opened = 0  # the line where the open string or value started
     for number, line in enumerate(text.splitlines()):
         index = 0
         if closing is None and depth == 0:
+            opened = number
             stripped = line.lstrip()
             index = len(line) - len(stripped)
             if not stripped or stripped.startswith("#"):
@@ -630,15 +666,22 @@ def toml_definitions(text: str) -> List[Tuple[int, Tuple[str, ...], str]]:
             try:
                 if stripped.startswith("["):
                     array = stripped.startswith("[[")
-                    path, _ = toml_key(line, index + (2 if array else 1))
+                    path, end = toml_key(line, index + (2 if array else 1))
+                    rest = line[end:]
+                    if not rest.startswith("]]" if array else "]") or not re.match(
+                            r"\s*(#.*)?$", rest[2 if array else 1:]):
+                        raise ValueError("no closing bracket")
                     table = path
                     found.append((number, path, "array" if array else "table"))
                     continue
                 path, index = toml_key(line, index)
+                if not line.startswith("=", index):
+                    raise ValueError("no =")
             except (ValueError, UnicodeError):
+                found.append((number, (), "unreadable"))
                 continue
             found.append((number, table + path, "key"))
-            index = line.find("=", index) + 1 if "=" in line[index:] else len(line)
+            index += 1
         while index < len(line):
             if closing is not None:
                 end = line.find(closing, index)
@@ -662,8 +705,19 @@ def toml_definitions(text: str) -> List[Tuple[int, Tuple[str, ...], str]]:
             else:
                 depth += (char in "[{") - (char in "]}")
                 index += 1
-        depth = max(depth, 0)
+        if depth < 0:
+            found.append((number, (), "unreadable"))
+            depth = 0
+    if closing is not None or depth:
+        found.append((opened, (), "unreadable"))
     return found
+
+
+def unreadable_line(text: str) -> Optional[int]:
+    """The first line (1-based) the line reader can't place, or None. Setup changes nothing in a file with one: a
+    table it can't see could end up inside setup's own and go with it."""
+    lines = [number for number, _, kind in toml_definitions(text) if kind == "unreadable"]
+    return min(lines) + 1 if lines else None
 
 
 def foreign_lines(text: str, root: Tuple[str, ...], marker: str) -> List[int]:
@@ -677,6 +731,8 @@ def foreign_lines(text: str, root: Tuple[str, ...], marker: str) -> List[int]:
     own = {(key,) for key in SETUP_KEYS[root]}
     for number, path, kind in toml_definitions(text):
         under = path[:len(root)] == root
+        if kind == "unreadable":
+            continue
         if kind == "table":
             mine = path == root and number > 0 and lines[number - 1].strip() == marker
             if under and not mine:
@@ -717,7 +773,7 @@ def owned_tables(lines: List[str], header: "re.Pattern[str]", marker: str,
     owned = False
     index = 0
     # Only real table headers: a line like [otel] inside a multi-line string or array is not one.
-    headers = {number for number, _, kind in toml_definitions("\n".join(lines)) if kind != "key"}
+    headers = {number for number, _, kind in toml_definitions("\n".join(lines)) if kind in ("table", "array")}
     while index < len(lines):
         match = header.match(lines[index]) if index in headers else None
         if not match:
@@ -737,12 +793,19 @@ def owned_tables(lines: List[str], header: "re.Pattern[str]", marker: str,
 
 
 def parse_toml(text: str, path: Path) -> Optional[dict]:
-    if tomllib is None:
-        return None
-    try:
-        return tomllib.loads(text)
-    except ValueError as error:
-        raise SetupError(f"{path} is not valid TOML ({error}); fix it, then run setup again") from error
+    """config.toml's data with tomllib, else None. Raises SetupError for a file that is not TOML, or that has a line
+    setup's line reader can't place: every edit of config.toml goes through here first, and stops."""
+    data = None
+    if tomllib is not None:
+        try:
+            data = tomllib.loads(text)
+        except ValueError as error:
+            raise SetupError(f"{path} is not valid TOML ({error}); fix it, then run setup again") from error
+    line = unreadable_line(text)
+    if line is not None:
+        raise SetupError(f"{path} has a line setup cannot read (line {line}), so it changed nothing; fix that line,"
+                         " or edit the file yourself")
+    return data
 
 
 def read_codex_config() -> Tuple[Path, str]:
@@ -784,15 +847,15 @@ def backup_path(path: Path) -> Path:
     return path.with_name(path.name + ".mezmo-backup")
 
 
-def write_codex_config(path: Path, old: str, new: str, original: Optional[str] = None) -> Optional[Path]:
-    """Replace config.toml with new, keeping the old text in a backup beside it. Returns the backup. original: the
-    text to back up instead of old, when an earlier edit in the same run made old."""
+def write_codex_config(path: Path, old: str, new: str) -> Optional[Path]:
+    """Replace config.toml with new in one step (a temporary file moved over it), keeping the old text in a backup
+    beside it. Returns the backup."""
     backup = None
     mode = 0o600
     if old:
         mode = path.stat().st_mode & 0o777
         backup = backup_path(path)
-        write_private(backup, old if original is None else original)
+        write_private(backup, old)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     write_private(path, new)
     os.chmod(path, mode)
@@ -880,7 +943,7 @@ def otel_taken(text: str, path: Path) -> Optional[str]:
     return None
 
 
-def edit_otel(on: bool, original: Optional[str] = None) -> Optional[Path]:
+def edit_otel(on: bool) -> Optional[Path]:
     """Write the [otel] table, or with on False delete the one setup wrote. Every other line of config.toml stays as
     it was. Returns the backup, or None when nothing changed. Raises SetupError for [otel] settings setup did not
     write, when on."""
@@ -918,7 +981,7 @@ def edit_otel(on: bool, original: Optional[str] = None) -> Optional[Path]:
     if data is not None and on and (data.get("otel") or {}).get("headers_helper") != otel_helper_command():
         raise SetupError(f"could not write [otel] into {path}; nothing was changed")
     try:
-        return write_codex_config(path, text, new, original)
+        return write_codex_config(path, text, new)
     except OSError as error:
         raise SetupError(f"could not write {path}: {error}") from error
 
@@ -1019,16 +1082,13 @@ def telemetry_on(key_file: Optional[Path], skip_codex_check: bool) -> int:
     return 0
 
 
-def telemetry_off(store: Optional[str] = None, original: Optional[str] = None, key: bool = True) -> int:
-    """Delete the [otel] table setup wrote, the ingestion key and the helper. store: the one config.json named, which
-    --remove reads before it deletes config.json. original: config.toml before --remove changed it, kept as the
-    backup, so one run leaves one backup of the file as it was. key False: --remove already deleted the key."""
-    if store is None:
-        config = mezmo_settings.read_config() or {}
-        recorded = config.get("key_store")
-        store = recorded if recorded in mezmo_settings.KEY_STORES else mezmo_settings.best_store()
+def telemetry_off() -> int:
+    """Delete the [otel] table setup wrote, the ingestion key and the helper."""
+    config = mezmo_settings.read_config() or {}
+    recorded = config.get("key_store")
+    store = recorded if recorded in mezmo_settings.KEY_STORES else mezmo_settings.best_store()
     try:
-        backup = edit_otel(False, original)
+        backup = edit_otel(False)
     except SetupError as error:
         print(f"FAIL  {error}; [otel] is still in it", file=sys.stderr)
         return 1
@@ -1038,7 +1098,7 @@ def telemetry_off(store: Optional[str] = None, original: Optional[str] = None, k
     elif otel_written() is None:
         print(f"left the OpenTelemetry settings ([otel]) in {path}: setup did not write them")
     try:
-        if key and mezmo_settings.delete_key(store, OTEL_KIND, OTEL_HOST):
+        if mezmo_settings.delete_key(store, OTEL_KIND, OTEL_HOST):
             print(f"deleted the ingestion key from {store_name(store, OTEL_KIND, OTEL_HOST)}")
     except mezmo_settings.SettingsError as error:
         print(f"FAIL  could not delete the ingestion key: {error}", file=sys.stderr)
@@ -1919,24 +1979,63 @@ def first_pipeline(source: Optional[str], apply: bool, mcp_url: Optional[str],
     return mezmo_pipeline.apply(built, pipeline_json(pat, send), send, base, ingest, save, print)
 
 
-def remove() -> int:
-    try:
-        # Before any key goes: a table of setup's with settings it did not write stops --remove whole.
-        path, text = read_codex_config()
-        mixed = (mixed_tables(text, path, MCP_HEADER, MCP_MARKER, MCP_ROOT, "mezmo MCP server")
-                 or mixed_tables(text, path, OTEL_HEADER, OTEL_MARKER, OTEL_ROOT, "[otel] table"))
-    except SetupError as error:
-        mixed = f"{error}. Nothing was changed"
+def config_without_setup(text: str, path: Path) -> Tuple[str, List[str]]:
+    """config.toml's text without the tables setup wrote ([mcp_servers.mezmo] and [otel]), and what to say about
+    each. Raises SetupError, before anything changes, for a file setup can't read or a table of setup's that has
+    settings it did not write in or beside it. A table setup did not write stays."""
+    parse_toml(text, path)
+    mixed = (mixed_tables(text, path, MCP_HEADER, MCP_MARKER, MCP_ROOT, "mezmo MCP server")
+             or mixed_tables(text, path, OTEL_HEADER, OTEL_MARKER, OTEL_ROOT, "[otel] table"))
     if mixed:
-        print(f"FAIL  {mixed}.", file=sys.stderr)
-        return 1
-    config = mezmo_settings.read_config() or {}
-    # With config.json unreadable or gone, the keys are still where this machine keeps them.
-    store = config.get("key_store") if config.get("key_store") in mezmo_settings.KEY_STORES else mezmo_settings.best_store()
+        raise SetupError(mixed)
+    lines = text.splitlines()
+    cut: List[Tuple[int, int]] = []
+    said: List[str] = []
+    for ranges, taken, name in ((mcp_tables(lines)[0], mcp_foreign(text, path), "the mezmo MCP server"),
+                                (owned_tables(lines, OTEL_HEADER, OTEL_MARKER, OTEL_ROOT)[0], otel_taken(text, path),
+                                 "the [otel] table")):
+        if taken:
+            said.append(f"left {name} in {path}: setup did not write it")
+        elif ranges:
+            cut.extend(ranges)
+            said.append(f"deleted {name} setup wrote from {path}")
+    for start, end in sorted(cut, reverse=True):
+        del lines[start:end]
+    while cut and lines and not lines[-1].strip():
+        lines.pop()
+    new = "\n".join(lines) + "\n" if lines else ""
+    if not cut:
+        new = text
+    data = parse_toml(new, path)
+    if data is not None and cut and (("mezmo" in (data.get("mcp_servers") or {}) and not mcp_foreign(text, path))
+                                     or ("otel" in data and not otel_taken(text, path))):
+        raise SetupError(f"could not take setup's tables out of {path}; nothing was changed")
+    return new, said
+
+
+def remove() -> int:
+    # Everything that decides what goes is settled before anything goes: config.toml's new text, the key store and
+    # the environment whose tokens are deleted. config.toml is written once, last, after config.json: a run stopped
+    # anywhere leaves the MCP entry that names the environment, so running --remove again deletes the same tokens.
     try:
-        host: Optional[str] = mezmo_settings.api_host(current_mcp_url())
+        path, text = read_codex_config()
+        new, said = config_without_setup(text, path)
+    except SetupError as error:
+        print(f"FAIL  {str(error).rstrip('.')}. Nothing was changed.", file=sys.stderr)
+        return 1
+    config = mezmo_settings.read_config()
+    # With config.json unreadable or gone, the keys are still where this machine keeps them.
+    store = (config or {}).get("key_store")
+    store = store if store in mezmo_settings.KEY_STORES else mezmo_settings.best_store()
+    host: Optional[str] = None
+    try:
+        if config is None and not mezmo_settings.codex_mcp_url():
+            # Neither config.json nor an MCP entry: setup is not here, or a --remove already finished. Production's,
+            # the default, is a guess, which would delete tokens setup may never have saved for Codex.
+            print("note  no Mezmo setup is left that names an environment, so no environment's tokens were deleted")
+        else:
+            host = mezmo_settings.api_host(current_mcp_url())
     except mezmo_settings.SettingsError as error:
-        host = None
         print(f"warn  {error}; this environment's tokens were not found, so they stay in the store", file=sys.stderr)
     if host:
         for kind in mezmo_settings.KINDS:
@@ -1956,23 +2055,22 @@ def remove() -> int:
         print(f"FAIL  could not delete the ingestion key: {error}. config.json, config.toml and the helpers stay, so"
               " running --remove again finishes.", file=sys.stderr)
         return 1
-    path = mezmo_settings.config_path()
-    if os.path.lexists(path):
-        path.unlink()
-        print(f"deleted {path}")
-    try:
-        original = read_codex_config()[1]
-        backup = edit_mcp(None)
-    except SetupError as error:
-        print(f"FAIL  {error}; the mezmo MCP server is still in it", file=sys.stderr)
-        return 1
-    if backup:
-        print(f"deleted the mezmo MCP server from {codex_config_path()} (the previous file is in {backup})")
-    elif foreign_lines(read_codex_config()[1], MCP_ROOT, MCP_MARKER):
-        print(f"left the mezmo MCP server in {codex_config_path()}: setup did not write it")
+    settings = mezmo_settings.config_path()
+    if os.path.lexists(settings):
+        settings.unlink()
+        print(f"deleted {settings}")
+    backup = None
+    if new != text:
+        try:
+            backup = write_codex_config(path, text, new)
+        except OSError as error:
+            print(f"FAIL  could not write {path}: {error}. Setup's tables are still in it, so running --remove again"
+                  " finishes, for the same environment.", file=sys.stderr)
+            return 1
+    for line in said:
+        print(line + (f" (the previous file is in {backup})" if backup and line.startswith("deleted") else ""))
     remove_helper()
-    if telemetry_off(store, original if backup else None, key=False):
-        return 1
+    remove_otel_helper()
     try:
         write_grant(present=False)
     except (OSError, UnicodeError) as error:
