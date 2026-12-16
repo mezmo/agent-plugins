@@ -256,11 +256,14 @@ class SetupTests(unittest.TestCase):
             with self.subTest(scheme=scheme, how="saved"):
                 shutil.rmtree(self.home)
                 self.home.mkdir()
-                self.save({"key_store": "file"}, scheme + OLD_TOKEN)
+                # Saved again without its scheme, it is the same token: its account record stays.
+                accounts = {self.host: {"account": "a" * 24}}
+                self.save({"key_store": "file", "accounts": accounts}, scheme + OLD_TOKEN)
                 mezmo_settings._cached_key.cache_clear()
                 code, out, err = self.setup("cursor", "--governance", "off")
                 self.assertEqual(code, 0, out + err)
                 self.assertEqual(self.key_file().read_text().strip(), OLD_TOKEN)
+                self.assertEqual(self.config()["accounts"], accounts)
         self.assertEqual({request["authorization"] for request in self.server.requests},
                          {f"Token {FAKE_TOKEN}", f"Token {OLD_TOKEN}"})
 
@@ -496,6 +499,24 @@ class SetupTests(unittest.TestCase):
         code, out, err = self.setup("cursor", "--governance", "off")
         self.assertEqual(code, 0, out + err)
         self.assertEqual(self.key_file().read_text().strip(), FAKE_TOKEN)
+
+    def test_a_replaced_token_drops_the_old_tokens_account_record(self) -> None:
+        # Claude Code's setup recorded which account the saved token is in; Claude Code shows that record as the
+        # owner of whatever token is saved, so a new token must not inherit it (codex/mezmo_setup.py does the same).
+        other = "other.example.test#" + "b" * 24
+        accounts = {self.host: {"account": "a" * 24}, other: {"account": "b" * 24}}
+        self.save({"key_store": "file", "accounts": accounts}, OLD_TOKEN)
+        self.answers.append("")
+        code, out, err = self.setup("cursor", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.config()["accounts"], accounts)
+
+        self.answers.append("y")
+        self.typed.append(FAKE_TOKEN)
+        code, out, err = self.setup("cursor", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.key_file().read_text().strip(), FAKE_TOKEN)
+        self.assertEqual(self.config()["accounts"], {other: {"account": "b" * 24}})
 
     def test_existing_key_kept_without_a_terminal(self) -> None:
         self.save({"key_store": "file"}, OLD_TOKEN)

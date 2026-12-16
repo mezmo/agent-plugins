@@ -339,6 +339,7 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
         print(f"FAIL  {foreign_files_message(foreign)}. Nothing was saved.", file=sys.stderr)
         return 1
     was_on = mezmo_settings.governance_decided(config, host) is True
+    earlier = mezmo_settings.saved_key(mezmo_settings.PAT, host).value
     try:
         token, kept = read_token(host, ask, ask_hidden, interactive)
         setup_output.keep_secret(token)
@@ -374,6 +375,14 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
         fresh = dict(current)
         fresh["key_store"] = store or mezmo_settings.best_store(platform)
         fresh["ledger"] = True
+        if not kept and isinstance(fresh.get("accounts"), dict):
+            # Claude Code's setup recorded which account the saved token is in, and shows that record as the
+            # owner of whatever token is saved: a new token must not inherit it (codex/mezmo_setup.py does the
+            # same). A token only saved again without its scheme is the same token, so its record stays.
+            if token != bare_token(earlier or ""):
+                fresh["accounts"] = {scope: found for scope, found in fresh["accounts"].items()
+                                     if mezmo_settings.governance_host(str(scope))
+                                     != mezmo_settings.governance_host(host)}
         if governance and not was_on:
             fresh = mezmo_settings.with_governance(fresh, host, True)
             fresh = mezmo_settings.with_governance_credential(fresh, host, mezmo_settings.PAT)
