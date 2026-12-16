@@ -56,7 +56,8 @@ for Goose in one run:
 - Only when every check passed does it write: the token in the macOS
   Keychain, the Linux keyring or a 0600 file, the Ledger switch in
   `~/.mezmo/config.json`, and the hook, as `install` does.
-- Then it adds the Mezmo MCP server to `extensions` in ~/.config/goose/config.yaml. The entry names the
+- Then it adds the Mezmo MCP server to `extensions` in ~/.config/goose/config.yaml
+  (`$GOOSE_PATH_ROOT/config/config.yaml` with `GOOSE_PATH_ROOT` set). The entry names the
   variable `MEZMO_MCP_TOKEN`, never the token.
 
 `--preview` lists each file and key-store write and changes nothing. A

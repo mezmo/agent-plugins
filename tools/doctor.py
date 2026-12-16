@@ -461,6 +461,13 @@ def copilot_dir() -> Path:
     return env_dir("COPILOT_HOME", home() / ".copilot")
 
 
+def goose_root() -> Optional[Path]:
+    """GOOSE_PATH_ROOT when it names an absolute folder, else None: Goose then keeps its config.yaml under
+    <root>/config, and setup's MCP entry (agent_mcp) and goose_disabled read it there."""
+    root = os.environ.get("GOOSE_PATH_ROOT")
+    return Path(os.path.expanduser(root)) if root and Path(os.path.expanduser(root)).is_absolute() else None
+
+
 def goose_dir() -> Path:
     return env_dir("GOOSE_PATH_ROOT", home()) / ".agents" / "plugins" / "mezmo-governance"
 
@@ -1898,8 +1905,7 @@ def check_goose(report: Report, version: Optional[tuple]) -> Optional[list]:
 
 def goose_disabled(folder: Path) -> list:
     """Where Goose 1.54.0 turns the plugin off (crates/goose/src/plugins/discovery.rs)."""
-    root = os.environ.get("GOOSE_PATH_ROOT")
-    root = Path(root) if root and Path(root).is_absolute() else None
+    root = goose_root()
     settings = (root or home()) / ".config" / "goose" / "settings.json"
     config = root / "config" / "config.yaml" if root else env_dir("XDG_CONFIG_HOME", home() / ".config") / "goose" / "config.yaml"
     found = []

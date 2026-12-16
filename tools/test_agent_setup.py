@@ -215,6 +215,25 @@ class SetupTests(unittest.TestCase):
         self.assertIn("api.mezmo.com:443 again for api.mezmo.com", out.getvalue())
         self.assertNotIn(FAKE_TOKEN, out.getvalue())
 
+    def test_setup_goose_writes_the_mcp_entry_under_the_configured_goose_root(self) -> None:
+        # Round 14 (sd:14418): with GOOSE_PATH_ROOT set, install goose put the plugin under that root and the doctor
+        # read config.yaml there, but setup goose wrote the MCP entry under ~/.config/goose, which Goose never reads.
+        root = self.home / "goose-root"
+        os.environ["GOOSE_PATH_ROOT"] = str(root)
+        self.save({"key_store": "file"}, FAKE_TOKEN)
+        code, out, err = self.setup("goose", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+        self.assertTrue((root / HOOK_FOLDERS["goose"] / cli.HOOK_FILE).is_file(), out)
+        config = root / "config" / "config.yaml"
+        self.assertTrue(config.is_file(), out)
+        self.assertIn(self.url, config.read_text())
+        self.assertFalse((self.home / MCP_FILES["goose"]).exists())
+        self.assertIn(str(config), out)
+        # The doctor reads that same file for a disabled plugin.
+        folder = cli.doctor.goose_dir()
+        config.write_text(config.read_text() + f"plugins:\n  {folder}:\n    enabled: false\n")
+        self.assertTrue(any("enabled: false" in found for found in cli.doctor.goose_disabled(folder)))
+
     # --- each agent ---------------------------------------------------------------------------------
 
     def test_each_agent_is_set_up(self) -> None:
@@ -1204,7 +1223,14 @@ class McpEntryTests(unittest.TestCase):
         # Goose's Windows folder, read through APPDATA: os.name stands in as "nt" for agent_mcp alone.
         with mock.patch.object(agent_mcp, "os", types.SimpleNamespace(name="nt", environ=os.environ)):
             paths["goose MCP on Windows"] = agent_mcp._goose()
-        self.assertGreaterEqual(len(paths), 15)
+        # A configured Goose root under the home: the plugin and the MCP entry both move there (round 14).
+        with mock.patch.dict(os.environ, {"GOOSE_PATH_ROOT": str(self.home / "goose-root")}):
+            paths["goose hook under GOOSE_PATH_ROOT"] = agent_setup.hook_folder("goose")
+            paths["goose MCP under GOOSE_PATH_ROOT"] = agent_mcp.mcp_agent("goose").config()
+            self.assertEqual(paths["goose MCP under GOOSE_PATH_ROOT"],
+                             self.home / "goose-root" / "config" / "config.yaml")
+            self.assertTrue(paths["goose hook under GOOSE_PATH_ROOT"].is_relative_to(self.home / "goose-root"))
+        self.assertGreaterEqual(len(paths), 17)
         for what, path in paths.items():
             with self.subTest(path=what):
                 self.assertTrue(Path(os.path.abspath(path)).is_relative_to(self.home), f"{what}: {path}")

@@ -60,6 +60,10 @@ def _devin() -> Path:
 
 
 def _goose() -> Path:
+    # A configured root moves Goose's config, as the installer and the doctor read it (doctor.goose_root).
+    root = doctor.goose_root()
+    if root is not None:
+        return root / "config"
     if os.name == "nt":
         return Path(os.environ.get("APPDATA", str(doctor.home()))) / "Block" / "goose" / "config"
     return doctor.env_dir("XDG_CONFIG_HOME", doctor.home() / ".config") / "goose"
