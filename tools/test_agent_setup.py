@@ -20,7 +20,7 @@ import re
 import shlex
 import unittest
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from unittest import mock
 
 TOOLS = Path(__file__).resolve().parent
@@ -1293,6 +1293,74 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual(code, 1 if other else 0, out + err)
                 self.assertEqual(self.key_file().read_text().strip(), OLD_TOKEN if other else FAKE_TOKEN)
 
+    def test_no_failed_write_leaves_governance_and_the_ledger_on_two_accounts(self) -> None:
+        # sd:14448: setup --governance off with a new account's token saved the token before it turned governance
+        # off, so a failed config.json write left governance on the service token (account A) and the Ledger on
+        # the new token (account B). Now governance goes off first, as Codex's setup does (turn_off_first): at
+        # each write that fails, governance is off or the saved token is the old one, and a rerun finishes.
+        service_key = "sts_fake-service-token-0010"
+        for failing in ("first config write", "token write", "second config write"):
+            with self.subTest(failing=failing):
+                self.setUp()
+                self.save({"key_store": "file", "governance": {self.host: True}}, OLD_TOKEN)
+                service = self.home / ".mezmo" / "keys" / f"{self.host.replace(':', '_')}.governance"
+                service.write_text(service_key + "\n")
+                service.chmod(0o600)
+                mezmo_settings._cached_key.cache_clear()
+                writes, write_config, store_key = [], mezmo_settings.write_config, mezmo_setup.store_key
+
+                def failing_write(config: dict, *args: Any, **kwargs: Any) -> Any:
+                    writes.append(config)
+                    if {1: "first config write", 2: "second config write"}.get(len(writes)) == failing:
+                        raise OSError(28, "No space left on device")
+                    return write_config(config, *args, **kwargs)
+
+                def failing_store(*args: Any, **kwargs: Any) -> Any:
+                    if failing == "token write":
+                        raise OSError(28, "No space left on device")
+                    return store_key(*args, **kwargs)
+
+                with mock.patch.object(mezmo_settings, "write_config", failing_write), \
+                        mock.patch.object(mezmo_setup, "store_key", failing_store):
+                    self.answers.append("y")
+                    self.typed.append(FAKE_TOKEN)
+                    code, out, err = self.setup("cursor", "--governance", "off")
+                self.assertEqual(code, 1, out + err)
+                on = mezmo_settings.governance_decided(self.config(), self.host) is True
+                saved = self.key_file().read_text().strip()
+                self.assertFalse(on and saved != OLD_TOKEN,
+                                 f"governance {on} service-A ledger {saved}: {out + err}")
+                # The rerun finishes: governance off, whichever token it keeps.
+                self.answers.append("")
+                code, out, err = self.setup("cursor", "--governance", "off")
+                self.assertEqual(code, 0, out + err)
+                self.assertIsNot(mezmo_settings.governance_decided(self.config(), self.host), True)
+
+    def test_a_kept_token_beside_a_service_token_must_be_its_account(self) -> None:
+        # sd:14448: the account check ran only for a new token, so a rerun that kept a token a failed run had saved
+        # beside governance's service token checked nothing: governance on account A, the Ledger on B.
+        for other in (False, True):
+            with self.subTest(other_account=other):
+                self.setUp()
+                self.save({"key_store": "file", "governance": {self.host: True}}, OLD_TOKEN)
+                service = self.home / ".mezmo" / "keys" / f"{self.host.replace(':', '_')}.governance"
+                service.write_text("sts_fake-service-token-0011\n")
+                service.chmod(0o600)
+                self.server.poll_answer = None
+                mezmo_settings._cached_key.cache_clear()
+                same = mock.Mock(side_effect=mezmo_setup.SetupError("the two tokens are in two accounts")
+                                 if other else None, return_value="acct")
+                self.patch(mezmo_setup, "same_account", same)
+                self.answers.append("")
+                before = tree(self.home)
+                code, out, err = self.setup("cursor")
+                self.assertEqual(same.call_count, 1, f"retry {code} account checks {same.call_count}")
+                self.assertEqual(same.call_args.args[1:3], (OLD_TOKEN, "sts_fake-service-token-0011"))
+                self.assertEqual(code, 1 if other else 0, out + err)
+                if other:
+                    self.assertIn("Nothing was saved or changed", err)
+                    self.assertEqual(tree(self.home), before)
+
     def test_governance_on_a_service_token_it_cannot_send_is_no_success(self) -> None:
         # Governance on, sending the service token: one that is not saved, or can't be read, blocks every
         # governed call, so setup must not end ok, whether it keeps the token or replaces it (sd:13342 round 4).
@@ -1370,7 +1438,8 @@ class SetupTests(unittest.TestCase):
                     else:
                         connect.assert_called_once()
                         self.assertEqual(connect.call_args.args[1], OLD_TOKEN)
-                    same.assert_not_called()
+                    # The kept token beside the service token is checked as a new one is (sd:14448).
+                    self.assertEqual(same.call_count, int(credential == "service token" and not revoked))
 
     def test_an_old_server_names_a_command_setup_takes(self) -> None:
         # Round 15 advisory: a server that predates agents for the token got Codex's advice, --governance-key-file,

@@ -356,7 +356,7 @@ def stale_manual_copy(agent: str) -> Optional[Path]:
     return None
 
 
-def check_governance_key(base: str, host: str, token: str, kept: bool, send: Callable) -> None:
+def check_governance_key(base: str, host: str, token: str, send: Callable) -> None:
     """Governance is on for host: check the key it will send, as Codex setup does before it saves one
     (codex/mezmo_setup.py check_keys_in_use, agent_or_service_token), whether setup keeps it or saves a new one: a
     kept key may have been revoked since, and the hooks would then block every call (round 14). Raises
@@ -378,9 +378,9 @@ def check_governance_key(base: str, host: str, token: str, kept: bool, send: Cal
         raise mezmo_setup.SetupError(
             f"Mezmo Governance is on for {host} and sends the governance service token, but {error}."
             " Save a new one with Claude Code's or Codex's setup, then run setup again") from error
-    if not kept:
-        # Governance stays on the service token: another account's token would get this account's tool calls.
-        print(f"ok    both tokens are account {mezmo_setup.same_account(base, token, now.key.value, send)}")
+    # Governance stays on the service token: another account's token would get this account's tool calls. A kept
+    # token too: a run whose last write failed saved it unchecked against governance's (sd:14448).
+    print(f"ok    both tokens are account {mezmo_setup.same_account(base, token, now.key.value, send)}")
 
 
 def same_environment(url: object, host: str, mcp: bool) -> bool:
@@ -563,7 +563,7 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
         if governance and not was_on:
             mezmo_setup.connect_agent(base, token, send, host)
         elif was_on and not turn_off:
-            check_governance_key(base, host, token, kept, send)
+            check_governance_key(base, host, token, send)
     except mezmo_setup.OldServer as error:
         # Its own advice names Codex's --governance-key-file, which setup <agent> does not take (round 15).
         print(f"FAIL  {error.detail}, and `setup {agent}` sends only the personal access token."
@@ -580,6 +580,11 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
     try:
         store = config.get("key_store") if config.get("key_store") in mezmo_settings.KEY_STORES else None
         if not kept:
+            # Governance off before the new token is saved, as Codex's setup does (turn_off_first): a failed write
+            # after it then never leaves governance on the old account's service token beside the Ledger on the
+            # new token's account (sd:14448).
+            if turn_off:
+                mezmo_setup.turn_off_first(host)
             store = mezmo_setup.store_key(mezmo_settings.PAT, host, token, store, platform)
             print(f"ok    saved the personal access token for {host} in {mezmo_setup.store_name(store)}")
         # Claude Code or Codex setup may have changed it while this run waited at a prompt: read it again.
