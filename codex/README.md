@@ -52,8 +52,13 @@ Mezmo needs Codex 0.174.0 or later (`brew upgrade --cask codex` or
 
 Codex picks a plugin's skill when your request matches it. To name one
 yourself, type `$` and pick it, or run `/skills`: Codex lists them as
-`mezmo:mezmo-setup` and `mezmo:mezmo-investigate`. For the [file install](#install), which has no skills, see
-[Setup](#setup) and [Incident investigations](#incident-investigations).
+`mezmo:mezmo-setup`, `mezmo:mezmo-investigate`, `mezmo:mezmo-test`,
+`mezmo:mezmo-off` and `mezmo:mezmo-remove`. `mezmo-test` checks the setup
+from inside the sandbox. Codex never picks `mezmo-off` or `mezmo-remove` on
+its own (`allow_implicit_invocation: false`): you name them, and they hand
+you the command for your own terminal. For the [file install](#install),
+which has no skills, see [Setup](#setup) and
+[Incident investigations](#incident-investigations).
 
 ## Setup
 
@@ -941,4 +946,4 @@ python3 -m unittest test_hook.py test_ledger.py test_ledger_investigation.py tes
 
 `test_hook.py` covers the governance hook, `test_ledger.py` the ledger hook,
 `test_ledger_investigation.py` the investigation CLI and `test_setup.py` setup,
-the settings loader, the MCP entry and the two skills. From the repo root, `make test-codex` runs all four.
+the settings loader, the MCP entry and the skills. From the repo root, `make test-codex` runs all four.
