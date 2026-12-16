@@ -308,3 +308,24 @@ the summary and the proposals. Create nothing from them. A probe marked `absent`
 The scan is experimental: it runs only when `MEZMO_EXPERIMENTAL` names `scan`. If it says it is
 off, tell the user it needs `MEZMO_EXPERIMENTAL=scan` in the environment their agent starts with.
 Don't set it yourself.
+
+If the user wants a first pipeline built from a proposal, preview it inside the sandbox:
+
+```bash
+python3 "<plugin root>/mezmo_setup.py" --first-pipeline --source <type>
+```
+
+`<type>` is `http`, `fluent` or `mezmo-agent`; left out, it takes the scan's first proposal it can
+build. The preview prints the manifest (one source, one transform, the Log Analysis destination)
+and every call it would make, and sends and saves nothing. Show it and ask whether to go on. If yes,
+ask the user to run the same command with `--apply` in their own terminal, outside Codex:
+
+```bash
+~/.mezmo/bin/mezmo-setup --first-pipeline --source <type> --apply
+```
+
+It needs the network and the saved token, which the sandbox can't reach. It creates the pipeline
+with the saved personal access token, saves the source's access key in the store setup uses (never
+shown), sends one test event to an `http` source and checks pipeline health. A failure before the
+key is saved deletes the pipeline again. It is experimental: it runs only when `MEZMO_EXPERIMENTAL`
+names `first-pipeline` (and `scan` too, without `--source`).

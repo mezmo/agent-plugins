@@ -44,6 +44,7 @@ REPO = ADAPTER_DIR.parent
 PRODUCTION_HOST = "api.mezmo.com"
 DEV_MCP = "https://mcp.use.dev.mezmo.it/mcp"
 DEV_HOST = "api.use.dev.mezmo.it"
+KEY_FILE_STORE = mezmo_settings.KEY_FILE
 
 
 class FakeStore:
@@ -3460,6 +3461,126 @@ class OldServerTests(NonInteractiveCase):
         self.assertTrue(mezmo_settings.governance_on_pat(self.config(), self.HOST))
         self.assertEqual(mezmo_settings.governance_key(self.HOST).kind, mezmo_settings.PAT)
 
+
+
+PIPELINE, SOURCE, TRANSFORM, SINK, ROUTE = (f"{n}0000000-0000-4000-8000-000000000000" for n in "abcde")
+CONSUMER = "f0000000-0000-1000-8000-000000000000"
+PIPELINE_KEY = "ingest-canary-0d1e2a3d4b5e"
+
+
+class PipelineApi(BaseHTTPRequestHandler):
+    """A Pipeline API on 127.0.0.1, as Claude Code's first-pipeline tests stub it; it records each request."""
+
+    def answer(self) -> None:
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b""
+        self.server.requests.append((self.command, self.path.split("?")[0], self.headers.get("Authorization"),  # type: ignore[attr-defined]
+                                     json.loads(raw) if raw else None))
+        routes = {
+            ("POST", "/v3/pipeline"): {"data": {"id": PIPELINE}},
+            ("POST", f"/v3/pipeline/{PIPELINE}/source"): {"data": {"id": SOURCE, "gateway_route_id": ROUTE}},
+            ("POST", f"/v3/pipeline/{PIPELINE}/transform"): {"data": {"id": TRANSFORM}},
+            ("POST", f"/v3/pipeline/{PIPELINE}/sink"): {"data": {"id": SINK}},
+            ("GET", f"/v3/pipeline/gateway-route/{ROUTE}"): {"data": {"id": ROUTE, "consumer_id": CONSUMER}},
+            ("POST", f"/v3/pipeline/gateway-route/{ROUTE}/access-key"): {"data": {"id": "k1", "key": PIPELINE_KEY}},
+            ("POST", f"/v3/pipeline/{PIPELINE}/publish"): {"data": {"id": PIPELINE}},
+            ("GET", "/v3/pipeline/metric/health"): {"data": [{"pipeline_id": PIPELINE, "sources": [{"node_id": SOURCE}],
+                                                              "transforms": [{"node_id": TRANSFORM}],
+                                                              "sinks": [{"node_id": SINK}]}]},
+            ("POST", f"/v1/{CONSUMER}"): {},
+        }
+        found = routes.get((self.command, self.path.split("?")[0]))
+        data = json.dumps(found if found is not None else {}).encode()
+        self.send_response(200 if found is not None else 404)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    do_GET = do_POST = do_DELETE = answer
+
+    def log_message(self, *args: Any) -> None:
+        pass
+
+
+class FirstPipelineTests(SettingsCase):
+    """Claude Code's first-pipeline, in Codex's setup: the same module, a copy (claude-code's SharedCopyTests)."""
+
+    def serve(self) -> str:
+        server = ThreadingHTTPServer(("127.0.0.1", 0), PipelineApi)
+        server.requests = []  # type: ignore[attr-defined]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.server = server
+        return f"http://127.0.0.1:{server.server_address[1]}"
+
+    def saved(self, base: str) -> str:
+        host = base.split("//", 1)[1]
+        mezmo_settings.private_dir()
+        mezmo_settings.write_key(KEY_FILE_STORE, mezmo_settings.PAT, host, KEY)
+        mezmo_settings.write_config({"key_store": KEY_FILE_STORE, "ledger": True})
+        return host
+
+    def run_main(self, *argv: str, flags: str = "first-pipeline") -> tuple:
+        out = StringIO()
+        import mezmo_pipeline
+        with patch.dict(os.environ, {"MEZMO_EXPERIMENTAL": flags, "NO_PROXY": "*"}), \
+                patch.object(mezmo_pipeline, "WAIT_SECONDS", 0.0), redirect_stdout(out):
+            code = mezmo_setup.main(list(argv))
+        return code, out.getvalue() + self.stderr.getvalue()
+
+    def test_the_codex_copy_is_the_claude_code_module(self) -> None:
+        self.assertEqual((ADAPTER_DIR / "mezmo_pipeline.py").read_bytes(),
+                         (REPO / "claude-code" / "scripts" / "mezmo_pipeline.py").read_bytes())
+
+    def test_it_is_off_unless_mezmo_experimental_names_first_pipeline(self) -> None:
+        base = self.serve()
+        self.saved(base)
+        for flags in ("", "scan"):
+            with self.subTest(flags=flags):
+                code, out = self.run_main("--first-pipeline", "--source", "http", "--apply", "--mcp-url", base + "/mcp",
+                                          flags=flags)
+                self.assertNotEqual(code, 0)
+                self.assertIn("MEZMO_EXPERIMENTAL=first-pipeline", out)
+        self.assertEqual(self.server.requests, [])  # type: ignore[attr-defined]
+
+    def test_the_preview_prints_the_calls_and_sends_nothing(self) -> None:
+        base = self.serve()
+        self.saved(base)
+        code, out = self.run_main("--first-pipeline", "--source", "http", "--mcp-url", base + "/mcp")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.server.requests, [])  # type: ignore[attr-defined]
+        self.assertIn("Preview: nothing was sent or saved", out)
+        self.assertIn(f"POST {base}/v1/<consumer_id>", out)
+
+    def test_apply_builds_it_with_the_saved_token_and_saves_the_sources_key(self) -> None:
+        base = self.serve()
+        host = self.saved(base)
+        code, out = self.run_main("--first-pipeline", "--source", "http", "--apply", "--mcp-url", base + "/mcp")
+        self.assertEqual(code, 0, out)
+        requests = self.server.requests  # type: ignore[attr-defined]
+        self.assertEqual([(method, path) for method, path, _, _ in requests][:2],
+                         [("POST", "/v3/pipeline"), ("POST", f"/v3/pipeline/{PIPELINE}/source")])
+        self.assertEqual(requests[0][2], f"Token {KEY}")
+        self.assertIn(("POST", f"/v1/{CONSUMER}", PIPELINE_KEY), [(m, p, a) for m, p, a, _ in requests])
+        mezmo_settings._cached_key.cache_clear()
+        self.assertEqual(mezmo_settings.read_key(KEY_FILE_STORE, "pipeline-ingest-" + ROUTE, host), PIPELINE_KEY)
+        self.assertNotIn(PIPELINE_KEY, out)
+        self.assertNotIn(KEY, out)
+        self.assertIn("pipeline health lists", out)
+
+    def test_apply_without_a_saved_token_sends_nothing(self) -> None:
+        base = self.serve()
+        code, out = self.run_main("--first-pipeline", "--source", "http", "--apply", "--mcp-url", base + "/mcp")
+        self.assertEqual(code, 1, out)
+        self.assertIn("Nothing was sent", out)
+        self.assertEqual(self.server.requests, [])  # type: ignore[attr-defined]
+
+    def test_it_takes_no_key_file(self) -> None:
+        with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+            mezmo_setup.main(["--first-pipeline", "--key-file", "/nonexistent/key"])
+        with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+            mezmo_setup.main(["--apply"])
 
 if __name__ == "__main__":
     unittest.main()

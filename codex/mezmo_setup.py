@@ -13,6 +13,9 @@ passes, or on a governance service token: setup records which one per environmen
     python3 mezmo_setup.py --remove            # delete the settings, this environment's keys and the MCP entry
     python3 mezmo_setup.py --scan [--json]     # what this machine could send to Mezmo; reads only, changes nothing;
                                                # experimental: only when MEZMO_EXPERIMENTAL names scan
+    python3 mezmo_setup.py --first-pipeline [--source http] [--apply]
+                                               # preview, or with --apply create, a first pipeline (mezmo_pipeline.py);
+                                               # experimental: only when MEZMO_EXPERIMENTAL names first-pipeline
 
 Everything follows one MCP URL: the `url` of [mcp_servers.mezmo] in Codex's config.toml, which this
 writes (production unless --mcp-url says otherwise). The ledger and governance use the Mezmo API next
@@ -1427,6 +1430,72 @@ def grant_problem() -> Optional[str]:
     return None
 
 
+def pipeline_send(method: str, url: str, headers: dict, body: Optional[bytes] = None,
+                  timeout: float = REQUEST_SECONDS) -> Tuple[int, str]:
+    """mezmo_pipeline's transport: (status, reply text). Raises OSError when Mezmo can't be reached."""
+    request = Request(url, data=body, headers=dict(headers), method=method)
+    try:
+        try:
+            with build_opener(RefuseRedirect).open(request, timeout=timeout) as response:
+                return response.status, response.read().decode("utf-8", "replace")
+        except HTTPError as error:
+            return error.code, error.read().decode("utf-8", "replace")
+    except HTTPException as error:
+        raise OSError(f"the reply was cut short ({type(error).__name__})") from error
+
+
+def pipeline_json(key: str, send: Callable[..., Tuple[int, str]]) -> Callable[[str, str, Optional[dict]], Tuple[int, dict]]:
+    """mezmo_pipeline's JSON calls with the personal access token. Every reply loses that key: Mezmo may echo it."""
+    from mezmo_governance_hook import without_key
+
+    def call(method: str, url: str, payload: Optional[dict]) -> Tuple[int, dict]:
+        headers = {"Authorization": mezmo_settings.authorization(key), "Accept": "application/json"}
+        body = None
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+            body = json.dumps(payload).encode()
+        status, text = send(method, url, headers, body, 20.0)
+        try:
+            parsed = json.loads(text) if text else {}
+        except ValueError:
+            parsed = {}
+        return status, without_key(parsed, headers["Authorization"]) if isinstance(parsed, dict) else {}
+
+    return call
+
+
+def first_pipeline(source: Optional[str], apply: bool, mcp_url: Optional[str],
+                   send: Callable[..., Tuple[int, str]] = pipeline_send) -> int:
+    """Preview, or with apply create, a first pipeline in the Mezmo environment Codex uses (or --mcp-url's), as
+    Claude Code's first-pipeline does. Its source's access key goes in the store setup saved the token in."""
+    # Imported here: a copy of this script installed without mezmo_pipeline.py keeps every other option.
+    import mezmo_pipeline
+    if source is None:
+        mezmo_settings.require_experimental("scan", "--first-pipeline without --source reads the scan, which")
+        import mezmo_scan
+        source = mezmo_pipeline.pick(mezmo_scan.scan()["proposals"])
+    built = mezmo_pipeline.manifest(source)
+    url = mcp_url.strip() if mcp_url else current_mcp_url()
+    base = mezmo_settings.api_base(url)
+    host = mezmo_settings.api_host(url)
+    store = mezmo_settings.key_store()
+    ingest = mezmo_pipeline.ingest_base(base)
+    if not apply:
+        print(mezmo_pipeline.preview(built, base, ingest, store or "key"))
+        return 0
+    if store is None:
+        raise SetupError("setup has saved no key yet, so there is no key store for the pipeline's access key: run"
+                         " ~/.mezmo/bin/mezmo-setup first. Nothing was sent.")
+    pat = mezmo_settings.saved_key(mezmo_settings.PAT, host).value
+    if not pat:
+        raise SetupError(f"{mezmo_settings.missing_key_reason(mezmo_settings.PAT, host)}; then run"
+                         " ~/.mezmo/bin/mezmo-setup. Nothing was sent.")
+
+    def save(kind: str, key: str) -> None:
+        mezmo_settings.write_key(store, kind, host, key)
+    return mezmo_pipeline.apply(built, pipeline_json(pat, send), send, base, ingest, save, print)
+
+
 def remove() -> int:
     config = mezmo_settings.read_config() or {}
     # With config.json unreadable or gone, the keys are still where this machine keeps them.
@@ -1481,7 +1550,12 @@ def main(argv: Optional[list] = None) -> int:
                       help="list what setup would write and what Mezmo records; writes nothing")
     mode.add_argument("--scan", action="store_true",
                         help="list what this machine could send to Mezmo and propose pipeline sources; changes nothing")
+    mode.add_argument("--first-pipeline", action="store_true",
+                      help="preview, or with --apply create, a first pipeline (one source, one transform, Log Analysis)")
     parser.add_argument("--json", action="store_true", help="with --scan, print the result as JSON")
+    parser.add_argument("--source", help="with --first-pipeline, the source type (http, fluent or mezmo-agent); left"
+                        " out, the scan's first proposal it can build, which needs MEZMO_EXPERIMENTAL to name scan too")
+    parser.add_argument("--apply", action="store_true", help="with --first-pipeline, create it; without, print what it would do")
     parser.add_argument("--ledger", choices=("on", "off"), help="turn the ledger on or off (default: as saved, else on)")
     parser.add_argument("--no-ledger", action="store_true", help="the same as --ledger off")
     parser.add_argument(
@@ -1507,10 +1581,12 @@ def main(argv: Optional[list] = None) -> int:
     )
     args = parser.parse_args(argv)
     files = [path for path in (args.key_file, args.governance_key_file) if path is not None]
-    if (args.scan or args.remove or args.status) and (files or args.delete_key_file):
+    if (args.scan or args.remove or args.status or args.first_pipeline) and (files or args.delete_key_file):
         # Refused here, before the try: its finally deletes the key files, which these never read or save.
-        parser.error("--scan, --remove and --status take no key file: leave out --key-file,"
+        parser.error("--scan, --first-pipeline, --remove and --status take no key file: leave out --key-file,"
                      " --governance-key-file and --delete-key-file")
+    if (args.source or args.apply) and not args.first_pipeline:
+        parser.error("--source and --apply require --first-pipeline")
     if args.preview and args.delete_key_file:
         # It takes the key files, unopened, to show what a run with them writes; that run still needs them.
         parser.error("--preview writes and deletes nothing: leave out --delete-key-file")
@@ -1527,6 +1603,14 @@ def main(argv: Optional[list] = None) -> int:
             # Imported here: a copy of this script installed without mezmo_scan.py keeps every other option.
             import mezmo_scan
             return mezmo_scan.report(args.json)
+        if args.first_pipeline:
+            mezmo_settings.require_experimental("first-pipeline", "--first-pipeline")
+            print("[experimental: first-pipeline]", file=sys.stderr)
+            try:
+                return first_pipeline(args.source, args.apply, args.mcp_url)
+            except (SetupError, ValueError) as error:
+                print(f"FAIL  {error}", file=sys.stderr)
+                return 1
         if args.remove:
             return remove()
         if args.status:
