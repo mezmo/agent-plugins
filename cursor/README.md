@@ -58,9 +58,10 @@ Setup then prints the line that sets `MEZMO_MCP_TOKEN` from the key store,
 for your shell startup file. Add it, then quit Cursor and start it again: it
 reads the variable only at start. Do not type the token on a command line
 or into a config file.
-For another environment the variable is named for its MCP host, such
-as `MEZMO_MCP_TOKEN_MCP_DEV_EXAMPLE_TEST`, so agents set up for two
-environments never send one environment's token to the other.
+For another environment the variable is named for its MCP host and a
+hash of it, such as `MEZMO_MCP_TOKEN_MCP_DEV_EXAMPLE_TEST_8B3F9527`, so
+agents set up for two environments never send one environment's token
+to the other. Setup prints the name to use.
 
 Only an agent's own setup makes it follow the saved settings and the
 Ledger: setting up another agent leaves it as it was, with no Ledger

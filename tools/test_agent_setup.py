@@ -547,8 +547,8 @@ class SetupTests(unittest.TestCase):
             self.assertIsNotNone(name, header)
             self.assertEqual(variables.get(name.group(1)), token, (agent, header, exports))
         self.assertEqual(cli.agent_setup.agent_mcp.token_env("https://mcp.mezmo.com/mcp"), "MEZMO_MCP_TOKEN")
-        self.assertEqual(cli.agent_setup.agent_mcp.token_env("https://user@mcp.use.dev.example.test:8443/mcp"),
-                         "MEZMO_MCP_TOKEN_MCP_USE_DEV_EXAMPLE_TEST_8443")
+        self.assertRegex(cli.agent_setup.agent_mcp.token_env("https://user@mcp.use.dev.example.test:8443/mcp"),
+                         r"^MEZMO_MCP_TOKEN_MCP_USE_DEV_EXAMPLE_TEST_8443_[0-9A-F]{8}$")
 
     def test_setup_cursor_is_no_consent_for_pi_or_opencode(self) -> None:
         # setup cursor turns the Ledger on; Pi and OpenCode, installed but never set up, send no tool call to the
@@ -1045,6 +1045,33 @@ class McpEntryTests(unittest.TestCase):
         self.assertIn('uri: "https://mcp.dev.example.test/mcp"', after)
         self.assertNotIn(self.URL, after)
         self.assertIsNone(mcp.set_agent_mcp("goose", "https://mcp.dev.example.test/mcp"))
+
+    def test_two_hosts_that_read_alike_get_two_token_variables(self) -> None:
+        # mcp.use.dev and mcp.use-dev fold to one readable name: the hash of the exact host keeps them apart, so
+        # one environment's token never reaches the other; a rerun takes either older name as setup's own and
+        # renames it (sd:13342 round 9).
+        mcp = cli.agent_setup.agent_mcp
+        dot, dash = "https://mcp.use.dev.example.test/mcp", "https://mcp.use-dev.example.test/mcp"
+        self.assertNotEqual(mcp.token_env(dot), mcp.token_env(dash))
+        self.assertEqual(mcp.token_env(dot), mcp.token_env("https://Someone@MCP.use.dev.example.test/mcp"))
+        self.assertEqual(mcp.token_env(mezmo_settings.PRODUCTION_MCP_URL), "MEZMO_MCP_TOKEN")
+        for older in ("MEZMO_MCP_TOKEN", "MEZMO_MCP_TOKEN_MCP_USE_DEV_EXAMPLE_TEST"):
+            for agent, relative in MCP_FILES.items():
+                if agent == "goose":
+                    continue
+                with self.subTest(older=older, agent=agent):
+                    path = self.home / relative
+                    mcp.set_agent_mcp(agent, dash)
+                    variable = mcp.token_env(dash)
+                    path.write_text(path.read_text().replace(variable, older))
+                    self.assertEqual(mcp.set_agent_mcp(agent, dash), path)
+                    self.assertIn(variable, path.read_text())
+                    self.assertNotIn(older + "}", path.read_text())
+        path = self.home / MCP_FILES["goose"]
+        mcp.set_agent_mcp("goose", dash)
+        path.write_text(path.read_text().replace(mcp.token_env(dash), "MEZMO_MCP_TOKEN_MCP_USE_DEV_EXAMPLE_TEST"))
+        self.assertEqual(mcp.set_agent_mcp("goose", dash), path)
+        self.assertEqual(path.read_text().count(mcp.token_env(dash)), 2)
 
     def test_a_rerun_renames_only_setups_token_reference(self) -> None:
         # A rerun for another environment renames setup's Authorization reference and the matching env_keys

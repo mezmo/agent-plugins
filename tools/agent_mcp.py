@@ -14,6 +14,7 @@ Ported from build/sd-13270 (ruling #122007), where each row cites the agent's do
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -101,12 +102,16 @@ def mcp_agent(name: str) -> Optional[McpAgent]:
 
 def token_env(url: str) -> str:
     """The variable an MCP entry for url reads its token from: MEZMO_MCP_TOKEN for production, else one named for
-    the MCP host, such as MEZMO_MCP_TOKEN_MCP_DEV_EXAMPLE_TEST. Every agent reads its variable from the same shell
-    startup file: one name for two environments would send one environment's token to the other."""
+    the MCP host and a hash of it, such as MEZMO_MCP_TOKEN_MCP_DEV_EXAMPLE_TEST_<8 hex>. Every agent reads its
+    variable from the same shell startup file: one name for two environments would send one environment's token
+    to the other."""
     netloc = urlsplit(url.strip()).netloc.rpartition("@")[2].lower()
     if netloc == urlsplit(mezmo_settings.PRODUCTION_MCP_URL).netloc:
         return MCP_TOKEN_ENV
-    return f"{MCP_TOKEN_ENV}_{re.sub(r'[^A-Z0-9]', '_', netloc.upper())}"
+    # The readable part folds "." and "-" alike (mcp.use.dev and mcp.use-dev): the hash of the exact host keeps
+    # two environments' names apart.
+    digest = hashlib.sha256(netloc.encode("utf-8")).hexdigest()[:8].upper()
+    return f"{MCP_TOKEN_ENV}_{re.sub(r'[^A-Z0-9]', '_', netloc.upper())}_{digest}"
 
 
 def filled(value: Any, url: str, variable: str = MCP_TOKEN_ENV) -> Any:
