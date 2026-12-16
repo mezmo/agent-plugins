@@ -672,8 +672,9 @@ def reads_saved_settings(agent: str) -> bool:
             return False
     elif folder is None or not (folder / "mezmo_agent_ledger.py").is_file():
         return False
-    # The one rule (tools/mezmo_agent_ledger.py saved_settings): one variable set means the hook reads both.
-    return mezmo_agent_ledger.saved_settings()
+    # The one rule (tools/mezmo_agent_ledger.py saved_settings): one variable set means the hook reads both, and
+    # only an agent whose own setup ran (its agent_mcp_urls entry) reads the saved settings.
+    return mezmo_agent_ledger.saved_settings(agent)
 
 
 def saved_config_unreadable() -> bool:
@@ -1972,8 +1973,14 @@ def check_opencode(report: Report, version: Optional[tuple]) -> Optional[list]:
             report.line("ok", "OpenCode plugin", f"{package} is named in {shown(config / 'opencode.json')}")
         else:
             report.line("FAIL", "OpenCode plugin", f"{shown(folder)} has no index.ts", "copy the opencode folder as in opencode/README.md")
+        # ledger.ts follows the saved settings only when setup opencode ran (its agent_mcp_urls entry).
+        import mezmo_agent_ledger
+
+        saved_config = codex_settings.read_config()
         saved = ((folder / "mezmo-governance" / "ledger.ts").is_file() and not opencode_governance_options(options)
-                 and codex_settings.read_config() is not None)
+                 and saved_config is not None and (bool(saved_config.get("unreadable"))
+                                                   or mezmo_agent_ledger.recorded_url(saved_config, "opencode")
+                                                   is not None))
         if saved and saved_config_unreadable():
             # ledger.ts savedGovernance: an unreadable config.json is governance on with a problem, every call blocked.
             report.line("FAIL", "OpenCode options", f"none set, so the plugin follows {shown(codex_settings.config_path())},"

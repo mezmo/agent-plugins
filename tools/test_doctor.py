@@ -35,6 +35,8 @@ ENOAGENT = {
     "message": "no agent is registered for these credentials",
 }
 Answer = Union[tuple, Callable[[dict], tuple]]
+# The agents `setup <agent>` sets up (tools/agent_setup.py AGENTS).
+SET_UP_AGENTS = ("cursor", "copilot", "antigravity", "opencode", "windsurf", "goose", "droid", "pi")
 # The shell settings a run never inherits: each one the doctor reads or redacts.
 SHELL_SETTINGS = ("MEZMO_GOVERNANCE_", "MEZMO_LEDGER_", "MEZMO_MCP_", "MEZMO_CODEX_", "MEZMO_SERVICE_KEY", "MEZMO_ACCOUNT")
 CONFIG_OVERRIDES = {
@@ -168,7 +170,12 @@ class DoctorTestCase(unittest.TestCase):
         """~/.mezmo as Mezmo setup leaves it, keys in the file store for the stub's API host (or host)."""
         folder = self.home / ".mezmo"
         folder.mkdir(mode=0o700, exist_ok=True)
-        (folder / "config.json").write_text(json.dumps({"governance": governance, "ledger": ledger, "key_store": "file"}))
+        # setup <agent> records the MCP URL for each agent it set up; only those follow the saved settings.
+        url = f"https://{host.replace('api.', 'mcp.', 1)}/mcp" if host else self.stub.mcp_url
+        urls = {agent: url for agent in SET_UP_AGENTS}
+        (folder / "config.json").write_text(
+            json.dumps({"governance": governance, "ledger": ledger, "key_store": "file", "agent_mcp_urls": urls})
+        )
         support_settings.save_key(folder, "pat", pat, host or self.stub.api_host)
         support_settings.save_key(folder, "governance", governance_key, host or self.stub.api_host)
 
@@ -268,6 +275,25 @@ class SettingsTests(DoctorTestCase):
         result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
         line = self.assertStatus(result, "MEZMO_GOVERNANCE_URL", "info")
         self.assertIn("Cursor reads the settings setup saved", line)
+
+    def test_an_agent_another_setup_left_alone_reads_the_variables(self) -> None:
+        # setup copilot ran, setup cursor never did: Cursor's hook reads the variables, as before setup, so their
+        # absence is Cursor's failure, and so for OpenCode's plugin (sd:13342 round 7).
+        self.agent("cursor-agent", "2026.10.14")
+        self.agent("opencode", "opencode v2.5.1")
+        shutil.copytree(REPO / "opencode", self.home / ".config/opencode/mezmo-governance")
+        self.set_up_mezmo()
+        config = self.home / ".mezmo" / "config.json"
+        saved = json.loads(config.read_text())
+        config.write_text(json.dumps({**saved, "agent_mcp_urls": {"copilot": saved["agent_mcp_urls"]["copilot"]}}))
+        self.copy_hook("cursor", ".cursor/hooks/mezmo_governance_hook.py")
+        self.copy_hook("tools", ".cursor/hooks/mezmo_agent_ledger.py", "mezmo_agent_ledger.py")
+        self.write(".config/opencode/opencode.json", {"plugins": [{"package": "./mezmo-governance"}]})
+        result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
+        line = self.assertStatus(result, "MEZMO_GOVERNANCE_URL", "FAIL")
+        self.assertIn("Cursor", line)
+        self.assertIn("OpenCode", line)
+        self.assertNotIn("follows the settings setup saved", result.stdout)
 
     def test_one_variable_set_means_the_hook_reads_both(self) -> None:
         # The hook reads the variables once either is set (mezmo_agent_ledger.saved_settings): the missing token

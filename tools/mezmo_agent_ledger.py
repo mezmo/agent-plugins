@@ -63,16 +63,16 @@ def application(agent: str) -> str:
     return f"mezmo-{agent}-plugin"
 
 
-def saved_settings() -> bool:
-    """Whether governance follows what setup saved: neither variable is set, and setup <agent> ran for this hook's
-    agent (its RECORDED_URLS entry): another agent's setup is no consent for this one, whose hook then does what it
-    did before setup. An unreadable config.json can't say: it is followed, and fails closed."""
+def saved_settings(agent: Optional[str] = None) -> bool:
+    """Whether governance follows what setup saved: neither variable is set, and setup <agent> ran for AGENT, this
+    hook's agent by default (its RECORDED_URLS entry): another agent's setup is no consent for this one, whose hook
+    then does what it did before setup. An unreadable config.json can't say: it is followed, and fails closed."""
     if any(os.environ.get(name, "").strip() for name in ENV_NAMES):
         return False
     config = mezmo_settings.read_config()
     if config is None:
         return False
-    return bool(config.get("unreadable")) or recorded_url(config, hook_agent()) is not None
+    return bool(config.get("unreadable")) or recorded_url(config, agent or hook_agent()) is not None
 
 
 def hook_agent() -> str:
