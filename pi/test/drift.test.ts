@@ -36,3 +36,15 @@ test("client.ts copies differ only in agent, origin.kind and default reason", (t
     assert.equal(other, first, `${COPIES[index + 1]} drifted from ${COPIES[0]}`);
   });
 });
+
+// pi and opencode each ship ledger.ts, the Ledger client; its events are pinned to Codex's Python
+// ones in ledger.test.ts through tools/fixtures/agent-ledger-events.json.
+test("ledger.ts copies are identical", (t) => {
+  const paths = ["pi/ledger.ts", "opencode/mezmo-governance/ledger.ts"].map((copy) => join(REPO, copy));
+  if (!paths.every((path) => existsSync(path))) {
+    t.skip("the OpenCode copy is not present");
+    return;
+  }
+  const [first, second] = paths.map((path) => readFileSync(path, "utf8"));
+  assert.equal(second, first, "opencode/mezmo-governance/ledger.ts drifted from pi/ledger.ts");
+});

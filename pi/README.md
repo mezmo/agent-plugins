@@ -32,10 +32,19 @@ refused token or registration changes nothing. A saved token stays unless
 you answer yes to replacing it. Setup never turns governance off: the
 switch is per Mezmo environment and shared with Claude Code and Codex.
 
+For a Mezmo environment other than production, such as a dev setup,
+add `--mcp-url <url>`. Setup then prints the `MEZMO_MCP_URL` line to
+set where Pi starts: the extension and the Ledger follow it.
+
 Pi has no MCP client, so setup adds no Mezmo MCP server.
 
-The Pi plugin does not record in the Ledger yet, and still reads
-`MEZMO_GOVERNANCE_URL` and `MEZMO_GOVERNANCE_TOKEN` as below.
+With the Ledger on, the Pi plugin records each tool call
+through `ledger.ts`, as application `mezmo-pi-plugin`, with output
+only for the tools `keep_output_for` lists. It reads the saved token as
+the Python hooks do. A Ledger failure never blocks a tool call, and
+holds it at most 2 seconds. Mezmo's audit service refuses that name
+until LOG-25879 ships, so until then no event is kept. Governance still
+reads `MEZMO_GOVERNANCE_URL` and `MEZMO_GOVERNANCE_TOKEN` as below.
 
 ## Install
 
@@ -46,11 +55,12 @@ into its own folder under a trusted extension path:
 
 ```bash
 mkdir -p ~/.pi/agent/extensions/mezmo-governance
-cp pi/mezmo-governance.ts pi/client.ts pi/package.json ~/.pi/agent/extensions/mezmo-governance/
+cp pi/mezmo-governance.ts pi/client.ts pi/ledger.ts pi/package.json \
+  ~/.pi/agent/extensions/mezmo-governance/
 ```
 
 Keep the files in that folder. Pi loads every `.ts` file directly under
-`extensions/` as an extension, and `client.ts` is not one. Inside the folder,
+`extensions/` as an extension, and `client.ts` and `ledger.ts` are not. Inside the folder,
 `package.json` (`"pi": { "extensions": ["./mezmo-governance.ts"] }`) names
 the entry point, so `pi install` of the folder also works.
 

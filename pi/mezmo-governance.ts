@@ -11,6 +11,19 @@ import {
   splitToolName,
 } from "./client.ts";
 
+// The Mezmo Ledger, once ./mezmo-governance setup pi saved a key. Loaded on its own: a copy without
+// ledger.ts still governs every call, and only records nothing.
+type Ledger = typeof import("./ledger.ts");
+const ledger: Promise<Ledger | null> = import("./ledger.ts").catch(() => null);
+
+async function recordCall(...args: Parameters<Ledger["recordCall"]>): Promise<void> {
+  try {
+    await (await ledger)?.recordCall(...args);
+  } catch {
+    // A Ledger failure never blocks a tool call.
+  }
+}
+
 type SessionManager = {
   getSessionId?: () => string | undefined | null;
 };
@@ -72,10 +85,11 @@ export default function mezmoGovernance(pi: ExtensionAPI) {
 
   pi.on("tool_call", async (event, ctx) => {
     ctx.ui?.setStatus?.("mezmo-governance", "Checking Mezmo Governance");
+    const session = sessionId(ctx);
     try {
       const args = argumentsObject(event.input);
       const payload = approvalPayload({
-        sessionId: sessionId(ctx),
+        sessionId: session,
         toolCallId: event.toolCallId,
         toolName: event.toolName,
         arguments: args,
@@ -87,6 +101,10 @@ export default function mezmoGovernance(pi: ExtensionAPI) {
       const decision = await authorize(payload);
       if (!decision.approved) {
         const detail = decision.reason || "Policy denied the call.";
+        await recordCall("not_run", session, event.toolCallId, event.toolName, args, {
+          outcome: "denied",
+          reason: decision.reason,
+        });
         return {
           block: true,
           reason: `Mezmo Governance denied this exact tool call: ${detail}`,
@@ -96,9 +114,14 @@ export default function mezmoGovernance(pi: ExtensionAPI) {
         approved.delete(approved.keys().next().value as string);
       }
       approved.set(event.toolCallId, JSON.stringify(args));
+      await recordCall("started", session, event.toolCallId, event.toolName, args);
       return undefined;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      await recordCall("not_run", session, event.toolCallId, event.toolName, event.input, {
+        outcome: "blocked",
+        reason: message,
+      });
       return {
         block: true,
         reason: `Mezmo Governance could not authorize this exact tool call, so Pi blocked it: ${message}`,
@@ -117,6 +140,9 @@ export default function mezmoGovernance(pi: ExtensionAPI) {
       // The identity covers the arguments: use the approved ones to join the decision.
       const args = approvedArgs !== undefined ? JSON.parse(approvedArgs) : (event.input ?? {});
       const identity = callIdentity(sessionId(ctx), event.toolCallId, event.toolName, args);
+      await recordCall(event.isError ? "failed" : "ran", sessionId(ctx), event.toolCallId, event.toolName, args, {
+        response: event.structuredContent ?? event.content ?? null,
+      });
       await appendAudit({
         ts: new Date().toISOString(),
         agent: AGENT,

@@ -13,6 +13,19 @@ import {
   withSettings,
 } from "./mezmo-governance/client.ts";
 
+// The Mezmo Ledger, once ./mezmo-governance setup opencode saved a key. Loaded on its own: a copy
+// without ledger.ts still governs every call, and only records nothing.
+type Ledger = typeof import("./mezmo-governance/ledger.ts");
+const ledger: Promise<Ledger | null> = import("./mezmo-governance/ledger.ts").catch(() => null);
+
+async function recordCall(...args: Parameters<Ledger["recordCall"]>): Promise<void> {
+  try {
+    await (await ledger)?.recordCall(...args);
+  } catch {
+    // A Ledger failure never blocks a tool call.
+  }
+}
+
 type BeforeInput = {
   tool: string;
   sessionID: string;
@@ -71,14 +84,17 @@ async function gate(
     const decision = await authorize(payload);
     if (!decision.approved) {
       const detail = decision.reason || "Policy denied the call.";
+      await recordCall("not_run", sessionId, toolCallId, toolName, args, { outcome: "denied", reason: decision.reason });
       throw new Error(`Mezmo Governance denied this exact tool call: ${detail}`);
     }
+    await recordCall("started", sessionId, toolCallId, toolName, args);
     return JSON.stringify(args);
   } catch (error) {
     if (error instanceof Error && error.message.startsWith("Mezmo Governance denied")) {
       throw error;
     }
     const message = error instanceof Error ? error.message : String(error);
+    await recordCall("not_run", sessionId, toolCallId, toolName, rawArgs, { outcome: "blocked", reason: message });
     throw new Error(
       `Mezmo Governance could not authorize this exact tool call, so OpenCode blocked it: ${message}`,
     );
@@ -131,6 +147,8 @@ async function audit(observe: () => Observed) {
   try {
     const seen = observe();
     const identity = callIdentity(seen.sessionId, seen.toolCallId, seen.approved.tool, seen.approved.args);
+    await recordCall(seen.failed ? "failed" : "ran", seen.sessionId, seen.toolCallId, seen.approved.tool,
+      seen.approved.args, { response: seen.preview });
     const tool = splitToolName(seen.toolName);
     await appendAudit({
       ts: new Date().toISOString(),

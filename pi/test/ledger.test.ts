@@ -1,0 +1,194 @@
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { application, apiBase, type LedgerCall, ledgerEvent, ledgerTarget, record } from "../ledger.ts";
+
+const REPO = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
+const FIXTURE = join(REPO, "tools", "fixtures", "agent-ledger-events.json");
+const FAKE_KEY = "sts_fake-ts-ledger-key-0001";
+
+type Case = { name: string; input: LedgerCall; event: Record<string, unknown> };
+
+test("each event matches the one Codex's Python ledger_event builds (shared fixture)", (t) => {
+  if (!existsSync(FIXTURE)) {
+    t.skip("the fixture needs the whole repository");
+    return;
+  }
+  const cases = JSON.parse(readFileSync(FIXTURE, "utf8")) as Case[];
+  assert.ok(cases.length >= 9);
+  for (const item of cases) {
+    const { timestamp, ...event } = ledgerEvent(item.input);
+    assert.match(String(timestamp), /^\d{4}-\d\d-\d\dT/);
+    assert.deepEqual(event, item.event, item.name);
+  }
+});
+
+test("the application is named for the agent", () => {
+  assert.equal(application("pi"), "mezmo-pi-plugin");
+  assert.equal(application("opencode"), "mezmo-opencode-plugin");
+});
+
+test("the API base follows the MCP URL as setup's does", () => {
+  assert.equal(apiBase("https://mcp.mezmo.com/mcp"), "https://api.mezmo.com");
+  assert.equal(apiBase("https://mcp.dev.example.test:8443/mcp"), "https://api.dev.example.test:8443");
+  assert.equal(apiBase("http://127.0.0.1:9000/mcp"), "http://127.0.0.1:9000");
+  for (const refused of ["http://mcp.example.test/mcp", "https://example.test/mcp", "https://u:p@mcp.example.test/", "nope"]) {
+    assert.equal(apiBase(refused), null, refused);
+  }
+});
+
+// --- sending -----------------------------------------------------------------------------------
+
+type Seen = { url: string; authorization: string | undefined; body: unknown[] };
+
+async function standIn(status: number, delayMs = 0): Promise<{ server: Server; port: number; seen: Seen[] }> {
+  const seen: Seen[] = [];
+  const server = createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => {
+      body += chunk;
+    });
+    request.on("end", () => {
+      seen.push({ url: request.url ?? "", authorization: request.headers.authorization, body: JSON.parse(body || "[]") });
+      setTimeout(() => {
+        response.writeHead(status, { "Content-Type": "application/json" });
+        response.end(JSON.stringify({ accepted: 1 }));
+      }, delayMs).unref();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  return { server, port: typeof address === "object" && address ? address.port : 0, seen };
+}
+
+async function savedSettings(port: number, config: Record<string, unknown>, key: string | null = FAKE_KEY) {
+  const home = await mkdtemp(join(tmpdir(), "mezmo-ledger-"));
+  await mkdir(join(home, ".mezmo", "keys"), { recursive: true, mode: 0o700 });
+  await writeFile(join(home, ".mezmo", "config.json"), JSON.stringify(config));
+  if (key !== null) {
+    const path = join(home, ".mezmo", "keys", `127.0.0.1_${port}.pat`);
+    await writeFile(path, `${key}\n`);
+    await chmod(path, 0o600);
+  }
+  return home;
+}
+
+async function withHome<T>(home: string, port: number, fn: () => Promise<T>): Promise<T> {
+  const previous = { HOME: process.env.HOME, MEZMO_MCP_URL: process.env.MEZMO_MCP_URL };
+  process.env.HOME = home;
+  process.env.MEZMO_MCP_URL = `http://127.0.0.1:${port}/mcp`;
+  try {
+    return await fn();
+  } finally {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) {
+        delete process.env[name];
+      } else {
+        process.env[name] = value;
+      }
+    }
+  }
+}
+
+const CALL: Omit<LedgerCall, "keepOutputFor"> = {
+  agent: "pi",
+  kind: "ran",
+  namespace: "pi",
+  name: "read",
+  toolName: "read",
+  arguments: { path: "a.txt" },
+  identity: { decisionId: "d-1", requestId: "pi:s1:t1#x", sessionId: "s1" },
+  governed: true,
+  response: "secret text",
+};
+
+test("record sends the event with the saved key and the saved keep_output_for", async () => {
+  const { server, port, seen } = await standIn(202);
+  try {
+    const home = await savedSettings(port, { ledger: true, key_store: "file", keep_output_for: ["read"] });
+    await withHome(home, port, () => record(CALL));
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].url, "/v1/audit/events");
+    assert.equal(seen[0].authorization, `Token ${FAKE_KEY}`);
+    const [event] = seen[0].body as Record<string, Record<string, unknown>>[];
+    assert.equal(event.application.name, "mezmo-pi-plugin");
+    assert.equal(event.extra.output, "secret text");
+  } finally {
+    server.close();
+  }
+});
+
+test("record sends nothing with the Ledger off, no settings or no key", async () => {
+  const { server, port, seen } = await standIn(202);
+  try {
+    for (const [config, key] of [
+      [{ ledger: false, key_store: "file" }, FAKE_KEY],
+      [{ ledger: true }, FAKE_KEY],
+      [{ ledger: true, key_store: "file" }, null],
+    ] as const) {
+      const home = await savedSettings(port, config, key);
+      await withHome(home, port, () => record(CALL));
+      assert.equal(await withHome(home, port, () => ledgerTarget()), null);
+    }
+    const empty = await mkdtemp(join(tmpdir(), "mezmo-ledger-"));
+    await withHome(empty, port, () => record(CALL));
+    assert.equal(seen.length, 0);
+  } finally {
+    server.close();
+  }
+});
+
+test("a key file others can read is not used", async () => {
+  const { server, port, seen } = await standIn(202);
+  try {
+    const home = await savedSettings(port, { ledger: true, key_store: "file" });
+    await chmod(join(home, ".mezmo", "keys", `127.0.0.1_${port}.pat`), 0o644);
+    await withHome(home, port, () => record(CALL));
+    assert.equal(seen.length, 0);
+  } finally {
+    server.close();
+  }
+});
+
+test("a Ledger failure never rejects or holds the call past the wait", async () => {
+  for (const [status, delay] of [[500, 0], [400, 0], [202, 5000]]) {
+    const { server, port } = await standIn(status, delay);
+    try {
+      const home = await savedSettings(port, { ledger: true, key_store: "file" });
+      const started = Date.now();
+      await withHome(home, port, () => record(CALL, undefined, 300));
+      assert.ok(Date.now() - started < 1500, `status ${status} delay ${delay} took ${Date.now() - started} ms`);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  }
+});
+
+test("an unreachable Ledger or a throwing fetch never rejects", async () => {
+  const home = await savedSettings(9, { ledger: true, key_store: "file" });
+  await withHome(home, 9, () => record(CALL, undefined, 300));
+  await withHome(home, 9, () =>
+    record(CALL, () => {
+      throw new Error("fetch blew up");
+    }),
+  );
+});
+
+test("the key never reaches the event", async () => {
+  const { server, port, seen } = await standIn(202);
+  try {
+    const home = await savedSettings(port, { ledger: true, key_store: "file", keep_output_for: ["*"] });
+    await withHome(home, port, () => record({ ...CALL, kind: "started" }));
+    assert.equal(seen.length, 1);
+    assert.ok(!JSON.stringify(seen[0].body).includes(FAKE_KEY));
+  } finally {
+    server.close();
+  }
+});

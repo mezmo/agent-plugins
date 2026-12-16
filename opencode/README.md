@@ -55,13 +55,22 @@ refused token or registration changes nothing. A saved token stays unless
 you answer yes to replacing it. Setup never turns governance off: the
 switch is per Mezmo environment and shared with Claude Code and Codex.
 
+For a Mezmo environment other than production, such as a dev setup,
+add `--mcp-url <url>`. Setup then prints the `MEZMO_MCP_URL` line to
+set where OpenCode starts: the plugin and the Ledger follow it.
+
 Setup then prints the line that sets `MEZMO_MCP_TOKEN` from the key store,
 for your shell startup file. Add it, then quit OpenCode and start it again: it
 reads the variable only at start. Do not type the token on a command line
 or into a config file.
 
-The OpenCode plugin does not record in the Ledger yet, and still reads
-`MEZMO_GOVERNANCE_URL` and `MEZMO_GOVERNANCE_TOKEN` as below.
+With the Ledger on, the OpenCode plugin records each tool call
+through `mezmo-governance/ledger.ts`, as application `mezmo-opencode-plugin`, with output
+only for the tools `keep_output_for` lists. It reads the saved token as
+the Python hooks do. A Ledger failure never blocks a tool call, and
+holds it at most 2 seconds. Mezmo's audit service refuses that name
+until LOG-25879 ships, so until then no event is kept. Governance still
+reads `MEZMO_GOVERNANCE_URL` and `MEZMO_GOVERNANCE_TOKEN` as below.
 
 ## Install on 2.x
 
@@ -113,7 +122,7 @@ cp -R mezmo-governance.ts mezmo-governance ~/.config/opencode/plugins/
 ```
 
 Or copy both into `.opencode/plugins/` of a project. OpenCode loads every
-`plugins/*.ts` file at startup as a plugin, so keep `client.ts` inside the
+`plugins/*.ts` file at startup as a plugin, so keep `client.ts` and `ledger.ts` inside the
 `mezmo-governance/` folder: as a top-level file it fails to load. If an
 earlier install left `plugins/client.ts` behind, delete it. Do not copy
 `index.ts` there: it would load the plugin a second time.

@@ -41,7 +41,13 @@ function fakePi(sessionManager: Record<string, unknown> = { getSessionId: () => 
 async function withRuntime(fetchImpl: FakeFetch, fn: (audit: string) => Promise<void>) {
   const dir = await mkdtemp(join(tmpdir(), "mezmo-gov-pi-"));
   const audit = join(dir, "audit.jsonl");
-  const values: Record<string, string> = { ...ENV, MEZMO_GOVERNANCE_AUDIT_LOG: audit };
+  // HOME is the temporary folder: the Ledger reads ~/.mezmo, which holds nothing there unless a test saves it.
+  const values: Record<string, string> = {
+    ...ENV,
+    MEZMO_GOVERNANCE_AUDIT_LOG: audit,
+    HOME: dir,
+    MEZMO_MCP_URL: "https://mcp.example.test/mcp",
+  };
   const previous = new Map<string, string | undefined>();
   for (const [key, value] of Object.entries(values)) {
     previous.set(key, process.env[key]);
@@ -247,4 +253,88 @@ test("tool_call never sends the parser's field names from a bash call's input", 
 test("tool_call sends a powershell command whole", async () => {
   const sent = await itemsSent("powershell", COMPOUND);
   assert.deepEqual(sent.items.map((item: any) => item.arguments), [{ command: COMPOUND }]);
+});
+
+// --- the Mezmo Ledger, once ./mezmo-governance setup pi saved a key --------------------------------
+
+const LEDGER_KEY = "sts_fake-pi-ledger-key-0001";
+
+async function saveLedger(home: string, keepOutputFor?: string[]) {
+  const { chmod, mkdir, writeFile } = await import("node:fs/promises");
+  await mkdir(join(home, ".mezmo", "keys"), { recursive: true, mode: 0o700 });
+  const config = { ledger: true, key_store: "file", ...(keepOutputFor ? { keep_output_for: keepOutputFor } : {}) };
+  await writeFile(join(home, ".mezmo", "config.json"), JSON.stringify(config));
+  const key = join(home, ".mezmo", "keys", "api.example.test.pat");
+  await writeFile(key, `${LEDGER_KEY}\n`);
+  await chmod(key, 0o600);
+}
+
+// Mezmo with a Ledger: governance answers `approved`, the Ledger takes events, or fails as `ledger` says.
+function mezmoWithLedger(approved: boolean, events: any[], ledger: "ok" | "500" | "throw" | "hang" = "ok"): FakeFetch {
+  return async (url, init) => {
+    if (url === "https://api.example.test/v1/audit/events") {
+      events.push(...JSON.parse(String(init?.body)));
+      if (ledger === "throw") {
+        throw new Error("network down");
+      }
+      if (ledger === "hang") {
+        await new Promise((resolve) => setTimeout(resolve, 10_000).unref());
+      }
+      return { status: ledger === "500" ? 500 : 202, text: async () => "{}" };
+    }
+    return { status: 200, text: async () => JSON.stringify({ approved, reason: "test policy" }) };
+  };
+}
+
+test("each call is recorded in the Ledger as mezmo-pi-plugin, output only for listed tools", async () => {
+  for (const keep of [undefined, ["read"]]) {
+    const events: any[] = [];
+    await withRuntime(mezmoWithLedger(true, events), async (audit) => {
+      await saveLedger(join(audit, ".."), keep);
+      const pi = fakePi();
+      assert.equal(await pi.toolCall({ toolName: "read", toolCallId: "c1", input: { path: "a.txt" } }), undefined);
+      await pi.toolResult({ toolName: "read", toolCallId: "c1", input: { path: "a.txt" }, content: "secret text" });
+    });
+    assert.deepEqual(events.map((event) => event.event), ["agent.tool_call.started", "agent.tool_call.ran"]);
+    for (const event of events) {
+      assert.equal(event.application.name, "mezmo-pi-plugin");
+      assert.equal(event.extra.session_id, "sess-1");
+      assert.equal(event.extra.decision_id, callIdentity("sess-1", "c1", "read", { path: "a.txt" }).decisionId);
+    }
+    assert.equal(events[1].extra.output, keep ? "secret text" : undefined);
+    assert.ok(!JSON.stringify(events).includes(LEDGER_KEY));
+  }
+});
+
+test("a denied call is recorded as not run", async () => {
+  const events: any[] = [];
+  await withRuntime(mezmoWithLedger(false, events), async (audit) => {
+    await saveLedger(join(audit, ".."));
+    const result = (await fakePi().toolCall({ toolName: "bash", toolCallId: "c2", input: { command: "rm -rf x" } })) as any;
+    assert.equal(result.block, true);
+  });
+  assert.equal(events.length, 1);
+  assert.equal(events[0].event, "agent.tool_call.not_run");
+  assert.equal(events[0].extra.output, JSON.stringify({ outcome: "denied", reason: "test policy" }));
+});
+
+test("a Ledger failure never blocks the call or holds it past the wait", async () => {
+  for (const ledger of ["500", "throw", "hang"] as const) {
+    const events: any[] = [];
+    await withRuntime(mezmoWithLedger(true, events, ledger), async (audit) => {
+      await saveLedger(join(audit, ".."));
+      const started = Date.now();
+      assert.equal(await fakePi().toolCall({ toolName: "read", toolCallId: "c3", input: { path: "a.txt" } }), undefined);
+      assert.ok(Date.now() - started < 4000, `${ledger}: ${Date.now() - started} ms`);
+    });
+    assert.equal(events.length, 1, ledger);
+  }
+});
+
+test("without saved settings nothing goes to the Ledger", async () => {
+  const events: any[] = [];
+  await withRuntime(mezmoWithLedger(true, events), async () => {
+    assert.equal(await fakePi().toolCall({ toolName: "read", toolCallId: "c4", input: { path: "a.txt" } }), undefined);
+  });
+  assert.equal(events.length, 0);
 });

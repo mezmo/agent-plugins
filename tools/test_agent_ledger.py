@@ -289,5 +289,52 @@ class HookHelperDriftTests(unittest.TestCase):
                 self.assertEqual(definitions(REPO / agent / HOOK_FILE), reference)
 
 
+FIXTURE = REPO / "tools" / "fixtures" / "agent-ledger-events.json"
+
+
+def python_event(call: dict) -> dict:
+    """The event Codex's ledger_event builds for one fixture call, as tools/mezmo_agent_ledger.py uses it, without
+    its timestamp. pi/ledger.ts must build the same (pi/test/ledger.test.ts)."""
+    from unittest import mock
+
+    sys.path.insert(0, str(REPO / "codex"))
+    import mezmo_governance_hook
+    import mezmo_ledger_hook
+    import mezmo_settings
+
+    tool = mezmo_governance_hook.NormalizedToolCall(call["namespace"], call["name"], dict(call["arguments"]))
+    identity = mezmo_governance_hook.CallIdentity(
+        call["identity"]["decisionId"], call["identity"]["requestId"], call["identity"]["sessionId"])
+    hook_input: dict = {"tool_name": call["toolName"]}
+    if "response" in call:
+        hook_input["tool_response"] = call["response"]
+    config = {"keep_output_for": call["keepOutputFor"]} if "keepOutputFor" in call else {}
+    with mock.patch.object(mezmo_ledger_hook, "AGENT", call["agent"]), \
+            mock.patch.object(mezmo_ledger_hook, "LEDGER_APPLICATION", f"mezmo-{call['agent']}-plugin"), \
+            mock.patch.object(mezmo_ledger_hook, "normalize_tool_call", lambda _: tool), \
+            mock.patch.object(mezmo_ledger_hook, "call_identity", lambda *_: identity), \
+            mock.patch.object(mezmo_ledger_hook, "ledger_context", lambda **_: {}), \
+            mock.patch.object(mezmo_ledger_hook, "governance_configured", lambda: call["governed"]), \
+            mock.patch.object(mezmo_settings, "read_config", lambda: config):
+        event = mezmo_ledger_hook.ledger_event(
+            config=mezmo_ledger_hook.LedgerConfig("unused", "unused"), decided=call["governed"],
+            hook_input=hook_input, kind=call["kind"], outcome=call.get("outcome"), reason=call.get("reason"))
+    assert event is not None
+    event.pop("timestamp")
+    return event
+
+
+class LedgerFixtureTests(unittest.TestCase):
+    """tools/fixtures/agent-ledger-events.json holds the events Codex's ledger_event builds; the TypeScript client's
+    test checks its own events against the same file, so the two cannot drift apart."""
+
+    def test_the_fixture_is_what_python_builds(self) -> None:
+        cases = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(cases), 9)
+        for case in cases:
+            with self.subTest(case=case["name"]):
+                self.assertEqual(python_event(case["input"]), case["event"])
+
+
 if __name__ == "__main__":
     unittest.main()

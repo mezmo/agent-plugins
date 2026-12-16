@@ -1,0 +1,499 @@
+// The Mezmo Ledger for the TypeScript agents (Pi, OpenCode): the event Codex's ledger hook builds
+// (codex/mezmo_ledger_hook.py ledger_event, as tools/mezmo_agent_ledger.py uses it for the Python
+// agents), sent with the key `./mezmo-governance setup <agent>` saved. pi/ledger.ts and
+// opencode/mezmo-governance/ledger.ts are the same file; tools/fixtures/agent-ledger-events.json
+// pins the event to the Python one (pi/test/ledger.test.ts, tools/test_agent_ledger.py).
+//
+// A Ledger failure never blocks or delays a tool call past LEDGER_WAIT_MS: record() never throws,
+// and gives up waiting after that long. Nothing is kept for a retry.
+
+import { execFile } from "node:child_process";
+import { lstat, readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+import { AGENT, callIdentity, splitToolName } from "./client.ts";
+
+export const LEDGER_VERSION = "0.15.0";
+export const LEDGER_PATH = "/v1/audit/events";
+export const PRODUCTION_MCP_URL = "https://mcp.mezmo.com/mcp";
+// The longest a tool call waits for its event: the key read and the send together.
+export const LEDGER_WAIT_MS = 2000;
+const KEY_SECONDS = 1.5;
+const KEY_CACHE_MS = 60_000;
+const DEFAULT_KEEP_OUTPUT_FOR = ["mezmo"];
+const MAX_DETAIL_CHARACTERS = 300;
+const MAX_INTENT_COMMAND_CHARACTERS = 80;
+const MAX_LEDGER_JSON_CHARACTERS = 4096;
+const MAX_LEDGER_MESSAGE_CHARACTERS = 200;
+const LEDGER_ENDINGS: Record<string, string> = { failed: "failed", no_result: "no result reported", not_run: "not run" };
+const DEMO_DEFAULT_ENV = "prod";
+const DEMO_TARGETS: Record<string, string> = { checkout: "checkout/prod" };
+const MCP_ENV_ARGUMENTS = ["env", "environment", "namespace"];
+const MCP_READ_PREFIXES = ["describe", "fetch", "find", "get", "list", "query", "read", "search", "show", "watch"];
+const MCP_SERVICE_ARGUMENTS = ["service", "service_name"];
+const MCP_WRITE_WORDS = ["apply", "create", "delete", "patch", "restart", "rollback", "scale", "undo", "update"];
+const PLAIN_NAME = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+
+export type LedgerKind = "started" | "ran" | "failed" | "not_run";
+
+export type LedgerCall = {
+  agent: string;
+  kind: LedgerKind;
+  // The tool as splitToolName gives it, and the name the agent sent.
+  namespace: string;
+  name: string;
+  toolName: string;
+  arguments: Record<string, unknown>;
+  identity: { decisionId: string; requestId: string; sessionId: string };
+  // Governance decided this call: the event carries its decision id.
+  governed: boolean;
+  outcome?: string | null;
+  reason?: string | null;
+  // The tool's result; a call without the key has none.
+  response?: unknown;
+  keepOutputFor?: readonly string[];
+};
+
+export function application(agent: string): string {
+  return `mezmo-${agent}-plugin`;
+}
+
+// --- the event, as codex/mezmo_ledger_hook.py builds it ---------------------------------------
+
+// Python slices by code point; a JavaScript string by UTF-16 unit.
+function cut(text: string, limit: number): string {
+  if (text.length <= limit) {
+    return text;
+  }
+  let out = "";
+  let count = 0;
+  for (const point of text) {
+    if (count === limit) {
+      break;
+    }
+    out += point;
+    count += 1;
+  }
+  return out;
+}
+
+// Python's str.split() and str.splitlines() separators.
+const SPACE = /[\s\x1c-\x1f\x85]+/u;
+const LINE = /\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/u;
+
+function oneLine(text: string): string {
+  return text.split(SPACE).filter(Boolean).join(" ");
+}
+
+function firstLine(text: string): string {
+  return oneLine(text.split(LINE).find((line) => line.trim()) ?? "");
+}
+
+function sortedJson(value: unknown): string {
+  return JSON.stringify(value, (_key, item) => {
+    if (item && typeof item === "object" && !Array.isArray(item)) {
+      return Object.fromEntries(Object.keys(item).sort().map((key) => [key, (item as Record<string, unknown>)[key]]));
+    }
+    return item;
+  });
+}
+
+export function ledgerJson(value: unknown, limit = MAX_LEDGER_JSON_CHARACTERS): string {
+  if (typeof value === "string") {
+    return cut(value, limit);
+  }
+  let rendered: string | undefined;
+  try {
+    rendered = sortedJson(value);
+  } catch {
+    rendered = undefined;
+  }
+  return cut(rendered ?? String(value), limit);
+}
+
+function blockText(blocks: unknown[]): string {
+  return blocks
+    .filter((block) => block && typeof block === "object" && typeof (block as Record<string, unknown>).text === "string")
+    .map((block) => (block as Record<string, string>).text)
+    .join("\n");
+}
+
+function outputText(value: unknown): string {
+  if (typeof value === "string") {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return blockText(value);
+  }
+  if (!value || typeof value !== "object") {
+    return "";
+  }
+  const record = value as Record<string, unknown>;
+  const { stdout, stderr, content } = record;
+  if (typeof stdout === "string" || typeof stderr === "string") {
+    if (typeof stdout === "string" && stdout.trim()) {
+      return stdout;
+    }
+    return typeof stderr === "string" ? stderr : "";
+  }
+  if (typeof content === "string") {
+    return content;
+  }
+  return Array.isArray(content) ? blockText(content) : "";
+}
+
+function plainName(value: unknown): string | null {
+  const name = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return PLAIN_NAME.test(name) && !/^\d+$/.test(name) ? name : null;
+}
+
+function demoTarget(words: string[]): [string | null, string] {
+  for (const [key, target] of Object.entries(DEMO_TARGETS)) {
+    if (words.some((word) => word.toLowerCase().includes(key))) {
+      const [service, env = ""] = target.split("/");
+      return [service, env];
+    }
+  }
+  return [null, ""];
+}
+
+function nameTokens(name: string): string[] {
+  const spaced = name.replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").replace(/([a-z0-9])([A-Z])/g, "$1 $2");
+  return spaced.split(/[^A-Za-z0-9]+/).filter(Boolean).map((token) => token.toLowerCase());
+}
+
+function mcpAccess(name: string): string {
+  const tokens = nameTokens(name);
+  if (tokens.length && MCP_READ_PREFIXES.includes(tokens[0])) {
+    return "read";
+  }
+  return tokens.some((token) => MCP_WRITE_WORDS.includes(token)) ? "write" : "read";
+}
+
+function mcpTarget(args: Record<string, unknown>, name: string): string {
+  let service = MCP_SERVICE_ARGUMENTS.map((key) => plainName(args[key])).find((found) => found) ?? null;
+  let env: string | null = "";
+  if (service === null) {
+    [service, env] = demoTarget([name]);
+  }
+  if (service === null) {
+    return "unknown";
+  }
+  const key = MCP_ENV_ARGUMENTS.find((item) => args[item] !== undefined && args[item] !== null && args[item] !== "");
+  if (key !== undefined) {
+    env = plainName(args[key]);
+    if (env === null) {
+      return "unknown";
+    }
+  }
+  return `${service}/${env || DEMO_DEFAULT_ENV}`;
+}
+
+// (target, access): the TypeScript agents' own tools are never Codex's Bash, so only an MCP call
+// has a target.
+function resolveTarget(agent: string, namespace: string, name: string, args: Record<string, unknown>): [string, string] {
+  let access = "read";
+  try {
+    if (namespace !== agent) {
+      access = mcpAccess(name);
+      return [mcpTarget(args, name), access];
+    }
+    return ["unknown", access];
+  } catch {
+    return ["unknown", access];
+  }
+}
+
+// fnmatch.fnmatchcase: *, ?, [seq] and [!seq].
+function globMatch(text: string, pattern: string): boolean {
+  let source = "";
+  for (let index = 0; index < pattern.length; index += 1) {
+    const char = pattern[index];
+    if (char === "*") {
+      source += "[\\s\\S]*";
+    } else if (char === "?") {
+      source += "[\\s\\S]";
+    } else if (char === "[") {
+      // As fnmatch: a "]" right after "[" or "[!" is part of the set.
+      let start = index + 1;
+      start += pattern[start] === "!" ? 1 : 0;
+      start += pattern[start] === "]" ? 1 : 0;
+      const end = pattern.indexOf("]", start);
+      if (end < 0) {
+        source += "\\[";
+        continue;
+      }
+      let body = pattern.slice(index + 1, end);
+      body = body.startsWith("!") ? `^${body.slice(1)}` : body.startsWith("^") ? `\\${body}` : body;
+      source += `[${body.replace(/\\/g, "\\\\")}]`;
+      index = end;
+    } else {
+      source += char.replace(/[.*+?^${}()|[\]\\\/]/g, "\\$&");
+    }
+  }
+  try {
+    return new RegExp(`^${source}$`, "u").test(text);
+  } catch {
+    return false;
+  }
+}
+
+export function keepOutputFor(saved: unknown): string[] {
+  if (Array.isArray(saved) && saved.every((entry) => typeof entry === "string")) {
+    return [...new Set((saved as string[]).map((entry) => entry.trim()).filter(Boolean))];
+  }
+  return [...DEFAULT_KEEP_OUTPUT_FOR];
+}
+
+export function keepsOutput(namespace: string, name: string, toolName: string, builtin: boolean, keep: readonly string[]): boolean {
+  return keep.some((entry) => {
+    const server = entry === namespace || (entry.toLowerCase() === namespace && namespace === DEFAULT_KEEP_OUTPUT_FOR[0]);
+    return (builtin && globMatch(name, entry)) || (!builtin && server) || (toolName !== "" && globMatch(toolName, entry));
+  });
+}
+
+// The event without its timestamp's value: ledgerEvent(call).timestamp is when it was built.
+export function ledgerEvent(call: LedgerCall, timestamp: string = new Date().toISOString()): Record<string, unknown> {
+  const { agent, kind, namespace, name, identity } = call;
+  const args = call.arguments;
+  const [target, access] = resolveTarget(agent, namespace, name, args);
+  let intent = `${namespace}.${name}`;
+  const command = args.command;
+  if (typeof command === "string" && command.trim()) {
+    intent += `: ${cut(oneLine(command), MAX_INTENT_COMMAND_CHARACTERS)}`;
+  }
+  const extra: Record<string, unknown> = { access, agent };
+  if (kind === "started") {
+    extra.arguments = ledgerJson(args);
+  }
+  extra.call_id = identity.decisionId;
+  if (call.governed) {
+    extra.decision_id = identity.decisionId;
+  }
+  extra.entry_key = `${identity.decisionId}:${kind === "started" ? "start" : "end"}`;
+  extra.intent_source = "none";
+  let line = "";
+  if (kind === "not_run") {
+    const detail = typeof call.reason === "string" ? cut(oneLine(call.reason), MAX_DETAIL_CHARACTERS) : "";
+    const result: Record<string, unknown> = { outcome: call.outcome ?? null };
+    if (detail) {
+      result.reason = detail;
+    }
+    extra.output = ledgerJson(result);
+    line = detail;
+  } else if (kind === "failed" || kind === "ran") {
+    const keep = call.keepOutputFor ?? DEFAULT_KEEP_OUTPUT_FOR;
+    if (keepsOutput(namespace, name, call.toolName, namespace === agent, keep)) {
+      if ("response" in call) {
+        extra.output = ledgerJson(call.response);
+      }
+      line = firstLine(outputText(call.response));
+    }
+  }
+  extra.request_id = identity.requestId;
+  extra.session_id = identity.sessionId;
+  extra.target = target;
+  extra.tool_name = name;
+  extra.tool_namespace = namespace;
+  let message = intent;
+  if (kind in LEDGER_ENDINGS || kind === "ran") {
+    const ending = LEDGER_ENDINGS[kind] ?? kind;
+    message = `${intent}: ${ending}${line ? ` - ${line}` : ""}`;
+  }
+  return {
+    actor: { pk: `${agent}:${identity.sessionId}`, type: "agent" },
+    application: { name: application(agent), version: LEDGER_VERSION },
+    entity_type: "tool_call",
+    event: `agent.tool_call.${kind}`,
+    extra,
+    internal: false,
+    message: cut(message, MAX_LEDGER_MESSAGE_CHARACTERS),
+    timestamp,
+    entity_id: target,
+  };
+}
+
+// --- the saved settings and key, as mezmo_settings.py reads them ------------------------------
+
+export type LedgerTarget = { url: string; key: string; keepOutputFor: string[] };
+
+function settingsDir(): string {
+  return join(process.env.HOME || homedir(), ".mezmo");
+}
+
+function isLoopback(hostname: string): boolean {
+  return hostname === "localhost" || hostname === "[::1]" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname);
+}
+
+// The API base for the MCP URL (MEZMO_MCP_URL, else production): mcp.<rest> becomes api.<rest>, and a
+// server on this machine is its own. null for a URL setup would refuse.
+export function apiBase(mcpUrl: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(mcpUrl.trim());
+  } catch {
+    return null;
+  }
+  if (url.username || url.password || !url.hostname || url.port === "0") {
+    return null;
+  }
+  const port = url.port ? `:${url.port}` : "";
+  if (isLoopback(url.hostname)) {
+    return url.protocol === "http:" || url.protocol === "https:" ? `${url.protocol}//${url.hostname}${port}` : null;
+  }
+  const labels = url.hostname.toLowerCase().split(".");
+  if (url.protocol !== "https:" || labels.length < 3 || labels[0] !== "mcp" || labels.includes("")) {
+    return null;
+  }
+  return `https://${["api", ...labels.slice(1)].join(".")}${port}`;
+}
+
+function run(command: string, args: string[]): Promise<string | null> {
+  return new Promise((resolve) => {
+    execFile(command, args, { timeout: KEY_SECONDS * 1000, windowsHide: true }, (error, stdout) => {
+      resolve(error ? null : String(stdout).replace(/\n$/, "").trim() || null);
+    });
+  });
+}
+
+async function keyFile(path: string): Promise<string | null> {
+  try {
+    const info = await lstat(path);
+    // As read_key_file: no link, no file others may read, none another user owns.
+    if (!info.isFile() || (process.platform !== "win32" && ((info.mode & 0o077) !== 0 || info.uid !== process.getuid?.()))) {
+      return null;
+    }
+    return (await readFile(path, "utf8")).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+async function readKey(store: string, kind: string, host: string): Promise<string | null> {
+  if (store === "keychain") {
+    return run("security", ["find-generic-password", "-s", "mezmo", "-a", `${host} ${kind}`, "-w"]);
+  }
+  if (store === "secret-tool") {
+    return run("secret-tool", ["lookup", "service", "mezmo", "account", `${host} ${kind}`]);
+  }
+  return store === "file" ? keyFile(join(settingsDir(), "keys", `${host.replaceAll(":", "_")}.${kind}`)) : null;
+}
+
+const cache = new Map<string, { at: number; key: Promise<string | null> }>();
+
+// The personal access token saved for host, else the governance service token: mezmo_settings.api_key.
+function savedKey(store: string, host: string): Promise<string | null> {
+  const name = `${settingsDir()}|${store}|${host}`;
+  const found = cache.get(name);
+  if (found && Date.now() - found.at < KEY_CACHE_MS) {
+    return found.key;
+  }
+  const key = readKey(store, "pat", host).then((pat) => pat ?? readKey(store, "governance", host));
+  cache.set(name, { at: Date.now(), key });
+  return key;
+}
+
+// Where to send and with which key, from ~/.mezmo/config.json; null when the Ledger is off, setup never
+// ran, or no usable key is saved.
+export async function ledgerTarget(): Promise<LedgerTarget | null> {
+  let config: unknown;
+  try {
+    config = JSON.parse(await readFile(join(settingsDir(), "config.json"), "utf8"));
+  } catch {
+    return null;
+  }
+  if (!config || typeof config !== "object" || Array.isArray(config)) {
+    return null;
+  }
+  const settings = config as Record<string, unknown>;
+  const store = settings.key_store;
+  if (settings.ledger === false || typeof store !== "string") {
+    return null;
+  }
+  const base = apiBase(process.env.MEZMO_MCP_URL?.trim() || PRODUCTION_MCP_URL);
+  if (base === null) {
+    return null;
+  }
+  const key = await savedKey(store, new URL(base).host);
+  if (!key || !/^[\x21-\x7e]+$/.test(key.replace(/^(token|bearer) /i, ""))) {
+    return null;
+  }
+  return { url: base + LEDGER_PATH, key, keepOutputFor: keepOutputFor(settings.keep_output_for) };
+}
+
+export type Fetch = (
+  url: string,
+  init: { method: string; headers: Record<string, string>; body: string; signal: AbortSignal; redirect: "manual" },
+) => Promise<unknown>;
+
+async function sendNow(call: Omit<LedgerCall, "keepOutputFor">, fetcher: Fetch, signal: AbortSignal): Promise<void> {
+  const target = await ledgerTarget();
+  if (target === null || signal.aborted) {
+    return;
+  }
+  const event = ledgerEvent({ ...call, keepOutputFor: target.keepOutputFor });
+  const scheme = /^(token|bearer) /i.test(target.key) ? "" : "Token ";
+  await fetcher(target.url, {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/json", Authorization: scheme + target.key },
+    body: JSON.stringify([event]),
+    signal,
+    // A redirect never takes the key and the event to another URL.
+    redirect: "manual",
+  });
+}
+
+// Send one event. Resolves within waitMs whatever happens, and never rejects: a Ledger failure never
+// blocks or holds up the tool call.
+export async function record(
+  call: Omit<LedgerCall, "keepOutputFor">,
+  fetcher: Fetch = fetch as unknown as Fetch,
+  waitMs: number = LEDGER_WAIT_MS,
+): Promise<void> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<void>((resolve) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      resolve();
+    }, waitMs);
+    timer.unref?.();
+  });
+  try {
+    await Promise.race([sendNow(call, fetcher, controller.signal).catch(() => undefined), deadline]);
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+  }
+}
+
+// One call of this agent, as its plugin sees it: the identity is the one its governance request used.
+// Never throws, and resolves within LEDGER_WAIT_MS.
+export function recordCall(
+  kind: LedgerKind,
+  sessionId: string,
+  toolCallId: string,
+  toolName: string,
+  args: unknown,
+  details: { outcome?: string; reason?: string | null; response?: unknown } = {},
+): Promise<void> {
+  try {
+    const tool = splitToolName(toolName);
+    const values = args && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>) : {};
+    return record({
+      agent: AGENT,
+      kind,
+      namespace: tool.namespace,
+      name: tool.name,
+      toolName,
+      arguments: values,
+      identity: callIdentity(sessionId, toolCallId, toolName, values),
+      // These plugins always ask Mezmo Governance first.
+      governed: true,
+      ...details,
+    });
+  } catch {
+    return Promise.resolve();
+  }
+}

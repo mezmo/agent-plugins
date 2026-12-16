@@ -43,8 +43,8 @@ LEDGER_SOURCES = (
     REPO / "codex" / "mezmo_ledger_hook.py",
     REPO / "codex" / "mezmo_settings.py",
 )
-# The TypeScript agents' hooks don't record in the Ledger yet: setup saves the token and settings for them.
-NO_LEDGER = {"opencode": "the OpenCode plugin", "pi": "the Pi extension"}
+# These two record in the Ledger through their own ledger.ts, and take governance settings from their README.
+TS_PLUGINS = {"opencode": "the OpenCode plugin", "pi": "the Pi extension"}
 OPTIONS = {"--preview": False, "--governance": True, "--mcp-url": True}
 
 
@@ -248,10 +248,11 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
                   f" {mezmo_settings.shown_url(url)} ({where})")
             for line in agent_mcp.token_lines(host, fresh["key_store"]):
                 print(f"next: {line}" if line.startswith("Set ") else f"      {line}")
-    if agent in NO_LEDGER:
-        print(f"note  {NO_LEDGER[agent]} does not record in the Ledger yet, and still reads MEZMO_GOVERNANCE_URL"
-              " and its key as its README says")
+    if agent in TS_PLUGINS:
+        print(f"note  {TS_PLUGINS[agent]} records in the Ledger with the saved token; its governance check still"
+              " reads MEZMO_GOVERNANCE_URL and its key as its README says")
     if url != mezmo_settings.PRODUCTION_MCP_URL:
+        also = f", as for {agent_mcp.MCP_TOKEN_ENV}" if mcp is not None else ""
         print(f"next: the hooks follow {mezmo_settings.MCP_URL_ENV}: set it to {mezmo_settings.shown_url(url)} where"
-              f" {label} starts, as for {agent_mcp.MCP_TOKEN_ENV}")
+              f" {label} starts{also}")
     return code

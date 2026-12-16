@@ -154,6 +154,10 @@ class SetupTests(unittest.TestCase):
                 else:
                     self.assertIn("no Mezmo MCP entry", out)
                 self.assertNotIn("export MEZMO_GOVERNANCE_URL", out)
+                # Every agent records in the Ledger now, Pi and OpenCode through ledger.ts.
+                self.assertNotIn("does not record in the Ledger", out)
+                if agent in ("opencode", "pi"):
+                    self.assertIn("records in the Ledger with the saved token", out)
 
     def test_preview_writes_nothing(self) -> None:
         before = tree(self.home)
