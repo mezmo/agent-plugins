@@ -312,6 +312,31 @@ test("each call is recorded in the Ledger as mezmo-pi-plugin, output only for li
   }
 });
 
+test("with governance off the Ledger pair holds when a later extension changes the arguments", async () => {
+  // Pi runs tool_call handlers in load order, and a later one may change event.input in place: the ending
+  // joins the start under the arguments it was recorded with (sd:13342 round 8).
+  const { readFile, writeFile } = await import("node:fs/promises");
+  const events: any[] = [];
+  await withRuntime(mezmoWithLedger(false, events), async (audit) => {
+    const home = join(audit, "..");
+    await saveLedger(home);
+    const path = join(home, ".mezmo", "config.json");
+    const config = JSON.parse(await readFile(path, "utf8"));
+    await writeFile(path, JSON.stringify({ ...config, governance: { "api.example.test": false } }));
+    // The saved settings, not the variables, decide here; withRuntime puts the variables back.
+    delete process.env.MEZMO_GOVERNANCE_URL;
+    delete process.env.MEZMO_GOVERNANCE_TOKEN;
+    const pi = fakePi();
+    const input = { command: "ls" };
+    assert.equal(await pi.toolCall({ toolName: "bash", toolCallId: "c9", input }), undefined);
+    input.command = "pwd";
+    await pi.toolResult({ toolName: "bash", toolCallId: "c9", input, content: [], isError: false });
+  });
+  assert.deepEqual(events.map((event) => event.event), ["agent.tool_call.started", "agent.tool_call.ran"]);
+  const expected = callIdentity("sess-1", "c9", "bash", { command: "ls" }).decisionId;
+  assert.deepEqual(events.map((event) => event.extra.call_id), [expected, expected]);
+});
+
 test("a denied call is recorded as not run", async () => {
   const events: any[] = [];
   await withRuntime(mezmoWithLedger(false, events), async (audit) => {

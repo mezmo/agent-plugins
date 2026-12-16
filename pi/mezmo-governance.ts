@@ -95,8 +95,10 @@ function shellCommandField(toolName: string): string | undefined {
 
 export default function mezmoGovernance(pi: ExtensionAPI) {
   const approved = new Map<string, string>();
-  // The calls that ran with governance off in the saved settings: their Ledger events carry no decision.
-  const ungoverned = new Set<string>();
+  // The calls that ran with governance off in the saved settings, with the arguments their start was recorded
+  // with: their Ledger events carry no decision, and the ending joins the start even if a later extension
+  // changed the arguments.
+  const ungoverned = new Map<string, string>();
 
   pi.on("tool_call", async (event, ctx) => {
     ctx.ui?.setStatus?.("mezmo-governance", "Checking Mezmo Governance");
@@ -106,10 +108,14 @@ export default function mezmoGovernance(pi: ExtensionAPI) {
       if (saved && !saved.on) {
         // Setup saved governance off for this environment: the call runs, and the Ledger records it.
         if (ungoverned.size >= MAX_PENDING) {
-          ungoverned.delete(ungoverned.values().next().value as string);
+          ungoverned.delete(ungoverned.keys().next().value as string);
         }
-        ungoverned.add(event.toolCallId);
-        await recordCall("started", session, event.toolCallId, event.toolName, event.input, { governed: false });
+        // A copy, never argumentsObject: with governance off a call is never blocked for its arguments' shape.
+        const started = JSON.stringify(event.input ?? {});
+        ungoverned.set(event.toolCallId, started);
+        await recordCall("started", session, event.toolCallId, event.toolName, JSON.parse(started), {
+          governed: false,
+        });
         return undefined;
       }
       if (saved && "problem" in saved) {
@@ -165,9 +171,11 @@ export default function mezmoGovernance(pi: ExtensionAPI) {
   pi.on("tool_result", async (event, ctx) => {
     try {
       const tool = splitToolName(event.toolName);
-      const approvedArgs = approved.get(event.toolCallId);
+      const ungovernedArgs = ungoverned.get(event.toolCallId);
+      ungoverned.delete(event.toolCallId);
+      const governed = ungovernedArgs === undefined;
+      const approvedArgs = approved.get(event.toolCallId) ?? ungovernedArgs;
       approved.delete(event.toolCallId);
-      const governed = !ungoverned.delete(event.toolCallId);
       const changed = approvedArgs !== undefined && approvedArgs !== JSON.stringify(event.input ?? {});
       // The identity covers the arguments: use the approved ones to join the decision.
       const args = approvedArgs !== undefined ? JSON.parse(approvedArgs) : (event.input ?? {});
