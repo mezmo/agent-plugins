@@ -37,7 +37,7 @@ import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, NamedTuple, Optional
+from typing import Any, Iterator, NamedTuple, Optional
 from urllib.error import HTTPError, URLError
 from urllib.parse import ParseResult, urlparse, urlsplit, urlunsplit
 from urllib.request import Request, build_opener
@@ -690,8 +690,27 @@ def saved_governance_problem(agent: str) -> Optional[str]:
     import mezmo_agent_ledger
 
     # The hooks' "ignoring config.json" warning would repeat here: the caller's line says it.
-    with contextlib.redirect_stderr(io.StringIO()):
+    with contextlib.redirect_stderr(io.StringIO()), plugin_environment(agent):
         return mezmo_agent_ledger.governance_problem(agent)
+
+
+# Agents whose plugin runs where no shell variable reaches it: OpenCode's background service. Pi runs in the
+# terminal that starts it, and the hooks of the others in their agent's process, which inherits the shell.
+SHELLESS_AGENTS = ("opencode",)
+
+
+@contextlib.contextmanager
+def plugin_environment(agent: str) -> Iterator[None]:
+    """The environment AGENT's plugin resolves its settings in: for one in SHELLESS_AGENTS, none of the shell's
+    MEZMO_ variables, such as MEZMO_MCP_URL naming another environment (round 16). Restored after."""
+    hidden = {name: value for name, value in os.environ.items() if name.startswith("MEZMO_")} \
+        if agent in SHELLESS_AGENTS else {}
+    for name in hidden:
+        del os.environ[name]
+    try:
+        yield
+    finally:
+        os.environ.update(hidden)
 
 
 def saved_config_unreadable() -> bool:

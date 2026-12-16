@@ -2517,6 +2517,28 @@ class TypeScriptAgentTests(DoctorTestCase):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertNotIn(CANARY, result.stdout)
 
+    def test_opencode_is_checked_in_the_environment_its_service_reads(self) -> None:
+        # Round 16: governance on in production with no token saved there, and MEZMO_MCP_URL in this shell naming
+        # dev, where a token is saved: the doctor followed the shell to dev and passed, but OpenCode's background
+        # service gets no shell variables, follows the saved URL to production, and blocks every call.
+        self.agent("opencode", "opencode v2.5.1")
+        self.opencode_folder()
+        self.set_up_mezmo(governance=True, pat=None, governance_key=None)
+        config = self.home / ".mezmo" / "config.json"
+        dev = "api.dev.example.test"
+        config.write_text(json.dumps({**json.loads(config.read_text()),
+                                      "governance": {self.stub.api_host: True, dev: True}}))
+        support_settings.save_key(self.home / ".mezmo", "pat", PAT, dev)
+        self.write(".config/opencode/opencode.json", {"plugins": [{"package": "./mezmo-governance"}]})
+        result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None,
+                             MEZMO_MCP_URL="https://mcp.dev.example.test/mcp")
+        line = self.assertStatus(result, "OpenCode options", "FAIL")
+        # The environment the plugin blocks in (ledger.ts savedGovernance: no key for that host), not this shell's.
+        self.assertIn(f"no personal access token is saved for {self.stub.api_host}", line)
+        self.assertNotIn(dev, line)
+        self.assertIn("blocks every call", line)
+        self.assertEqual(result.returncode, 1, result.stdout)
+
     def test_a_malformed_agent_config_fails_that_agent_and_the_doctor_goes_on(self) -> None:
         # The settings check asks each agent which settings it reads; a config it can't parse is that agent's
         # FAIL, never a traceback that ends the report for every agent (sd:13342).
