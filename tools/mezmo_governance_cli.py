@@ -2279,9 +2279,12 @@ def main(argv: Optional[list] = None) -> int:
             # setup <agent> for the agents other than Codex and Claude Code: tools/agent_setup.py.
             flags, chosen = args[1:], args[:1]
             try:
-                agent_setup.parse(flags)
+                parsed_setup = agent_setup.parse(flags)
             except ValueError as error:
                 raise Usage(str(error)) from error
+            # As setup codex does: the retry line is built from argv, so refuse a URL holding a secret first.
+            # Setup reads MEZMO_MCP_URL too, and its next steps name the URL in use.
+            url_inputs(parsed_setup.mcp_url, "--mcp-url", (agent_setup.mezmo_settings.MCP_URL_ENV,))
         elif verb == "setup":
             # The options go to codex/mezmo_setup.py as they are, values and all.
             flags, chosen = setup_args(args), ["codex"]

@@ -214,6 +214,28 @@ class SetupTests(unittest.TestCase):
         self.assertEqual({request["authorization"] for request in self.server.requests},
                          {f"Token {FAKE_TOKEN}", f"Token {OLD_TOKEN}"})
 
+    def test_no_output_names_a_url_secret(self) -> None:
+        # A user, password, query or fragment in the MCP URL, given as the option or the variable setup reads:
+        # refused before any prompt, in text and --json, naming only the scheme and host.
+        secret = "https://u7x9:p4ss9w@mcp.example.test/mcp?q8k=v6z#f7z2"
+        for agent in cli.agent_setup.AGENTS:
+            for where in ("option", "variable"):
+                for as_json in ((), ("--json",)):
+                    with self.subTest(agent=agent, where=where, json=bool(as_json)):
+                        args = ["setup", agent, *(("--mcp-url", secret) if where == "option" else ()), *as_json]
+                        env = {"MEZMO_MCP_URL": secret} if where == "variable" else {}
+                        out, err = io.StringIO(), io.StringIO()
+                        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), \
+                                contextlib.redirect_stderr(err):
+                            code = cli.main(args)
+                        self.assertEqual(code, 2, out.getvalue() + err.getvalue())
+                        shown = out.getvalue() + err.getvalue()
+                        for part in ("u7x9", "p4ss9w", "q8k", "v6z", "f7z2"):
+                            self.assertNotIn(part, shown)
+                        self.assertIn("mcp.example.test", shown)
+        self.assertEqual(self.prompts, [])
+        self.assertEqual(tree(self.home), {})
+
     # --- files setup did not write (sd:13342 round 2, class A) --------------------------------------
 
     def test_a_helper_setup_did_not_write_stays(self) -> None:
