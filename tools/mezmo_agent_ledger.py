@@ -14,13 +14,22 @@ no Ledger, and MEZMO_GOVERNANCE_URL and MEZMO_GOVERNANCE_TOKEN decide governance
 - A Ledger failure never blocks a tool call: record() never raises, and waits for its send at most
   LEDGER_SECONDS plus a margin. An event that is not sent is dropped, never saved for retry: until audit-service
   takes these application names it refuses them, and Codex's retry file would fill with refusals.
+- One id per call: the gate passes the identity its governance request used, so `started` or `not_run` carries
+  the decision's id. Most of these agents give a call no id that the pre and post hooks share, and their hooks then
+  make a fresh one per run, so a repeated identical call never reuses an earlier decision. For those, `started`
+  leaves its identity in ~/.mezmo/ledger-calls/<agent>/, keyed by the session and the call's digest, and the
+  `ran` or `failed` of the same call takes the oldest one (os.unlink decides between two takers). One left by a
+  call that never ended is deleted after a day. A missing or unreadable one gives the ending a fresh id.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
@@ -39,6 +48,10 @@ LEDGER_SECONDS = 2.0
 LEDGER_MARGIN_SECONDS = 0.5
 # What tells record() a response was given: None is a response too.
 NO_RESPONSE = object()
+# A started call's identity waits this long for its ending, then is deleted.
+PAIR_SECONDS = 24 * 3600
+STARTS = ("started",)
+ENDINGS = ("ran", "failed")
 
 
 def application(agent: str) -> str:
@@ -93,11 +106,83 @@ def ledger_config() -> Optional[Any]:
     return mezmo_ledger_hook.LedgerConfig(key, url)
 
 
+def pairs_dir(agent: str) -> Path:
+    return mezmo_settings.settings_dir() / "ledger-calls" / agent
+
+
+def pair_key(identity: Any) -> str:
+    """The session and the call's digest (the request id's tail): what a call's pre and post hooks both see."""
+    digest = identity.request_id.rsplit("#", 1)[-1]
+    return hashlib.sha256(f"{identity.session_id}\0{digest}".encode()).hexdigest()[:32]
+
+
+def leave_identity(agent: str, identity: Any) -> None:
+    """Keep a started call's identity for its ending, and delete ones no ending took within PAIR_SECONDS."""
+    folder = pairs_dir(agent)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    now = time.time()
+    for old in folder.iterdir():
+        try:
+            if now - old.stat().st_mtime > PAIR_SECONDS:
+                old.unlink()
+        except OSError:
+            continue
+    name = f"{pair_key(identity)}.{time.time_ns():020d}.{os.getpid()}"
+    text = json.dumps({"decision_id": identity.decision_id, "request_id": identity.request_id})
+    descriptor = os.open(folder / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+def take_identity(agent: str, identity: Any) -> Optional[Any]:
+    """The identity the oldest started run of this call left, removed so no other ending takes it, else None."""
+    folder = pairs_dir(agent)
+    key = pair_key(identity)
+    try:
+        names = sorted(name for name in os.listdir(folder) if name.startswith(key + "."))
+    except OSError:
+        return None
+    for name in names:
+        try:
+            found = json.loads((folder / name).read_text(encoding="utf-8"))
+            (folder / name).unlink()
+        except (OSError, ValueError):
+            continue
+        if isinstance(found, dict) and all(isinstance(found.get(k), str) for k in ("decision_id", "request_id")):
+            return identity._replace(decision_id=found["decision_id"], request_id=found["request_id"])
+    return None
+
+
+def one_identity(module: Any, kind: str, given: Optional[Mapping[str, Any]]) -> Any:
+    """The call_identity the event uses: the gate's own (`given`, its governance payload), the one a started run
+    left for an ending, else the hook's. Records a started one when the hook would make another next run."""
+    made = module.call_identity
+
+    def identity(hook_input: Mapping[str, Any], tool: Any) -> Any:
+        found = made(hook_input, tool)
+        if given:
+            found = found._replace(decision_id=str(given["decision_id"]), request_id=str(given["request_id"]))
+        # The hook's own id is the same each run when the agent gives the call one: nothing to pair.
+        if made(hook_input, tool).request_id == made(hook_input, tool).request_id:
+            return found
+        try:
+            if kind in STARTS:
+                leave_identity(module.AGENT, found)
+            elif kind in ENDINGS:
+                return take_identity(module.AGENT, found) or found
+        except OSError:
+            pass
+        return found
+
+    return identity
+
+
 def ledger_event(hook_input: Mapping[str, Any], kind: str, *, response: Any = NO_RESPONSE,
                  reason: Optional[str] = None, outcome: Optional[str] = None,
-                 decided: Optional[bool] = None) -> Optional[dict]:
+                 decided: Optional[bool] = None, identity: Optional[Mapping[str, Any]] = None) -> Optional[dict]:
     """The event Codex's hook would send for this call, named for the hook's own agent. None when the Ledger is
-    off or the call has no identity. `response` is the tool's result as the agent sent it."""
+    off or the call has no identity. `response` is the tool's result as the agent sent it; `identity`, the gate's
+    governance payload, gives the event its decision's id."""
     import mezmo_ledger_hook
 
     config = ledger_config()
@@ -112,9 +197,14 @@ def ledger_event(hook_input: Mapping[str, Any], kind: str, *, response: Any = NO
     event_input.pop("tool_response", None)
     if response is not NO_RESPONSE:
         event_input["tool_response"] = response
-    return mezmo_ledger_hook.ledger_event(
-        config=config, decided=governed, hook_input=event_input, kind=kind, outcome=outcome, reason=reason,
-    )
+    made = mezmo_ledger_hook.call_identity
+    mezmo_ledger_hook.call_identity = one_identity(mezmo_ledger_hook, kind, identity)
+    try:
+        return mezmo_ledger_hook.ledger_event(
+            config=config, decided=governed, hook_input=event_input, kind=kind, outcome=outcome, reason=reason,
+        )
+    finally:
+        mezmo_ledger_hook.call_identity = made
 
 
 def send(event: Mapping[str, Any]) -> None:

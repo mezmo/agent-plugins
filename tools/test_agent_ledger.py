@@ -171,6 +171,39 @@ class AgentLedgerTests(unittest.TestCase):
                 # Governance decided the call with the saved key: no variable named it.
                 self.assertEqual({r["authorization"] for r in self.governance_requests()}, {f"Token {FAKE_KEY}"})
 
+    def test_one_call_has_one_id_in_governance_and_both_ledger_events(self) -> None:
+        # Most of these agents give a call no id that its pre and post hooks share: the hook pairs them, so the
+        # Ledger's decision_id is the one governance decided. Two identical calls still get two ids.
+        for agent, (pre_argv, pre, post_argv, post) in CALLS.items():
+            with self.subTest(agent=agent):
+                self.setUp()
+                self.settings(governance=True)
+                hook = self.install(agent)
+                for _ in range(2):
+                    self.run_hook(hook, pre_argv, pre)
+                    self.run_hook(hook, post_argv, post)
+                decided = [request["body"]["decision_id"] for request in self.governance_requests()]
+                events = self.ledger_events()
+                self.assertEqual([event["event"].rsplit(".", 1)[1] for event in events],
+                                 ["started", "ran", "started", "ran"])
+                ids = [event["extra"].get("decision_id") for event in events]
+                self.assertEqual(ids, [decided[0], decided[0], decided[1], decided[1]])
+                if agent not in ("cursor", "goose"):  # these two fixtures carry the agent's own call id
+                    self.assertNotEqual(decided[0], decided[1])
+                self.assertEqual([event["extra"]["call_id"] for event in events], ids)
+
+    def test_governance_off_still_pairs_the_start_and_end(self) -> None:
+        for agent, (pre_argv, pre, post_argv, post) in CALLS.items():
+            with self.subTest(agent=agent):
+                self.setUp()
+                self.settings(governance=False)
+                hook = self.install(agent)
+                self.run_hook(hook, pre_argv, pre)
+                self.run_hook(hook, post_argv, post)
+                start, end = self.ledger_events()
+                self.assertEqual(start["extra"]["call_id"], end["extra"]["call_id"])
+                self.assertEqual(start["extra"]["request_id"], end["extra"]["request_id"])
+
     def test_output_is_kept_only_for_listed_tools(self) -> None:
         for agent, (_, _, post_argv, post) in CALLS.items():
             if agent in ("antigravity", "windsurf"):

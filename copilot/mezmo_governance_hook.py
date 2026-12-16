@@ -1086,7 +1086,7 @@ def handle_pre_tool_use(
     payload = approval_payload(event, event_name)
     decision = authorize(payload, http=http, clock=clock, sleep=sleep)
     ledger_record(event, "started" if decision.approved else "not_run", outcome="denied",
-                  reason=decision.reason, decided=True)
+                  reason=decision.reason, decided=True, identity=payload)
     if decision.approved:
         return None
     detail = decision.reason or "Policy denied the call."
