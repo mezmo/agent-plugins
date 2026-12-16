@@ -60,6 +60,52 @@ you the command for your own terminal. For the [file install](#install),
 which has no skills, see [Setup](#setup) and
 [Incident investigations](#incident-investigations).
 
+## What Codex does differently
+
+The Codex plugin does what the Claude Code plugin does, with these
+differences. Each comes from Codex itself, checked on Codex CLI 0.177.4 and
+its documentation, unless it says otherwise.
+
+- **You run setup, not Codex.** Claude Code runs setup itself. Codex's
+  sandbox can't write `~/.mezmo`, its own `config.toml` or the Keychain. A
+  command Codex runs takes its input from Codex, not from you, so a token
+  typed there would pass through the model. Codex can ask to run one
+  command outside the sandbox (`approval_policy = "on-request"`), but in
+  plugin 0.8.1 a fresh install refused that, and the sandbox did not reach
+  the Keychain even with extra permissions; that was not tested again on
+  0.177.4. Adding `~/.mezmo` as a writable root would
+  let every command the agent runs change the governance settings. So the
+  skills run only what reads: `--status`, `--preview`, `--scan` and the
+  `--first-pipeline` preview. Each command that writes is one you run in
+  your terminal.
+- **Only you turn protection off.** Claude Code's `/mezmo:off` and
+  `/mezmo:remove` are commands the model can't start. Codex has no such
+  command: `mezmo-off` and `mezmo-remove` are skills Codex never picks on its
+  own (`allow_implicit_invocation: false`), and they hand you the command.
+- **One account per Mezmo environment.** Claude Code can name an account
+  per directory (`MEZMO_ACCOUNT`, `--here`) in a project's
+  `.claude/settings.local.json`. Codex has no safe place for it. A project's
+  `.codex/config.toml` loads only in a trusted project, a profile needs
+  `--profile` on each run, and Codex ignores `profile`, `profiles` and `otel`
+  in a project's config. A project that changes the Mezmo MCP URL gets no
+  token, on purpose (see [The Mezmo MCP](#the-mezmo-mcp)).
+- **Telemetry is per machine, with fixed content.** `--telemetry on` writes
+  Codex's `[otel]` table, which Codex reads only from your own
+  `config.toml`. Prompts and tool output stay out; Claude Code's
+  `--log-prompts` and `--log-tool-details` have no Codex option. It checks
+  the ingestion key's form, not with Mezmo: Codex warns at startup if the
+  helper finds no key, and Mezmo refuses a wrong one.
+- **No `check`.** Claude Code's `check` asks Mezmo whether it accepts the
+  saved keys. Codex setup checks the token when it saves it, and
+  `mezmo-test` proves the rest with the Mezmo MCP and a governed call.
+- **Fewer tool results.** Codex has no `PostToolUseFailure` or
+  `PermissionDenied` hook, and runs `PostToolUse` only for a call it counts
+  as successful: see [What Codex does not report](#what-codex-does-not-report).
+- **The setup notice comes from the hooks.** Claude Code has a
+  `SessionStart` hook that names what's missing. Codex warns "Mezmo isn't
+  set up" once a session from the hooks it already has, and `mezmo-test`
+  names the rest.
+
 ## Setup
 
 Setup runs in your own terminal, not through Codex: the `mezmo-setup` skill
@@ -310,8 +356,8 @@ default_tools_approval_mode = "auto"
   environment.
 - Codex uses one token of each kind per Mezmo environment, so one account
   per environment on a machine. The Claude Code plugin can name an account
-  per directory (`MEZMO_ACCOUNT`); Codex has no per-directory settings to
-  name one.
+  per directory (`MEZMO_ACCOUNT`); Codex has no safe place to name one: see
+  [What Codex does differently](#what-codex-does-differently).
 
 ### Telemetry
 
