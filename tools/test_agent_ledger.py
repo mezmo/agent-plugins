@@ -268,6 +268,25 @@ class AgentLedgerTests(unittest.TestCase):
                 (event,) = self.ledger_events()
                 self.assertIn("secret text", event["extra"]["output"])
 
+    def test_a_cursor_failure_keeps_its_error_where_the_tool_is_kept(self) -> None:
+        # Round 16: postToolUseFailure carries the error in error_message and no tool output; the failed event
+        # dropped it even where keep_output_for names the tool. Kept only there, as any output is.
+        _, _, post_argv, post = CALLS["cursor"]
+        failure = {**{k: v for k, v in post.items() if k != "tool_output"},
+                   "hook_event_name": "postToolUseFailure", "error_message": "secret failure text"}
+        for keep, kept in ((["Read"], True), (["*"], True), (["Write"], False), (None, False)):
+            with self.subTest(keep=keep):
+                self.setUp()
+                self.settings(governance=False, keep_output_for=keep)
+                self.run_hook(self.install("cursor"), post_argv, failure)
+                (event,) = self.ledger_events()
+                self.assertEqual(event["event"], "agent.tool_call.failed")
+                if kept:
+                    self.assertIn("secret failure text", event["extra"]["output"])
+                else:
+                    self.assertNotIn("output", event["extra"])
+                    self.assertNotIn("secret failure text", json.dumps(event))
+
     def test_a_denied_call_is_recorded_not_run(self) -> None:
         pre_argv, pre, _, _ = CALLS["droid"]
         self.settings(governance=True)

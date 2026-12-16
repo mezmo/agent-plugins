@@ -1089,7 +1089,8 @@ def handle_post_tool_use(event: Mapping[str, Any]) -> None:
         or result_has_known_error(response)
     )
     preview = event.get("error_message") if failed and event.get("error_message") else response
-    ledger_record(event, "failed" if failed else "ran", response=response)
+    # A failure's output is its error_message (postToolUseFailure has no tool output): kept where the tool is.
+    ledger_record(event, "failed" if failed else "ran", response=preview)
     append_audit(
         {
             "ts": datetime.now(timezone.utc).isoformat(),
