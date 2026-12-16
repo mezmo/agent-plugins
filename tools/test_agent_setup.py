@@ -1378,32 +1378,46 @@ class SetupTests(unittest.TestCase):
     def test_turning_the_ledger_off_never_needs_the_ledger_up(self) -> None:
         # sd:13342 round 24: setup --ledger off checked the token with the Ledger first, so with the Ledger down
         # (503) it stopped before it saved the switch: recording could not be turned off. A Ledger left off, as
-        # saved, is the same. Governance's own checks still run.
+        # saved, is the same. Governance's own checks still run. Round 25: a run that saves a new token still
+        # checks it, with Governance off too: a typo replaced the shared token unchecked. With the Ledger down
+        # that run changes nothing.
         cases = {
-            "--ledger off, new token": (("--ledger", "off"), {}, True),
-            "--no-ledger, kept token": (("--no-ledger",), {}, False),
-            "saved off, kept token": ((), {"ledger": False}, False),
+            # name: (flags, saved, new token, Ledger status, exit code)
+            "--no-ledger, kept token": (("--no-ledger",), {}, None, 503, 0),
+            "saved off, kept token": ((), {"ledger": False}, None, 503, 0),
             "--no-ledger, governance on": (("--no-ledger",), {"governance": {"HOST": True},
-                                                              "governance_credential": {"HOST": "pat"}}, False),
+                                                              "governance_credential": {"HOST": "pat"}}, None, 503, 0),
+            "--ledger off, new token, Ledger up": (("--ledger", "off"), {}, FAKE_TOKEN, 202, 0),
+            "--ledger off, new token, Ledger down": (("--ledger", "off"), {}, FAKE_TOKEN, 503, 1),
+            "--ledger off, typo": (("--ledger", "off"), {}, "sts_fake-typo-token-0013", 202, 1),
         }
-        for name, (flags, saved, new) in cases.items():
+        for name, (flags, saved, new, status, exit_code) in cases.items():
             with self.subTest(case=name):
                 self.setUp()
                 config = {key: ({self.host: value["HOST"]} if isinstance(value, dict) else value)
                           for key, value in saved.items()}
                 self.save({"key_store": "file", **config}, OLD_TOKEN)
-                self.server.ledger_status = 503
+                self.server.ledger_status = status
+                self.server.refused_keys = {"sts_fake-typo-token-0013"}
                 connect = mock.Mock(return_value=None)
                 self.patch(mezmo_setup, "connect_agent", connect)
                 self.answers.append("y" if new else "")
                 if new:
-                    self.typed.append(FAKE_TOKEN)
+                    self.typed.append(new)
+                before = tree(self.home)
                 code, out, err = self.setup("cursor", *flags)
                 ledger = [r for r in self.server.requests if r["path"].startswith("/v1/audit/events")]
-                self.assertEqual(code, 0, f"exit {code} config ledger {self.config().get('ledger')}: {out + err}")
+                saved_key = self.key_file().read_text().strip()
+                self.assertEqual(code, exit_code, f"exit {code} key {saved_key}: {out + err}")
+                if exit_code:
+                    self.assertIn("Nothing was saved or changed.", err)
+                    self.assertEqual(tree(self.home), before)
+                    self.assertNotIn(str(new), out + err)
+                    continue
                 self.assertIs(self.config()["ledger"], False)
-                self.assertEqual(ledger, [])
-                self.assertEqual(self.key_file().read_text().strip(), FAKE_TOKEN if new else OLD_TOKEN)
+                # A kept token is never sent to the Ledger; a new one is checked there before it is saved.
+                self.assertEqual(len(ledger), 1 if new else 0)
+                self.assertEqual(saved_key, new or OLD_TOKEN)
                 self.assertEqual(connect.call_count, int("governance" in saved))
 
     def test_turning_governance_off_never_needs_governance_up(self) -> None:
