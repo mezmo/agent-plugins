@@ -131,6 +131,20 @@ def ask_yes(ask: Callable[[str], str], prompt: str, default: bool) -> bool:
     return default if not answer else answer.startswith("y")
 
 
+# A token pasted with its scheme: the MCP entries put "Token " in front of the variable, so a saved scheme
+# would make the header "Token Token <key>". The Ledger and governance add the scheme themselves too.
+SCHEMES = ("token ", "bearer ")
+
+
+def bare_token(token: str) -> str:
+    """The token without a leading `Token ` or `Bearer `, as typed or saved."""
+    token = token.strip()
+    for scheme in SCHEMES:
+        if token.lower().startswith(scheme):
+            return token[len(scheme):].strip()
+    return token
+
+
 def read_token(host: str, ask: Callable[[str], str], ask_hidden: Optional[Callable[[str], str]],
                interactive: bool) -> Tuple[str, bool]:
     """(the token to use, whether it is the one already saved). Raises SetupError with nothing to save."""
@@ -145,6 +159,10 @@ def read_token(host: str, ask: Callable[[str], str], ask_hidden: Optional[Callab
     elif saved:
         replace = interactive and ask_yes(ask, f"A personal access token is saved for {host}. Replace it?", False)
         if not replace:
+            if bare_token(saved) != saved.strip():
+                # The same token, saved again without its scheme, so the MCP header names it once.
+                print(f"ok    saving the personal access token for {host} again without its scheme")
+                return mezmo_setup.check_key(bare_token(saved)), False
             print(f"ok    keeping the personal access token saved for {host}")
             return mezmo_setup.check_key(saved), True
     typed = mezmo_settings.ask_hidden("Mezmo personal access token (hidden): ", ask_hidden)
@@ -152,7 +170,7 @@ def read_token(host: str, ask: Callable[[str], str], ask_hidden: Optional[Callab
         raise mezmo_setup.SetupError(
             f"no personal access token to save for {host}: run this in a terminal, where setup asks for it"
             f" without showing it ({mezmo_settings.PAT_WHERE})")
-    return mezmo_setup.check_key(typed), False
+    return mezmo_setup.check_key(bare_token(typed)), False
 
 
 # Beside the copies, the hash of each file setup wrote: a later run replaces or deletes only those, or one that

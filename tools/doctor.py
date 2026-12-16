@@ -659,14 +659,15 @@ OWN_SETUP = ("claude-code", "codex")
 
 def reads_saved_settings(agent: str) -> bool:
     """Whether the agent's hook reads what `setup <agent>` saved, not the shell variables: the Ledger adapter is
-    beside its hook and ~/.mezmo/config.json is there (tools/mezmo_agent_ledger.py saved_settings)."""
+    beside its hook, and the hook's own rule holds: neither variable is set and ~/.mezmo/config.json is there."""
     import agent_setup
+    import mezmo_agent_ledger
 
     folder = agent_setup.hook_folder(agent) if agent in agent_setup.AGENTS else None
     if folder is None or not (folder / "mezmo_agent_ledger.py").is_file():
         return False
-    config = codex_settings.read_config()
-    return config is not None and not config.get("unreadable")
+    # The one rule (tools/mezmo_agent_ledger.py saved_settings): one variable set means the hook reads both.
+    return mezmo_agent_ledger.saved_settings()
 
 
 def check_settings(report: Report, agents: tuple = ()) -> bool:

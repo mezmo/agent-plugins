@@ -193,6 +193,27 @@ class SetupTests(unittest.TestCase):
         folder = self.home / HOOK_FOLDERS["cursor"]
         self.assertEqual([name for name in LEDGER_NAMES if (folder / name).exists()], [])
 
+    def test_a_token_given_with_its_scheme_is_saved_without_it(self) -> None:
+        # The MCP entries say `Token ${MEZMO_MCP_TOKEN}`: a saved scheme would send `Token Token <key>`.
+        for scheme in ("Token ", "Bearer ", "bearer "):
+            with self.subTest(scheme=scheme, how="typed"):
+                shutil.rmtree(self.home)
+                self.home.mkdir()
+                self.typed.append(scheme + FAKE_TOKEN)
+                code, out, err = self.setup("cursor", "--governance", "off")
+                self.assertEqual(code, 0, out + err)
+                self.assertEqual(self.key_file().read_text().strip(), FAKE_TOKEN)
+            with self.subTest(scheme=scheme, how="saved"):
+                shutil.rmtree(self.home)
+                self.home.mkdir()
+                self.save({"key_store": "file"}, scheme + OLD_TOKEN)
+                mezmo_settings._cached_key.cache_clear()
+                code, out, err = self.setup("cursor", "--governance", "off")
+                self.assertEqual(code, 0, out + err)
+                self.assertEqual(self.key_file().read_text().strip(), OLD_TOKEN)
+        self.assertEqual({request["authorization"] for request in self.server.requests},
+                         {f"Token {FAKE_TOKEN}", f"Token {OLD_TOKEN}"})
+
     # --- files setup did not write (sd:13342 round 2, class A) --------------------------------------
 
     def test_a_helper_setup_did_not_write_stays(self) -> None:

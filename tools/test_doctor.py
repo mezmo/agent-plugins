@@ -269,6 +269,18 @@ class SettingsTests(DoctorTestCase):
         line = self.assertStatus(result, "MEZMO_GOVERNANCE_URL", "info")
         self.assertIn("Cursor reads the settings setup saved", line)
 
+    def test_one_variable_set_means_the_hook_reads_both(self) -> None:
+        # The hook reads the variables once either is set (mezmo_agent_ledger.saved_settings): the missing token
+        # is a failure, not saved settings.
+        self.agent("cursor-agent", "2026.10.14")
+        self.set_up_mezmo()
+        self.copy_hook("cursor", ".cursor/hooks/mezmo_governance_hook.py")
+        self.copy_hook("tools", ".cursor/hooks/mezmo_agent_ledger.py", "mezmo_agent_ledger.py")
+        result = self.doctor(MEZMO_GOVERNANCE_URL=self.stub.url, MEZMO_GOVERNANCE_TOKEN=None)
+        line = self.assertStatus(result, "MEZMO_GOVERNANCE_TOKEN", "FAIL")
+        self.assertIn("Cursor read it", line)
+        self.assertNotIn("reads the settings setup saved", result.stdout)
+
     def test_http_is_refused_except_for_a_local_mock(self) -> None:
         cases = [
             ("http://api.example.test/governance/workflow/authorize", "FAIL"),
