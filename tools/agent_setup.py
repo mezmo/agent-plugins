@@ -74,6 +74,7 @@ def hook_folder(agent: str) -> Optional[Path]:
 def parse(args: List[str]) -> Options:
     """The options after `setup <agent>`. Raises ValueError for one setup does not take."""
     preview, governance, url = False, None, None
+    seen: set = set()
     rest = list(args)
     while rest:
         name = rest.pop(0)
@@ -82,6 +83,10 @@ def parse(args: List[str]) -> Options:
             name, value = name.split("=", 1)
         if name not in OPTIONS:
             raise ValueError(f"setup: unknown option {name}; it takes {', '.join(OPTIONS)}")
+        if name in seen:
+            # Setup would read the last one, while a retry line quotes each: one never checked could hold a secret.
+            raise ValueError(f"setup: give {name} once")
+        seen.add(name)
         if OPTIONS[name] and value is None:
             if not rest:
                 raise ValueError(f"setup: {name} needs a value")

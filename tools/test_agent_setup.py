@@ -289,6 +289,26 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(self.prompts, [])
         self.assertEqual(tree(self.home), {})
 
+    def test_an_option_given_twice_is_refused_before_any_retry_names_it(self) -> None:
+        # The retry line quotes every word given, while setup reads the last of a repeated option: a first
+        # --mcp-url holding a secret was never checked, yet went into nextStep (sd:13342 round 4).
+        secret = "https://mcp.example.test/mcp?q8k=v6z"
+        for twice in (["--mcp-url", secret, "--mcp-url", "https://mcp.example.test/mcp"],
+                      [f"--mcp-url={secret}", "--mcp-url=https://mcp.example.test/mcp"],
+                      ["--governance", "on", "--governance", "off"], ["--preview", "--preview"]):
+            for as_json in ((), ("--json",)):
+                with self.subTest(twice=twice, json=bool(as_json)):
+                    out, err = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        code = cli.main(["setup", "cursor", *twice, *as_json])
+                    shown = out.getvalue() + err.getvalue()
+                    self.assertEqual(code, 2, shown)
+                    self.assertIn("once", shown)
+                    for part in ("q8k", "v6z"):
+                        self.assertNotIn(part, shown)
+        self.assertEqual(self.prompts, [])
+        self.assertEqual(tree(self.home), {})
+
     # --- the TypeScript plugins after setup (sd:13342 round 2, class B) ----------------------------
 
     def plugin_call(self, agent: str) -> Optional[str]:
