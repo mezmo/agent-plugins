@@ -357,19 +357,27 @@ def stale_manual_copy(agent: str) -> Optional[Path]:
 
 def check_governance_key(base: str, host: str, token: str, kept: bool, send: Callable) -> None:
     """Governance is on for host: check the key it will send, as Codex setup does before it saves one
-    (codex/mezmo_setup.py check_keys_in_use, agent_or_service_token). Raises SetupError."""
+    (codex/mezmo_setup.py check_keys_in_use, agent_or_service_token), whether setup keeps it or saves a new one: a
+    kept key may have been revoked since, and the hooks would then block every call (round 14). Raises
+    SetupError."""
     now = mezmo_settings.governance_key(host)
     if now.kind == mezmo_settings.PAT:
-        if not kept:
-            # Governance sends this token next: it needs its agent, or every governed call is blocked.
-            mezmo_setup.connect_agent(base, token, send, host)
-    elif now.problem:
+        # Governance sends this token next: it needs its agent and the test call, or every governed call is blocked.
+        mezmo_setup.connect_agent(base, token, send, host)
+        return
+    if now.problem:
         # The service token governance sends is not saved, or can't be read: every governed call is blocked, so
         # setup must not end ok, whichever personal access token it saves.
         raise mezmo_setup.SetupError(
             f"Mezmo Governance is on for {host} and sends the governance service token, but {now.problem}."
             " Save or fix it, then run setup again")
-    elif not kept:
+    try:
+        mezmo_setup.check_governance(base, mezmo_setup.check_key(now.key.value), send)
+    except mezmo_setup.ServiceTokenRefused as error:
+        raise mezmo_setup.SetupError(
+            f"Mezmo Governance is on for {host} and sends the governance service token, but {error}."
+            " Save a new one with Claude Code's or Codex's setup, then run setup again") from error
+    if not kept:
         # Governance stays on the service token: another account's token would get this account's tool calls.
         print(f"ok    both tokens are account {mezmo_setup.same_account(base, token, now.key.value, send)}")
 

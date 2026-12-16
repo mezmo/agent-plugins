@@ -952,6 +952,9 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(code, 0, out + err)
         self.assertIs(self.config()["governance"][self.host], True)
         self.assertNotIn("setup codex", out + err)
+        # Governance stays on: the kept token's agent is checked, as for any run that leaves it on (round 14).
+        connect.assert_called_once()
+        connect.reset_mock()
         found = re.search(r"`(\./mezmo-governance setup cursor [^`]*)`", out)
         self.assertIsNotNone(found, out)
         printed = shlex.split(found.group(1))
@@ -1040,6 +1043,8 @@ class SetupTests(unittest.TestCase):
                 service = self.home / ".mezmo" / "keys" / f"{self.host.replace(':', '_')}.governance"
                 service.write_text("sts_fake-service-token-0003\n")
                 service.chmod(0o600)
+                # Mezmo takes the service token: a poll for a made-up decision is 404 (round 14's check).
+                self.server.poll_answer = None
                 mezmo_settings._cached_key.cache_clear()
                 same = mock.Mock(side_effect=mezmo_setup.SetupError("the two tokens are in two accounts")
                                  if other else None, return_value="acct")
@@ -1084,6 +1089,55 @@ class SetupTests(unittest.TestCase):
                     self.assertNotIn("sts_fake-service-token-0004", out + err)
                     self.assertEqual(tree(self.home), before)
                     connect.assert_not_called()
+
+    def test_governance_kept_on_checks_the_kept_credentials_it_will_send(self) -> None:
+        # Round 14: with governance on and the personal access token kept, setup checked nothing governance
+        # sends: a revoked service token, or a token whose agent is gone, ended ok and the hooks then blocked
+        # every call. Now the key the hooks send is checked, kept or new, before any write.
+        service_key = "sts_fake-service-token-0005"
+        for credential in ("service token", "personal access token"):
+            for revoked in (True, False):
+                with self.subTest(credential=credential, revoked=revoked):
+                    self.setUp()
+                    config = {"key_store": "file", "governance": {self.host: True}}
+                    if credential == "service token":
+                        self.save(config, OLD_TOKEN)
+                        service = self.home / ".mezmo" / "keys" / f"{self.host.replace(':', '_')}.governance"
+                        service.write_text(service_key + "\n")
+                        service.chmod(0o600)
+                        self.server.poll_answer = None
+                        if revoked:
+                            self.server.refused_keys = {service_key}
+                    else:
+                        self.save({**config, "governance_credential": {self.host: "pat"}}, OLD_TOKEN)
+                    mezmo_settings._cached_key.cache_clear()
+                    connect = mock.Mock(side_effect=mezmo_setup.SetupError("Mezmo refused the agent")
+                                        if revoked else None)
+                    same = mock.Mock(return_value="acct")
+                    self.patch(mezmo_setup, "connect_agent", connect)
+                    self.patch(mezmo_setup, "same_account", same)
+                    # Pi as the finding ran it; the stand-in installs nothing, so no pi is needed on PATH.
+                    self.patch(cli, "INSTALLERS", {**cli.INSTALLERS, "pi": cli.Installer(lambda: "manual", list,
+                                                                                          list, "")})
+                    self.answers.append("")
+                    before = tree(self.home)
+                    code, out, err = self.setup("pi", "--governance", "on")
+                    self.assertEqual(code, 1 if revoked else 0, out + err)
+                    self.assertNotIn(service_key, out + err)
+                    if revoked:
+                        self.assertEqual(tree(self.home), before)
+                        self.assertIn("Nothing was saved or changed", err)
+                    probes = [r for r in self.server.requests if "/governance/" in r["path"]]
+                    if credential == "service token":
+                        connect.assert_not_called()
+                        self.assertEqual(len(probes), 1, self.server.requests)
+                        self.assertIn(service_key, probes[0]["authorization"])
+                        if revoked:
+                            self.assertIn("governance service token", err)
+                    else:
+                        connect.assert_called_once()
+                        self.assertEqual(connect.call_args.args[1], OLD_TOKEN)
+                    same.assert_not_called()
 
     def test_unreadable_settings_are_refused_before_any_write(self) -> None:
         mezmo = self.home / ".mezmo"

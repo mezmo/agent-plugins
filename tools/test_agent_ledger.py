@@ -77,7 +77,10 @@ class StandIn(ThreadingHTTPServer):
         self.ledger_delay = 0.0
         # Governance's answer to the POST, and to a poll: 503 is unavailable, 207 sent for approval.
         self.governance_status = 200
-        self.poll_answer: dict = {"status": "pending"}
+        # None: a poll for a decision Mezmo never recorded, 404 (the setup and doctor key check).
+        self.poll_answer: Optional[dict] = {"status": "pending"}
+        # Keys Mezmo refuses, 401, as a revoked token is.
+        self.refused_keys: set = set()
         self.requests: List[dict] = []
 
 
@@ -89,7 +92,9 @@ class Handler(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(length) or b"null")
         self.server.requests.append(
             {"path": self.path, "authorization": self.headers.get("Authorization"), "body": body})
-        if self.path.startswith("/v1/audit/events"):
+        if self.refused():
+            status, answer = 401, {"error": "unauthorized"}
+        elif self.path.startswith("/v1/audit/events"):
             time.sleep(self.server.ledger_delay)
             status, answer = self.server.ledger_status, {"accepted": len(body)}
         elif self.server.governance_status != 200:
@@ -101,7 +106,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         self.server.requests.append({"path": self.path, "authorization": self.headers.get("Authorization"),
                                      "body": None})
-        self.answer(200, self.server.poll_answer)
+        if self.refused():
+            self.answer(401, {"error": "unauthorized"})
+        elif self.server.poll_answer is None:
+            self.answer(404, {"error": "not found"})
+        else:
+            self.answer(200, self.server.poll_answer)
+
+    def refused(self) -> bool:
+        sent = self.headers.get("Authorization") or ""
+        return any(key in sent for key in self.server.refused_keys)
 
     def answer(self, status: int, answer: Any) -> None:
         data = json.dumps(answer).encode()
