@@ -124,8 +124,20 @@ def stop_json(stop: Stop, command: str) -> dict:
     }
 
 
+def secret_start(text: str) -> int:
+    """The length of TEXT's longest end that begins a kept secret, which the next write may complete."""
+    longest = 0
+    for secret in SECRETS:
+        for size in range(min(len(secret) - 1, len(text)), longest, -1):
+            if text.endswith(secret[:size]):
+                longest = size
+                break
+    return longest
+
+
 class Capture(io.TextIOBase):
-    """sys.stdout under run_json: text goes on to TARGET, and the stops and FAIL lines are kept."""
+    """sys.stdout or sys.stderr under run_json and run_text: text goes on to TARGET, each line masked whole, and
+    the stops and FAIL lines are kept."""
 
     def __init__(self, target: TextIO) -> None:
         super().__init__()
@@ -133,26 +145,34 @@ class Capture(io.TextIOBase):
         self.stops: List[Stop] = []
         self.fails: List[str] = []
         self.partial = ""
-        self.shown = 0  # how much of PARTIAL a flush already wrote
+        self.shown = ""  # what a flush already wrote of the open line, masked
 
     def writable(self) -> bool:
         return True
 
+    def show(self, text: str, end: str = "") -> None:
+        """Write TEXT, the open line up to here, masked whole; only what was not shown yet goes out."""
+        masked = mask(text)
+        if masked.startswith(self.shown):
+            self.target.write(masked[len(self.shown):] + end)
+        else:
+            # A secret completed across what was shown: never its rest, the whole line again on its own line.
+            self.target.write("\n" + masked + end)
+        self.shown = "" if end else masked
+
     def write(self, text: str) -> int:
-        # Whole lines only, each masked: a secret split across two writes is still whole in its line.
+        # Each line masked whole: a secret split across two writes, or a flush, is still whole in its line.
         *lines, self.partial = (self.partial + text).split("\n")
         for line in lines:
-            self.target.write(mask(line[self.shown:]) + "\n")
-            self.shown = 0
+            self.show(line, "\n")
         self.fails.extend(line[len("FAIL  "):] for line in lines if line.startswith("FAIL  "))
         return len(text)
 
     def flush(self) -> None:
         # A line with no newline yet is a prompt: input() flushes before it reads, and the person must see the
-        # question before answering it. The line is still read whole for its FAIL.
-        if len(self.partial) > self.shown:
-            self.target.write(mask(self.partial[self.shown:]))
-            self.shown = len(self.partial)
+        # question before answering it. Its end that could begin a secret waits for the rest of the line.
+        if self.partial:
+            self.show(self.partial[:len(self.partial) - secret_start(self.partial)])
         self.target.flush()
 
     def close_line(self) -> None:
@@ -170,8 +190,9 @@ def run_json(command: str, handler: Callable[[], int], default: Stop, extra: Opt
     sys.stdout.flush()
     saved = os.dup(1)
     os.dup2(2, 1)  # a child process writes to fd 1 itself
-    real, capture = sys.stdout, Capture(sys.stderr)
-    sys.stdout = capture  # type: ignore[assignment]
+    real, real_err = sys.stdout, sys.stderr
+    capture, errors = Capture(real_err), Capture(real_err)
+    sys.stdout, sys.stderr = capture, errors  # type: ignore[assignment]
     try:
         code = handler()
     except Exception as error:  # noqa: BLE001 - one object even then; the traceback stays on stderr
@@ -180,7 +201,10 @@ def run_json(command: str, handler: Callable[[], int], default: Stop, extra: Opt
         code = 1
     finally:
         capture.close_line()
-        sys.stdout = real
+        errors.close_line()
+        sys.stdout, sys.stderr = real, real_err
+        # A FAIL written to stderr is a reason too: it goes into the object, masked like every line.
+        capture.fails.extend(errors.fails)
         sys.stderr.flush()
         os.dup2(saved, 1)
         os.close(saved)
@@ -200,14 +224,17 @@ def run_text(handler: Callable[[], int]) -> int:
     """Run HANDLER with each line it prints on stdout masked, as run_json masks them for --json: a line can
     quote a server's name, rule or error text, which can echo a key. A child process writes to fd 1 itself."""
     sys.stdout.flush()
-    real, capture = sys.stdout, Capture(sys.stdout)
-    sys.stdout = capture  # type: ignore[assignment]
+    real, real_err = sys.stdout, sys.stderr
+    capture, errors = Capture(real), Capture(real_err)
+    sys.stdout, sys.stderr = capture, errors  # type: ignore[assignment]
     try:
         return handler()
     finally:
         capture.close_line()
-        sys.stdout = real
+        errors.close_line()
+        sys.stdout, sys.stderr = real, real_err
         real.flush()
+        real_err.flush()
 
 
 def emit_stop(stop: Stop, command: str, as_json: bool, out: Optional[TextIO] = None) -> None:

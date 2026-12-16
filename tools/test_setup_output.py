@@ -246,6 +246,28 @@ sys.exit(so.run_text(handler))
 """
 
 
+SPLIT = r"""
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import setup_output as so
+secret = sys.argv[2]
+so.keep_secret(secret)
+def handler(at):
+    def run():
+        for stream in (sys.stdout, sys.stderr):
+            stream.write("x " + secret[:at])
+            stream.flush()
+            stream.write(secret[at:] + " y\n")
+            stream.flush()
+        print("FAIL  stderr " + secret + " reason", file=sys.stderr)
+        return 1
+    return run
+for at in range(len(secret) + 1):
+    so.run_text(handler(at))
+    so.run_json("x", handler(at), so.Stop("x failed", "fixed"))
+"""
+
+
 class PromptTests(unittest.TestCase):
     """A question shows before setup waits for its answer, with or without --json (sd:13342)."""
 
@@ -264,6 +286,22 @@ class PromptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Replace it? [y/N]: <read>\n", result.stderr)
         self.assertEqual(json.loads(result.stdout), {"ok": True, "command": "x"})
+
+    def test_a_secret_split_at_any_offset_by_a_flush_is_never_shown(self) -> None:
+        # A flush between two writes that split a kept secret: no part of it reaches stdout or stderr, with or
+        # without --json (sd:13342 round 5).
+        secret = "sts_fake-split-secret-0005"
+        result = subprocess.run([sys.executable, "-c", SPLIT, str(Path(so.__file__).parent), secret],
+                                capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        shown = result.stdout + result.stderr
+        for size in range(so.MIN_SECRET, len(secret) + 1):
+            for start in range(0, len(secret) - size + 1):
+                self.assertNotIn(secret[start:start + size], shown)
+        self.assertEqual(shown.count("x *** y"), 4 * (len(secret) + 1), shown)
+        # Under --json the FAIL written to stderr is the reason in the object, masked.
+        objects = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+        self.assertEqual({o["failed"] for o in objects}, {"stderr *** reason"})
 
     def test_a_flushed_line_is_still_masked_and_read_for_its_fail(self) -> None:
         out = io.StringIO()
