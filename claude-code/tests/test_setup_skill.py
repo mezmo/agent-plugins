@@ -282,6 +282,14 @@ class SetupSkillTests(unittest.TestCase):
         self.assertNotIn("--key ", self.text.replace("--key-file", ""))
         self.assertNotIn("--use-saved-key", self.text)
 
+    def test_the_steps_that_bring_governance_along_keep_the_credential_asked_for(self) -> None:
+        # The printed set --governance on carries no --governance-credential: run as printed, it picked the service
+        # token where the user asked for the personal access token, and with it another agent's policy.
+        text = SKILL.read_text(encoding="utf-8")
+        section = text[text.index("### A move away from governance"):]
+        section = section[:section.index("\n### ", 1)]
+        self.assertIn("`--governance-credential`, add it to the printed `set --governance on`", section)
+
     def test_a_plain_request_starts_it_and_its_words_become_the_arguments(self) -> None:
         # sd:14376: "set up Mezmo for this directory with this MCP URL" is enough; no slash command to type.
         front = SKILL.read_text(encoding="utf-8").split("---\n", 2)[1]
