@@ -3700,6 +3700,71 @@ class TelemetryTests(NonInteractiveCase):
         self.assertEqual(mezmo_settings.read_key(mezmo_settings.KEY_FILE, mezmo_setup.OTEL_KIND, mezmo_setup.OTEL_HOST),
                          INGESTION_KEY)
 
+    def test_a_stop_after_the_key_is_saved_writes_no_otel_and_a_rerun_finishes(self) -> None:
+        def broken(*args: Any) -> None:
+            raise OSError("test: disk full")
+
+        with patch.object(mezmo_setup, "install_files", broken):
+            code, out = self.run_main("--telemetry", "on", "--ingestion-key-file", str(self.key_file(INGESTION_KEY)))
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL", out)
+        self.assertIn("disk full", out)
+        self.assertEqual(self.codex_config(), OTHER_CONFIG)
+        # The rerun, with no key file and no terminal, keeps the key the first run saved and finishes.
+        code, out = self.run_main("--telemetry", "on")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(Path(self.otel()["headers_helper"]).parent, self.dir / "codex-otel")
+
+    def test_a_stop_after_the_helper_is_installed_leaves_config_toml_and_a_rerun_finishes(self) -> None:
+        def broken(*args: Any) -> None:
+            raise OSError("test: read-only file system")
+
+        with patch.object(mezmo_setup, "write_codex_config", broken):
+            code, out = self.run_main("--telemetry", "on", "--ingestion-key-file", str(self.key_file(INGESTION_KEY)))
+        self.assertEqual(code, 1, out)
+        self.assertEqual(self.codex_config(), OTHER_CONFIG)
+        code, out = self.run_main("--telemetry", "on")
+        self.assertEqual(code, 0, out)
+        self.assertIn("headers_helper", self.otel())
+
+    def test_off_stopped_after_the_table_goes_finishes_on_a_rerun(self) -> None:
+        self.assertEqual(self.run_main("--telemetry", "on", "--ingestion-key-file",
+                                       str(self.key_file(INGESTION_KEY)))[0], 0)
+
+        def refused(*args: Any) -> bool:
+            raise mezmo_settings.SettingsError("test: the store refused")
+
+        with patch.object(mezmo_settings, "delete_key", refused):
+            code, out = self.run_main("--telemetry", "off")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(self.otel(), {})
+        code, out = self.run_main("--telemetry", "off")
+        self.assertEqual(code, 0, out)
+        mezmo_settings._cached_key.cache_clear()
+        self.assertIsNone(mezmo_settings.saved_key(mezmo_setup.OTEL_KIND, mezmo_setup.OTEL_HOST).value)
+        self.assertFalse((self.dir / "codex-otel").exists())
+
+    def test_remove_keeps_config_json_when_the_store_refuses_the_ingestion_key(self) -> None:
+        self.assertEqual(self.run_main("--telemetry", "on", "--ingestion-key-file",
+                                       str(self.key_file(INGESTION_KEY)))[0], 0)
+        real = mezmo_settings.delete_key
+
+        def refuse_telemetry(store: str, kind: str, host: str) -> bool:
+            if kind == mezmo_setup.OTEL_KIND:
+                raise mezmo_settings.SettingsError("test: the store refused")
+            return real(store, kind, host)
+
+        with patch.object(mezmo_settings, "delete_key", refuse_telemetry):
+            code, out = self.run_main("--remove")
+        self.assertEqual(code, 1, out)
+        # config.json stays, so running --remove again still knows which store holds the key.
+        self.assertTrue(mezmo_settings.config_path().exists())
+        code, out = self.run_main("--remove")
+        self.assertEqual(code, 0, out)
+        mezmo_settings._cached_key.cache_clear()
+        self.assertIsNone(mezmo_settings.saved_key(mezmo_setup.OTEL_KIND, mezmo_setup.OTEL_HOST).value)
+        self.assertEqual(self.otel(), {})
+
     def test_the_helper_prints_the_saved_key_as_codex_wants_it(self) -> None:
         self.assertEqual(self.run_main("--telemetry", "on", "--ingestion-key-file",
                                        str(self.key_file(INGESTION_KEY)))[0], 0)

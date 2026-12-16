@@ -842,7 +842,11 @@ def telemetry_on(key_file: Optional[Path], skip_codex_check: bool) -> int:
     if key is not None:
         store = store_key(OTEL_KIND, OTEL_HOST, key, store)
         print(f"ok    saved the ingestion key in {store_name(store, OTEL_KIND, OTEL_HOST)}; it is never shown")
-    install_otel_helper()
+    try:
+        install_otel_helper()
+    except OSError as error:
+        raise SetupError(f"could not install the telemetry helper in {otel_dir()}: {error}; config.toml is unchanged,"
+                         " and running this again keeps the saved key") from error
     backup = edit_otel(True)
     print(f"ok    Codex sends its OpenTelemetry logs, traces and metrics to {OTEL_ENDPOINT}: [otel] in {path}"
           + (f" (the previous file is in {backup})" if backup else ", unchanged"))
@@ -1751,6 +1755,13 @@ def remove() -> int:
                 return 1
             if found:
                 print(f"deleted the {kind} key for {host} from {store_name(store, kind, host)}")
+    try:
+        # The ingestion key too, while config.json still names its store.
+        if mezmo_settings.delete_key(store, OTEL_KIND, OTEL_HOST):
+            print(f"deleted the ingestion key from {store_name(store, OTEL_KIND, OTEL_HOST)}")
+    except mezmo_settings.SettingsError as error:
+        print(f"FAIL  could not delete the ingestion key: {error}. Nothing else was removed.", file=sys.stderr)
+        return 1
     path = mezmo_settings.config_path()
     if os.path.lexists(path):
         path.unlink()
