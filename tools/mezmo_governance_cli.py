@@ -2111,8 +2111,15 @@ def setup_line(options: Sequence[str], keep_key: bool) -> str:
     given = []
     for name, words in pairs:
         if name not in drop:
-            given += [name, KEY_FILE_AGAIN] if deleted and name in files else words
+            given += [name, KEY_FILE_AGAIN] if deleted and name in files and not still_there(words) else words
     return command_line("setup", "codex", *given, *(["--keep-key"] if keep_key else []))
+
+
+def still_there(words: Sequence[str]) -> bool:
+    """Whether the key file an option names is there after setup: it deletes only a file create-key-file made, and
+    keeps a person's own with a warning. A kept file is named again, never called deleted."""
+    path = words[1] if len(words) > 1 else words[0].partition("=")[2]
+    return bool(path) and os.path.isfile(os.path.expanduser(path))
 
 
 def with_refill(stop: setup_output.Stop) -> setup_output.Stop:

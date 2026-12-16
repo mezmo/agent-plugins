@@ -135,7 +135,9 @@ AskUserQuestion call:
   `--governance on`. Then run the commands it printed, in order and as printed. When the first is a
   `save-key`, that account's token must be on the clipboard, as step 3 says; the one a refused
   `save-key` just read is still there. These commands stand in for the `url` command here, the
-  `save-key` in section 4 and the `set --governance on` in section 5. Stop at the first that fails and
+  `save-key` in section 4 and the `set --governance on` in section 5. When the arguments name
+  `--governance-credential`, add it to the printed `set --governance on`, as section 5 does: without it,
+  `set` picks the credential itself. Stop at the first that fails and
   relay it: this directory is still where it was, and still checked.
 - **Move without governance.** Show the user the command for their own terminal. It asks them before it
   goes on. Don't run it yourself, and don't answer its question for them.

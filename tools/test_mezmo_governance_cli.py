@@ -1635,6 +1635,19 @@ class CommandTests(CliTestCase):
         self.assertIn("FILE", stop.need)
         self.assertIsNone(command_problem(stop.next_step))
 
+    def test_a_key_file_setup_kept_is_named_again_and_never_called_deleted(self) -> None:
+        # Setup deletes only a file create-key-file made: a person's own key file stays, with a warning. The retry
+        # names it again, and never says --delete-key-file deleted it.
+        with tempfile.TemporaryDirectory() as folder:
+            kept = os.path.join(folder, "pat")
+            with open(kept, "w", encoding="utf-8") as handle:
+                handle.write("x")
+            refused = "FAIL  Mezmo did not accept the personal access token (HTTP 401). Nothing was saved.\n"
+            stop = cli.setup_stop(refused, ["--governance", "on", "--key-file", kept, "--delete-key-file"])
+            self.assertIn(f"--key-file {kept}", stop.next_step)
+            self.assertNotIn(cli.KEY_FILE_AGAIN + " ", stop.next_step + " ")
+            self.assertNotIn("deleted the key files", stop.need)
+
     def test_no_retry_names_a_key_file_setup_deleted(self) -> None:
         # --delete-key-file deletes the files on failure too. Each retry keeps a saved key with --keep-key and
         # names the option of a key not saved with FILE, for the person to write again: never the deleted path,
