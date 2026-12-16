@@ -388,12 +388,17 @@ tool_result = { max_bytes = 0 }
   hold secrets or customer data. Prompts stay out by default
   (`log_user_prompt`).
 - Setup backs up `config.toml` first. It stops, and saves nothing, at
-  `[otel]` settings it did not write. `--preview --telemetry on` shows the
-  table and where the key goes, and writes nothing.
+  `[otel]` settings it did not write, in any TOML form: a table, a dotted
+  key such as `otel.environment`, an inline table or a sub-table.
+  `--preview --telemetry on` shows the table and where the key goes, and
+  writes nothing.
 - Codex reads `[otel]` only from your own `config.toml`, never from a
   project's, so telemetry is per machine.
 - `--telemetry off` deletes the table setup wrote, the key and the helper;
-  `--remove` does too. Quit Codex completely and start it again for either
+  `--remove` does too. If someone added settings inside or beside that
+  table, such as an `[otel.resource]` sub-table, both stop and change
+  nothing, so the settings aren't lost: remove them, or the whole table,
+  yourself. The same holds for the `mezmo` MCP entry. Quit Codex completely and start it again for either
   to apply.
 
 Checked on Codex CLI 0.177.4 against a local OTLP collector: Codex ran the
