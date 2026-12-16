@@ -1427,7 +1427,9 @@ class CommandTests(CliTestCase):
                       [(check["id"], check["status"]) for check in answer["checks"]])
 
     def test_setup_is_for_codex_and_runs_its_setup_script(self) -> None:
-        for args in (("setup",), ("setup", "cursor"), ("setup", "codex", "cursor"), ("setup", "codex", "--force")):
+        # Cursor and the other agents have their own setup (test_agent_setup.py); Gemini CLI has none.
+        for args in (("setup",), ("setup", "gemini-cli"), ("setup", "codex", "cursor"), ("setup", "codex", "--force"),
+                     ("setup", "cursor", "--force")):
             with self.subTest(args=args):
                 result = self.cli(*args)
                 self.assertEqual(result.returncode, 2, result.stdout)

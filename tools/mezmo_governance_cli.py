@@ -32,6 +32,7 @@ import doctor  # noqa: E402
 import mock_governance  # noqa: E402
 import policy_rules  # noqa: E402
 import setup_output  # noqa: E402
+import agent_setup  # noqa: E402
 from doctor import HOOK_FILE, LAUNCHER, REPO, as_dict, as_list, read_json, shown  # noqa: E402
 
 LIBRARIES = (
@@ -101,6 +102,13 @@ Commands:
                            access token and whether to turn governance on, check them, and save them
                            (keys in the OS key store); --status, --remove, --no-ledger, --mcp-url URL,
                            --governance on|off and the key-file options go to it as they are
+  setup <agent> [option...]
+                           set up Mezmo for cursor, copilot, antigravity, opencode, windsurf, goose,
+                           droid or pi: ask for the personal access token at a hidden prompt, check it,
+                           register the agent if you turn governance on, then save the token in the OS
+                           key store, turn the Ledger on, install the hook and write the Mezmo MCP entry,
+                           which names MEZMO_MCP_TOKEN, never the token; --preview lists each write
+                           and writes nothing; --governance on|off; --mcp-url URL
   doctor [agent...]        check the settings, Mezmo and each agent; --probe sends Mezmo one test call;
                            --check GROUP|ID (repeatable) shows only those checks, --list-checks names
                            the groups, --json adds the lines shown as checks, --mws runs fabric doctor
@@ -1039,12 +1047,21 @@ def installed_at(name: str) -> Optional[str]:
         return "unknown"
 
 
-def change(verb: str, names: list, dry_run: bool) -> int:
+def ledger_removal(name: str) -> list:
+    """Delete the Ledger files `setup <agent>` copied beside the agent's hook."""
+    folder = agent_setup.hook_folder(name) if name in agent_setup.AGENTS else None
+    if folder is None:
+        return []
+    return [step for source in agent_setup.LEDGER_SOURCES for step in hook_removal(folder / source.name, folder)]
+
+
+def change(verb: str, names: list, dry_run: bool, hints: bool = True) -> int:
+    """Install or uninstall each agent's hook. hints prints the closing next steps: setup prints its own."""
     failed = False
     for name in names:
         installer = INSTALLERS[name]
         try:
-            steps = installer.install() if verb == "install" else installer.uninstall()
+            steps = installer.install() if verb == "install" else ledger_removal(name) + installer.uninstall()
         except (doctor.Unknown, Failure) as error:
             print(f"FAIL  {name}: {error}", flush=True)
             failed = True
@@ -1073,7 +1090,7 @@ def change(verb: str, names: list, dry_run: bool) -> int:
             continue
         if verb == "install" and installer.next:
             print(f"      next: {installer.next}", flush=True)
-    if verb == "install":
+    if verb == "install" and hints:
         print(
             "Next: export MEZMO_GOVERNANCE_URL and MEZMO_GOVERNANCE_TOKEN in the shell that starts the agent,"
             f" then run {LAUNCHER} doctor and {LAUNCHER} smoke.",
@@ -2169,7 +2186,8 @@ FLAGS = {
 def setup_args(args: list) -> list:
     """The options after `setup codex`, checked against SETUP_OPTIONS. Raises Usage."""
     if not args or args[0] != "codex":
-        raise Usage(f"setup: only codex has a setup command: {command_line('setup', 'codex')}")
+        raise Usage(f"setup: codex, {', '.join(agent_setup.AGENTS)} have a setup command:"
+                    f" {command_line('setup', 'codex')}")
     options = args[1:]
     i = 0
     while i < len(options):
@@ -2238,7 +2256,9 @@ def main(argv: Optional[list] = None) -> int:
     # The command as given, for a stop's next step: parsing below takes options out of args.
     given = list(args)
     again = command_line(verb, *given)
-    if verb == "setup":
+    if verb == "setup" and given[:1] and given[0] in agent_setup.AGENTS:
+        again = command_line(verb, *given)
+    elif verb == "setup":
         # Ctrl-C ends setup's child too, whose finally block deletes the key files: what is saved is unknown,
         # so the retry is built as for a failure with no FAIL line, a deleted file named as FILE.
         again = setup_line(given[1:], "--keep-key" in given)
@@ -2248,7 +2268,14 @@ def main(argv: Optional[list] = None) -> int:
     try:
         if verb == "doctor":
             args, checks = doctor_checks(args)
-        if verb == "setup":
+        if verb == "setup" and args[:1] and args[0] in agent_setup.AGENTS:
+            # setup <agent> for the agents other than Codex and Claude Code: tools/agent_setup.py.
+            flags, chosen = args[1:], args[:1]
+            try:
+                agent_setup.parse(flags)
+            except ValueError as error:
+                raise Usage(str(error)) from error
+        elif verb == "setup":
             # The options go to codex/mezmo_setup.py as they are, values and all.
             flags, chosen = setup_args(args), ["codex"]
         elif verb == "policy":
@@ -2285,11 +2312,15 @@ def main(argv: Optional[list] = None) -> int:
     if verb == "policy":
         command, handler = f"policy {parsed[0]}", lambda: policy(*parsed)
     else:
-        command = "setup codex" if verb == "setup" else verb
+        command = f"setup {chosen[0]}" if verb == "setup" else verb
         handler = lambda: run_verb(verb, chosen, flags, checks, extra if as_json else None)  # noqa: E731
     if as_json:
         # Progress goes to stderr: stdout is one object, the stop or ok, whatever the command prints.
-        return run_json(command, handler, json_default(verb, given), again, extra)
+        default = json_default(verb, given)
+        if verb == "setup" and chosen != ["codex"]:
+            default = setup_output.Stop(f"{command} failed; its FAIL line is on stderr", "the cause the FAIL line names"
+                                        " fixed", setup_output.WHO_YOU, again)
+        return run_json(command, handler, default, again, extra)
     return setup_output.run_text(handler)
 
 
@@ -2360,6 +2391,8 @@ def setup_stop(output: str, flags: Sequence[str] = ()) -> setup_output.Stop:
 def run_verb(verb: str, chosen: list, flags: list, checks: Sequence[str] = (), extra: Optional[dict] = None) -> int:
     if verb in ("agents", "status"):
         return agents(chosen, extra)
+    if verb == "setup" and chosen != ["codex"]:
+        return agent_setup.run(chosen[0], flags, lambda dry_run: change("install", chosen, dry_run, hints=False))
     if verb == "setup":
         return setup_codex(flags, extra is not None)
     if verb == "doctor":

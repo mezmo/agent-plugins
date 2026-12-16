@@ -1,0 +1,392 @@
+"""`./mezmo-governance setup <agent>` for the agents other than Claude Code and Codex.
+
+Each test runs the launcher's main in this process with a scratch HOME, a fake token typed at a stand-in for
+getpass, and a local stand-in for Mezmo (test_agent_ledger.StandIn): nothing reaches a real key store or Mezmo.
+"""
+
+from __future__ import annotations
+
+import builtins
+import contextlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from typing import Dict, List, Optional
+from unittest import mock
+
+TOOLS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS))
+import mezmo_governance_cli as cli  # noqa: E402
+from test_agent_ledger import StandIn  # noqa: E402
+
+import mezmo_settings  # noqa: E402  (codex/, which the launcher put on sys.path)
+import mezmo_setup  # noqa: E402
+
+FAKE_TOKEN = "sts_fake-setup-token-0001"
+OLD_TOKEN = "sts_fake-older-token-0002"
+LEDGER_NAMES = ("mezmo_agent_ledger.py", "mezmo_ledger_hook.py", "mezmo_settings.py")
+# Where each Python hook goes, under HOME: the Ledger files go beside it.
+HOOK_FOLDERS = {
+    "cursor": ".cursor/hooks",
+    "copilot": ".copilot/hooks",
+    "antigravity": ".gemini/config/hooks",
+    "windsurf": ".codeium/windsurf/hooks",
+    "droid": ".factory/hooks",
+    "goose": ".agents/plugins/mezmo-governance",
+}
+MCP_FILES = {
+    "cursor": ".cursor/mcp.json",
+    "windsurf": ".config/devin/mcp_config.json",
+    "copilot": ".copilot/mcp-config.json",
+    "droid": ".factory/mcp.json",
+    "opencode": ".config/opencode/opencode.json",
+    "goose": ".config/goose/config.yaml",
+}
+ENV_REFERENCES = {
+    "cursor": "Token ${env:MEZMO_MCP_TOKEN}",
+    "windsurf": "Token ${env:MEZMO_MCP_TOKEN}",
+    "copilot": "Token ${MEZMO_MCP_TOKEN}",
+    "droid": "Token ${MEZMO_MCP_TOKEN}",
+    "opencode": "Token {env:MEZMO_MCP_TOKEN}",
+    "goose": "Token ${MEZMO_MCP_TOKEN}",
+}
+
+
+def tree(root: Path) -> Dict[str, bytes]:
+    """Every file under root, by relative path, with its bytes."""
+    return {str(path.relative_to(root)): path.read_bytes() for path in sorted(root.rglob("*")) if path.is_file()}
+
+
+class SetupTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.scratch = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.scratch, True)
+        self.home = self.scratch / "home"
+        self.home.mkdir()
+        self.server = StandIn()
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.host = f"127.0.0.1:{self.server.server_address[1]}"
+        self.url = f"http://{self.host}/mcp"
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith("MEZMO_") and key not in cli.doctor.CONFIG_OVERRIDES}
+        env["HOME"] = str(self.home)
+        patcher = mock.patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.typed: List[str] = []
+        self.answers: List[str] = []
+        self.prompts: List[str] = []
+        self.patch(mezmo_settings, "terminal", lambda: True)
+        self.patch(mezmo_settings.getpass, "getpass", self.getpass)
+        self.patch(builtins, "input", self.input)
+        # No test reaches this machine's Keychain or keyring: a test that wants a store stands in for it.
+        self.patch(subprocess, "run", mock.Mock(side_effect=AssertionError("setup ran a key store")))
+        self.patch(mezmo_settings, "best_store", lambda platform=None: mezmo_settings.KEY_FILE)
+        mezmo_settings._cached_key.cache_clear()
+
+    def patch(self, target: object, name: str, value: object) -> None:
+        patcher = mock.patch.object(target, name, value)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def getpass(self, prompt: str) -> str:
+        self.prompts.append(prompt)
+        return self.typed.pop(0)
+
+    def input(self, prompt: str = "") -> str:
+        self.prompts.append(prompt)
+        return self.answers.pop(0) if self.answers else ""
+
+    def setup(self, agent: str, *options: str) -> tuple:
+        """(exit code, stdout, stderr) of ./mezmo-governance setup AGENT --mcp-url URL OPTIONS."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(["setup", agent, "--mcp-url", self.url, *options])
+        return code, out.getvalue(), err.getvalue()
+
+    def config(self) -> dict:
+        return json.loads((self.home / ".mezmo" / "config.json").read_text())
+
+    def save(self, config: dict, key: Optional[str] = None) -> None:
+        mezmo = self.home / ".mezmo"
+        (mezmo / "keys").mkdir(parents=True, mode=0o700, exist_ok=True)
+        (mezmo / "config.json").write_text(json.dumps(config))
+        if key is not None:
+            path = mezmo / "keys" / f"{self.host.replace(':', '_')}.pat"
+            path.write_text(key + "\n")
+            path.chmod(0o600)
+
+    def key_file(self) -> Path:
+        return self.home / ".mezmo" / "keys" / f"{self.host.replace(':', '_')}.pat"
+
+    # --- each agent ---------------------------------------------------------------------------------
+
+    def test_each_agent_is_set_up(self) -> None:
+        # Pi's and OpenCode's installs run their binaries: stand in for both, installed.
+        stand_in = cli.Installer(lambda: None, list, list, "")
+        self.patch(cli, "INSTALLERS", {**cli.INSTALLERS, "pi": stand_in, "opencode": stand_in})
+        for agent in ("cursor", "copilot", "antigravity", "opencode", "windsurf", "goose", "droid", "pi"):
+            with self.subTest(agent=agent):
+                self.save({"key_store": "file"}, FAKE_TOKEN)
+                code, out, err = self.setup(agent, "--governance", "off")
+                self.assertEqual(code, 0, out + err)
+                config = self.config()
+                self.assertIs(config["ledger"], True)
+                self.assertEqual(config["key_store"], "file")
+                if agent in HOOK_FOLDERS:
+                    folder = self.home / HOOK_FOLDERS[agent]
+                    for name in (cli.HOOK_FILE, *LEDGER_NAMES):
+                        self.assertTrue((folder / name).is_file(), f"{folder / name} missing:\n{out}")
+                if agent in MCP_FILES:
+                    text = (self.home / MCP_FILES[agent]).read_text()
+                    self.assertIn(ENV_REFERENCES[agent], text)
+                    self.assertIn(self.url, text)
+                    self.assertIn("MEZMO_MCP_TOKEN", out)
+                else:
+                    self.assertIn("no Mezmo MCP entry", out)
+                self.assertNotIn("export MEZMO_GOVERNANCE_URL", out)
+
+    def test_preview_writes_nothing(self) -> None:
+        before = tree(self.home)
+        code, out, err = self.setup("cursor", "--preview")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(tree(self.home), before)
+        self.assertEqual(self.prompts, [])
+        for path in (".mezmo/config.json", ".cursor/mcp.json", *(f".cursor/hooks/{name}" for name in LEDGER_NAMES)):
+            self.assertIn(str(self.home / path), out)
+        self.assertIn("would add the Mezmo hook entries to ~/.cursor/hooks.json", out)
+        # Every key-store write, with the store's name: the Keychain or keyring here, or the key file.
+        self.assertRegex(out, rf"(Keychain|keyring|secret-tool|{self.host.replace(':', '_')}\.pat).*personal access")
+        self.assertEqual(self.server.requests, [])
+
+    def test_uninstall_deletes_the_ledger_files(self) -> None:
+        self.save({"key_store": "file"}, FAKE_TOKEN)
+        self.assertEqual(self.setup("cursor", "--governance", "off")[0], 0)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["uninstall", "cursor"]), 0)
+        folder = self.home / HOOK_FOLDERS["cursor"]
+        self.assertEqual([name for name in LEDGER_NAMES if (folder / name).exists()], [])
+
+    # --- the token -------------------------------------------------------------------------------------
+
+    def test_the_token_never_reaches_argv_output_or_a_config_file(self) -> None:
+        # secret-tool, stood in for: the token may go only to its stdin.
+        calls: List[tuple] = []
+
+        def run(args: list, **kwargs: object) -> subprocess.CompletedProcess:
+            calls.append((list(args), kwargs.get("input")))
+            found = args[:2] == ["secret-tool", "lookup"] and any(c[0][:2] == ["secret-tool", "store"] for c in calls)
+            return subprocess.CompletedProcess(args, 0 if found or args[1] == "store" else 1,
+                                               FAKE_TOKEN if found else "", "")
+
+        popen = mock.Mock(side_effect=AssertionError("setup started a process"))
+        self.patch(subprocess, "run", run)
+        self.patch(subprocess, "Popen", popen)
+        self.save({"key_store": "secret-tool"})
+        self.typed.append(FAKE_TOKEN)
+        code, out, err = self.setup("cursor", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(("secret-tool", FAKE_TOKEN), [(args[0], given) for args, given in calls if args[1] == "store"])
+        for args, _ in calls:
+            self.assertNotIn(FAKE_TOKEN, " ".join(args))
+        self.assertNotIn(FAKE_TOKEN, out + err)
+        self.assertIn("secret-tool lookup", out)
+        files = tree(self.home)
+        self.assertTrue(files)
+        for name, data in files.items():
+            self.assertNotIn(FAKE_TOKEN.encode(), data, name)
+        self.assertEqual([request["authorization"] for request in self.server.requests],
+                         [f"Token {FAKE_TOKEN}"])
+
+    def test_the_token_is_read_only_at_the_hidden_prompt(self) -> None:
+        for option in ("--key", f"--key={FAKE_TOKEN}", "--key-file", "--token"):
+            with self.subTest(option=option):
+                code, out, err = self.setup("cursor", option, FAKE_TOKEN)
+                self.assertEqual(code, 2)
+                self.assertNotIn(FAKE_TOKEN, out + err)
+        self.assertEqual(tree(self.home), {})
+
+    def test_setup_without_terminal_writes_nothing(self) -> None:
+        self.patch(mezmo_settings, "terminal", lambda: False)
+        code, out, err = self.setup("cursor")
+        self.assertEqual(code, 1)
+        self.assertIn("run this in a terminal", err)
+        self.assertEqual(tree(self.home), {})
+
+    def test_existing_key_kept_unless_asked(self) -> None:
+        self.save({"key_store": "file"}, OLD_TOKEN)
+        self.answers.append("")
+        code, out, err = self.setup("cursor", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.key_file().read_text().strip(), OLD_TOKEN)
+        self.assertFalse(any("hidden" in prompt for prompt in self.prompts), self.prompts)
+        self.assertIn("Replace it? [y/N]", " ".join(self.prompts))
+
+        self.answers.append("y")
+        self.typed.append(FAKE_TOKEN)
+        code, out, err = self.setup("cursor", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.key_file().read_text().strip(), FAKE_TOKEN)
+
+    def test_existing_key_kept_without_a_terminal(self) -> None:
+        self.save({"key_store": "file"}, OLD_TOKEN)
+        self.patch(mezmo_settings, "terminal", lambda: False)
+        self.answers.append("y")
+        code, out, err = self.setup("cursor", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.key_file().read_text().strip(), OLD_TOKEN)
+        self.assertEqual(self.prompts, [])
+
+    # --- refusals -----------------------------------------------------------------------------------
+
+    def test_refused_check_writes_nothing(self) -> None:
+        self.server.ledger_status = 401
+        self.typed.append(FAKE_TOKEN)
+        code, out, err = self.setup("cursor", "--governance", "on")
+        self.assertEqual(code, 1)
+        self.assertIn("Nothing was saved or changed", err)
+        self.assertNotIn(FAKE_TOKEN, out + err)
+        self.assertEqual(tree(self.home), {})
+
+    def test_refused_registration_writes_nothing(self) -> None:
+        self.typed.append(FAKE_TOKEN)
+        refuse = mock.Mock(side_effect=mezmo_setup.SetupError("Mezmo refused the agent (HTTP 403)"))
+        self.patch(mezmo_setup, "connect_agent", refuse)
+        code, out, err = self.setup("cursor", "--governance", "on")
+        self.assertEqual(code, 1)
+        refuse.assert_called_once()
+        self.assertIn("Mezmo refused the agent", err)
+        self.assertEqual(tree(self.home), {})
+
+    def test_governance_on_registers_then_saves(self) -> None:
+        self.typed.append(FAKE_TOKEN)
+        connect = mock.Mock(return_value=None)
+        self.patch(mezmo_setup, "connect_agent", connect)
+        code, out, err = self.setup("cursor", "--governance", "on")
+        self.assertEqual(code, 0, out + err)
+        connect.assert_called_once()
+        config = self.config()
+        self.assertIs(config["governance"][self.host], True)
+        self.assertEqual(self.key_file().read_text().strip(), FAKE_TOKEN)
+
+    def test_setup_never_turns_governance_off(self) -> None:
+        self.save({"key_store": "file", "ledger": False, "governance": {self.host: True}}, FAKE_TOKEN)
+        connect = mock.Mock(return_value=None)
+        self.patch(mezmo_setup, "connect_agent", connect)
+        code, out, err = self.setup("cursor", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+        self.assertIs(self.config()["governance"][self.host], True)
+        self.assertIn("stays on", out)
+        connect.assert_not_called()
+
+    def test_governance_question_defaults_to_no(self) -> None:
+        self.typed.append(FAKE_TOKEN)
+        connect = mock.Mock(return_value=None)
+        self.patch(mezmo_setup, "connect_agent", connect)
+        code, out, err = self.setup("cursor")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("[y/N]", " ".join(self.prompts))
+        connect.assert_not_called()
+        self.assertNotIn(self.host, self.config().get("governance", {}))
+
+    # --- the MCP entry --------------------------------------------------------------------------------
+
+    def test_mcp_entry_refuses_foreign_entry(self) -> None:
+        mcp = self.home / ".cursor" / "mcp.json"
+        mcp.parent.mkdir(parents=True)
+        mine = {"mcpServers": {"mezmo": {"url": "https://example.test/mcp",
+                                         "headers": {"Authorization": "Token my-own"}}}}
+        mcp.write_text(json.dumps(mine))
+        self.save({"key_store": "file"}, FAKE_TOKEN)
+        code, out, err = self.setup("cursor", "--governance", "off")
+        self.assertEqual(code, 1)
+        self.assertIn("setup did not write", err)
+        self.assertEqual(json.loads(mcp.read_text()), mine)
+
+
+class McpEntryTests(unittest.TestCase):
+    """tools/agent_mcp.py for each agent: the entry names MEZMO_MCP_TOKEN, keeps every other key, and is the
+    only one setup replaces."""
+
+    URL = "https://mcp.example.test/mcp"
+
+    def setUp(self) -> None:
+        self.home = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.home, True)
+        env = {key: value for key, value in os.environ.items() if key not in cli.doctor.CONFIG_OVERRIDES}
+        env["HOME"] = str(self.home)
+        patcher = mock.patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_entries_hold_only_the_env_reference(self) -> None:
+        for agent, relative in MCP_FILES.items():
+            with self.subTest(agent=agent):
+                path = self.home / relative
+                self.assertEqual(cli.agent_setup.agent_mcp.set_agent_mcp(agent, self.URL), path)
+                text = path.read_text()
+                self.assertIn(ENV_REFERENCES[agent], text)
+                self.assertEqual(text.count("Authorization"), 1)
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                self.assertIsNone(cli.agent_setup.agent_mcp.set_agent_mcp(agent, self.URL))
+
+    def test_other_servers_stay(self) -> None:
+        for agent, relative in MCP_FILES.items():
+            if agent == "goose":
+                continue
+            with self.subTest(agent=agent):
+                path = self.home / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                keys = cli.agent_setup.agent_mcp.mcp_agent(agent).servers
+                data: dict = {"theme": "dark"}
+                inner = data
+                for key in keys:
+                    inner[key] = {}
+                    inner = inner[key]
+                inner["other"] = {"url": "https://example.test/other"}
+                path.write_text(json.dumps(data))
+                cli.agent_setup.agent_mcp.set_agent_mcp(agent, self.URL)
+                after = json.loads(path.read_text())
+                self.assertEqual(after["theme"], "dark")
+                servers = after
+                for key in keys:
+                    servers = servers[key]
+                self.assertEqual(sorted(servers), ["mezmo", "other"])
+
+    def test_goose_keeps_its_other_extensions(self) -> None:
+        path = self.home / MCP_FILES["goose"]
+        path.parent.mkdir(parents=True)
+        path.write_text("GOOSE_MODEL: example\nextensions:\n  developer:\n    enabled: true\n    type: builtin\n")
+        cli.agent_setup.agent_mcp.set_agent_mcp("goose", self.URL)
+        text = path.read_text()
+        self.assertIn("GOOSE_MODEL: example", text)
+        self.assertIn("  developer:\n    enabled: true", text)
+        self.assertIn("env_keys", text)
+
+    def test_unreadable_file_is_left_alone(self) -> None:
+        path = self.home / MCP_FILES["cursor"]
+        path.parent.mkdir(parents=True)
+        path.write_text("{ // a comment\n}")
+        with self.assertRaises(cli.agent_setup.mezmo_settings.SettingsError):
+            cli.agent_setup.agent_mcp.set_agent_mcp("cursor", self.URL)
+        self.assertEqual(path.read_text(), "{ // a comment\n}")
+
+    def test_no_entry_for_antigravity_or_pi(self) -> None:
+        for agent in ("antigravity", "pi"):
+            with self.subTest(agent=agent):
+                self.assertIsNone(cli.agent_setup.agent_mcp.mcp_agent(agent))
+                with self.assertRaises(cli.agent_setup.mezmo_settings.SettingsError):
+                    cli.agent_setup.agent_mcp.set_agent_mcp(agent, self.URL)
+
+
+if __name__ == "__main__":
+    unittest.main()

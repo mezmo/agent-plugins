@@ -1,0 +1,380 @@
+#!/usr/bin/env python3
+"""The Mezmo MCP entry `setup <agent>` writes for Cursor, Windsurf, Copilot, Droid, Goose and OpenCode.
+
+Each entry's Authorization header names the environment variable MEZMO_MCP_TOKEN, in the form its agent expands,
+so no file holds the token; setup then says how to set the variable from the key store. Setup's entry is the one
+whose header is exactly that reference: any other entry named mezmo is the person's own, and setup neither replaces
+nor removes it. Antigravity CLI and Pi get none: Antigravity can read an MCP header from neither a file nor the
+environment (sd:13272), and Pi has no MCP client.
+
+Ported from build/sd-13270 (ruling #122007), where each row cites the agent's documentation.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Any, Callable, List, NamedTuple, Optional, Tuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "codex"))
+import mezmo_settings  # noqa: E402
+from mezmo_settings import SettingsError, write_private  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import doctor  # noqa: E402
+
+MCP_TOKEN_ENV = "MEZMO_MCP_TOKEN"
+# The agents that get no MCP entry, and why, for setup's message and the READMEs.
+NO_MCP = {
+    "antigravity": "Antigravity CLI can read an MCP header from neither a file nor the environment",
+    "pi": "Pi has no MCP client",
+}
+
+
+class McpAgent(NamedTuple):
+    name: str  # as setup names it
+    label: str
+    config: Callable[[], Path]  # the config file setup edits
+    servers: Tuple[str, ...]  # the keys down to the map of server names to entries
+    url_key: str
+    entry: dict  # the entry for an MCP URL, with "{url}" where the URL goes
+    yaml: bool = False  # a YAML config: yaml_set and yaml_remove edit its text in place
+
+    @property
+    def auth(self) -> str:
+        return self.entry["headers"]["Authorization"]
+
+
+def _devin() -> Path:
+    # Windsurf (Devin Local) reads ~/.config/devin under the home folder, whatever XDG_CONFIG_HOME says; it
+    # offers to copy an older ~/.codeium/windsurf/mcp_config.json there.
+    return doctor.home() / ".config" / "devin"
+
+
+def _goose() -> Path:
+    if os.name == "nt":
+        return Path(os.environ.get("APPDATA", str(doctor.home()))) / "Block" / "goose" / "config"
+    return doctor.env_dir("XDG_CONFIG_HOME", doctor.home() / ".config") / "goose"
+
+
+MCP_AGENTS: Tuple[McpAgent, ...] = (
+    # https://cursor.com/docs/context/mcp: headers resolve ${env:NAME}.
+    McpAgent("cursor", "Cursor", lambda: doctor.cursor_dir() / "mcp.json", ("mcpServers",), "url",
+             {"url": "{url}", "headers": {"Authorization": f"Token ${{env:{MCP_TOKEN_ENV}}}"}}),
+    # https://docs.devin.ai/desktop/devin-local/customizations: user scope ~/.config/devin/mcp_config.json;
+    # https://docs.devin.ai/cli/extensibility/mcp/configuration: ${env:VAR}. serverUrl is the editor's key.
+    McpAgent("windsurf", "Windsurf", lambda: _devin() / "mcp_config.json", ("mcpServers",), "serverUrl",
+             {"serverUrl": "{url}", "headers": {"Authorization": f"Token ${{env:{MCP_TOKEN_ENV}}}"}}),
+    # https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/overview: ~/.copilot/mcp-config.json,
+    # or under COPILOT_HOME; the CLI and VS Code read it, and expand ${NAME} from the environment.
+    McpAgent("copilot", "GitHub Copilot", lambda: doctor.copilot_dir() / "mcp-config.json", ("mcpServers",), "url",
+             {"type": "http", "url": "{url}", "headers": {"Authorization": f"Token ${{{MCP_TOKEN_ENV}}}"},
+              "tools": ["*"]}),
+    # https://docs.factory.ai/cli/configuration/mcp: user scope ~/.factory/mcp.json; Droid expands ${NAME} in an
+    # http server's headers from the environment.
+    McpAgent("droid", "Droid", lambda: doctor.droid_dir() / "mcp.json", ("mcpServers",), "url",
+             {"type": "http", "url": "{url}", "headers": {"Authorization": f"Token ${{{MCP_TOKEN_ENV}}}"}}),
+    # https://opencode.ai/docs/config/#variables: {env:NAME} in opencode.json; 2.x reads mcp.servers.<name>.
+    McpAgent("opencode", "OpenCode", lambda: doctor.opencode_dir() / "opencode.json", ("mcp", "servers"), "url",
+             {"type": "remote", "url": "{url}", "headers": {"Authorization": f"Token {{env:{MCP_TOKEN_ENV}}}"}}),
+    # https://goose-docs.ai/docs/guides/config-files: ~/.config/goose/config.yaml (Windows
+    # %APPDATA%\Block\goose\config\config.yaml); https://goose-docs.ai/docs/getting-started/using-extensions:
+    # extensions.<name> with type streamable_http and uri.
+    McpAgent("goose", "Goose", lambda: _goose() / "config.yaml", ("extensions",), "uri",
+             {"name": "mezmo", "description": "Mezmo MCP", "type": "streamable_http", "uri": "{url}",
+              "headers": {"Authorization": f"Token ${{{MCP_TOKEN_ENV}}}"}, "env_keys": [MCP_TOKEN_ENV],
+              "enabled": True, "timeout": 300}, yaml=True),
+)
+
+
+def mcp_agent(name: str) -> Optional[McpAgent]:
+    return next((agent for agent in MCP_AGENTS if agent.name == name), None)
+
+
+def filled(value: Any, url: str) -> Any:
+    if isinstance(value, dict):
+        return {key: filled(item, url) for key, item in value.items()}
+    if isinstance(value, list):
+        return [filled(item, url) for item in value]
+    return url if value == "{url}" else value
+
+
+def _owned(agent: McpAgent, entry: object) -> bool:
+    headers = entry.get("headers") if isinstance(entry, dict) else None
+    return isinstance(headers, dict) and headers.get("Authorization") == agent.auth
+
+
+def config_path(agent: McpAgent) -> Path:
+    """The file setup writes: a link's target."""
+    return Path(os.path.realpath(agent.config()))
+
+
+def read_json_config(path: Path, servers: Tuple[str, ...]) -> dict:
+    """The JSON object in path ({} when there is none), with the map at the SERVERS keys checked. Raises
+    SettingsError for one that is not plain JSON, such as one with comments: setup never rewrites what it
+    can't read."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeError) as error:
+        raise SettingsError(f"{path} can't be read ({error}); nothing was changed") from error
+    try:
+        data = json.loads(text) if text.strip() else {}
+    except ValueError as error:
+        raise SettingsError(f"{path} can't be read as JSON ({error}); nothing was changed") from error
+    inner = data
+    for key in servers:
+        inner = inner.get(key, {}) if isinstance(inner, dict) else None
+    if not isinstance(data, dict) or not isinstance(inner, dict):
+        raise SettingsError(f"{path} is not the JSON object its agent documents; nothing was changed")
+    return data
+
+
+def _servers(data: dict, keys: Tuple[str, ...]) -> dict:
+    for key in keys:
+        data = data.get(key, {})
+    return data
+
+
+def _with_servers(data: dict, keys: Tuple[str, ...], servers: dict) -> dict:
+    if len(keys) == 1:
+        return {**data, keys[0]: servers}
+    return {**data, keys[0]: _with_servers(data.get(keys[0], {}), keys[1:], servers)}
+
+
+def write_agent_config(path: Path, text: str) -> None:
+    """Replace path's text, keeping its mode (0600 for a new file)."""
+    mode = path.stat().st_mode & 0o777 if path.exists() else 0o600
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_private(path, text)
+    os.chmod(path, mode)
+
+
+def _json_text(data: dict) -> str:
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+
+
+def new_text(name: str, url: str) -> Tuple[Path, Optional[str]]:
+    """(the file, its text with setup's mezmo entry for url), or text None when the file already holds it.
+    Raises SettingsError, with nothing changed, for a file it can't read or a mezmo entry setup did not write."""
+    agent = mcp_agent(name)
+    if agent is None:
+        raise SettingsError(f"{name} gets no Mezmo MCP entry: {NO_MCP.get(name, 'unknown agent')}")
+    path = config_path(agent)
+    if agent.yaml:
+        old = _read_yaml(path)
+        text = yaml_set(path, agent, filled(agent.entry, url))
+        return path, None if text == old else text
+    data = read_json_config(path, agent.servers)
+    servers = _servers(data, agent.servers)
+    if "mezmo" in servers and not _owned(agent, servers["mezmo"]):
+        raise SettingsError(f"{path} already has an MCP server named mezmo that setup did not write; nothing was"
+                            " changed")
+    entry = filled(agent.entry, url)
+    if servers.get("mezmo") == entry:
+        return path, None
+    return path, _json_text(_with_servers(data, agent.servers, {**servers, "mezmo": entry}))
+
+
+def set_agent_mcp(name: str, url: str) -> Optional[Path]:
+    """Write the agent's mezmo MCP entry for url. Returns the file when it changed. Raises SettingsError or OSError."""
+    path, text = new_text(name, url)
+    if text is None:
+        return None
+    write_agent_config(path, text)
+    return path
+
+
+def token_lines(host: str, store: str) -> List[str]:
+    """How to set MEZMO_MCP_TOKEN from the store that holds the token, never the token itself."""
+    if store == mezmo_settings.KEYCHAIN:
+        read = (f"security find-generic-password -s {mezmo_settings.KEYCHAIN_SERVICE}"
+                f" -a '{mezmo_settings.keychain_account(mezmo_settings.PAT, host)}' -w")
+    elif store == mezmo_settings.SECRET_TOOL:
+        read = "secret-tool lookup " + " ".join(
+            f"'{part}'" for part in mezmo_settings.secret_tool_attributes(mezmo_settings.PAT, host))
+    else:
+        read = f"cat '{mezmo_settings.key_path(mezmo_settings.PAT, host)}'"
+    lines = [
+        f"Set {MCP_TOKEN_ENV} in the shell startup file (such as ~/.zshrc) that starts the agent; it reads the token"
+        " from where setup saved it, so the token is never typed or written in a file:",
+        f"  export {MCP_TOKEN_ENV}=\"$({read})\"",
+    ]
+    if sys.platform == "darwin":
+        lines += [
+            "An editor started from the Dock or a menu doesn't see shell variables: start it from a terminal, or run"
+            " this once per login:",
+            f"  launchctl setenv {MCP_TOKEN_ENV} \"$({read})\"",
+        ]
+    lines.append("Then quit the agent completely and start it again: it reads the variable only when it starts.")
+    return lines
+# A YAML config is edited as text, so the user's comments, order and keys stay. Only a plain block
+# mapping is edited: top-level keys, the servers key holding a block mapping of names, each name's
+# entry a block below it. Anything else (tabs, flow style at those levels, several documents) is refused.
+
+YAML_KEY = re.compile(r"""^( *)([^\s#'"\[\]{},&*!|>%@`?:-][^:#]*?|"[^"\\]*"|'[^']*')\s*:(?:\s+(.*?))?\s*$""")
+
+
+def _yaml_content(line: str) -> bool:
+    stripped = line.strip()
+    return bool(stripped) and not stripped.startswith("#")
+
+
+def _yaml_indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def _yaml_item(line: str) -> bool:
+    """A sequence item: it never starts a key, so it belongs to the key above it."""
+    return line.lstrip(" ").startswith(("- ", "-\n")) or line.strip() == "-"
+
+
+def _yaml_scalar(value: str) -> str:
+    value = value.strip()
+    if value.startswith('"'):
+        try:
+            return str(json.loads(value))
+        except ValueError:
+            return value
+    if value.startswith("'") and value.endswith("'") and len(value) > 1:
+        return value[1:-1].replace("''", "'")
+    return re.sub(r"\s+#.*$", "", value)
+
+
+def _yaml_lines(value: object, indent: int) -> List[str]:
+    pad = " " * indent
+    lines: List[str] = []
+    for key, item in value.items():  # type: ignore[attr-defined]
+        if isinstance(item, dict):
+            lines += [f"{pad}{key}:\n", *_yaml_lines(item, indent + 2)]
+        elif isinstance(item, list):
+            lines += [f"{pad}{key}:\n", *(f"{pad}  - {json.dumps(part)}\n" for part in item)]
+        else:
+            lines.append(f"{pad}{key}: {json.dumps(item)}\n")
+    return lines
+
+
+class _YamlServers(NamedTuple):
+    lines: List[str]
+    header: Optional[int]  # the servers key's line, or None
+    flow_empty: bool  # written as `key: {}`
+    end: int  # one past the block's last content line
+    child: Optional[int]  # the children's indent
+    mezmo: Optional[Tuple[int, int]]  # [start, end) of the mezmo child, or None
+    mezmo_block: bool  # the mezmo child holds a block below its key
+
+
+def _yaml_servers(path: Path, text: str, key: str) -> _YamlServers:
+    """Find the servers key and its mezmo child. Raises SettingsError for YAML this cannot edit safely."""
+    refuse = SettingsError(f"{path} is not YAML setup can edit safely (it edits only plain block mappings);"
+                           " nothing was changed")
+    lines = text.splitlines(keepends=True)
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+    header, flow_empty = None, False
+    for i, line in enumerate(lines):
+        if not _yaml_content(line):
+            continue
+        if "\t" in line[:len(line) - len(line.lstrip(" \t"))] or line.startswith(("%", "...")) or \
+                (line.startswith("---") and any(_yaml_content(earlier) for earlier in lines[:i])):
+            raise refuse
+        if _yaml_indent(line) or line.startswith("---"):
+            continue
+        match = YAML_KEY.match(line.rstrip("\n"))
+        if match is None:
+            if _yaml_item(line):
+                continue
+            raise refuse
+        if _yaml_scalar(match.group(2)) != key:
+            continue
+        value = (match.group(3) or "").split(" #")[0].strip()
+        if header is not None or value not in ("", "{}") and not value.startswith("#"):
+            raise refuse
+        header, flow_empty = i, value == "{}"
+    if header is None or flow_empty:
+        return _YamlServers(lines, header, flow_empty, len(lines), None, None, False)
+    end, child, mezmo = header + 1, None, None
+    for i in range(header + 1, len(lines)):
+        line = lines[i]
+        if not _yaml_content(line):
+            continue
+        indent = _yaml_indent(line)
+        if indent == 0 and not _yaml_item(line):
+            break
+        end = i + 1
+        if child is None:
+            child = indent
+        if indent < child:
+            raise refuse
+        if indent == child and not _yaml_item(line):
+            match = YAML_KEY.match(line.rstrip("\n"))
+            if match is None:
+                raise refuse
+            if mezmo is not None and mezmo[1] == -1:
+                mezmo = (mezmo[0], i)
+            if _yaml_scalar(match.group(2)) == "mezmo":
+                mezmo = (i, -1)
+    if mezmo is not None and mezmo[1] == -1:
+        mezmo = (mezmo[0], end)
+    block = False
+    if mezmo is not None:
+        # The child's own lines end at its last content line: comments after it stay with what follows.
+        start, stop = mezmo
+        while stop > start + 1 and not _yaml_content(lines[stop - 1]):
+            stop -= 1
+        mezmo = (start, stop)
+        value = (YAML_KEY.match(lines[start].rstrip("\n")).group(3) or "").strip()  # type: ignore[union-attr]
+        block = value == "" or value.startswith("#")
+    return _YamlServers(lines, header, False, end, child, mezmo, block)
+
+
+def _yaml_field(lines: List[str], name: str) -> Optional[str]:
+    """The last `name: value` among lines, unquoted."""
+    found = None
+    for line in lines:
+        match = YAML_KEY.match(line.rstrip("\n"))
+        if match and _yaml_scalar(match.group(2)) == name and match.group(3):
+            found = _yaml_scalar(match.group(3))
+    return found
+
+
+def _yaml_owned(agent: McpAgent, found: _YamlServers) -> bool:
+    if found.mezmo is None or not found.mezmo_block:
+        return False
+    return _yaml_field(found.lines[found.mezmo[0] + 1:found.mezmo[1]], "Authorization") == agent.auth
+
+
+def _read_yaml(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
+    except (OSError, UnicodeError) as error:
+        raise SettingsError(f"{path} can't be read ({error}); nothing was changed") from error
+
+
+def yaml_set(path: Path, agent: McpAgent, entry: dict) -> str:
+    """path's text with the agent's servers key holding setup's mezmo entry. Raises SettingsError."""
+    found = _yaml_servers(path, _read_yaml(path), agent.servers[0])
+    lines = list(found.lines)
+    if found.mezmo is not None and not _yaml_owned(agent, found):
+        raise SettingsError(f"{path} already has an MCP server named mezmo that setup did not write; nothing was"
+                            " changed")
+    if found.header is None:
+        lines += [f"{agent.servers[0]}:\n", *_yaml_lines({"mezmo": entry}, 2)]
+    elif found.flow_empty:
+        lines[found.header:found.header + 1] = [f"{agent.servers[0]}:\n", *_yaml_lines({"mezmo": entry}, 2)]
+    elif found.mezmo is not None:
+        lines[found.mezmo[0]:found.mezmo[1]] = _yaml_lines({"mezmo": entry}, found.child or 2)
+    else:
+        lines[found.end:found.end] = _yaml_lines({"mezmo": entry}, found.child or 2)
+    text = "".join(lines)
+    check = _yaml_servers(path, text, agent.servers[0])
+    if not _yaml_owned(agent, check) or _yaml_field(check.lines[check.mezmo[0]:check.mezmo[1]],  # type: ignore[index]
+                                                   agent.url_key) != entry[agent.url_key]:
+        raise SettingsError(f"{path} could not be edited safely; nothing was changed")
+    return text

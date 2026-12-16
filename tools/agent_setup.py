@@ -1,0 +1,257 @@
+#!/usr/bin/env python3
+"""`./mezmo-governance setup <agent>` for Cursor, Copilot, Antigravity, OpenCode, Windsurf, Goose, Droid and Pi.
+
+One run asks for the personal access token at a hidden prompt, checks it with the Ledger, and, when the person turns
+Mezmo Governance on, registers the agent and sends a test call (Codex setup's connect_agent). Only once every check
+passed does it write: the token in the key store, ~/.mezmo/config.json, the Ledger files beside the hook, the hook
+(as `install` does), then the Mezmo MCP entry. `--preview` prints each write and stops.
+
+- The token is read with getpass only, never from an argument, a variable or a file, and never printed.
+- A token already saved for the environment is kept unless the person answers yes to replacing it.
+- Governance is only ever turned on here, never off: the switch is per environment and shared with Claude Code
+  and Codex, so turning it off for one agent would turn it off for them.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Callable, List, NamedTuple, Optional, Tuple
+
+TOOLS = Path(__file__).resolve().parent
+REPO = TOOLS.parent
+sys.path.insert(0, str(REPO / "codex"))
+import mezmo_settings  # noqa: E402
+import mezmo_setup  # noqa: E402
+
+sys.path.insert(0, str(TOOLS))
+import agent_mcp  # noqa: E402
+import doctor  # noqa: E402
+import setup_output  # noqa: E402
+
+AGENTS = ("cursor", "copilot", "antigravity", "opencode", "windsurf", "goose", "droid", "pi")
+LABELS = {
+    "cursor": "Cursor", "copilot": "GitHub Copilot", "antigravity": "Antigravity CLI", "opencode": "OpenCode",
+    "windsurf": "Windsurf", "goose": "Goose", "droid": "Droid", "pi": "Pi",
+}
+# The files setup copies beside a Python hook: the adapter, then the Codex modules it reuses.
+LEDGER_SOURCES = (
+    TOOLS / "mezmo_agent_ledger.py",
+    REPO / "codex" / "mezmo_ledger_hook.py",
+    REPO / "codex" / "mezmo_settings.py",
+)
+# The TypeScript agents' hooks don't record in the Ledger yet: setup saves the token and settings for them.
+NO_LEDGER = {"opencode": "the OpenCode plugin", "pi": "the Pi extension"}
+OPTIONS = {"--preview": False, "--governance": True, "--mcp-url": True}
+
+
+class Options(NamedTuple):
+    preview: bool
+    governance: Optional[bool]  # None: ask at the terminal, else leave as it is
+    mcp_url: Optional[str]
+
+
+def hook_folder(agent: str) -> Optional[Path]:
+    """Where install puts the agent's Python hook, which the Ledger files go beside; None for a TypeScript agent."""
+    folders = {
+        "cursor": lambda: doctor.cursor_dir() / "hooks",
+        "copilot": lambda: doctor.copilot_dir() / "hooks",
+        "antigravity": lambda: doctor.antigravity_dir() / "hooks",
+        "windsurf": lambda: doctor.windsurf_dir() / "hooks",
+        "droid": lambda: doctor.droid_dir() / "hooks",
+        "goose": doctor.goose_dir,
+    }
+    return folders[agent]() if agent in folders else None
+
+
+def parse(args: List[str]) -> Options:
+    """The options after `setup <agent>`. Raises ValueError for one setup does not take."""
+    preview, governance, url = False, None, None
+    rest = list(args)
+    while rest:
+        name = rest.pop(0)
+        value = None
+        if "=" in name and name.startswith("--"):
+            name, value = name.split("=", 1)
+        if name not in OPTIONS:
+            raise ValueError(f"setup: unknown option {name}; it takes {', '.join(OPTIONS)}")
+        if OPTIONS[name] and value is None:
+            if not rest:
+                raise ValueError(f"setup: {name} needs a value")
+            value = rest.pop(0)
+        if name == "--preview":
+            preview = True
+        elif name == "--governance":
+            if value not in ("on", "off"):
+                raise ValueError("setup: --governance takes on or off")
+            governance = value == "on"
+        else:
+            url = value
+    return Options(preview, governance, url)
+
+
+def target(options: Options) -> Tuple[str, str, str]:
+    """(MCP URL, API base, API host) for --mcp-url, else MEZMO_MCP_URL, else production. Raises SettingsError."""
+    url = (options.mcp_url or os.environ.get(mezmo_settings.MCP_URL_ENV, "").strip()
+           or mezmo_settings.PRODUCTION_MCP_URL)
+    return url, mezmo_settings.api_base(url), mezmo_settings.api_host(url)
+
+
+def planned(agent: str, url: str, host: str, platform: Optional[str] = None) -> List[Tuple[str, str]]:
+    """(where, what) for each write setup makes, from the same functions it writes with. Never a key."""
+    old = mezmo_settings.read_config() or {}
+    recorded = old.get("key_store") if old.get("key_store") in mezmo_settings.KEY_STORES else None
+    best = mezmo_settings.best_store(platform or sys.platform)
+    rows = [(where, f"the personal access token for {host}" if not index
+             else "the same token instead, only if the store above refuses it")
+            for index, where in enumerate(
+                mezmo_settings.planned_key_locations(recorded, best, mezmo_settings.PAT, host))]
+    rows.append((str(mezmo_settings.config_path()),
+                 "the Ledger switch, governance for this environment if you turn it on, and the key store's name;"
+                 " shared with Claude Code and Codex; never a key"))
+    folder = hook_folder(agent)
+    if folder is not None:
+        rows += [(str(folder / source.name), "a copy, beside the hook, for the Ledger and the saved settings")
+                 for source in LEDGER_SOURCES]
+    mcp = agent_mcp.mcp_agent(agent)
+    if mcp is not None:
+        rows.append((str(agent_mcp.config_path(mcp)),
+                     f"the mezmo MCP server, {mezmo_settings.shown_url(url)}, its header naming"
+                     f" {agent_mcp.MCP_TOKEN_ENV}; never the token"))
+    return rows
+
+
+def ask_yes(ask: Callable[[str], str], prompt: str, default: bool) -> bool:
+    answer = ask(f"{prompt} [{'Y/n' if default else 'y/N'}]: ").strip().lower()
+    return default if not answer else answer.startswith("y")
+
+
+def read_token(host: str, ask: Callable[[str], str], ask_hidden: Optional[Callable[[str], str]],
+               interactive: bool) -> Tuple[str, bool]:
+    """(the token to use, whether it is the one already saved). Raises SetupError with nothing to save."""
+    saved = mezmo_settings.saved_key(mezmo_settings.PAT, host).value
+    if saved:
+        replace = interactive and ask_yes(ask, f"A personal access token is saved for {host}. Replace it?", False)
+        if not replace:
+            print(f"ok    keeping the personal access token saved for {host}")
+            return mezmo_setup.check_key(saved), True
+    typed = mezmo_settings.ask_hidden("Mezmo personal access token (hidden): ", ask_hidden)
+    if typed is None:
+        raise mezmo_setup.SetupError(
+            f"no personal access token to save for {host}: run this in a terminal, where setup asks for it"
+            f" without showing it ({mezmo_settings.PAT_WHERE})")
+    return mezmo_setup.check_key(typed), False
+
+
+def copy_ledger_files(agent: str) -> List[Path]:
+    """Copy the Ledger files beside the agent's hook. Returns the files written."""
+    folder = hook_folder(agent)
+    if folder is None:
+        return []
+    folder.mkdir(parents=True, exist_ok=True)
+    written = []
+    for source in LEDGER_SOURCES:
+        destination = folder / source.name
+        if not destination.is_file() or destination.read_bytes() != source.read_bytes():
+            shutil.copyfile(source, destination)
+            written.append(destination)
+    return written
+
+
+def run(agent: str, args: List[str], install: Callable[[bool], int], *,
+        ask: Optional[Callable[[str], str]] = None, ask_hidden: Optional[Callable[[str], str]] = None,
+        send: Optional[Callable] = None, platform: Optional[str] = None) -> int:
+    """Set up Mezmo for one agent. install(dry_run) runs `install <agent>` and returns its exit code. ask reads an
+    answer (input), ask_hidden the token (getpass), send makes a request (codex/mezmo_setup.py's http)."""
+    label = LABELS[agent]
+    ask = ask or input
+    send = send or mezmo_setup.http
+    try:
+        options = parse(args)
+        url, base, host = target(options)
+    except (ValueError, mezmo_settings.SettingsError) as error:
+        print(f"FAIL  {error}; nothing was changed", file=sys.stderr)
+        return 2
+    if options.preview:
+        print(f"setup {agent} --preview: what setup would write for {host}; nothing is written")
+        for where, what in planned(agent, url, host, platform):
+            print(f"      {where}: {what}")
+        print("      the hook and its config, as install would:")
+        return install(True)
+    interactive = mezmo_settings.terminal()
+    config = mezmo_settings.read_config() or {}
+    was_on = mezmo_settings.governance_decided(config, host) is True
+    try:
+        token, kept = read_token(host, ask, ask_hidden, interactive)
+        setup_output.keep_secret(token)
+        mezmo_setup.check_ledger(base + mezmo_settings.LEDGER_PATH, token, send)
+        print(f"ok    the Ledger took the personal access token for {host}")
+        governance = options.governance
+        if governance is None:
+            governance = was_on or (interactive and ask_yes(
+                ask, f"Check {label}'s tool calls with Mezmo Governance in {host}?", False))
+        if was_on and governance is False:
+            print(f"warn  Mezmo Governance stays on for {host}: it is one switch for every agent there, and setup"
+                  " never turns it off; `./mezmo-governance setup codex --governance off` turns it off for all")
+            governance = True
+        if governance and not was_on:
+            mezmo_setup.connect_agent(base, token, send, host)
+    except (mezmo_setup.SetupError, mezmo_settings.SettingsError, OSError) as error:
+        print(f"FAIL  {error}. Nothing was saved or changed.", file=sys.stderr)
+        for line in getattr(error, "lines", []) or []:
+            print(line, file=sys.stderr)
+        return 1
+    # Every check passed: write, one store at a time, in the order a rerun finishes.
+    try:
+        store = config.get("key_store") if config.get("key_store") in mezmo_settings.KEY_STORES else None
+        if not kept:
+            store = mezmo_setup.store_key(mezmo_settings.PAT, host, token, store, platform)
+            print(f"ok    saved the personal access token for {host} in {mezmo_setup.store_name(store)}")
+        # Claude Code or Codex setup may have changed it while this run waited at a prompt: read it again.
+        current = mezmo_settings.read_config() or {}
+        fresh = dict(config if current.get("unreadable") else current)
+        fresh["key_store"] = store or mezmo_settings.best_store(platform)
+        fresh["ledger"] = True
+        if governance and not was_on:
+            fresh = mezmo_settings.with_governance(fresh, host, True)
+            fresh = mezmo_settings.with_governance_credential(fresh, host, mezmo_settings.PAT)
+        mezmo_settings.write_config(fresh)
+    except (mezmo_setup.SetupError, mezmo_settings.SettingsError, OSError, subprocess.SubprocessError) as error:
+        print(f"FAIL  {error}. Run setup {agent} again to finish.", file=sys.stderr)
+        return 1
+    print(f"ok    the Ledger is on, Mezmo Governance is {'on' if governance else 'off'} for {host}"
+          f" (shared with Claude Code and Codex); settings in {mezmo_settings.config_path()}")
+    code = 0
+    try:
+        for path in copy_ledger_files(agent):
+            print(f"ok    copied {path}")
+    except OSError as error:
+        print(f"FAIL  could not copy the Ledger files: {error}. Run setup {agent} again to finish.", file=sys.stderr)
+        return 1
+    if install(False):
+        code = 1
+    mcp = agent_mcp.mcp_agent(agent)
+    if mcp is None:
+        print(f"note  no Mezmo MCP entry for {label}: {agent_mcp.NO_MCP[agent]}")
+    else:
+        try:
+            changed = agent_mcp.set_agent_mcp(agent, url)
+        except (mezmo_settings.SettingsError, OSError) as error:
+            print(f"FAIL  the Mezmo MCP was not set up: {error}", file=sys.stderr)
+            code = 1
+        else:
+            where = agent_mcp.config_path(mcp)
+            print(f"ok    {label} {'now connects' if changed else 'already connects'} to the Mezmo MCP at"
+                  f" {mezmo_settings.shown_url(url)} ({where})")
+            for line in agent_mcp.token_lines(host, fresh["key_store"]):
+                print(f"next: {line}" if line.startswith("Set ") else f"      {line}")
+    if agent in NO_LEDGER:
+        print(f"note  {NO_LEDGER[agent]} does not record in the Ledger yet, and still reads MEZMO_GOVERNANCE_URL"
+              " and its key as its README says")
+    if url != mezmo_settings.PRODUCTION_MCP_URL:
+        print(f"next: the hooks follow {mezmo_settings.MCP_URL_ENV}: set it to {mezmo_settings.shown_url(url)} where"
+              f" {label} starts, as for {agent_mcp.MCP_TOKEN_ENV}")
+    return code
