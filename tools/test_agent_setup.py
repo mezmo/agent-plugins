@@ -1190,6 +1190,36 @@ class SetupTests(unittest.TestCase):
                         self.assertEqual(connect.call_args.args[1], OLD_TOKEN)
                     same.assert_not_called()
 
+    def test_an_old_server_names_a_command_setup_takes(self) -> None:
+        # Round 15 advisory: a server that predates agents for the token got Codex's advice, --governance-key-file,
+        # which setup <agent> refuses. The printed command parses, runs, and keeps governance off there.
+        for was_on in (False, True):
+            with self.subTest(was_on=was_on):
+                self.setUp()
+                config = {"key_store": "file"}
+                if was_on:
+                    config.update(governance={self.host: True}, governance_credential={self.host: "pat"})
+                self.save(config, FAKE_TOKEN)
+                self.patch(mezmo_setup, "connect_agent",
+                           mock.Mock(side_effect=mezmo_setup.OldServer(mezmo_settings.OLD_SERVER)))
+                self.answers.append("")
+                before = tree(self.home)
+                code, out, err = self.setup("cursor", "--governance", "on")
+                self.assertEqual(code, 1, out + err)
+                self.assertEqual(tree(self.home), before)
+                self.assertNotIn("--governance-key-file", err)
+                found = re.search(r"`(\./mezmo-governance setup cursor [^`]*)`", err)
+                self.assertIsNotNone(found, err)
+                printed = shlex.split(found.group(1))
+                options = cli.agent_setup.parse(printed[3:])
+                self.assertEqual((options.mcp_url, options.governance), (self.url, False))
+                self.answers.append("")
+                out2, err2 = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out2), contextlib.redirect_stderr(err2):
+                    code = cli.main(printed[1:])
+                self.assertEqual(code, 0, out2.getvalue() + err2.getvalue())
+                self.assertIs(self.config().get("governance", {}).get(self.host, False), False)
+
     def test_unreadable_settings_are_refused_before_any_write(self) -> None:
         mezmo = self.home / ".mezmo"
         mezmo.mkdir(mode=0o700)

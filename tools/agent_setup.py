@@ -477,6 +477,13 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
             mezmo_setup.connect_agent(base, token, send, host)
         elif was_on and not turn_off:
             check_governance_key(base, host, token, kept, send)
+    except mezmo_setup.OldServer as error:
+        # Its own advice names Codex's --governance-key-file, which setup <agent> does not take (round 15).
+        print(f"FAIL  {error.detail}, and `setup {agent}` sends only the personal access token."
+              f" `{off_command(agent, url)}` sets {label} up with governance off"
+              f"{' there, for every agent' if was_on else ''}; or ask Mezmo to upgrade the server."
+              " Nothing was saved or changed.", file=sys.stderr)
+        return 1
     except (mezmo_setup.SetupError, mezmo_settings.SettingsError, OSError) as error:
         print(f"FAIL  {error}. Nothing was saved or changed.", file=sys.stderr)
         for line in getattr(error, "lines", []) or []:
