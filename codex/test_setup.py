@@ -1472,6 +1472,36 @@ class SwitchOffTests(NonInteractiveCase):
                 self.assertEqual(code, 1, text)
                 self.assertEqual(self.config(), self.saved)
 
+    def off_skill_commands(self) -> list:
+        """The argv of each mezmo-setup command the mezmo-off skill gives."""
+        text = (Path(mezmo_setup.__file__).parent / "skills" / "mezmo-off" / "SKILL.md").read_text(encoding="utf-8")
+        found = [line.split()[1:] for line in text.splitlines() if line.strip().startswith("~/.mezmo/bin/mezmo-setup ")]
+        self.assertEqual(found, [["--governance", "off"], ["--ledger", "off"]])
+        return found
+
+    def test_switching_off_does_not_depend_on_what_else_config_toml_holds(self) -> None:
+        # Setup's MCP entry beside a sub-table or key setup did not write: governance and the ledger still go off,
+        # touching only ~/.mezmo, as before setup checked config.toml's tables (af9c75d).
+        path = self.codex / "config.toml"
+        written = path.read_text(encoding="utf-8")
+        for parser, value in (("tomllib", mezmo_setup.tomllib), ("line-wise", None)):
+            for extra in ('\n[mcp_servers.mezmo.http_headers]\nX-Team = "a"\n',
+                          "[mcp_servers.mezmo]\nstartup_timeout_sec = 30\n"):
+                with self.subTest(parser=parser, extra=extra), patch.object(mezmo_setup, "tomllib", value):
+                    if extra.startswith("\n"):
+                        text = written + extra
+                    else:
+                        text = written.replace("[mcp_servers.mezmo]\n", extra, 1)
+                    path.write_text(text, encoding="utf-8")
+                    mezmo_settings.write_config(self.saved)
+                    for argv in self.off_skill_commands():
+                        code, out = self.main(*argv)
+                        self.assertEqual(code, 0, out)
+                        self.assertEqual(path.read_text(encoding="utf-8"), text)
+                    self.assertEqual(self.config(), {**self.saved, "governance": {"api.mezmo.com": False},
+                                                     "ledger": False})
+                    self.assertEqual(self.sent, [])
+
     def test_a_first_codex_setup_with_governance_off_still_sets_everything_up(self) -> None:
         # Not set up at all, or set up only by the Claude Code plugin (config.json, no Codex MCP entry): the run is a
         # first setup, so it needs the token rather than saving the switch alone.
@@ -3871,6 +3901,64 @@ class TomlFormsTests(NonInteractiveCase):
                 with self.assertRaises(mezmo_setup.SetupError):
                     mezmo_setup.edit_mcp(None)
                 self.assertEqual(self.codex_config(), before)
+
+    def add_inside(self, header: str, line: str) -> None:
+        """Put line right under header in config.toml: inside the table setup wrote."""
+        text = self.codex_config()
+        self.assertIn(header + "\n", text)
+        self.write(text.replace(header + "\n", f"{header}\n{line}\n", 1))
+
+    def test_off_and_remove_keep_a_key_someone_added_inside_setups_tables(self) -> None:
+        # Setup deletes only the keys it wrote: any other key in its table, plain or dotted, stops it (README).
+        for parser in self.parsers():
+            for header, line in (("[otel]", 'environment = "dev"'), ("[otel]", 'resource.service = "team-a"'),
+                                 ("[mcp_servers.mezmo]", 'startup_timeout_sec = 30'),
+                                 ("[mcp_servers.mezmo]", 'http_headers.X-Team = "a"')):
+                with self.subTest(parser=parser, line=line):
+                    mezmo_settings.write_config({"key_store": mezmo_settings.KEY_FILE, "ledger": True})
+                    self.write(OTHER_CONFIG)
+                    self.assertIsNotNone(mezmo_setup.edit_mcp(DEV_MCP))
+                    self.assertEqual(self.run_main("--telemetry", "on", "--ingestion-key-file",
+                                                   str(self.key_file(INGESTION_KEY)))[0], 0)
+                    self.add_inside(header, line)
+                    before = self.codex_config()
+                    argvs = (("--telemetry", "off"), ("--remove",)) if header == "[otel]" else (("--remove",),)
+                    for argv in argvs:
+                        code, out = self.run_main(*argv)
+                        self.assertEqual(code, 1, out)
+                        self.assertIn(f"(line {before.splitlines().index(line) + 1})", out)
+                        self.assertEqual(self.codex_config(), before)
+                        self.assertTrue(mezmo_settings.config_path().exists())
+                        self.assertIn(f"{mezmo_setup.OTEL_HOST}.{mezmo_setup.OTEL_KIND}", self.keys())
+                    if header == "[otel]":
+                        with self.assertRaises(mezmo_setup.SetupError):
+                            mezmo_setup.telemetry_on(None, True)
+                    else:
+                        with self.assertRaises(mezmo_setup.SetupError):
+                            mezmo_setup.edit_mcp(None)
+                        self.assertIsNotNone(mezmo_setup.mcp_taken())
+                    self.assertEqual(self.codex_config(), before)
+                    (self.codex / "config.toml.mezmo-backup").unlink(missing_ok=True)
+
+    def test_the_keys_setup_owns_are_the_keys_its_blocks_write(self) -> None:
+        for root, block in ((mezmo_setup.MCP_ROOT, mezmo_setup.mcp_block(DEV_MCP)),
+                            (mezmo_setup.OTEL_ROOT, mezmo_setup.otel_block())):
+            with self.subTest(root=root):
+                written = {path[len(root):] for _, path, kind in mezmo_setup.toml_definitions("\n".join(block))
+                           if kind == "key"}
+                self.assertEqual(written, {(key,) for key in mezmo_setup.SETUP_KEYS[root]})
+
+    def test_off_and_remove_write_no_backup_when_setup_wrote_nothing(self) -> None:
+        for parser in self.parsers():
+            for argv in (("--telemetry", "off"), ("--remove",)):
+                with self.subTest(parser=parser, argv=argv):
+                    mezmo_settings.write_config({"key_store": mezmo_settings.KEY_FILE, "ledger": True})
+                    self.write(OTHER_CONFIG + "\n\n")
+                    code, out = self.run_main(*argv)
+                    self.assertEqual(code, 0, out)
+                    self.assertEqual(self.codex_config(), OTHER_CONFIG + "\n\n")
+                    self.assertFalse((self.codex / "config.toml.mezmo-backup").exists(), out)
+
 
 class TelemetryTests(NonInteractiveCase):
     """--telemetry on writes Codex's [otel] table to send to Mezmo, with the ingestion key in the key store and an

@@ -82,6 +82,12 @@ OTEL_MARKER = "# Written by Mezmo setup: run it with --telemetry off to delete t
 OTEL_HEADER = re.compile(r"""^\s*\[\s*(?:otel|"otel"|'otel')\s*(\.[^\]]*)?\]\s*(?:#.*)?$""")
 OTEL_FILES = ("mezmo_otel_headers.py", "mezmo_settings.py")
 OTEL_ROOT = ("otel",)
+# The keys setup writes in each table it owns (mcp_block, otel_block): it deletes only these, and any other key in its
+# table, plain or dotted, is someone else's, which stops a delete instead of going with the table.
+SETUP_KEYS = {
+    MCP_ROOT: ("url", "http_headers_helper", "http_headers_helper_env_vars", "enabled_tools", "default_tools_approval_mode"),
+    OTEL_ROOT: tuple(key for key, _ in OTEL_SIGNALS) + ("headers_helper", "tool_result"),
+}
 # What an OTLP header list carries: the characters Claude Code's telemetry setup takes (mezmo_common.py).
 INGESTION_KEY_CHARS = frozenset(string.ascii_letters + string.digits + "-_.~+/")
 # The first Codex that hands the header helper only the variables its entry grants (http_headers_helper_env_vars).
@@ -662,11 +668,13 @@ def toml_definitions(text: str) -> List[Tuple[int, Tuple[str, ...], str]]:
 
 def foreign_lines(text: str, root: Tuple[str, ...], marker: str) -> List[int]:
     """The line numbers of definitions of root, or in it, that setup did not write: a table or key under root
-    outside setup's marked [root] table (a dotted key, an inline table, a sub-table, an array of tables), or a
-    key or array of tables that makes a table on root's path anything but a table setup can add root to."""
+    outside setup's marked [root] table (a dotted key, an inline table, a sub-table, an array of tables), a key
+    inside that table other than the ones setup writes (SETUP_KEYS), or a key or array of tables that makes a
+    table on root's path anything but a table setup can add root to."""
     lines = text.splitlines()
     found: List[int] = []
     mine = False
+    own = {(key,) for key in SETUP_KEYS[root]}
     for number, path, kind in toml_definitions(text):
         under = path[:len(root)] == root
         if kind == "table":
@@ -677,7 +685,10 @@ def foreign_lines(text: str, root: Tuple[str, ...], marker: str) -> List[int]:
             mine = False
             if under or root[:len(path)] == path:
                 found.append(number + 1)
-        elif not mine and (under or root[:len(path)] == path):
+        elif mine:
+            if path[len(root):] not in own:
+                found.append(number + 1)
+        elif under or root[:len(path)] == path:
             found.append(number + 1)
     return found
 
@@ -697,8 +708,8 @@ def mixed_tables(text: str, path: Path, header: "re.Pattern[str]", marker: str, 
 
 def owned_tables(lines: List[str], header: "re.Pattern[str]", marker: str,
                  root: Tuple[str, ...]) -> Tuple[List[Tuple[int, int]], bool]:
-    """([start, end) line ranges of the table header matches and its sub-tables, whether setup wrote them: only
-    when nothing else defines root, so a sub-table someone added stops setup instead of going with its table.
+    """([start, end) line ranges of the table header matches and its sub-tables, whether setup wrote the table: its
+    marker line is above it. Settings someone added in or beside it may be there too: foreign_lines finds them.
 
     A range starts at the marker line when there is one and leaves out the comments and blank lines
     that end it, which may belong to the next table."""
@@ -722,7 +733,7 @@ def owned_tables(lines: List[str], header: "re.Pattern[str]", marker: str,
             start -= 1
             owned = owned or match.group(1) is None
         ranges.append((start, end))
-    return ranges, owned and not foreign_lines("\n".join(lines), root, marker)
+    return ranges, owned
 
 
 def parse_toml(text: str, path: Path) -> Optional[dict]:
@@ -763,6 +774,8 @@ def mcp_foreign(text: str, path: Path) -> Optional[str]:
     if len(in_tables) < len(foreign):
         line = next(number for number in foreign if number not in in_tables)
         return f"{path} defines the mezmo MCP server in a form setup cannot edit (line {line})"
+    if mcp_tables(lines)[1]:
+        return f"{path} has settings setup did not write in or beside the mezmo MCP server it wrote (line {foreign[0]})"
     return f"{path} already has an MCP server named mezmo that setup did not write (line {foreign[0]})"
 
 
@@ -808,7 +821,8 @@ def edit_mcp(url: Optional[str], replace: bool = False) -> Optional[Path]:
         mixed = mixed_tables(text, path, MCP_HEADER, MCP_MARKER, MCP_ROOT, "mezmo MCP server")
         if mixed:
             raise SetupError(mixed)
-    if taken and url is None:
+    if url is None and (taken or not ranges):
+        # Nothing of setup's to delete: the file stays as it is, with no backup that would replace the last one.
         return None
     if taken and (not replace or "cannot edit" in taken):
         # --replace-mcp replaces the tables; a dotted key or inline table is not a block of lines to replace.
@@ -876,12 +890,15 @@ def edit_otel(on: bool, original: Optional[str] = None) -> Optional[Path]:
         mixed = mixed_tables(text, path, OTEL_HEADER, OTEL_MARKER, OTEL_ROOT, "[otel] table")
         if mixed:
             raise SetupError(mixed)
+    lines = text.splitlines()
+    ranges, _ = owned_tables(lines, OTEL_HEADER, OTEL_MARKER, OTEL_ROOT)
     if taken:
         if not on:
             return None
         raise SetupError(taken)
-    lines = text.splitlines()
-    ranges, _ = owned_tables(lines, OTEL_HEADER, OTEL_MARKER, OTEL_ROOT)
+    if not on and not ranges:
+        # Telemetry was never on: the file stays as it is, with no backup that would replace the last one.
+        return None
     position = ranges[0][0] if ranges else len(lines)
     for start, end in reversed(ranges):
         del lines[start:end]
@@ -1104,7 +1121,9 @@ def mcp_status() -> str:
         return f"set at line {foreign[0]} of {path} (not written by setup)" if foreign else f"not set up in {path}"
     match = re.search(r'^\s*url\s*=\s*"([^"]*)"', "\n".join(text.splitlines()[ranges[0][0]:ranges[0][1]]), re.M)
     url = match.group(1) if match else "no url"
-    return f"{url} in {path}" + ("" if owned else " (not written by setup)")
+    foreign = foreign_lines(text, MCP_ROOT, MCP_MARKER)
+    added = f" (with settings setup did not write, line {foreign[0]})" if foreign else ""
+    return f"{url} in {path}" + (added if owned else " (not written by setup)")
 
 
 # --- commands -----------------------------------------------------------------------------------
@@ -1302,7 +1321,9 @@ def recorded_missing(kind: str, host: str) -> str:
 
 
 def codex_set_up() -> bool:
-    """Whether this setup already wrote Codex's [mcp_servers.mezmo] entry."""
+    """Whether this setup already wrote Codex's [mcp_servers.mezmo] entry: its marker is there. Settings someone added
+    in or beside it don't count: turning governance or the ledger off writes only ~/.mezmo, so it must not stop on
+    config.toml's tables."""
     try:
         return mcp_tables(read_codex_config()[1].splitlines())[1]
     except SetupError:

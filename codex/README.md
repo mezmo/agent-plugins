@@ -327,8 +327,10 @@ default_tools_approval_mode = "auto"
   so a plugin update does not move the path in `config.toml`.
 - Setup changes only that table, and keeps the previous file as
   `config.toml.mezmo-backup`. If `config.toml` already has a `mezmo` server
-  setup did not write, setup saves nothing and exits 4; `--replace-mcp`
-  replaces it.
+  setup did not write, or someone added a setting to the one it wrote,
+  setup saves nothing and exits 4; `--replace-mcp` replaces it. Turning
+  governance or the ledger off still works then: it writes only
+  `~/.mezmo/config.json`.
 - For another Mezmo environment, give `--mcp-url`: the hooks follow it.
 - Only setup sets this server's URL, and a URL set anywhere else gets no
   token. Codex also reads `[mcp_servers.mezmo]` from profiles, `-c` overrides
@@ -395,11 +397,13 @@ tool_result = { max_bytes = 0 }
 - Codex reads `[otel]` only from your own `config.toml`, never from a
   project's, so telemetry is per machine.
 - `--telemetry off` deletes the table setup wrote, the key and the helper;
-  `--remove` does too. If someone added settings inside or beside that
-  table, such as an `[otel.resource]` sub-table, both stop and change
-  nothing, so the settings aren't lost: remove them, or the whole table,
-  yourself. The same holds for the `mezmo` MCP entry. Quit Codex completely and start it again for either
-  to apply.
+  `--remove` does too. Setup deletes only the keys it wrote. If someone
+  added settings inside or beside that table, such as
+  `environment = "dev"` in it or an `[otel.resource]` sub-table, both stop
+  and change nothing, so the settings aren't lost: remove them, or the
+  whole table, yourself. The same holds for the `mezmo` MCP entry. With
+  no table of setup's, `config.toml` stays as it is, with no new backup.
+  Quit Codex completely and start it again for either to apply.
 
 Checked on Codex CLI 0.177.4 against a local OTLP collector: Codex ran the
 helper from `CODEX_HOME` and sent logs, traces and metrics, each with the
