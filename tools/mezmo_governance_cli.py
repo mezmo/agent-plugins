@@ -108,7 +108,8 @@ Commands:
                            register the agent if you turn governance on, then save the token in the OS
                            key store, turn the Ledger on, install the hook and write the Mezmo MCP entry,
                            which names MEZMO_MCP_TOKEN, never the token; --preview lists each write
-                           and writes nothing; --governance on|off; --mcp-url URL
+                           and writes nothing; --governance on|off; --mcp-url URL; --ledger on|off
+                           or --no-ledger (else the saved Ledger switch stays, on when none is saved)
   doctor [agent...]        check the settings, Mezmo and each agent; --probe sends Mezmo one test call;
                            --check GROUP|ID (repeatable) shows only those checks, --list-checks names
                            the groups, --json adds the lines shown as checks, --mws runs fabric doctor

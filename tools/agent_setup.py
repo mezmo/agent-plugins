@@ -52,13 +52,15 @@ LEDGER_SOURCES = (
 TS_PLUGINS = {"opencode": "the OpenCode plugin", "pi": "the Pi extension"}
 # The files of the Pi extension a copy made by hand (pi/README.md) needs from this release.
 PI_FILES = ("mezmo-governance.ts", "client.ts", "ledger.ts")
-OPTIONS = {"--preview": False, "--governance": True, "--mcp-url": True}
+OPTIONS = {"--preview": False, "--governance": True, "--mcp-url": True, "--ledger": True, "--no-ledger": False}
 
 
 class Options(NamedTuple):
     preview: bool
     governance: Optional[bool]  # None: ask at the terminal, else leave as it is
     mcp_url: Optional[str]
+    # None: keep the saved switch, which Claude Code, Codex and every set-up agent share (on when none is saved).
+    ledger: Optional[bool] = None
 
 
 def hook_folder(agent: str) -> Optional[Path]:
@@ -76,7 +78,7 @@ def hook_folder(agent: str) -> Optional[Path]:
 
 def parse(args: List[str]) -> Options:
     """The options after `setup <agent>`. Raises ValueError for one setup does not take."""
-    preview, governance, url = False, None, None
+    preview, governance, url, ledger = False, None, None, None
     seen: set = set()
     rest = list(args)
     while rest:
@@ -94,8 +96,16 @@ def parse(args: List[str]) -> Options:
             if not rest:
                 raise ValueError(f"setup: {name} needs a value")
             value = rest.pop(0)
+        if name in ("--ledger", "--no-ledger") and seen >= {"--ledger", "--no-ledger"}:
+            raise ValueError("setup: give --ledger or --no-ledger, not both")
         if name == "--preview":
             preview = True
+        elif name == "--no-ledger":
+            ledger = False
+        elif name == "--ledger":
+            if value not in ("on", "off"):
+                raise ValueError("setup: --ledger takes on or off")
+            ledger = value == "on"
         elif name == "--governance":
             if value not in ("on", "off"):
                 raise ValueError("setup: --governance takes on or off")
@@ -106,7 +116,7 @@ def parse(args: List[str]) -> Options:
                 raise ValueError("setup: --mcp-url is empty; give the MCP URL, or leave the option out for"
                                  " production")
             url = value
-    return Options(preview, governance, url)
+    return Options(preview, governance, url, ledger)
 
 
 def target(options: Options) -> Tuple[str, str, str]:
@@ -427,7 +437,10 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
             raise mezmo_settings.SettingsError(f"{mezmo_settings.config_path()} became unreadable; fix or delete it")
         fresh = dict(current)
         fresh["key_store"] = store or mezmo_settings.best_store(platform)
-        fresh["ledger"] = True
+        # The switch is shared: only --ledger or --no-ledger changes a saved one, so setting up this agent never
+        # turns the Ledger back on for Claude Code and Codex after the person turned it off (round 9).
+        if options.ledger is not None or "ledger" not in fresh:
+            fresh["ledger"] = True if options.ledger is None else options.ledger
         # The hooks and plugins read their environment from here when they get no MEZMO_MCP_URL, as an app started
         # from the Dock or OpenCode's service does: without it they would read a dev or EU setup as production.
         # Scheme, host and path only: the API base needs no more, and a query or user name may hold a secret.
@@ -450,8 +463,12 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
     except (mezmo_setup.SetupError, mezmo_settings.SettingsError, OSError, subprocess.SubprocessError) as error:
         print(f"FAIL  {error}. Run setup {agent} again to finish.", file=sys.stderr)
         return 1
-    print(f"ok    the Ledger is on, Mezmo Governance is {'on' if governance else 'off'} for {host}"
-          f" (shared with Claude Code and Codex); settings in {mezmo_settings.config_path()}")
+    ledger_on = fresh["ledger"] is not False
+    print(f"ok    the Ledger is {'on' if ledger_on else 'off'}, Mezmo Governance is {'on' if governance else 'off'}"
+          f" for {host} (shared with Claude Code and Codex); settings in {mezmo_settings.config_path()}")
+    if options.ledger is None and "ledger" in current:
+        print(f"note  the Ledger stays {'on' if ledger_on else 'off'} as saved, for every agent; `setup {agent}"
+              f" --ledger {'off' if ledger_on else 'on'}` turns it {'off' if ledger_on else 'on'}")
     code = 0
     try:
         for path in copy_ledger_files(agent):

@@ -824,6 +824,26 @@ class SetupTests(unittest.TestCase):
                 self.assertIn("Nothing was saved or changed", err)
                 self.assertEqual(self.prompts, [], out + err)
 
+    def test_setting_up_an_agent_keeps_the_ledger_off_that_codex_setup_turned_off(self) -> None:
+        # setup codex --no-ledger, then setup cursor: the shared switch stays off, so Codex
+        # (codex/mezmo_ledger_hook.py) and Claude Code (claude-code/scripts/ledger.py) don't start sending again;
+        # only --ledger or --no-ledger changes it (sd:13342 round 9).
+        # As setup codex --no-ledger leaves it (codex/mezmo_setup.py writes "ledger": false); running Codex's
+        # setup here would reach for this machine's keychain.
+        self.save({"key_store": "file", "ledger": False, "governance": {self.host: False}}, FAKE_TOKEN)
+        code, out, err = self.setup("cursor", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+        self.assertIs(self.config()["ledger"], False)
+        self.assertIn("the Ledger stays off as saved", out)
+        self.assertIn("--ledger on", out)
+        code, out, err = self.setup("cursor", "--ledger", "on")
+        self.assertEqual(code, 0, out + err)
+        self.assertIs(self.config()["ledger"], True)
+        code, out, err = self.setup("cursor", "--no-ledger")
+        self.assertEqual(code, 0, out + err)
+        self.assertIs(self.config()["ledger"], False)
+        self.assertEqual(self.setup("cursor", "--ledger", "on", "--no-ledger")[0], 2)
+
     def test_refused_registration_writes_nothing(self) -> None:
         self.typed.append(FAKE_TOKEN)
         refuse = mock.Mock(side_effect=mezmo_setup.SetupError("Mezmo refused the agent (HTTP 403)"))
