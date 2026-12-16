@@ -303,6 +303,32 @@ class AgentLedgerTests(unittest.TestCase):
                         self.assertNotIn("output", recorded["extra"])
                         self.assertNotIn("secret text", json.dumps(recorded))
 
+    def test_windsurf_and_antigravity_mcp_output_follows_full_names_and_globs(self) -> None:
+        # sd:14478: their events carry no tool_name, so keep_output_for's full names and globs, such as "*" or
+        # mcp__github__*, never matched their MCP calls, though the hooks had the server and the tool.
+        calls = {
+            "windsurf": (["post"], {"agent_action_name": "post_mcp_tool_use", "trajectory_id": "s1", "tool_info": {
+                "mcp_server_name": "github", "mcp_tool_name": "get_issue", "mcp_tool_arguments": {"n": 1},
+                "mcp_result": "secret text"}}),
+            "antigravity": (["PostToolUse"], {"conversationId": "s1", "error": "secret text", "toolCall": {
+                "name": "call_mcp_tool", "args": {"ServerName": "github", "ToolName": "get_issue",
+                                                  "Arguments": {"n": 1}}}}),
+        }
+        cases = ((["*"], True), (["mcp__github__*"], True), (["mcp__github__get_issue"], True), (None, False),
+                 (["get_issue"], False), (["mcp__other__*"], False))
+        for agent, (_, event) in calls.items():
+            for keep, kept in cases:
+                with self.subTest(agent=agent, keep=keep):
+                    self.setUp()
+                    self.settings(governance=False, keep_output_for=keep)
+                    self.run_hook(self.install(agent), CALLS[agent][2], event)
+                    (recorded,) = self.ledger_events()
+                    self.assertEqual(recorded["extra"]["tool_namespace"], "github")
+                    if kept:
+                        self.assertIn("secret text", recorded["extra"]["output"])
+                    else:
+                        self.assertNotIn("secret text", json.dumps(recorded))
+
     def test_a_cursor_failure_keeps_its_error_where_the_tool_is_kept(self) -> None:
         # Round 16: postToolUseFailure carries the error in error_message and no tool output; the failed event
         # dropped it even where keep_output_for names the tool. Kept only there, as any output is.

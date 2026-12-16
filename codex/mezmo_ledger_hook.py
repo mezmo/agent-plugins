@@ -1094,10 +1094,10 @@ def full_tool_name(hook_input: Mapping[str, Any], tool: Any) -> str:
     """The name keep_output_for patterns match: an MCP tool's full mcp__<server>__<tool>, as Codex sends it.
     Another agent's hook can send a bare name with the server apart (Cursor's afterMCPExecution), or
     <extension>__<tool> (Goose): matched as sent, a bare "mezmo" kept another server's tool named mezmo.
-    A built-in tool, or a call with no tool_name (Windsurf, Antigravity), keeps the name as sent."""
-    sent = str(hook_input.get("tool_name") or "")
-    if tool.namespace == AGENT or not sent:
-        return sent
+    Windsurf and Antigravity send no tool_name: their hooks' server and tool make it (sd:14478). A built-in
+    tool keeps the name as sent, else its own."""
+    if tool.namespace == AGENT:
+        return str(hook_input.get("tool_name") or "") or tool.name
     return f"mcp__{tool.namespace}__{tool.name}"
 
 
