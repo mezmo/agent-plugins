@@ -519,6 +519,52 @@ class HookHelperDriftTests(unittest.TestCase):
                 self.assertEqual(definitions(REPO / agent / HOOK_FILE), reference)
 
 
+class PairFileTests(unittest.TestCase):
+    """~/.mezmo/ledger-calls/<agent>/, where a started call leaves its identity for its ending."""
+
+    def test_only_the_pair_files_it_wrote_are_deleted_or_taken(self) -> None:
+        # Round 20: the cleanup deleted every entry older than a day, whatever its name, so a notes.txt or a
+        # backup a person kept there went on the next PreToolUse; take_identity took any file named
+        # <key>.<anything>. Now both touch only names of leave_identity's own form, and never a folder.
+        from collections import namedtuple
+        from unittest import mock
+
+        sys.path.insert(0, str(REPO / "codex"))
+        sys.path.insert(0, str(REPO / "tools"))
+        import mezmo_agent_ledger
+
+        scratch = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, scratch, True)
+        Identity = namedtuple("Identity", "decision_id request_id session_id")
+        call = Identity("d-new", "agent:s1:t1#abcdef0123456789", "s1")
+        key = mezmo_agent_ledger.pair_key(call)
+        stale = time.time() - mezmo_agent_ledger.PAIR_SECONDS - 3600
+        own = {"decision_id": "d-own", "request_id": "r-own"}
+        files = {
+            "notes.txt": "a person's notes",
+            f"{key}.backup": json.dumps({"decision_id": "d-person", "request_id": "r-person"}),
+            f"{'0' * 32}.{1:020d}.42": json.dumps(own),  # leave_identity's form, a day old: deleted
+        }
+        for name, text in files.items():
+            (scratch / name).write_text(text)
+            os.utime(scratch / name, (stale, stale))
+        (scratch / "backup").mkdir()
+        (scratch / "backup" / "kept.txt").write_text("x")
+        os.utime(scratch / "backup", (stale, stale))
+        # A fresh one of the person's, named for this call's key.
+        (scratch / f"{key}.mine").write_text(json.dumps({"decision_id": "d-mine", "request_id": "r-mine"}))
+        with mock.patch.object(mezmo_agent_ledger, "pairs_dir", lambda agent: scratch):
+            mezmo_agent_ledger.leave_identity("droid", call)
+            left = sorted(name for name in os.listdir(scratch) if name.startswith(key + ".") and name not in (f"{key}.backup", f"{key}.mine"))
+            self.assertEqual(len(left), 1)
+            taken = mezmo_agent_ledger.take_identity("droid", call)
+            self.assertEqual((taken.decision_id, taken.request_id), ("d-new", "agent:s1:t1#abcdef0123456789"))
+            # The person's file is not a pair file: never taken, and the next take finds none.
+            self.assertIsNone(mezmo_agent_ledger.take_identity("droid", call))
+        self.assertEqual(sorted(os.listdir(scratch)), sorted(["notes.txt", f"{key}.backup", f"{key}.mine", "backup"]))
+        self.assertEqual((scratch / "backup" / "kept.txt").read_text(), "x")
+
+
 FIXTURE = REPO / "tools" / "fixtures" / "agent-ledger-events.json"
 
 

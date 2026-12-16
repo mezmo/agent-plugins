@@ -27,6 +27,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import stat
 import sys
 import threading
 import time
@@ -184,6 +186,11 @@ def pairs_dir(agent: str) -> Path:
     return mezmo_settings.settings_dir() / "ledger-calls" / agent
 
 
+# The name leave_identity gives a started call's identity: its pair_key, the time in nanoseconds and the pid.
+# The cleanup and take_identity touch only names of this form.
+PAIR_FILE = re.compile(r"[0-9a-f]{32}\.[0-9]{20}\.[0-9]+")
+
+
 def pair_key(identity: Any) -> str:
     """The session and the call's digest (the request id's tail): what a call's pre and post hooks both see."""
     digest = identity.request_id.rsplit("#", 1)[-1]
@@ -197,7 +204,9 @@ def leave_identity(agent: str, identity: Any) -> None:
     now = time.time()
     for old in folder.iterdir():
         try:
-            if now - old.stat().st_mtime > PAIR_SECONDS:
+            # Only a file of the name below: anything else there, a person's note or folder, stays.
+            found = old.lstat()
+            if PAIR_FILE.fullmatch(old.name) and stat.S_ISREG(found.st_mode) and now - found.st_mtime > PAIR_SECONDS:
                 old.unlink()
         except OSError:
             continue
@@ -213,7 +222,7 @@ def take_identity(agent: str, identity: Any) -> Optional[Any]:
     folder = pairs_dir(agent)
     key = pair_key(identity)
     try:
-        names = sorted(name for name in os.listdir(folder) if name.startswith(key + "."))
+        names = sorted(name for name in os.listdir(folder) if name.startswith(key + ".") and PAIR_FILE.fullmatch(name))
     except OSError:
         return None
     for name in names:
