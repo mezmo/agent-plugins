@@ -1,0 +1,293 @@
+"""The Python agent hooks with tools/mezmo_agent_ledger.py beside them, as setup installs them.
+
+Each test copies one agent's hook, the adapter, Codex's mezmo_ledger_hook.py and mezmo_settings.py into a scratch
+folder, saves settings and a fake key in a scratch HOME, and runs the hook against a local stand-in for Mezmo.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, List, Optional
+
+REPO = Path(__file__).resolve().parent.parent
+FAKE_KEY = "sts_fake-ledger-key-0001"
+HOOK_FILE = "mezmo_governance_hook.py"
+# Beside the hook: the adapter, then the Codex modules it reuses.
+LEDGER_FILES = (
+    REPO / "tools" / "mezmo_agent_ledger.py",
+    REPO / "codex" / "mezmo_ledger_hook.py",
+    REPO / "codex" / "mezmo_settings.py",
+)
+
+# argv and stdin for one allowed call and its result, per agent.
+CALLS = {
+    "cursor": (
+        [], {"hook_event_name": "preToolUse", "conversation_id": "s1", "tool_use_id": "t1",
+             "tool_name": "Read", "tool_input": {"path": "a.txt"}},
+        [], {"hook_event_name": "postToolUse", "conversation_id": "s1", "tool_use_id": "t1",
+             "tool_name": "Read", "tool_input": {"path": "a.txt"}, "tool_output": "secret text"},
+    ),
+    "copilot": (
+        ["preToolUse"], {"sessionId": "s1", "toolName": "view", "toolArgs": "{\"path\": \"a.txt\"}"},
+        ["postToolUse"], {"sessionId": "s1", "toolName": "view", "toolArgs": "{\"path\": \"a.txt\"}",
+                          "toolResult": {"resultType": "success", "textResultForLlm": "secret text"}},
+    ),
+    "antigravity": (
+        ["PreToolUse"], {"conversationId": "s1", "toolCall": {"name": "view_file", "args": {"path": "a.txt"}}},
+        ["PostToolUse"], {"conversationId": "s1", "toolCall": {"name": "view_file", "args": {"path": "a.txt"}}},
+    ),
+    "windsurf": (
+        [], {"agent_action_name": "pre_read_code", "trajectory_id": "s1", "tool_info": {"file_path": "a.txt"}},
+        [], {"agent_action_name": "post_read_code", "trajectory_id": "s1", "tool_info": {"file_path": "a.txt"}},
+    ),
+    "goose": (
+        [], {"event": "PreToolUse", "session_id": "s1", "tool_call_id": "t1", "tool_name": "read",
+             "tool_input": {"path": "a.txt"}},
+        [], {"event": "PostToolUse", "session_id": "s1", "tool_call_id": "t1", "tool_name": "read",
+             "tool_input": {"path": "a.txt"}, "tool_output": "secret text"},
+    ),
+    "droid": (
+        [], {"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Read",
+             "tool_input": {"file_path": "a.txt"}},
+        [], {"hook_event_name": "PostToolUse", "session_id": "s1", "tool_name": "Read",
+             "tool_input": {"file_path": "a.txt"}, "tool_response": "secret text"},
+    ),
+}
+
+
+class StandIn(ThreadingHTTPServer):
+    """Mezmo on this machine: governance answers `approved`, the Ledger `ledger_status`."""
+
+    daemon_threads = True
+
+    def __init__(self) -> None:
+        super().__init__(("127.0.0.1", 0), Handler)
+        self.approved = True
+        self.ledger_status = 202
+        self.ledger_delay = 0.0
+        self.requests: List[dict] = []
+
+
+class Handler(BaseHTTPRequestHandler):
+    server: StandIn
+
+    def do_POST(self) -> None:  # noqa: N802
+        length = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(length) or b"null")
+        self.server.requests.append(
+            {"path": self.path, "authorization": self.headers.get("Authorization"), "body": body})
+        if self.path.startswith("/v1/audit/events"):
+            time.sleep(self.server.ledger_delay)
+            status, answer = self.server.ledger_status, {"accepted": len(body)}
+        else:
+            status, answer = 200, {"approved": self.server.approved, "reason": "test policy"}
+        data = json.dumps(answer).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args: Any) -> None:
+        pass
+
+
+class AgentLedgerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.scratch = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.scratch, True)
+        self.server = StandIn()
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.host = f"127.0.0.1:{self.server.server_address[1]}"
+        self.home = self.scratch / "home"
+
+    def settings(self, governance: bool, keep_output_for: Optional[list] = None) -> None:
+        mezmo = self.home / ".mezmo"
+        (mezmo / "keys").mkdir(parents=True, mode=0o700)
+        config: dict = {"ledger": True, "key_store": "file", "governance": {self.host: governance}}
+        if keep_output_for is not None:
+            config["keep_output_for"] = keep_output_for
+        (mezmo / "config.json").write_text(json.dumps(config))
+        key = mezmo / "keys" / f"{self.host.replace(':', '_')}.pat"
+        key.write_text(FAKE_KEY + "\n")
+        key.chmod(0o600)
+
+    def install(self, agent: str, ledger: bool = True) -> Path:
+        folder = self.scratch / agent
+        folder.mkdir()
+        shutil.copy2(REPO / agent / HOOK_FILE, folder / HOOK_FILE)
+        if ledger:
+            for source in LEDGER_FILES:
+                shutil.copy2(source, folder / source.name)
+        return folder / HOOK_FILE
+
+    def run_hook(self, hook: Path, argv: list, event: dict, env: Optional[dict] = None) -> subprocess.CompletedProcess:
+        base = {key: value for key, value in os.environ.items() if not key.startswith("MEZMO_")}
+        base.update({
+            "HOME": str(self.home),
+            "MEZMO_MCP_URL": f"http://{self.host}/mcp",
+            "MEZMO_GOVERNANCE_AUDIT_LOG": str(self.scratch / "audit.jsonl"),
+            "MEZMO_GOVERNANCE_TIMEOUT_SECONDS": "10",
+        })
+        base.update(env or {})
+        return subprocess.run([sys.executable, str(hook), *argv], input=json.dumps(event), capture_output=True,
+                              text=True, env=base, timeout=60, check=False)
+
+    def ledger_events(self) -> List[dict]:
+        return [event for request in self.server.requests if request["path"].startswith("/v1/audit/events")
+                for event in request["body"]]
+
+    def governance_requests(self) -> List[dict]:
+        return [request for request in self.server.requests if "/governance/" in request["path"]]
+
+    def test_each_hook_records_its_calls_with_its_application_name(self) -> None:
+        for agent, (pre_argv, pre, post_argv, post) in CALLS.items():
+            with self.subTest(agent=agent):
+                self.setUp()
+                self.settings(governance=True)
+                hook = self.install(agent)
+                first = self.run_hook(hook, pre_argv, pre)
+                second = self.run_hook(hook, post_argv, post)
+                self.assertEqual((first.returncode, second.returncode), (0, 0), first.stderr + second.stderr)
+                events = self.ledger_events()
+                self.assertEqual([event["event"] for event in events],
+                                 ["agent.tool_call.started", "agent.tool_call.ran"])
+                self.assertEqual({event["application"]["name"] for event in events}, {f"mezmo-{agent}-plugin"})
+                self.assertEqual({event["extra"]["agent"] for event in events}, {agent})
+                ledger = [r for r in self.server.requests if r["path"].startswith("/v1/audit/events")]
+                self.assertEqual({r["authorization"] for r in ledger}, {f"Token {FAKE_KEY}"})
+                # Governance decided the call with the saved key: no variable named it.
+                self.assertEqual({r["authorization"] for r in self.governance_requests()}, {f"Token {FAKE_KEY}"})
+
+    def test_output_is_kept_only_for_listed_tools(self) -> None:
+        for agent, (_, _, post_argv, post) in CALLS.items():
+            if agent in ("antigravity", "windsurf"):
+                continue  # they send no tool output
+            with self.subTest(agent=agent, kept=False):
+                self.setUp()
+                self.settings(governance=False)
+                self.run_hook(self.install(agent), post_argv, post)
+                (event,) = self.ledger_events()
+                self.assertNotIn("output", event["extra"])
+                self.assertNotIn("secret text", json.dumps(event))
+            with self.subTest(agent=agent, kept=True):
+                self.setUp()
+                self.settings(governance=False, keep_output_for=["*"])
+                self.run_hook(self.install(agent), post_argv, post)
+                (event,) = self.ledger_events()
+                self.assertIn("secret text", event["extra"]["output"])
+
+    def test_a_denied_call_is_recorded_not_run(self) -> None:
+        pre_argv, pre, _, _ = CALLS["droid"]
+        self.settings(governance=True)
+        self.server.approved = False
+        result = self.run_hook(self.install("droid"), pre_argv, pre)
+        self.assertIn("deny", result.stdout)
+        (event,) = self.ledger_events()
+        self.assertEqual(event["event"], "agent.tool_call.not_run")
+
+    def test_governance_off_lets_the_call_run_and_records_it(self) -> None:
+        for agent, (pre_argv, pre, _, _) in CALLS.items():
+            with self.subTest(agent=agent):
+                self.setUp()
+                self.settings(governance=False)
+                result = self.run_hook(self.install(agent), pre_argv, pre)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("deny", result.stdout + result.stderr)
+                self.assertEqual(self.governance_requests(), [])
+                self.assertEqual([event["event"] for event in self.ledger_events()], ["agent.tool_call.started"])
+
+    def test_a_ledger_failure_never_blocks_the_call(self) -> None:
+        for status, delay in ((500, 0.0), (400, 0.0), (202, 5.0)):
+            for agent, (pre_argv, pre, _, _) in CALLS.items():
+                with self.subTest(agent=agent, status=status, delay=delay):
+                    self.setUp()
+                    self.settings(governance=False)
+                    self.server.ledger_status, self.server.ledger_delay = status, delay
+                    started = time.monotonic()
+                    result = self.run_hook(self.install(agent), pre_argv, pre)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertNotIn("deny", result.stdout + result.stderr)
+                    self.assertLess(time.monotonic() - started, 4.5)
+
+    def test_an_unreachable_ledger_never_blocks_the_call(self) -> None:
+        pre_argv, pre, _, _ = CALLS["cursor"]
+        self.settings(governance=False)
+        hook = self.install("cursor")
+        self.server.shutdown()
+        self.server.server_close()
+        result = self.run_hook(hook, pre_argv, pre)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"permission": "allow"})
+
+    def test_the_variables_keep_the_old_path(self) -> None:
+        pre_argv, pre, _, _ = CALLS["droid"]
+        self.settings(governance=False)
+        result = self.run_hook(self.install("droid"), pre_argv, pre, {
+            "MEZMO_GOVERNANCE_URL": f"http://{self.host}/governance/workflow/authorize",
+            "MEZMO_GOVERNANCE_TOKEN": "sts_from-the-variable",
+        })
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual({r["authorization"] for r in self.governance_requests()}, {"Token sts_from-the-variable"})
+
+    def test_without_the_adapter_the_hook_is_unchanged(self) -> None:
+        pre_argv, pre, _, _ = CALLS["droid"]
+        self.settings(governance=False)
+        result = self.run_hook(self.install("droid", ledger=False), pre_argv, pre)
+        # No variables and no adapter: it blocks, as before setup.
+        self.assertIn("MEZMO_GOVERNANCE_URL", result.stdout)
+        self.assertEqual(self.server.requests, [])
+
+    def test_a_missing_saved_key_blocks_when_governance_is_on(self) -> None:
+        pre_argv, pre, _, _ = CALLS["droid"]
+        self.settings(governance=True)
+        (self.home / ".mezmo" / "keys" / f"{self.host.replace(':', '_')}.pat").unlink()
+        result = self.run_hook(self.install("droid"), pre_argv, pre)
+        self.assertIn('"permissionDecision":"deny"', result.stdout)
+        self.assertEqual(self.governance_requests(), [])
+
+    def test_the_key_never_reaches_output(self) -> None:
+        for agent, (pre_argv, pre, post_argv, post) in CALLS.items():
+            with self.subTest(agent=agent):
+                self.setUp()
+                self.settings(governance=True)
+                hook = self.install(agent)
+                for argv, event in ((pre_argv, pre), (post_argv, post)):
+                    result = self.run_hook(hook, argv, event)
+                    self.assertNotIn(FAKE_KEY, result.stdout + result.stderr)
+                self.assertNotIn(FAKE_KEY, json.dumps(self.ledger_events()))
+
+
+class HookHelperDriftTests(unittest.TestCase):
+    """The helpers that wire the adapter in are the same in every hook that has them."""
+
+    def test_the_helpers_match(self) -> None:
+        import ast
+
+        def definitions(path: Path) -> dict:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            return {node.name: ast.dump(node) for node in tree.body
+                    if isinstance(node, ast.FunctionDef) and node.name in HELPERS}
+
+        HELPERS = ("saved_settings", "governance_off", "ledger_record")
+        reference = definitions(REPO / "cursor" / HOOK_FILE)
+        self.assertEqual(sorted(reference), sorted(HELPERS))
+        for agent in [*CALLS, "gemini-cli"]:
+            with self.subTest(agent=agent):
+                self.assertEqual(definitions(REPO / agent / HOOK_FILE), reference)
+
+
+if __name__ == "__main__":
+    unittest.main()

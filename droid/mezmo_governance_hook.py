@@ -24,6 +24,18 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse, urlunparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+# The Mezmo Ledger and saved settings. Setup copies mezmo_agent_ledger.py, with the Codex modules it
+# uses, beside this file; without it the Ledger is off and the variables decide governance.
+if (Path(__file__).resolve().parent / "mezmo_agent_ledger.py").is_file():
+    if str(Path(__file__).resolve().parent) not in sys.path:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import mezmo_agent_ledger
+    except Exception:
+        mezmo_agent_ledger = None
+else:
+    mezmo_agent_ledger = None
+
 AGENT = "droid"
 DEFAULT_TIMEOUT_SECONDS = 590.0
 MAX_TIMEOUT_SECONDS = 590.0
@@ -85,7 +97,29 @@ def parse_object(raw: bytes) -> dict[str, Any]:
     return parsed
 
 
+def saved_settings() -> bool:
+    """Whether governance follows what setup saved, not MEZMO_GOVERNANCE_URL and _TOKEN."""
+    return mezmo_agent_ledger is not None and mezmo_agent_ledger.saved_settings()
+
+
+def governance_off() -> bool:
+    """Whether setup turned governance off here: the call runs, and is recorded."""
+    return saved_settings() and not mezmo_agent_ledger.governance_on()
+
+
+def ledger_record(event: Mapping[str, Any], kind: str, **details: Any) -> None:
+    """Record the call in the Mezmo Ledger. Never raises: the Ledger never blocks a tool call."""
+    if mezmo_agent_ledger is None:
+        return
+    try:
+        mezmo_agent_ledger.record(event, kind, **details)
+    except Exception:
+        return
+
+
 def authorize_url() -> str:
+    if saved_settings():
+        return mezmo_agent_ledger.governance_url()
     return required_string(
         os.environ.get("MEZMO_GOVERNANCE_URL"),
         "MEZMO_GOVERNANCE_URL",
@@ -115,6 +149,8 @@ def status_url(decision_id: str, base: str | None = None) -> str:
 
 
 def authorization_header() -> str:
+    if saved_settings():
+        return mezmo_agent_ledger.governance_authorization()
     key = required_string(
         os.environ.get("MEZMO_GOVERNANCE_TOKEN"),
         "MEZMO_GOVERNANCE_TOKEN",
@@ -990,7 +1026,12 @@ def handle_pre_tool_use(
     clock: Clock,
     sleep: Sleeper,
 ) -> dict[str, Any] | None:
+    if governance_off():
+        ledger_record(event, "started", decided=False)
+        return None
     decision = authorize(approval_payload(event), http=http, clock=clock, sleep=sleep)
+    ledger_record(event, "started" if decision.approved else "not_run", outcome="denied",
+                  reason=decision.reason, decided=True)
     if decision.approved:
         return None
     detail = decision.reason or "Policy denied the call."
@@ -1000,6 +1041,7 @@ def handle_pre_tool_use(
 def handle_post_tool_use(event: Mapping[str, Any]) -> None:
     tool_call = normalize_tool_call(event)
     response = event.get("tool_response")
+    ledger_record(event, "failed" if result_has_known_error(response) else "ran", response=response)
     append_audit(
         {
             "ts": datetime.now(timezone.utc).isoformat(),
@@ -1036,6 +1078,7 @@ def handle_event(
         try:
             return handle_pre_tool_use(event, http, clock, sleep)
         except Exception as error:
+            ledger_record(event, "not_run", outcome="blocked", reason=str(error))
             return deny_output(
                 "Mezmo Governance could not authorize this exact tool call, so "
                 f"Droid blocked it: {error}"
