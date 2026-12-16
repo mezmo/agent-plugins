@@ -133,6 +133,7 @@ class Capture(io.TextIOBase):
         self.stops: List[Stop] = []
         self.fails: List[str] = []
         self.partial = ""
+        self.shown = 0  # how much of PARTIAL a flush already wrote
 
     def writable(self) -> bool:
         return True
@@ -141,11 +142,17 @@ class Capture(io.TextIOBase):
         # Whole lines only, each masked: a secret split across two writes is still whole in its line.
         *lines, self.partial = (self.partial + text).split("\n")
         for line in lines:
-            self.target.write(mask(line) + "\n")
+            self.target.write(mask(line[self.shown:]) + "\n")
+            self.shown = 0
         self.fails.extend(line[len("FAIL  "):] for line in lines if line.startswith("FAIL  "))
         return len(text)
 
     def flush(self) -> None:
+        # A line with no newline yet is a prompt: input() flushes before it reads, and the person must see the
+        # question before answering it. The line is still read whole for its FAIL.
+        if len(self.partial) > self.shown:
+            self.target.write(mask(self.partial[self.shown:]))
+            self.shown = len(self.partial)
         self.target.flush()
 
     def close_line(self) -> None:

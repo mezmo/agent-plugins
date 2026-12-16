@@ -225,6 +225,58 @@ class RunJsonTests(unittest.TestCase):
         })
 
 
+PROMPT = r"""
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import setup_output as so
+class Stdin:
+    # A read marks the stream it waits on, so the test sees what was shown before it.
+    def readline(self, *_):
+        os.write(int(sys.argv[3]), b"<read>\n")
+        return "y\n"
+sys.stdin = Stdin()
+def handler():
+    print("plan  one step")
+    answer = input("Replace it? [y/N]: ")
+    print(f"ok    answered {answer}")
+    return 0
+if sys.argv[2] == "json":
+    sys.exit(so.run_json("x", handler, so.Stop("x failed", "fixed")))
+sys.exit(so.run_text(handler))
+"""
+
+
+class PromptTests(unittest.TestCase):
+    """A question shows before setup waits for its answer, with or without --json (sd:13342)."""
+
+    def run_prompt(self, mode: str, fd: int) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-c", PROMPT, str(Path(so.__file__).parent), mode, str(fd)],
+                              capture_output=True, text=True, timeout=60, check=False)
+
+    def test_a_prompt_shows_before_the_answer_is_read(self) -> None:
+        result = self.run_prompt("text", 1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("plan  one step\nReplace it? [y/N]: <read>\n", result.stdout)
+        self.assertIn("ok    answered y\n", result.stdout)
+
+    def test_with_json_a_prompt_shows_on_stderr_and_stdout_stays_one_object(self) -> None:
+        result = self.run_prompt("json", 2)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Replace it? [y/N]: <read>\n", result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"ok": True, "command": "x"})
+
+    def test_a_flushed_line_is_still_masked_and_read_for_its_fail(self) -> None:
+        out = io.StringIO()
+        capture = so.Capture(out)
+        so.keep_secret("sts_fake-prompt-secret-0001")
+        capture.write("FAIL  token sts_fake-prompt-secret-0001 ")
+        capture.flush()
+        capture.write("refused\n")
+        self.assertNotIn("sts_fake-prompt-secret-0001", out.getvalue())
+        self.assertEqual(out.getvalue(), "FAIL  token *** refused\n")
+        self.assertEqual(capture.fails, ["token sts_fake-prompt-secret-0001 refused"])
+
+
 if __name__ == "__main__":
     unittest.main()
 
