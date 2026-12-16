@@ -344,7 +344,9 @@ class SetupTests(unittest.TestCase):
                 options[name] = (key.read_text().strip() if key.is_file() else "") if key else value
         else:
             path = TOOLS.parent / "pi" / "mezmo-governance.ts"
-        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.home), "MEZMO_MCP_URL": self.url,
+        # A clean environment, as OpenCode's service and an app started from the Dock get: no MEZMO_MCP_URL, so the
+        # plugin must find the environment setup used in what setup saved (sd:13342 round 5).
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.home),
                "MEZMO_GOVERNANCE_AUDIT_LOG": str(self.scratch / "audit.jsonl")}
         result = REAL_RUN(["node", "--input-type=module", "-e", PLUGIN_CALL, agent, str(path), json.dumps(options)],
                           capture_output=True, text=True, env=env, timeout=60, check=False)

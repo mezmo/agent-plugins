@@ -72,8 +72,10 @@ you answer yes to replacing it. Setup never turns governance off: the
 switch is per Mezmo environment and shared with Claude Code and Codex.
 
 For a Mezmo environment other than production, such as a dev setup,
-add `--mcp-url <url>`. Setup then prints the `MEZMO_MCP_URL` line to
-set where Antigravity CLI starts: the hook and the Ledger follow it.
+add `--mcp-url <url>`. Setup saves that URL in `~/.mezmo/config.json`,
+and the hook and the Ledger follow it, also when Antigravity CLI
+starts with no shell variables. A `MEZMO_MCP_URL` set where it starts
+takes over.
 
 Antigravity CLI can read an MCP header from neither a file nor the environment, so setup adds no Mezmo MCP server.
 

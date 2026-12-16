@@ -142,6 +142,7 @@ class AgentLedgerTests(unittest.TestCase):
             "MEZMO_GOVERNANCE_TIMEOUT_SECONDS": "10",
         })
         base.update(env or {})
+        base = {key: value for key, value in base.items() if value is not None}
         return subprocess.run([sys.executable, str(hook), *argv], input=json.dumps(event), capture_output=True,
                               text=True, env=base, timeout=60, check=False)
 
@@ -324,6 +325,30 @@ class AgentLedgerTests(unittest.TestCase):
         result = self.run_hook(self.install("droid"), pre_argv, pre)
         self.assertIn('"permissionDecision":"deny"', result.stdout)
         self.assertEqual(self.governance_requests(), [])
+
+    def test_with_no_mcp_url_variable_the_hook_follows_the_environment_setup_used(self) -> None:
+        # An app started from the Dock gets no MEZMO_MCP_URL: the hook reads the URL setup recorded, never
+        # production, whose governance is off; with none recorded and governance on only for another
+        # environment, it can't tell where it is and blocks (sd:13342 round 5).
+        pre_argv, pre, _, _ = CALLS["droid"]
+        self.settings(governance=True)
+        path = self.home / ".mezmo" / "config.json"
+        config = json.loads(path.read_text())
+        path.write_text(json.dumps({**config, "agent_mcp_url": f"http://{self.host}/mcp"}))
+        result = self.run_hook(self.install("droid"), pre_argv, pre, {"MEZMO_MCP_URL": None})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.governance_requests()), 1, result.stdout + result.stderr)
+        self.assertEqual([event["event"] for event in self.ledger_events()], ["agent.tool_call.started"])
+        for recorded in ({}, {"agent_mcp_url": ""}):
+            with self.subTest(recorded=recorded):
+                self.server.requests.clear()
+                path.write_text(json.dumps({**config, **recorded}))
+                folder = self.scratch / "droid"
+                shutil.rmtree(folder)
+                result = self.run_hook(self.install("droid"), pre_argv, pre, {"MEZMO_MCP_URL": None})
+                self.assertIn('"permissionDecision":"deny"', result.stdout)
+                self.assertIn("can't tell", result.stdout)
+                self.assertEqual(self.server.requests, [])
 
     def test_the_key_never_reaches_output(self) -> None:
         for agent, (pre_argv, pre, post_argv, post) in CALLS.items():

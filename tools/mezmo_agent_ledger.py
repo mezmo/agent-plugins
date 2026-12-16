@@ -6,8 +6,8 @@ mezmo_ledger_hook.py and mezmo_settings.py. The hook imports it when it is there
 no Ledger, and MEZMO_GOVERNANCE_URL and MEZMO_GOVERNANCE_TOKEN decide governance.
 
 - Saved settings: with neither variable set and ~/.mezmo/config.json there, the hook reads what setup saved, as the
-  Codex hooks do (mezmo_settings.py): governance on or off for the API host of MEZMO_MCP_URL (else production), and
-  the key setup recorded for it. Either variable set keeps the variables' path.
+  Codex hooks do (mezmo_settings.py): governance on or off for the API host of the MCP URL (mcp_url), and the key
+  setup recorded for it. Either variable set keeps the variables' path.
 - Ledger: the hook records `started` or `not_run` at its gate and `ran` or `failed` after the call. The event and
   the send are Codex's (mezmo_ledger_hook.ledger_event and send_ledger_events); only the application name differs,
   mezmo-<agent>-plugin. Output is kept only for the tools keep_output_for names.
@@ -41,6 +41,11 @@ import mezmo_settings  # noqa: E402
 
 # Every client but Codex reads its MCP URL from MEZMO_MCP_URL, else production (mezmo_settings.mcp_url).
 CLIENT = "agent"
+# The MCP URL setup <agent> used, in config.json: an agent started from the Dock, or OpenCode's service, gets no
+# shell variables, so MEZMO_MCP_URL alone would read a dev or EU setup as production.
+RECORDED_URL = "agent_mcp_url"
+UNKNOWN_ENVIRONMENT = ("Mezmo Governance is on for an environment this hook can't tell it is in: run"
+                       " ./mezmo-governance setup <agent> again")
 # Either one set keeps the hook on the variables, as before setup.
 ENV_NAMES = ("MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN")
 # The socket timeout of the Ledger send; record() waits LEDGER_MARGIN_SECONDS longer at most.
@@ -66,9 +71,39 @@ def saved_settings() -> bool:
     return mezmo_settings.read_config() is not None
 
 
+def mcp_url() -> str:
+    """The MCP URL this hook's environment comes from: MEZMO_MCP_URL, else the one setup recorded (RECORDED_URL),
+    else production. Raises SettingsError when neither names it and production has no governance switch while
+    another environment has governance on: the environment is unknown, and governance must block, never be off."""
+    given = os.environ.get(mezmo_settings.MCP_URL_ENV, "").strip()
+    if given:
+        return given
+    config = mezmo_settings.read_config()
+    if not isinstance(config, dict) or config.get("unreadable"):
+        return mezmo_settings.PRODUCTION_MCP_URL
+    recorded = config.get(RECORDED_URL)
+    if isinstance(recorded, str) and recorded.strip():
+        return recorded.strip()
+    production = mezmo_settings.api_host(mezmo_settings.PRODUCTION_MCP_URL)
+    if mezmo_settings.governance_decided(config, production) is None and any(
+            mezmo_settings.governance_hosts(config).values()):
+        raise mezmo_settings.SettingsError(UNKNOWN_ENVIRONMENT)
+    return mezmo_settings.PRODUCTION_MCP_URL
+
+
+def scope() -> str:
+    """The key scope of this hook's environment. Raises SettingsError as mcp_url does, or for a bad MCP URL."""
+    return mezmo_settings.key_scope(mezmo_settings.api_host(mcp_url()))
+
+
 def governance_on() -> bool:
-    """Whether setup turned governance on for this environment. An unreadable config.json is on: it fails closed."""
-    return mezmo_settings.governance_enabled(CLIENT)
+    """Whether setup turned governance on for this environment. An unreadable config.json is on: it fails closed,
+    and so does an environment that can't be told while governance is on anywhere (governance_on_for(None))."""
+    try:
+        host: Optional[str] = scope()
+    except mezmo_settings.SettingsError:
+        host = None
+    return mezmo_settings.governance_on_for(host)
 
 
 def governing() -> bool:
@@ -78,13 +113,13 @@ def governing() -> bool:
 
 def governance_url() -> str:
     """The authorize URL for the saved settings' environment. Raises SettingsError for a bad MCP URL."""
-    return mezmo_settings.governance_url(CLIENT)
+    return mezmo_settings.api_base(mcp_url()) + mezmo_settings.GOVERNANCE_PATH
 
 
 def governance_authorization() -> str:
     """The Authorization value of the key setup recorded for governance. Raises SettingsError, naming the cause and
     never the key, when it is not saved or can't be read: the hook then blocks the call."""
-    found = mezmo_settings.governance_key(mezmo_settings.client_scope(CLIENT))
+    found = mezmo_settings.governance_key(scope())
     if found.problem or not found.key.value:
         raise mezmo_settings.SettingsError(found.problem or "no key is saved for Mezmo Governance; run setup again")
     return mezmo_settings.authorization(found.key.value)
@@ -97,8 +132,8 @@ def ledger_config() -> Optional[Any]:
     if not mezmo_settings.ledger_enabled():
         return None
     try:
-        url = mezmo_settings.ledger_url(CLIENT)
-        key = mezmo_settings.api_key(mezmo_settings.client_scope(CLIENT)).value
+        url = mezmo_settings.api_base(mcp_url()) + mezmo_settings.LEDGER_PATH
+        key = mezmo_settings.api_key(scope()).value
     except mezmo_settings.SettingsError:
         return None
     if not key or not (key.isascii() and key.isprintable()):

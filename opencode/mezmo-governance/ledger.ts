@@ -462,7 +462,8 @@ export async function ledgerTarget(): Promise<LedgerTarget | null> {
   if (settings.ledger === false || typeof store !== "string") {
     return null;
   }
-  const base = apiBase(process.env.MEZMO_MCP_URL?.trim() || PRODUCTION_MCP_URL);
+  const url = mcpUrl(settings, switches(settings));
+  const base = url === null ? null : apiBase(url);
   if (base === null) {
     return null;
   }
@@ -524,6 +525,24 @@ function credential(config: Record<string, unknown>, host: string): "pat" | "gov
   return null;
 }
 
+// The MCP URL this plugin's environment comes from: MEZMO_MCP_URL, else the one setup <agent> recorded in
+// config.json (agent_mcp_url: OpenCode's service and an app started from the Dock get no shell variables),
+// else production. Null when neither names it and production has no switch while another environment has
+// governance on: the environment is unknown, and governance blocks rather than reading as off.
+function mcpUrl(config: Record<string, unknown>, hosts: Record<string, boolean>): string | null {
+  const set = process.env.MEZMO_MCP_URL?.trim();
+  if (set) {
+    return set;
+  }
+  const recorded = config.agent_mcp_url;
+  if (typeof recorded === "string" && recorded.trim()) {
+    return recorded.trim();
+  }
+  const production = apiBase(PRODUCTION_MCP_URL);
+  const decided = production === null ? undefined : (hosts[governanceHost(new URL(production).host)] ?? hosts["*"]);
+  return decided === undefined && Object.values(hosts).some(Boolean) ? null : PRODUCTION_MCP_URL;
+}
+
 // Whether the person set either variable (or OpenCode plugin option): then the plugin reads those, as before
 // setup, and not the saved settings (mezmo_agent_ledger.saved_settings).
 export function variablesSet(options?: Record<string, unknown>): boolean {
@@ -548,7 +567,14 @@ export async function savedGovernance(options?: Record<string, unknown>): Promis
     return { on: true, problem: `${join(settingsDir(), "config.json")} can't be read; ${fix}` };
   }
   const hosts = switches(config);
-  const base = apiBase(process.env.MEZMO_MCP_URL?.trim() || PRODUCTION_MCP_URL);
+  const url = mcpUrl(config, hosts);
+  if (url === null) {
+    return {
+      on: true,
+      problem: "Mezmo Governance is on for an environment this plugin can't tell it is in: run ./mezmo-governance setup again",
+    };
+  }
+  const base = apiBase(url);
   if (base === null) {
     // It can't name its environment: on while governance is on anywhere (governance_on_for(None)).
     return Object.values(hosts).some(Boolean)

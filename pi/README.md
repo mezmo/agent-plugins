@@ -33,8 +33,10 @@ you answer yes to replacing it. Setup never turns governance off: the
 switch is per Mezmo environment and shared with Claude Code and Codex.
 
 For a Mezmo environment other than production, such as a dev setup,
-add `--mcp-url <url>`. Setup then prints the `MEZMO_MCP_URL` line to
-set where Pi starts: the extension and the Ledger follow it.
+add `--mcp-url <url>`. Setup saves that URL in `~/.mezmo/config.json`,
+and the extension and the Ledger follow it, also when Pi
+starts with no shell variables. A `MEZMO_MCP_URL` set where it starts
+takes over.
 
 Pi has no MCP client, so setup adds no Mezmo MCP server.
 

@@ -32,6 +32,7 @@ import mezmo_setup  # noqa: E402
 sys.path.insert(0, str(TOOLS))
 import agent_mcp  # noqa: E402
 import doctor  # noqa: E402
+import mezmo_agent_ledger  # noqa: E402
 import setup_output  # noqa: E402
 
 AGENTS = ("cursor", "copilot", "antigravity", "opencode", "windsurf", "goose", "droid", "pi")
@@ -126,7 +127,8 @@ def planned(agent: str, url: str, host: str, platform: Optional[str] = None) -> 
             for index, where in enumerate(
                 mezmo_settings.planned_key_locations(recorded, best, mezmo_settings.PAT, host))]
     rows.append((str(mezmo_settings.config_path()),
-                 "the Ledger switch, governance for this environment if you turn it on, and the key store's name;"
+                 "the Ledger switch, the MCP URL, governance for this environment if you turn it on, and the key"
+                 " store's name;"
                  " shared with Claude Code and Codex; never a key"))
     folder = hook_folder(agent)
     if folder is not None:
@@ -394,6 +396,10 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
         fresh = dict(current)
         fresh["key_store"] = store or mezmo_settings.best_store(platform)
         fresh["ledger"] = True
+        # The hooks and plugins read their environment from here when they get no MEZMO_MCP_URL, as an app started
+        # from the Dock or OpenCode's service does: without it they would read a dev or EU setup as production.
+        # Scheme, host and path only: the API base needs no more, and a query or user name may hold a secret.
+        fresh[mezmo_agent_ledger.RECORDED_URL] = mezmo_settings.shown_url(url)
         if not kept and isinstance(fresh.get("accounts"), dict):
             # Claude Code's setup recorded which account the saved token is in, and shows that record as the
             # owner of whatever token is saved: a new token must not inherit it (codex/mezmo_setup.py does the
@@ -445,7 +451,6 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
               " governance setting; a MEZMO_GOVERNANCE_URL or MEZMO_GOVERNANCE_TOKEN set where it starts takes"
               " over, as for the other hooks")
     if url != mezmo_settings.PRODUCTION_MCP_URL:
-        also = f", as for {agent_mcp.MCP_TOKEN_ENV}" if mcp is not None else ""
-        print(f"next: the hooks follow {mezmo_settings.MCP_URL_ENV}: set it to {mezmo_settings.shown_url(url)} where"
-              f" {label} starts{also}")
+        print(f"note  the hooks follow {mezmo_settings.shown_url(url)}, saved in {mezmo_settings.config_path()}, also"
+              f" where {label} starts with no shell variables; a {mezmo_settings.MCP_URL_ENV} set there takes over")
     return code

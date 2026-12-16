@@ -288,3 +288,45 @@ test("a key that can't be read is never passed over for the other (shared fixtur
     }
   }
 });
+
+test("with no MEZMO_MCP_URL the plugin follows the environment setup used, or blocks (sd:13342 round 5)", async (t) => {
+  // OpenCode's service, or an app started from the Dock, gets no shell variables: the plugin reads the MCP URL
+  // setup recorded, never production, whose governance is off. With none recorded and governance on only for
+  // another environment, it can't tell where it is: on, with a problem, never off.
+  const shell = {
+    MEZMO_GOVERNANCE_URL: process.env.MEZMO_GOVERNANCE_URL,
+    MEZMO_GOVERNANCE_TOKEN: process.env.MEZMO_GOVERNANCE_TOKEN,
+  };
+  delete process.env.MEZMO_GOVERNANCE_URL;
+  delete process.env.MEZMO_GOVERNANCE_TOKEN;
+  t.after(() => {
+    for (const [name, value] of Object.entries(shell)) {
+      if (value !== undefined) {
+        process.env[name] = value;
+      }
+    }
+  });
+  const port = 9;
+  const host = `127.0.0.1:${port}`;
+  const config = { ledger: true, key_store: "file", governance: { [host]: true } };
+  const clean = async <T>(home: string, fn: () => Promise<T>): Promise<T> =>
+    withHome(home, port, async () => {
+      delete process.env.MEZMO_MCP_URL;
+      return fn();
+    });
+  const recorded = await savedSettings(port, { ...config, agent_mcp_url: `http://${host}/mcp` });
+  assert.deepEqual(await clean(recorded, () => savedGovernance()), {
+    on: true,
+    url: `http://${host}/governance/workflow/authorize`,
+    token: FAKE_KEY,
+  });
+  assert.equal((await clean(recorded, () => ledgerTarget()))?.url, `http://${host}/v1/audit/events`);
+  for (const unknown of [config, { ...config, agent_mcp_url: "" }]) {
+    const home = await savedSettings(port, unknown);
+    const found = await clean(home, () => savedGovernance());
+    assert.ok(found && found.on && "problem" in found, JSON.stringify(found));
+  }
+  // Governance off everywhere: production is as good a guess as any, and nothing is governed.
+  const off = await savedSettings(port, { ...config, governance: { [host]: false } });
+  assert.deepEqual(await clean(off, () => savedGovernance()), { on: false });
+});

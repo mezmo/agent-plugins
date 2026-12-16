@@ -29,7 +29,9 @@ variables you export in the shell that runs `opencode`. With only
 environment variables, every call is blocked with
 `MEZMO_GOVERNANCE_URL is required`: safe, but nothing runs. Use plugin
 options on 2.x. `opencode run --standalone` starts a private server from
-your shell, so the environment works there.
+your shell, so the environment works there. `setup opencode` needs no
+variable there: the plugin reads the MCP URL, governance and the key from
+what setup saved in `~/.mezmo`.
 
 Plugin options use the variable names as keys and win over the environment.
 OpenCode 2.x passes options only to a plugin folder named in `opencode.json`,
@@ -56,8 +58,10 @@ you answer yes to replacing it. Setup never turns governance off: the
 switch is per Mezmo environment and shared with Claude Code and Codex.
 
 For a Mezmo environment other than production, such as a dev setup,
-add `--mcp-url <url>`. Setup then prints the `MEZMO_MCP_URL` line to
-set where OpenCode starts: the plugin and the Ledger follow it.
+add `--mcp-url <url>`. Setup saves that URL in `~/.mezmo/config.json`,
+and the plugin and the Ledger follow it, also when OpenCode
+starts with no shell variables. A `MEZMO_MCP_URL` set where it starts
+takes over.
 
 Setup then prints the line that sets `MEZMO_MCP_TOKEN` from the key store,
 for your shell startup file. Add it, then quit OpenCode and start it again: it
