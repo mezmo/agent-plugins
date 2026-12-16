@@ -259,6 +259,16 @@ class SettingsTests(DoctorTestCase):
         self.assertStatus(result, "Mezmo", "skip")
         self.assertEqual(self.stub.requests, [])
 
+    def test_an_agent_set_up_by_setup_reads_no_variable(self) -> None:
+        # setup cursor put the Ledger adapter beside the hook and saved settings: the hook reads those.
+        self.agent("cursor-agent", "2026.10.14")
+        self.set_up_mezmo()
+        self.copy_hook("cursor", ".cursor/hooks/mezmo_governance_hook.py")
+        self.copy_hook("tools", ".cursor/hooks/mezmo_agent_ledger.py", "mezmo_agent_ledger.py")
+        result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
+        line = self.assertStatus(result, "MEZMO_GOVERNANCE_URL", "info")
+        self.assertIn("Cursor reads the settings setup saved", line)
+
     def test_http_is_refused_except_for_a_local_mock(self) -> None:
         cases = [
             ("http://api.example.test/governance/workflow/authorize", "FAIL"),

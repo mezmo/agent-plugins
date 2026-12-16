@@ -657,9 +657,23 @@ def shown_url(url: str) -> str:
 OWN_SETUP = ("claude-code", "codex")
 
 
+def reads_saved_settings(agent: str) -> bool:
+    """Whether the agent's hook reads what `setup <agent>` saved, not the shell variables: the Ledger adapter is
+    beside its hook and ~/.mezmo/config.json is there (tools/mezmo_agent_ledger.py saved_settings)."""
+    import agent_setup
+
+    folder = agent_setup.hook_folder(agent) if agent in agent_setup.AGENTS else None
+    if folder is None or not (folder / "mezmo_agent_ledger.py").is_file():
+        return False
+    config = codex_settings.read_config()
+    return config is not None and not config.get("unreadable")
+
+
 def check_settings(report: Report, agents: tuple = ()) -> bool:
     """The shell variables the other agents read. Unset is a failure only when one of those is installed."""
-    readers = [agent.name for agent in agents if agent.readme not in OWN_SETUP and shutil.which(agent.binary)]
+    present = [agent for agent in agents if agent.readme not in OWN_SETUP and shutil.which(agent.binary)]
+    saved = [agent.name for agent in present if reads_saved_settings(agent.readme)]
+    readers = [agent.name for agent in present if agent.name not in saved]
     ready = True
     for name, fix in (
         ("MEZMO_GOVERNANCE_URL", f"export MEZMO_GOVERNANCE_URL={DEFAULT_URL}"),
@@ -680,7 +694,9 @@ def check_settings(report: Report, agents: tuple = ()) -> bool:
                 report.unkeyed = readers
                 report.unkeyed_ids.append(check_id(report.group, name))
             else:
-                report.line("info", name, "not set; no agent here reads it, so the check below is skipped", f"{fix} for one that does. {note}")
+                also = f"; {', '.join(saved)} {'reads' if len(saved) == 1 else 'read'} the settings setup saved" if saved else ""
+                report.line("info", name, f"not set; no agent here reads it, so the check below is skipped{also}",
+                            f"{fix} for one that does. {note}")
             ready = False
             continue
         if name == "MEZMO_GOVERNANCE_URL":

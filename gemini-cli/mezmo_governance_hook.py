@@ -1061,6 +1061,9 @@ def handle_pre_tool_use(
     clock: Clock,
     sleep: Sleeper,
 ) -> dict[str, Any] | None:
+    if governance_off():
+        # The settings setup saved turn governance off here: the call runs. Gemini CLI has no Ledger wiring.
+        return None
     decision = authorize(approval_payload(event), http=http, clock=clock, sleep=sleep)
     if decision.approved:
         return None

@@ -192,6 +192,20 @@ class AgentLedgerTests(unittest.TestCase):
                     self.assertNotEqual(decided[0], decided[1])
                 self.assertEqual([event["extra"]["call_id"] for event in events], ids)
 
+    def test_gemini_cli_follows_saved_governance_off(self) -> None:
+        # Gemini CLI has no setup and no Ledger, but its hook reads saved settings when the adapter is beside it:
+        # governance off there lets the call run, as for every other agent.
+        event = {"hook_event_name": "BeforeTool", "session_id": "s1", "tool_name": "read_file",
+                 "tool_input": {"path": "a.txt"}}
+        for governance in (False, True):
+            with self.subTest(governance=governance):
+                self.setUp()
+                self.settings(governance=governance)
+                result = self.run_hook(self.install("gemini-cli"), [], event)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(len(self.governance_requests()), 1 if governance else 0)
+                self.assertNotIn("deny", result.stdout)
+
     def test_governance_off_still_pairs_the_start_and_end(self) -> None:
         for agent, (pre_argv, pre, post_argv, post) in CALLS.items():
             with self.subTest(agent=agent):
