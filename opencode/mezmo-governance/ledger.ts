@@ -382,31 +382,46 @@ async function readKey(store: string, kind: string, host: string): Promise<strin
 
 const cache = new Map<string, { at: number; key: Promise<string | null> }>();
 
-// The personal access token saved for host, else the governance service token: mezmo_settings.api_key.
-function savedKey(store: string, host: string): Promise<string | null> {
-  const name = `${settingsDir()}|${store}|${host}`;
+// One key of this kind saved for host, read at most once a minute.
+function cachedKey(store: string, kind: string, host: string): Promise<string | null> {
+  const name = `${settingsDir()}|${store}|${kind}|${host}`;
   const found = cache.get(name);
   if (found && Date.now() - found.at < KEY_CACHE_MS) {
     return found.key;
   }
-  const key = readKey(store, "pat", host).then((pat) => pat ?? readKey(store, "governance", host));
+  const key = readKey(store, kind, host);
   cache.set(name, { at: Date.now(), key });
   return key;
+}
+
+// The personal access token saved for host, else the governance service token: mezmo_settings.api_key.
+async function savedKey(store: string, host: string): Promise<string | null> {
+  return (await cachedKey(store, "pat", host)) ?? cachedKey(store, "governance", host);
+}
+
+// config.json, or null when there is none; "unreadable" when it is there but no JSON object.
+async function readConfig(): Promise<Record<string, unknown> | null | "unreadable"> {
+  let text: string;
+  try {
+    text = await readFile(join(settingsDir(), "config.json"), "utf8");
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === "ENOENT" ? null : "unreadable";
+  }
+  try {
+    const config: unknown = JSON.parse(text);
+    return config && typeof config === "object" && !Array.isArray(config) ? (config as Record<string, unknown>) : "unreadable";
+  } catch {
+    return "unreadable";
+  }
 }
 
 // Where to send and with which key, from ~/.mezmo/config.json; null when the Ledger is off, setup never
 // ran, or no usable key is saved.
 export async function ledgerTarget(): Promise<LedgerTarget | null> {
-  let config: unknown;
-  try {
-    config = JSON.parse(await readFile(join(settingsDir(), "config.json"), "utf8"));
-  } catch {
+  const settings = await readConfig();
+  if (settings === null || settings === "unreadable") {
     return null;
   }
-  if (!config || typeof config !== "object" || Array.isArray(config)) {
-    return null;
-  }
-  const settings = config as Record<string, unknown>;
   const store = settings.key_store;
   if (settings.ledger === false || typeof store !== "string") {
     return null;
@@ -420,6 +435,112 @@ export async function ledgerTarget(): Promise<LedgerTarget | null> {
     return null;
   }
   return { url: base + LEDGER_PATH, key, keepOutputFor: keepOutputFor(settings.keep_output_for) };
+}
+
+// --- governance from the saved settings, as tools/mezmo_agent_ledger.py reads it -------------------
+
+export const GOVERNANCE_PATH = "/governance/workflow/authorize";
+const GOVERNANCE_VARIABLES = ["MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN"];
+
+// What governs a call once `./mezmo-governance setup <agent>` saved its settings: off, on with the URL
+// and key to send, or on with the reason every call is blocked (fails closed, as governance_on does).
+export type SavedGovernance =
+  | { on: false }
+  | { on: true; url: string; token: string }
+  | { on: true; problem: string };
+
+// The switch's key: lowercase, without https's default port (mezmo_settings.governance_host).
+function governanceHost(host: string): string {
+  const lower = host.trim().toLowerCase();
+  return lower.endsWith(":443") ? lower.slice(0, -4) : lower;
+}
+
+function switches(config: Record<string, unknown>): Record<string, boolean> {
+  const value = config.governance;
+  if (typeof value === "boolean") {
+    return { "*": value };
+  }
+  const hosts: Record<string, boolean> = {};
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    for (const [name, on] of Object.entries(value)) {
+      if (typeof on === "boolean") {
+        hosts[name === "*" ? name : governanceHost(name)] = on;
+      }
+    }
+  }
+  return hosts;
+}
+
+// The key kind setup recorded for host's governance (mezmo_settings.governance_credential), or null.
+function credential(config: Record<string, unknown>, host: string): "pat" | "governance" | null {
+  const onPat = config.governance_on_personal_access_token;
+  if (Array.isArray(onPat) && onPat.some((name) => typeof name === "string" && governanceHost(name) === host)) {
+    return "pat";
+  }
+  const chosen = config.governance_credential;
+  if (chosen && typeof chosen === "object" && !Array.isArray(chosen)) {
+    for (const [name, kind] of Object.entries(chosen)) {
+      if (governanceHost(name) === host && kind === "governance") {
+        return "governance";
+      }
+    }
+  }
+  return null;
+}
+
+// Whether the person set either variable (or OpenCode plugin option): then the plugin reads those, as before
+// setup, and not the saved settings (mezmo_agent_ledger.saved_settings).
+export function variablesSet(options?: Record<string, unknown>): boolean {
+  return GOVERNANCE_VARIABLES.some((name) => {
+    const value = options?.[name] ?? process.env[name];
+    return (typeof value === "string" || typeof value === "number") && String(value).trim() !== "";
+  });
+}
+
+// Governance from the saved settings, or null when the plugin reads the variables: either is set, or setup
+// never saved settings here. Never throws.
+export async function savedGovernance(options?: Record<string, unknown>): Promise<SavedGovernance | null> {
+  if (variablesSet(options)) {
+    return null;
+  }
+  const config = await readConfig();
+  if (config === null) {
+    return null;
+  }
+  const fix = "fix or delete it, then run ./mezmo-governance setup again";
+  if (config === "unreadable") {
+    return { on: true, problem: `${join(settingsDir(), "config.json")} can't be read; ${fix}` };
+  }
+  const hosts = switches(config);
+  const base = apiBase(process.env.MEZMO_MCP_URL?.trim() || PRODUCTION_MCP_URL);
+  if (base === null) {
+    // It can't name its environment: on while governance is on anywhere (governance_on_for(None)).
+    return Object.values(hosts).some(Boolean)
+      ? { on: true, problem: "MEZMO_MCP_URL names no Mezmo API, and Mezmo Governance is on" }
+      : { on: false };
+  }
+  const host = governanceHost(new URL(base).host);
+  if ((hosts[host] ?? hosts["*"]) !== true) {
+    return { on: false };
+  }
+  const store = config.key_store;
+  if (typeof store !== "string") {
+    return { on: true, problem: `no key store is saved in ${join(settingsDir(), "config.json")}; run setup again` };
+  }
+  // The kind setup recorded is sent; with none, a saved service token, else the token (governance_key).
+  const chosen = credential(config, host);
+  let key: string | null = null;
+  if (chosen !== "pat") {
+    key = await cachedKey(store, "governance", host);
+    if (!key && chosen === "governance") {
+      return { on: true, problem: `no governance service token for ${host} can be read; run setup again` };
+    }
+  }
+  key = key ?? (await cachedKey(store, "pat", host));
+  if (!key) {
+    return { on: true, problem: `no key for Mezmo Governance in ${host} can be read; run setup again` };
+  }
+  return { on: true, url: base + GOVERNANCE_PATH, token: key };
 }
 
 export type Fetch = (
@@ -476,7 +597,7 @@ export function recordCall(
   toolCallId: string,
   toolName: string,
   args: unknown,
-  details: { outcome?: string; reason?: string | null; response?: unknown } = {},
+  details: { outcome?: string; reason?: string | null; response?: unknown; governed?: boolean } = {},
 ): Promise<void> {
   try {
     const tool = splitToolName(toolName);
@@ -489,7 +610,7 @@ export function recordCall(
       toolName,
       arguments: values,
       identity: callIdentity(sessionId, toolCallId, toolName, values),
-      // These plugins always ask Mezmo Governance first.
+      // Governance decided the call, unless the saved settings turned it off (details.governed false).
       governed: true,
       ...details,
     });

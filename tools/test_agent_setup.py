@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import re
 import unittest
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -28,6 +29,44 @@ from test_agent_ledger import StandIn  # noqa: E402
 
 import mezmo_settings  # noqa: E402  (codex/, which the launcher put on sys.path)
 import mezmo_setup  # noqa: E402
+
+# The real one: SetupTests stand in for subprocess.run, and the TypeScript plugins run under node.
+REAL_RUN = subprocess.run
+# One tool call through the Pi extension or the OpenCode 2.x plugin, as the agent makes it; prints whether it was
+# blocked. argv: agent, the plugin's file, its opencode.json options as JSON.
+PLUGIN_CALL = """
+const [agent, path, optionsJson] = process.argv.slice(1);
+const plugin = (await import(new URL(`file://${path}`).href)).default;
+let blocked = null;
+if (agent === "pi") {
+  const handlers = new Map();
+  plugin({ on: (name, handler) => handlers.set(name, handler) });
+  const ctx = { sessionManager: { getSessionId: () => "sess-1" } };
+  const event = { toolName: "bash", toolCallId: "call-1", input: { command: "ls" } };
+  const result = await handlers.get("tool_call")(event, ctx);
+  blocked = result && result.block ? result.reason : null;
+  if (!blocked) await handlers.get("tool_result")({ ...event, content: [{ type: "text", text: "ok" }] }, ctx);
+} else {
+  const hooks = new Map();
+  await plugin.setup({ options: JSON.parse(optionsJson), tool: { hook: async (name, cb) => { hooks.set(name, cb); } } });
+  const event = { tool: "bash", sessionID: "sess-1", id: "call-1", input: { command: "ls" } };
+  try { await hooks.get("execute.before")(event); } catch (error) { blocked = error.message; }
+  if (!blocked) {
+    await hooks.get("execute.after")({ ...event, status: "completed", result: { output: "ok", metadata: { exit: 0 } } });
+  }
+}
+console.log(JSON.stringify({ blocked }));
+"""
+
+
+def node_strips_types() -> bool:
+    node = shutil.which("node")
+    if node is None:
+        return False
+    version = REAL_RUN([node, "--version"], capture_output=True, text=True, check=False).stdout
+    major, minor = (int(part) for part in version.lstrip("v").split(".")[:2])
+    return (major, minor) >= (22, 18)
+
 
 FAKE_TOKEN = "sts_fake-setup-token-0001"
 OLD_TOKEN = "sts_fake-older-token-0002"
@@ -169,8 +208,19 @@ class SetupTests(unittest.TestCase):
         self.save({"key_store": "file"}, FAKE_TOKEN)
         code, out, err = self.setup("pi", "--governance", "off")
         self.assertEqual(code, 0, out + err)
-        self.assertIn(f"copy pi/ledger.ts into {folder}", out)
+        self.assertIn(f"copy pi/mezmo-governance.ts, pi/client.ts, pi/ledger.ts into {folder} again", out)
         self.assertNotIn("records in the Ledger with the saved token", out)
+        # A copy with this release's ledger.ts beside an older extension: that one never loads it.
+        for name in ("client.ts", "ledger.ts"):
+            shutil.copy(TOOLS.parent / "pi" / name, folder / name)
+        code, out, err = self.setup("pi", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(f"into {folder} again", out)
+        # This release's copy: nothing to do.
+        shutil.copy(TOOLS.parent / "pi" / "mezmo-governance.ts", folder / "mezmo-governance.ts")
+        code, out, err = self.setup("pi", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn("again", out)
 
     def test_preview_writes_nothing(self) -> None:
         before = tree(self.home)
@@ -235,6 +285,72 @@ class SetupTests(unittest.TestCase):
                         self.assertIn("mcp.example.test", shown)
         self.assertEqual(self.prompts, [])
         self.assertEqual(tree(self.home), {})
+
+    # --- the TypeScript plugins after setup (sd:13342 round 2, class B) ----------------------------
+
+    def plugin_call(self, agent: str) -> Optional[str]:
+        """Run one bash call through the plugin setup set up, as the agent would; the reason it was blocked, or
+        None. OpenCode gets the options its opencode.json entry holds, a {file:} reference read as OpenCode does:
+        the file's text, or nothing when it is missing."""
+        options: dict = {}
+        if agent == "opencode":
+            path = self.home / ".config" / "opencode" / "mezmo-governance" / "index.ts"
+            data = json.loads((self.home / ".config" / "opencode" / "opencode.json").read_text())
+            entry = next(item for item in data["plugins"] if isinstance(item, dict))
+            for name, value in entry.get("options", {}).items():
+                found = re.fullmatch(r"\{file:(.+)\}", str(value))
+                key = Path(os.path.expanduser(found.group(1))) if found else None
+                options[name] = (key.read_text().strip() if key.is_file() else "") if key else value
+        else:
+            path = TOOLS.parent / "pi" / "mezmo-governance.ts"
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.home), "MEZMO_MCP_URL": self.url,
+               "MEZMO_GOVERNANCE_AUDIT_LOG": str(self.scratch / "audit.jsonl")}
+        result = REAL_RUN(["node", "--input-type=module", "-e", PLUGIN_CALL, agent, str(path), json.dumps(options)],
+                          capture_output=True, text=True, env=env, timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout.strip().splitlines()[-1])["blocked"]
+
+    def test_each_typescript_plugin_runs_a_call_after_setup(self) -> None:
+        if not node_strips_types():
+            self.skipTest("needs node 22.18 or later")
+        stand_in = cli.Installer(lambda: None, list, list, "")
+        self.patch(cli, "INSTALLERS", {**cli.INSTALLERS, "pi": stand_in})
+        self.patch(cli.doctor, "binary_version", lambda path: (2, 5, 1))
+        # Registration is codex/mezmo_setup.py's, tested there: here only what the plugin does after it.
+        self.patch(mezmo_setup, "connect_agent", mock.Mock(return_value=None))
+        for agent in ("opencode", "pi"):
+            for governance in ("off", "on"):
+                with self.subTest(agent=agent, governance=governance):
+                    shutil.rmtree(self.home)
+                    self.home.mkdir()
+                    self.server.requests.clear()
+                    self.server.approved = True
+                    self.typed.append(FAKE_TOKEN)
+                    code, out, err = self.setup(agent, "--governance", governance)
+                    self.assertEqual(code, 0, out + err)
+                    self.server.requests.clear()
+                    self.assertIsNone(self.plugin_call(agent))
+                    asked = [r for r in self.server.requests if "/governance/workflow/authorize" in r["path"]]
+                    events = [event for r in self.server.requests if r["path"].startswith("/v1/audit/events")
+                              for event in r["body"]]
+                    self.assertEqual([e["event"] for e in events],
+                                     ["agent.tool_call.started", "agent.tool_call.ran"])
+                    self.assertEqual({e["application"]["name"] for e in events}, {f"mezmo-{agent}-plugin"})
+                    if governance == "off":
+                        self.assertEqual(asked, [])
+                        self.assertFalse(any("decision_id" in e["extra"] for e in events))
+                    else:
+                        self.assertEqual([r["authorization"] for r in asked], [f"Token {FAKE_TOKEN}"])
+                        self.assertTrue(all("decision_id" in e["extra"] for e in events))
+                        # A policy that denies: the call is blocked, as Mezmo decided.
+                        self.server.approved = False
+                        self.assertIn("denied", self.plugin_call(agent) or "")
+                        # A saved key that can't be read blocks, naming no key.
+                        self.key_file().chmod(0o644)
+                        self.server.approved = True
+                        blocked = self.plugin_call(agent) or ""
+                        self.assertIn("can be read", blocked)
+                        self.assertNotIn(FAKE_TOKEN, blocked)
 
     # --- files setup did not write (sd:13342 round 2, class A) --------------------------------------
 

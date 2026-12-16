@@ -7,7 +7,15 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { application, apiBase, type LedgerCall, ledgerEvent, ledgerTarget, record } from "../ledger.ts";
+import {
+  application,
+  apiBase,
+  type LedgerCall,
+  ledgerEvent,
+  ledgerTarget,
+  record,
+  savedGovernance,
+} from "../ledger.ts";
 
 const REPO = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const FIXTURE = join(REPO, "tools", "fixtures", "agent-ledger-events.json");
@@ -190,5 +198,54 @@ test("the key never reaches the event", async () => {
     assert.ok(!JSON.stringify(seen[0].body).includes(FAKE_KEY));
   } finally {
     server.close();
+  }
+});
+
+test("governance follows the saved settings as the Python hooks do (saved_settings, governance_key)", async (t) => {
+  // No server is reached: savedGovernance only reads ~/.mezmo. The variables this shell may set go first.
+  const shell = { URL: process.env.MEZMO_GOVERNANCE_URL, TOKEN: process.env.MEZMO_GOVERNANCE_TOKEN };
+  delete process.env.MEZMO_GOVERNANCE_URL;
+  delete process.env.MEZMO_GOVERNANCE_TOKEN;
+  t.after(() => {
+    for (const [name, value] of Object.entries(shell)) {
+      if (value !== undefined) {
+        process.env[`MEZMO_GOVERNANCE_${name}`] = value;
+      }
+    }
+  });
+  const port = 9;
+  const host = `127.0.0.1:${port}`;
+  const url = `http://${host}/governance/workflow/authorize`;
+  const off = await savedSettings(port, { ledger: true, key_store: "file", governance: { [host]: false } });
+  assert.deepEqual(await withHome(off, port, () => savedGovernance()), { on: false });
+  const on = await savedSettings(port, { ledger: true, key_store: "file", governance: { [host]: true } });
+  assert.deepEqual(await withHome(on, port, () => savedGovernance()), { on: true, url, token: FAKE_KEY });
+  // An older setup's one switch covers every host.
+  const all = await savedSettings(port, { key_store: "file", governance: true });
+  assert.deepEqual(await withHome(all, port, () => savedGovernance()), { on: true, url, token: FAKE_KEY });
+  // Either variable, or an OpenCode option, set: the plugin reads those, not the saved settings.
+  process.env.MEZMO_GOVERNANCE_URL = "https://api.example.test/governance/workflow/authorize";
+  try {
+    assert.equal(await withHome(on, port, () => savedGovernance()), null);
+  } finally {
+    delete process.env.MEZMO_GOVERNANCE_URL;
+  }
+  assert.equal(await withHome(on, port, () => savedGovernance({ MEZMO_GOVERNANCE_TOKEN: "x" })), null);
+  // No settings: the variables, as before setup.
+  const empty = await mkdtemp(join(tmpdir(), "mezmo-ledger-"));
+  assert.equal(await withHome(empty, port, () => savedGovernance()), null);
+  // Fails closed: an unreadable config.json, a missing key, or a service token setup chose and can't find.
+  const broken = await savedSettings(port, {});
+  await writeFile(join(broken, ".mezmo", "config.json"), "{not json");
+  const noKey = await savedSettings(port, { key_store: "file", governance: { [host]: true } }, null);
+  const chosen = await savedSettings(port, {
+    key_store: "file",
+    governance: { [host]: true },
+    governance_credential: { [host]: "governance" },
+  });
+  for (const home of [broken, noKey, chosen]) {
+    const found = await withHome(home, port, () => savedGovernance());
+    assert.ok(found && found.on && "problem" in found, JSON.stringify(found));
+    assert.ok(!JSON.stringify(found).includes(FAKE_KEY));
   }
 });

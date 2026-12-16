@@ -45,8 +45,10 @@ LEDGER_SOURCES = (
     REPO / "codex" / "mezmo_ledger_hook.py",
     REPO / "codex" / "mezmo_settings.py",
 )
-# These two record in the Ledger through their own ledger.ts, and take governance settings from their README.
+# These two record in the Ledger and read the saved governance setting through their own ledger.ts.
 TS_PLUGINS = {"opencode": "the OpenCode plugin", "pi": "the Pi extension"}
+# The files of the Pi extension a copy made by hand (pi/README.md) needs from this release.
+PI_FILES = ("mezmo-governance.ts", "client.ts", "ledger.ts")
 OPTIONS = {"--preview": False, "--governance": True, "--mcp-url": True}
 
 
@@ -270,14 +272,21 @@ def ledger_files_to_delete(agent: str) -> Tuple[List[Path], List[Path]]:
     return mine, kept
 
 
-def manual_copy_without_ledger(agent: str) -> Optional[Path]:
-    """A Pi extension copied by hand (pi/README.md) that lacks ledger.ts, or None. `pi install` of this folder and
-    install opencode, which refreshes every file, bring it themselves."""
+def stale_manual_copy(agent: str) -> Optional[Path]:
+    """A Pi extension copied by hand (pi/README.md) whose files are not this release's, or None: an older
+    mezmo-governance.ts never loads ledger.ts, so copying ledger.ts alone records nothing. `pi install` of this
+    folder and install opencode, which refreshes every file, bring them themselves."""
     if agent != "pi":
         return None
     folder = doctor.pi_dir() / "extensions" / "mezmo-governance"
-    if folder.is_dir() and not (folder / "ledger.ts").is_file():
-        return folder
+    if not folder.is_dir():
+        return None
+    for name in PI_FILES:
+        try:
+            if (folder / name).read_bytes() != (REPO / "pi" / name).read_bytes():
+                return folder
+        except OSError:
+            return folder
     return None
 
 
@@ -398,13 +407,15 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
                   f" {mezmo_settings.shown_url(url)} ({where})")
             for line in agent_mcp.token_lines(host, fresh["key_store"]):
                 print(f"next: {line}" if line.startswith("Set ") else f"      {line}")
-    stale = manual_copy_without_ledger(agent)
+    stale = stale_manual_copy(agent)
     if stale is not None:
-        print(f"next: copy pi/ledger.ts into {stale}: the Pi extension there records nothing in the Ledger without"
-              " it, and setup does not change a copy made by hand")
+        print(f"next: copy {', '.join('pi/' + name for name in PI_FILES)} into {stale} again: the Pi extension"
+              " copied there by hand is an older one, which neither records in the Ledger nor reads the saved"
+              " settings, and setup does not change a copy made by hand")
     elif agent in TS_PLUGINS:
-        print(f"note  {TS_PLUGINS[agent]} records in the Ledger with the saved token; its governance check still"
-              " reads MEZMO_GOVERNANCE_URL and its key as its README says")
+        print(f"note  {TS_PLUGINS[agent]} records in the Ledger with the saved token and follows the saved"
+              " governance setting; a MEZMO_GOVERNANCE_URL or MEZMO_GOVERNANCE_TOKEN set where it starts takes"
+              " over, as for the other hooks")
     if url != mezmo_settings.PRODUCTION_MCP_URL:
         also = f", as for {agent_mcp.MCP_TOKEN_ENV}" if mcp is not None else ""
         print(f"next: the hooks follow {mezmo_settings.MCP_URL_ENV}: set it to {mezmo_settings.shown_url(url)} where"

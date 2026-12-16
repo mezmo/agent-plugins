@@ -69,8 +69,15 @@ through `mezmo-governance/ledger.ts`, as application `mezmo-opencode-plugin`, wi
 only for the tools `keep_output_for` lists. It reads the saved token as
 the Python hooks do. A Ledger failure never blocks a tool call, and
 holds it at most 2 seconds. Mezmo's audit service refuses that name
-until LOG-25879 ships, so until then no event is kept. Governance still
-reads `MEZMO_GOVERNANCE_URL` and `MEZMO_GOVERNANCE_TOKEN` as below.
+until LOG-25879 ships, so until then no event is kept.
+
+After setup, governance follows the saved setting too: off, each call
+runs and is recorded; on, each call goes to Mezmo Governance with the
+saved key, and a key that can't be read blocks the call. Setup leaves
+the plugin entry without the `MEZMO_GOVERNANCE_URL` and
+`MEZMO_GOVERNANCE_TOKEN` options, and drops the ones `install` wrote
+for a key file that is not there. Set either option, or variable, and
+the plugin reads those instead, as below.
 
 ## Install on 2.x
 

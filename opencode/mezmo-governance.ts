@@ -18,6 +18,19 @@ import {
 type Ledger = typeof import("./mezmo-governance/ledger.ts");
 const ledger: Promise<Ledger | null> = import("./mezmo-governance/ledger.ts").catch(() => null);
 
+// Governance from what `./mezmo-governance setup opencode` saved, or null to read MEZMO_GOVERNANCE_URL and
+// MEZMO_GOVERNANCE_TOKEN as before: either is set (plugin option or variable), setup saved nothing, or
+// ledger.ts is missing.
+type SavedGovernance = NonNullable<Awaited<ReturnType<Ledger["savedGovernance"]>>>;
+
+async function savedGovernance(options: Options): Promise<SavedGovernance | null> {
+  try {
+    return (await (await ledger)?.savedGovernance(options)) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 async function recordCall(...args: Parameters<Ledger["recordCall"]>): Promise<void> {
   try {
     await (await ledger)?.recordCall(...args);
@@ -25,6 +38,10 @@ async function recordCall(...args: Parameters<Ledger["recordCall"]>): Promise<vo
     // A Ledger failure never blocks a tool call.
   }
 }
+
+// Plugin options use the variable names as keys and win over the
+// environment: `"MEZMO_GOVERNANCE_TOKEN": "{file:~/.config/mezmo/key}"`.
+type Options = Record<string, unknown> | undefined;
 
 type BeforeInput = {
   tool: string;
@@ -50,7 +67,8 @@ type AfterOutput = {
 // each, then to the tool. Remember what Mezmo approved so the after hook can
 // flag a call whose arguments a later plugin changed.
 const MAX_PENDING = 1000;
-type Approved = Map<string, string>;
+// The approved arguments as JSON, and whether governance decided the call (off in the saved settings: not).
+type Approved = Map<string, { args: string; governed: boolean }>;
 
 // The shell tools whose commands go as parts, with the input field holding the command: OpenCode
 // 1.x names it bash and 2.x shell.
@@ -61,15 +79,25 @@ function shellCommandField(toolName: string): string | undefined {
 }
 
 // Ask Mezmo about one call; throw to stop it. Returns the approved arguments
-// as JSON so the after hook can tell whether they changed.
+// as JSON so the after hook can tell whether they changed, and whether governance decided it.
 async function gate(
   sessionId: string,
   toolCallId: string,
   toolName: string,
   rawArgs: unknown,
   eventName: string,
-): Promise<string> {
+  options: Options,
+): Promise<{ args: string; governed: boolean }> {
   try {
+    const saved = await savedGovernance(options);
+    if (saved && !saved.on) {
+      // Setup saved governance off for this environment: the call runs, and the Ledger records it.
+      await recordCall("started", sessionId, toolCallId, toolName, rawArgs ?? {}, { governed: false });
+      return { args: JSON.stringify(rawArgs ?? {}), governed: false };
+    }
+    if (saved && "problem" in saved) {
+      throw new Error(saved.problem);
+    }
     const args = argumentsObject(rawArgs ?? {});
     const payload = approvalPayload({
       sessionId,
@@ -81,14 +109,17 @@ async function gate(
       // On Windows the shell may be one the parser would misread, so the call goes whole there.
       splitShellCommand: process.platform !== "win32",
     });
-    const decision = await authorize(payload);
+    const decision = saved
+      ? await withSettings({ ...options, MEZMO_GOVERNANCE_URL: saved.url, MEZMO_GOVERNANCE_TOKEN: saved.token }, () =>
+        authorize(payload))
+      : await authorize(payload);
     if (!decision.approved) {
       const detail = decision.reason || "Policy denied the call.";
       await recordCall("not_run", sessionId, toolCallId, toolName, args, { outcome: "denied", reason: decision.reason });
       throw new Error(`Mezmo Governance denied this exact tool call: ${detail}`);
     }
     await recordCall("started", sessionId, toolCallId, toolName, args);
-    return JSON.stringify(args);
+    return { args: JSON.stringify(args), governed: true };
   } catch (error) {
     if (error instanceof Error && error.message.startsWith("Mezmo Governance denied")) {
       throw error;
@@ -108,9 +139,9 @@ function remember<V>(map: Map<string, V>, key: string, value: V) {
   map.set(key, value);
 }
 
-async function before(input: BeforeInput, output: BeforeOutput, approved: Approved) {
-  const args = await gate(input.sessionID, input.callID, input.tool, output.args, "tool.execute.before");
-  remember(approved, `${input.sessionID}:${input.callID}`, args);
+async function before(input: BeforeInput, output: BeforeOutput, approved: Approved, options: Options) {
+  const call = await gate(input.sessionID, input.callID, input.tool, output.args, "tool.execute.before", options);
+  remember(approved, `${input.sessionID}:${input.callID}`, call);
 }
 
 // Built-in tools return { title, output, metadata }; the shell tool reports its
@@ -139,6 +170,7 @@ type Observed = {
   failed: boolean;
   preview: unknown;
   changed: boolean;
+  governed: boolean;
 };
 
 // The after hooks never throw: OpenCode 2.x turns a rejected execute.after
@@ -148,7 +180,7 @@ async function audit(observe: () => Observed) {
     const seen = observe();
     const identity = callIdentity(seen.sessionId, seen.toolCallId, seen.approved.tool, seen.approved.args);
     await recordCall(seen.failed ? "failed" : "ran", seen.sessionId, seen.toolCallId, seen.approved.tool,
-      seen.approved.args, { response: seen.preview });
+      seen.approved.args, { response: seen.preview, ...(seen.governed ? {} : { governed: false }) });
     const tool = splitToolName(seen.toolName);
     await appendAudit({
       ts: new Date().toISOString(),
@@ -173,7 +205,8 @@ async function audit(observe: () => Observed) {
 function after(input: AfterInput, output: AfterOutput | undefined, approved: Approved) {
   return audit(() => {
     const key = `${input.sessionID}:${input.callID}`;
-    const approvedArgs = approved.get(key);
+    const call = approved.get(key);
+    const approvedArgs = call?.args;
     approved.delete(key);
     return {
       sessionId: input.sessionID,
@@ -186,6 +219,7 @@ function after(input: AfterInput, output: AfterOutput | undefined, approved: App
       failed: afterFailed(output),
       preview: output?.output ?? output ?? null,
       changed: approvedArgs !== undefined && approvedArgs !== JSON.stringify(input.args ?? {}),
+      governed: call?.governed ?? true,
     };
   });
 }
@@ -207,17 +241,17 @@ type V2Context = {
     hook(name: "execute.after", callback: (event: V2After) => Promise<void>): Promise<unknown>;
   };
 };
-type Pending = { tool: string; args: string; callId: string };
+type Pending = { tool: string; args: string; callId: string; governed: boolean };
 // Approved calls waiting for their after hook, per `<sessionID>:<id>`. Losing
 // an evicted entry only loses the audit line's pairing, never a decision.
 type Calls = Map<string, Pending[]>;
 
-async function beforeV2(event: V2Before, calls: Calls) {
+async function beforeV2(event: V2Before, calls: Calls, options: Options) {
   const callId = `${event.id}#${randomUUID()}`;
-  const args = await gate(event.sessionID, callId, event.tool, event.input, "execute.before");
+  const call = await gate(event.sessionID, callId, event.tool, event.input, "execute.before", options);
   const key = `${event.sessionID}:${event.id}`;
   const pending = calls.get(key) ?? [];
-  pending.push({ tool: event.tool, args, callId });
+  pending.push({ tool: event.tool, args: call.args, callId, governed: call.governed });
   remember(calls, key, pending);
 }
 
@@ -241,19 +275,16 @@ function afterV2(event: V2After, calls: Calls) {
       preview: event.status === "error" ? event.error : (event.result.output ?? event.result.content ?? null),
       // A later hook may change the tool or its input after Mezmo approved it.
       changed: match !== undefined && exact < 0,
+      governed: match?.governed ?? true,
     };
   });
 }
-
-// Plugin options use the variable names as keys and win over the
-// environment: `"MEZMO_GOVERNANCE_TOKEN": "{file:~/.config/mezmo/key}"`.
-type Options = Record<string, unknown> | undefined;
 
 export const MezmoGovernance = async (_input?: unknown, options?: Options) => {
   const approved: Approved = new Map();
   return {
     "tool.execute.before": (input: BeforeInput, output: BeforeOutput) =>
-      withSettings(options, () => before(input, output, approved)),
+      withSettings(options, () => before(input, output, approved, options)),
     "tool.execute.after": (input: AfterInput, output: AfterOutput) =>
       withSettings(options, () => after(input, output, approved)),
   };
@@ -267,7 +298,7 @@ export default {
   async setup(context: V2Context) {
     const calls: Calls = new Map();
     const options = context.options;
-    await context.tool.hook("execute.before", (event) => withSettings(options, () => beforeV2(event, calls)));
+    await context.tool.hook("execute.before", (event) => withSettings(options, () => beforeV2(event, calls, options)));
     await context.tool.hook("execute.after", (event) => withSettings(options, () => afterV2(event, calls)));
   },
 };

@@ -664,7 +664,13 @@ def reads_saved_settings(agent: str) -> bool:
     import mezmo_agent_ledger
 
     folder = agent_setup.hook_folder(agent) if agent in agent_setup.AGENTS else None
-    if folder is None or not (folder / "mezmo_agent_ledger.py").is_file():
+    if agent in ("pi", "opencode"):
+        # Their ledger.ts reads the saved setting (savedGovernance); OpenCode's options win over it.
+        if not any((path / "ledger.ts").is_file() for path in ts_plugin_folders(agent)):
+            return False
+        if agent == "opencode" and any(opencode_governance_options(options) for options in opencode_entries()):
+            return False
+    elif folder is None or not (folder / "mezmo_agent_ledger.py").is_file():
         return False
     # The one rule (tools/mezmo_agent_ledger.py saved_settings): one variable set means the hook reads both.
     return mezmo_agent_ledger.saved_settings()
@@ -1900,14 +1906,42 @@ def opencode_option(report: Report, options: dict, name: str) -> None:
     report.line("ok", "OpenCode options", f"{name} is set{local}")
 
 
-def check_opencode(report: Report, version: Optional[tuple]) -> Optional[list]:
-    config = opencode_dir()
-    plugins = config / "plugins"
+def opencode_plugin_entries() -> list:
+    """(package, options) of each mezmo-governance entry in opencode.json."""
     entries = []
-    for item in as_list(as_dict(read_json(config / "opencode.json")).get("plugins")):
+    for item in as_list(as_dict(read_json(opencode_dir() / "opencode.json")).get("plugins")):
         package = item if isinstance(item, str) else as_dict(item).get("package")
         if isinstance(package, str) and Path(package).name == "mezmo-governance":
             entries.append((package, as_dict(as_dict(item).get("options"))))
+    return entries
+
+
+def opencode_entries() -> list:
+    return [options for _, options in opencode_plugin_entries()]
+
+
+def opencode_governance_options(options: dict) -> bool:
+    """Whether the entry sets either governance option, which the plugin then reads, not the saved settings."""
+    return any(isinstance(options.get(name), (str, int, float)) and str(options.get(name)).strip()
+               for name in ("MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN"))
+
+
+def ts_plugin_folders(agent: str) -> list:
+    """The folders the Pi extension or the OpenCode plugin's ledger.ts would be in."""
+    if agent == "opencode":
+        folders = []
+        for package, _ in opencode_plugin_entries():
+            folder = Path(os.path.expanduser(package))
+            folders.append((folder if folder.is_absolute() else opencode_dir() / folder) / "mezmo-governance")
+        return folders
+    folders = [folder for folder in pi_packages() if (folder / "mezmo-governance.ts").is_file()]
+    return folders + [pi_dir() / "extensions" / "mezmo-governance"]
+
+
+def check_opencode(report: Report, version: Optional[tuple]) -> Optional[list]:
+    config = opencode_dir()
+    plugins = config / "plugins"
+    entries = opencode_plugin_entries()
     file_install = (plugins / "mezmo-governance.ts").is_file()
     if not entries and not file_install:
         return None
@@ -1919,6 +1953,13 @@ def check_opencode(report: Report, version: Optional[tuple]) -> Optional[list]:
             report.line("ok", "OpenCode plugin", f"{package} is named in {shown(config / 'opencode.json')}")
         else:
             report.line("FAIL", "OpenCode plugin", f"{shown(folder)} has no index.ts", "copy the opencode folder as in opencode/README.md")
+        saved = ((folder / "mezmo-governance" / "ledger.ts").is_file() and not opencode_governance_options(options)
+                 and codex_settings.read_config() is not None)
+        if saved:
+            # setup opencode wrote no options: the plugin follows ~/.mezmo/config.json (ledger.ts savedGovernance).
+            report.line("ok", "OpenCode options", f"none set; the plugin follows the settings setup saved in"
+                        f" {shown(codex_settings.config_path())}")
+            continue
         for name in ("MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN"):
             opencode_option(report, options, name)
     if file_install:

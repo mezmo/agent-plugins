@@ -2404,6 +2404,18 @@ class TypeScriptAgentTests(DoctorTestCase):
         self.assertStatus(result, "OpenCode plugin", "ok")
         self.assertEqual([line[:4] for line in self.lines(result, "OpenCode options")], ["ok  ", "ok  "])
 
+    def test_opencode_set_up_by_setup_follows_the_saved_settings(self) -> None:
+        # setup opencode names the plugin without governance options: it reads ~/.mezmo (ledger.ts).
+        self.agent("opencode", "opencode v2.5.1")
+        self.opencode_folder()
+        self.set_up_mezmo()
+        self.write(".config/opencode/opencode.json", {"plugins": [{"package": "./mezmo-governance"}]})
+        result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
+        line = self.assertStatus(result, "OpenCode options", "ok")
+        self.assertIn("follows the settings setup saved", line)
+        self.assertNotIn("OpenCode read it", result.stdout)
+        self.assertStatus(result, "MEZMO_GOVERNANCE_TOKEN", "info")
+
     def test_opencode_2_problems_fail(self) -> None:
         self.agent("opencode", "opencode v2.0.25")
         self.opencode_folder()
