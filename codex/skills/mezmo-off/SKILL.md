@@ -1,6 +1,6 @@
 ---
 name: mezmo-off
-description: Turn Mezmo Governance off for the Mezmo environment Codex uses, or the Mezmo ledger off for every environment. Only the person can do it, in their own terminal; Codex gives them the command. Use when the user asks to turn Mezmo Governance or the Mezmo ledger off, or when governance blocks every call.
+description: Turn Mezmo Governance off for the Mezmo environment Codex uses (for every environment when its MCP URL leads to none), or the Mezmo ledger off for every environment. Only the person can do it, in their own terminal; Codex gives them the command. Use when the user asks to turn Mezmo Governance or the Mezmo ledger off, or when governance blocks every call.
 ---
 
 # Turn Mezmo Governance or the ledger off
@@ -13,7 +13,8 @@ nothing.
 Unless the user already said, ask which one: governance (the default) or the ledger. Then ask them
 to run the command in their own terminal, outside Codex:
 
-- Governance off, for the Mezmo environment Codex uses now:
+- Governance off, for the Mezmo environment Codex uses now: the one the `[mcp_servers.mezmo]` URL
+  in Codex's `config.toml` leads to (production's without one):
 
   ```bash
   ~/.mezmo/bin/mezmo-setup --governance off
@@ -39,6 +40,12 @@ Tell the user what the line it prints means:
   check. Every other environment keeps its own setting. The switch is in `~/.mezmo/config.json`,
   shared with the Claude Code plugin, so Claude Code in the same environment runs unchecked too.
   `$mezmo-setup` turns it back on with a working token (`--governance on`).
+- `Mezmo Governance is off for every environment`: Codex's MCP URL
+  leads to no Mezmo environment, so setup can't tell which one to turn off. It turns governance
+  off in all of them, for Codex and Claude Code, as Claude Code's `/mezmo:off` does: otherwise the
+  hooks would block every call. Fix the URL, then turn governance back on in each environment that had it:
+  `~/.mezmo/bin/mezmo-setup --governance on`, with `--mcp-url <url>` for an environment Codex doesn't
+  use now.
 - `the ledger is off`: no tool call is recorded, in any environment, by Codex or Claude Code.
   `~/.mezmo/bin/mezmo-setup --ledger on` turns it back on.
 

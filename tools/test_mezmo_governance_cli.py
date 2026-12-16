@@ -163,9 +163,11 @@ LEFTOVERS = {
 
 
 # What install copies beside Codex's governance hook: the ledger hook, the investigation CLI, and the setup command
-# with every module it imports (mezmo_scan.py for --scan).
+# with every module it imports (mezmo_scan.py for --scan, mezmo_pipeline.py for --first-pipeline) and the telemetry
+# header helper it installs.
 CODEX_COPIES = ("mezmo_ledger_hook.py", "ledger_investigation.py", "mezmo_settings.py", "mezmo_setup.py",
-                "mezmo_key_file.py", "mezmo_mcp_headers.py", "mezmo_scan.py")
+                "mezmo_key_file.py", "mezmo_mcp_headers.py", "mezmo_scan.py", "mezmo_pipeline.py",
+                "mezmo_otel_headers.py")
 
 
 class CliTestCase(unittest.TestCase):
@@ -314,6 +316,24 @@ class InstallTests(CliTestCase):
                     self.assertEqual(after[copies[0]], original[name])
                     self.assertRegex(first.stdout, rf"backup: \S*{Path(copies[0]).name}\n")
 
+    def test_install_copies_every_module_codex_setup_needs(self) -> None:
+        # Every local module mezmo_setup.py imports, at the top or inside a function, and every file it copies out
+        # (its MCP and telemetry helpers): without one, a file install's setup fails that option.
+        codex = REPO / "codex"
+        tree = ast.parse((codex / "mezmo_setup.py").read_text(encoding="utf-8"))
+        imported = {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
+        imported |= {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module}
+        needed = {f"{name}.py" for name in imported if (codex / f"{name}.py").is_file()}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and any(getattr(target, "id", "") in ("HELPER_FILES", "OTEL_FILES")
+                                                    for target in node.targets):
+                needed |= set(ast.literal_eval(node.value))
+        self.assertIn("mezmo_pipeline.py", needed)
+        self.assertIn("mezmo_otel_headers.py", needed)
+        installed = set(cli.SETUP_FILES) | {cli.HOOK_FILE, cli.LEDGER_FILE, cli.INVESTIGATION_FILE}
+        self.assertEqual(sorted(needed - installed), [])
+        self.assertEqual(sorted(needed - set(CODEX_COPIES) - {"mezmo_governance_hook.py"}), [])
+
     def test_the_codex_readme_copies_what_install_copies(self) -> None:
         # The manual way must leave the same files: a hand-copied setup without mezmo_scan.py fails --scan.
         text = (REPO / "codex" / "README.md").read_text(encoding="utf-8")
@@ -328,7 +348,8 @@ class InstallTests(CliTestCase):
             "codex": (
                 "codex/hooks/mezmo_governance_hook.py", "codex/hooks/mezmo_ledger_hook.py", "codex/hooks/ledger_investigation.py",
                 "codex/hooks/mezmo_settings.py", "codex/hooks/mezmo_setup.py", "codex/hooks/mezmo_key_file.py",
-                "codex/hooks/mezmo_mcp_headers.py", "codex/hooks/mezmo_scan.py",
+                "codex/hooks/mezmo_mcp_headers.py", "codex/hooks/mezmo_scan.py", "codex/hooks/mezmo_pipeline.py",
+                "codex/hooks/mezmo_otel_headers.py",
             ),
             "cursor": ("home/.cursor/hooks/mezmo_governance_hook.py",),
             "copilot": ("copilot/hooks/mezmo_governance_hook.py", "copilot/hooks/mezmo-governance.json"),

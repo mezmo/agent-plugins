@@ -634,14 +634,15 @@ def backup_path(path: Path) -> Path:
     return path.with_name(path.name + ".mezmo-backup")
 
 
-def write_codex_config(path: Path, old: str, new: str) -> Optional[Path]:
-    """Replace config.toml with new, keeping the old text in a backup beside it. Returns the backup."""
+def write_codex_config(path: Path, old: str, new: str, original: Optional[str] = None) -> Optional[Path]:
+    """Replace config.toml with new, keeping the old text in a backup beside it. Returns the backup. original: the
+    text to back up instead of old, when an earlier edit in the same run made old."""
     backup = None
     mode = 0o600
     if old:
         mode = path.stat().st_mode & 0o777
         backup = backup_path(path)
-        write_private(backup, old)
+        write_private(backup, old if original is None else original)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     write_private(path, new)
     os.chmod(path, mode)
@@ -722,7 +723,7 @@ def otel_taken(text: str, path: Path) -> Optional[str]:
     return None
 
 
-def edit_otel(on: bool) -> Optional[Path]:
+def edit_otel(on: bool, original: Optional[str] = None) -> Optional[Path]:
     """Write the [otel] table, or with on False delete the one setup wrote. Every other line of config.toml stays as
     it was. Returns the backup, or None when nothing changed. Raises SetupError for [otel] settings setup did not
     write, when on."""
@@ -753,7 +754,7 @@ def edit_otel(on: bool) -> Optional[Path]:
     if data is not None and on and (data.get("otel") or {}).get("headers_helper") != otel_helper_command():
         raise SetupError(f"could not write [otel] into {path}; nothing was changed")
     try:
-        return write_codex_config(path, text, new)
+        return write_codex_config(path, text, new, original)
     except OSError as error:
         raise SetupError(f"could not write {path}: {error}") from error
 
@@ -848,21 +849,22 @@ def telemetry_on(key_file: Optional[Path], skip_codex_check: bool) -> int:
         raise SetupError(f"could not install the telemetry helper in {otel_dir()}: {error}; config.toml is unchanged,"
                          " and running this again keeps the saved key") from error
     backup = edit_otel(True)
-    print(f"ok    Codex sends its OpenTelemetry logs, traces and metrics to {OTEL_ENDPOINT}: [otel] in {path}"
-          + (f" (the previous file is in {backup})" if backup else ", unchanged"))
+    after = (f" (the previous file is in {backup})" if backup else ", a new file" if not text.strip() else ", unchanged")
+    print(f"ok    Codex sends its OpenTelemetry logs, traces and metrics to {OTEL_ENDPOINT}: [otel] in {path}" + after)
     print("      Prompts and tool output stay out of it. Quit Codex completely and start it again for it to apply.")
     return 0
 
 
-def telemetry_off(store: Optional[str] = None) -> int:
+def telemetry_off(store: Optional[str] = None, original: Optional[str] = None, key: bool = True) -> int:
     """Delete the [otel] table setup wrote, the ingestion key and the helper. store: the one config.json named, which
-    --remove reads before it deletes config.json."""
+    --remove reads before it deletes config.json. original: config.toml before --remove changed it, kept as the
+    backup, so one run leaves one backup of the file as it was. key False: --remove already deleted the key."""
     if store is None:
         config = mezmo_settings.read_config() or {}
         recorded = config.get("key_store")
         store = recorded if recorded in mezmo_settings.KEY_STORES else mezmo_settings.best_store()
     try:
-        backup = edit_otel(False)
+        backup = edit_otel(False, original)
     except SetupError as error:
         print(f"FAIL  {error}; [otel] is still in it", file=sys.stderr)
         return 1
@@ -872,7 +874,7 @@ def telemetry_off(store: Optional[str] = None) -> int:
     elif otel_written() is None:
         print(f"left the OpenTelemetry settings ([otel]) in {path}: setup did not write them")
     try:
-        if mezmo_settings.delete_key(store, OTEL_KIND, OTEL_HOST):
+        if key and mezmo_settings.delete_key(store, OTEL_KIND, OTEL_HOST):
             print(f"deleted the ingestion key from {store_name(store, OTEL_KIND, OTEL_HOST)}")
     except mezmo_settings.SettingsError as error:
         print(f"FAIL  could not delete the ingestion key: {error}", file=sys.stderr)
@@ -1682,6 +1684,9 @@ def pipeline_send(method: str, url: str, headers: dict, body: Optional[bytes] = 
             return error.code, error.read().decode("utf-8", "replace")
     except HTTPException as error:
         raise OSError(f"the reply was cut short ({type(error).__name__})") from error
+    except ValueError as error:
+        # http.client quotes a header it refuses, key and all: name only the error's type.
+        raise OSError(f"the request could not be sent ({type(error).__name__})") from None
 
 
 def pipeline_json(key: str, send: Callable[..., Tuple[int, str]]) -> Callable[[str, str, Optional[dict]], Tuple[int, dict]]:
@@ -1709,7 +1714,11 @@ def first_pipeline(source: Optional[str], apply: bool, mcp_url: Optional[str],
     """Preview, or with apply create, a first pipeline in the Mezmo environment Codex uses (or --mcp-url's), as
     Claude Code's first-pipeline does. Its source's access key goes in the store setup saved the token in."""
     # Imported here: a copy of this script installed without mezmo_pipeline.py keeps every other option.
-    import mezmo_pipeline
+    try:
+        import mezmo_pipeline
+    except ImportError as error:
+        raise SetupError("mezmo_pipeline.py is not beside this script; install the Codex plugin, or copy it beside"
+                         f" {Path(__file__).name}, then run setup again") from error
     if source is None:
         mezmo_settings.require_experimental("scan", "--first-pipeline without --source reads the scan, which")
         import mezmo_scan
@@ -1730,6 +1739,11 @@ def first_pipeline(source: Optional[str], apply: bool, mcp_url: Optional[str],
     if not pat:
         raise SetupError(f"{mezmo_settings.missing_key_reason(mezmo_settings.PAT, host)}; then run"
                          " ~/.mezmo/bin/mezmo-setup. Nothing was sent.")
+    try:
+        pat = check_key(pat)
+    except SetupError as error:
+        raise SetupError(f"the personal access token saved for {host} is unusable: {error}; run"
+                         " ~/.mezmo/bin/mezmo-setup to save it again. Nothing was sent.") from None
 
     def save(kind: str, key: str) -> None:
         mezmo_settings.write_key(store, kind, host, key)
@@ -1760,13 +1774,15 @@ def remove() -> int:
         if mezmo_settings.delete_key(store, OTEL_KIND, OTEL_HOST):
             print(f"deleted the ingestion key from {store_name(store, OTEL_KIND, OTEL_HOST)}")
     except mezmo_settings.SettingsError as error:
-        print(f"FAIL  could not delete the ingestion key: {error}. Nothing else was removed.", file=sys.stderr)
+        print(f"FAIL  could not delete the ingestion key: {error}. config.json, config.toml and the helpers stay, so"
+              " running --remove again finishes.", file=sys.stderr)
         return 1
     path = mezmo_settings.config_path()
     if os.path.lexists(path):
         path.unlink()
         print(f"deleted {path}")
     try:
+        original = read_codex_config()[1]
         backup = edit_mcp(None)
     except SetupError as error:
         print(f"FAIL  {error}; the mezmo MCP server is still in it", file=sys.stderr)
@@ -1776,7 +1792,7 @@ def remove() -> int:
     elif mcp_tables(read_codex_config()[1].splitlines())[0]:
         print(f"left the mezmo MCP server in {codex_config_path()}: setup did not write it")
     remove_helper()
-    if telemetry_off(store):
+    if telemetry_off(store, original if backup else None, key=False):
         return 1
     try:
         write_grant(present=False)

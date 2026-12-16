@@ -3036,6 +3036,20 @@ class SkillTests(unittest.TestCase):
                 else:
                     self.assertIn("~/.mezmo/bin/mezmo-setup", text)
 
+    def test_the_off_skill_explains_each_line_governance_off_prints(self) -> None:
+        # With an MCP URL that leads to no Mezmo environment, off is for every environment, as on Claude Code:
+        # the skill must say so, not promise that every other environment keeps its setting.
+        skill = (ADAPTER_DIR / "skills" / "mezmo-off" / "SKILL.md").read_text(encoding="utf-8")
+        for host in ("api.example.test", None):
+            out = StringIO()
+            with patch.object(mezmo_settings, "client_api_host", lambda client, host=host: host), \
+                    patch.object(mezmo_settings, "write_config", lambda config: None), redirect_stdout(out):
+                self.assertEqual(mezmo_setup.switch_off({}, mezmo_setup.Choices(governance=False)), 0)
+            line = re.search(r"Mezmo Governance is off for [^(]+?(?= \()", out.getvalue()).group(0)
+            with self.subTest(host=host):
+                self.assertIn(line.replace("api.example.test", "<host>"), skill)
+        self.assertIn("leads to no Mezmo environment", skill)
+
     def test_only_the_person_starts_off_and_remove(self) -> None:
         # Claude Code's off and remove skills set disable-model-invocation; Codex's equivalent is the skill's
         # agents/openai.yaml policy. Explicit $mezmo-off still works, and the skill hands the person the command.
@@ -3637,6 +3651,37 @@ class FirstPipelineTests(SettingsCase):
         self.assertNotIn(KEY, out)
         self.assertIn("pipeline health lists", out)
 
+    def test_a_saved_token_no_header_can_carry_is_refused_and_never_shown(self) -> None:
+        base = self.serve()
+        host = base.split("//", 1)[1]
+        bad = "fake-pat-0123\x7fz"
+        mezmo_settings.private_dir()
+        mezmo_settings.write_config({"key_store": KEY_FILE_STORE, "ledger": True})
+        (self.dir / "keys").mkdir(mode=0o700, exist_ok=True)
+        path = mezmo_settings.key_path(mezmo_settings.PAT, host)
+        path.write_text(bad, encoding="utf-8")
+        path.chmod(0o600)
+        mezmo_settings._cached_key.cache_clear()
+        code, out = self.run_main("--first-pipeline", "--source", "http", "--apply", "--mcp-url", base + "/mcp")
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("fake-pat-0123", out)
+        self.assertIn("HTTP header", out)
+        self.assertEqual(self.server.requests, [])  # type: ignore[attr-defined]
+
+    def test_the_transport_names_no_header_it_refuses(self) -> None:
+        with self.assertRaises(OSError) as raised:
+            mezmo_setup.pipeline_send("GET", "http://127.0.0.1:9/", {"Authorization": "Token fake-pat-0123\nX: y"})
+        self.assertNotIn("fake-pat-0123", str(raised.exception))
+
+    def test_without_the_module_it_says_what_is_missing(self) -> None:
+        out = StringIO()
+        with patch.dict(os.environ, {"MEZMO_EXPERIMENTAL": "first-pipeline"}), \
+                patch.dict(sys.modules, {"mezmo_pipeline": None}), redirect_stdout(out):
+            code = mezmo_setup.main(["--first-pipeline", "--source", "http"])
+        out = out.getvalue() + self.stderr.getvalue()
+        self.assertEqual(code, 1, out)
+        self.assertIn("mezmo_pipeline.py is not beside this script", out)
+
     def test_apply_without_a_saved_token_sends_nothing(self) -> None:
         base = self.serve()
         code, out = self.run_main("--first-pipeline", "--source", "http", "--apply", "--mcp-url", base + "/mcp")
@@ -3743,6 +3788,28 @@ class TelemetryTests(NonInteractiveCase):
         mezmo_settings._cached_key.cache_clear()
         self.assertIsNone(mezmo_settings.saved_key(mezmo_setup.OTEL_KIND, mezmo_setup.OTEL_HOST).value)
         self.assertFalse((self.dir / "codex-otel").exists())
+
+    def test_remove_keeps_one_backup_of_config_toml_as_it_was(self) -> None:
+        self.assertEqual(self.run_main("--telemetry", "on", "--ingestion-key-file",
+                                       str(self.key_file(INGESTION_KEY)))[0], 0)
+        self.assertIsNotNone(mezmo_setup.edit_mcp(DEV_MCP))
+        original = self.codex_config()
+        self.assertIn("[mcp_servers.mezmo]", original)
+        self.assertIn("[otel]", original)
+        code, out = self.run_main("--remove")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.codex_config(), OTHER_CONFIG)
+        backup = self.codex / "config.toml.mezmo-backup"
+        self.assertEqual(backup.read_text(encoding="utf-8"), original)
+        self.assertIn(str(backup), out)
+        self.assertEqual(out.count("deleted the ingestion key"), 1, out)
+
+    def test_on_names_a_config_toml_it_creates(self) -> None:
+        (self.codex / "config.toml").unlink()
+        code, out = self.run_main("--telemetry", "on", "--ingestion-key-file", str(self.key_file(INGESTION_KEY)))
+        self.assertEqual(code, 0, out)
+        self.assertIn(", a new file", out)
+        self.assertNotIn("unchanged", out)
 
     def test_remove_keeps_config_json_when_the_store_refuses_the_ingestion_key(self) -> None:
         self.assertEqual(self.run_main("--telemetry", "on", "--ingestion-key-file",
