@@ -268,6 +268,41 @@ class AgentLedgerTests(unittest.TestCase):
                 (event,) = self.ledger_events()
                 self.assertIn("secret text", event["extra"]["output"])
 
+    def test_output_of_another_servers_tool_named_mezmo_is_not_kept(self) -> None:
+        # Round 19: Cursor's afterMCPExecution sends the server apart from the tool's bare name. That bare name
+        # met keep_output_for, so the default "mezmo" kept the output of a tool named mezmo on another server.
+        # An MCP tool now matches on its full name, mcp__<server>__<tool>, as in Claude Code and Codex.
+        post = {"conversation_id": "s1", "tool_use_id": "t1", "tool_input": {"q": "x"}}
+        calls = {
+            "cursor afterMCPExecution": ("cursor", lambda server, tool: {
+                **post, "hook_event_name": "afterMCPExecution", "mcp_server_name": server, "tool_name": tool,
+                "result_json": "secret text"}),
+            "cursor MCP:": ("cursor", lambda server, tool: {
+                **post, "hook_event_name": "postToolUse", "mcp_server_name": server, "tool_name": f"MCP:{tool}",
+                "tool_output": "secret text"}),
+            "goose": ("goose", lambda server, tool: {
+                "event": "PostToolUse", "session_id": "s1", "tool_call_id": "t1", "tool_name": f"{server}__{tool}",
+                "tool_input": {"q": "x"}, "tool_output": "secret text"}),
+            "droid": ("droid", lambda server, tool: {
+                "hook_event_name": "PostToolUse", "session_id": "s1", "tool_name": f"mcp__{server}__{tool}",
+                "tool_input": {"q": "x"}, "tool_response": "secret text"}),
+        }
+        cases = (("other", "mezmo", None, False), ("other", "mezmo", ["mezmo"], False),
+                 ("mezmo", "search", None, True), ("other", "mezmo", ["mcp__other__*"], True))
+        for name, (agent, event) in calls.items():
+            for server, tool, keep, kept in cases:
+                with self.subTest(call=name, server=server, tool=tool, keep=keep):
+                    self.setUp()
+                    self.settings(governance=False, keep_output_for=keep)
+                    self.run_hook(self.install(agent), CALLS[agent][2], event(server, tool))
+                    (recorded,) = self.ledger_events()
+                    self.assertEqual(recorded["extra"]["tool_namespace"], server)
+                    if kept:
+                        self.assertIn("secret text", recorded["extra"]["output"])
+                    else:
+                        self.assertNotIn("output", recorded["extra"])
+                        self.assertNotIn("secret text", json.dumps(recorded))
+
     def test_a_cursor_failure_keeps_its_error_where_the_tool_is_kept(self) -> None:
         # Round 16: postToolUseFailure carries the error in error_message and no tool output; the failed event
         # dropped it even where keep_output_for names the tool. Kept only there, as any output is.

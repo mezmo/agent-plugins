@@ -1090,6 +1090,17 @@ def ledger_envelope(
     return envelope
 
 
+def full_tool_name(hook_input: Mapping[str, Any], tool: Any) -> str:
+    """The name keep_output_for patterns match: an MCP tool's full mcp__<server>__<tool>, as Codex sends it.
+    Another agent's hook can send a bare name with the server apart (Cursor's afterMCPExecution), or
+    <extension>__<tool> (Goose): matched as sent, a bare "mezmo" kept another server's tool named mezmo.
+    A built-in tool, or a call with no tool_name (Windsurf, Antigravity), keeps the name as sent."""
+    sent = str(hook_input.get("tool_name") or "")
+    if tool.namespace == AGENT or not sent:
+        return sent
+    return f"mcp__{tool.namespace}__{tool.name}"
+
+
 def ledger_event(
     *,
     config: LedgerConfig,
@@ -1149,7 +1160,7 @@ def ledger_event(
         # Output is whatever the system returned, so it is kept only for the tools setup lists
         # (mezmo_settings.keep_output_for).
         if mezmo_settings.keeps_output(
-            tool.namespace, tool.name, str(hook_input.get("tool_name") or ""), builtin=tool.namespace == AGENT,
+            tool.namespace, tool.name, full_tool_name(hook_input, tool), builtin=tool.namespace == AGENT,
         ):
             if "tool_response" in hook_input:
                 extra["output"] = ledger_json(hook_input["tool_response"])
