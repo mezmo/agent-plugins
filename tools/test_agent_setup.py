@@ -342,7 +342,10 @@ class SetupTests(unittest.TestCase):
                 self.setUp()
                 self.patch(cli, "INSTALLERS", {**cli.INSTALLERS, "opencode": stand_in})
                 shell = {"MY_SERVICE_TOKEN": "sts_fake-shell-token-0012", "MY_KEYS": str(self.home / "keys")}
-                self.enterContext(mock.patch.dict(os.environ, shell))
+                # Started and stopped by hand: TestCase.enterContext needs Python 3.11, and 3.9 is supported.
+                environment = mock.patch.dict(os.environ, shell)
+                environment.start()
+                self.addCleanup(environment.stop)
                 self.save({"key_store": mezmo_settings.KEY_FILE})
                 (self.home / "keys").mkdir()
                 (self.home / "keys" / "empty").write_text("")
