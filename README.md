@@ -130,8 +130,14 @@ deny. `--port` sets the port (default 8787).
 
    ```bash
    export MEZMO_GOVERNANCE_URL="https://api.mezmo.com/governance/workflow/authorize"
-   export MEZMO_GOVERNANCE_TOKEN="<service account token>"
+   # Read the token from your key store: never type it on a command line.
+   export MEZMO_GOVERNANCE_TOKEN="$(security find-generic-password -s mezmo-governance -w)"
    ```
+
+   Save the token in the macOS Keychain once with `security add-generic-password
+   -s mezmo-governance -a mezmo -w`, which asks for it without showing it. On
+   Linux use `secret-tool store` and `secret-tool lookup`, or your password
+   manager's command line.
 
    Claude Code needs Python 3.9+ and Claude Code 2.1.295+. Marketplace installation alone
    does not check that the runtime can safely govern calls. The Claude Code and Codex plugins
@@ -140,6 +146,15 @@ deny. `--port` sets the port (default 8787).
    MCP need only a personal access token or service key, with no agent or policy. OpenCode 2.x takes them as
    plugin options in `opencode.json` (see [opencode/](opencode/)), because its tools run in a background
    service that does not see your shell.
+
+   For Cursor, Copilot, Antigravity, OpenCode, Windsurf, Goose, Droid and Pi,
+   `./mezmo-governance setup <agent>` does steps 4 and 5 with a personal
+   access token: it asks for the token at a hidden prompt, checks it, saves it
+   in the system credential store, turns the Ledger on, installs the hook and
+   adds the Mezmo MCP server, whose entry names `MEZMO_MCP_TOKEN`, never the
+   token. It registers the agent with governance only if you turn governance
+   on. `--preview` lists each write and changes nothing. See the agent's
+   README, section Set up.
 5. Install the plugin for your agent, from this repository. The install
    governs every session of that agent on this machine, so try a new policy
    in one Claude Code session first, as in

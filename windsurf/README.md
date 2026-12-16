@@ -75,6 +75,39 @@ with `MEZMO_GOVERNANCE_TIMEOUT_SECONDS`.
 Keep the guard on the `pre_*` hooks only. Run the [smoke test](#smoke-test)
 after each install.
 
+## Set up
+
+`./mezmo-governance setup windsurf` from the repository root sets up Mezmo
+for Windsurf in one run:
+
+- It asks for your Mezmo personal access token at a hidden prompt, and
+  checks it with the Mezmo Ledger.
+- It asks whether to turn Mezmo Governance on (the default is no). On yes,
+  it registers the agent with Mezmo and sends one test call.
+- Only when every check passed does it write: the token in the macOS
+  Keychain, the Linux keyring or a 0600 file, the Ledger switch in
+  `~/.mezmo/config.json`, and the hook, as `install` does.
+- Then it adds the Mezmo MCP server to ~/.config/devin/mcp_config.json. The entry names the
+  variable `MEZMO_MCP_TOKEN`, never the token.
+
+`--preview` lists each file and key-store write and changes nothing. A
+refused token or registration changes nothing. A saved token stays unless
+you answer yes to replacing it. Setup never turns governance off: the
+switch is per Mezmo environment and shared with Claude Code and Codex.
+
+Setup then prints the line that sets `MEZMO_MCP_TOKEN` from the key store,
+for your shell startup file. Add it, then quit Windsurf and start it again: it
+reads the variable only at start. Do not type the token on a command line
+or into a config file.
+
+After setup the hook reads the saved token, so the variables below are
+not needed. With `MEZMO_GOVERNANCE_URL` or `MEZMO_GOVERNANCE_TOKEN` set,
+the hook uses those instead, as before. With the Ledger on, the hook
+records each tool call as application `mezmo-windsurf-plugin`, with output
+only for the tools `keep_output_for` lists. A Ledger failure never blocks
+a tool call. Mezmo's audit service refuses that name until LOG-25879
+ships, so until then no event is kept.
+
 ## Install
 
 `./mezmo-governance install windsurf` from the repository root does this for
@@ -113,8 +146,14 @@ cp windsurf/mezmo_governance_hook.py ~/.codeium/windsurf/hooks/
 
 ```bash
 export MEZMO_GOVERNANCE_URL="https://api.mezmo.com/governance/workflow/authorize"
-export MEZMO_GOVERNANCE_TOKEN="<service account token>"
+# Read the token from your key store: never type it on a command line.
+export MEZMO_GOVERNANCE_TOKEN="$(security find-generic-password -s mezmo-governance -w)"
 ```
+
+Save the token in the macOS Keychain once with `security add-generic-password
+-s mezmo-governance -a mezmo -w`, which asks for it without showing it. On
+Linux use `secret-tool store` and `secret-tool lookup`, or your password
+manager's command line.
 
 4. Quit and start Windsurf, and trust the workspace. Ask Cascade to run
    `ls`. Mezmo, or the mock from [Verify](#verify), shows a

@@ -53,6 +53,34 @@ hooks, with the subagent's own `conversationId`.
 Run the [smoke test](#smoke-test) after each install, and run
 `agy -p /hooks` after each config change.
 
+## Set up
+
+`./mezmo-governance setup antigravity` from the repository root sets up Mezmo
+for Antigravity in one run:
+
+- It asks for your Mezmo personal access token at a hidden prompt, and
+  checks it with the Mezmo Ledger.
+- It asks whether to turn Mezmo Governance on (the default is no). On yes,
+  it registers the agent with Mezmo and sends one test call.
+- Only when every check passed does it write: the token in the macOS
+  Keychain, the Linux keyring or a 0600 file, the Ledger switch in
+  `~/.mezmo/config.json`, and the hook, as `install` does.
+
+`--preview` lists each file and key-store write and changes nothing. A
+refused token or registration changes nothing. A saved token stays unless
+you answer yes to replacing it. Setup never turns governance off: the
+switch is per Mezmo environment and shared with Claude Code and Codex.
+
+Antigravity CLI can read an MCP header from neither a file nor the environment, so setup adds no Mezmo MCP server.
+
+After setup the hook reads the saved token, so the variables below are
+not needed. With `MEZMO_GOVERNANCE_URL` or `MEZMO_GOVERNANCE_TOKEN` set,
+the hook uses those instead, as before. With the Ledger on, the hook
+records each tool call as application `mezmo-antigravity-plugin`, with output
+only for the tools `keep_output_for` lists. A Ledger failure never blocks
+a tool call. Mezmo's audit service refuses that name until LOG-25879
+ships, so until then no event is kept.
+
 ## Install
 
 `./mezmo-governance install antigravity` from the repository root does this
@@ -87,8 +115,14 @@ cp antigravity/mezmo_governance_hook.py ~/.gemini/config/hooks/
 
 ```bash
 export MEZMO_GOVERNANCE_URL="https://api.mezmo.com/governance/workflow/authorize"
-export MEZMO_GOVERNANCE_TOKEN="<service account token>"
+# Read the token from your key store: never type it on a command line.
+export MEZMO_GOVERNANCE_TOKEN="$(security find-generic-password -s mezmo-governance -w)"
 ```
+
+Save the token in the macOS Keychain once with `security add-generic-password
+-s mezmo-governance -a mezmo -w`, which asks for it without showing it. On
+Linux use `secret-tool store` and `secret-tool lookup`, or your password
+manager's command line.
 
 4. Run `agy -p /hooks` and check that it lists `mezmo-governance` with
    `PreToolUse` and `PostToolUse`, both `enabled`. It starts no agent turn.

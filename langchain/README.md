@@ -69,10 +69,16 @@ an id gets a random one, so it never reuses an earlier decision.
 
 ```bash
 export MEZMO_GOVERNANCE_URL="https://api.mezmo.com/governance/workflow/authorize"
-export MEZMO_GOVERNANCE_TOKEN="<service account token>"
+# Read the token from your key store: never type it on a command line.
+export MEZMO_GOVERNANCE_TOKEN="$(security find-generic-password -s mezmo-governance -w)"
 export OPENAI_API_KEY="…"
 .venv/bin/python example_agent.py   # from this folder, after the venv step above
 ```
+
+Save the token in the macOS Keychain once with `security add-generic-password
+-s mezmo-governance -a mezmo -w`, which asks for it without showing it. On
+Linux use `secret-tool store` and `secret-tool lookup`, or your password
+manager's command line.
 
 `example_agent.py` reads the model from `OPENAI_MODEL` (default
 `gpt-4.1-mini`).

@@ -19,8 +19,14 @@ Python 3.10+. Install the package into your project's environment:
 ```bash
 pip install ./openai-agents        # from a checkout of this repository
 export MEZMO_GOVERNANCE_URL="https://api.mezmo.com/governance/workflow/authorize"
-export MEZMO_GOVERNANCE_TOKEN="<service account token>"
+# Read the token from your key store: never type it on a command line.
+export MEZMO_GOVERNANCE_TOKEN="$(security find-generic-password -s mezmo-governance -w)"
 ```
+
+Save the token in the macOS Keychain once with `security add-generic-password
+-s mezmo-governance -a mezmo -w`, which asks for it without showing it. On
+Linux use `secret-tool store` and `secret-tool lookup`, or your password
+manager's command line.
 
 To run the tests from this directory instead:
 

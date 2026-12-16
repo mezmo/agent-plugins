@@ -82,8 +82,14 @@ cp gemini-cli/mezmo_governance_hook.py ~/.gemini/hooks/
 
 ```bash
 export MEZMO_GOVERNANCE_URL="https://api.mezmo.com/governance/workflow/authorize"
-export MEZMO_GOVERNANCE_TOKEN="<service account token>"
+# Read the token from your key store: never type it on a command line.
+export MEZMO_GOVERNANCE_TOKEN="$(security find-generic-password -s mezmo-governance -w)"
 ```
+
+Save the token in the macOS Keychain once with `security add-generic-password
+-s mezmo-governance -a mezmo -w`, which asks for it without showing it. On
+Linux use `secret-tool store` and `secret-tool lookup`, or your password
+manager's command line.
 
 4. Run `/hooks panel` and check that both hooks are listed and enabled. Gemini
    CLI warns about a project hook whose name or command changed until you
@@ -200,7 +206,7 @@ The `if ($LASTEXITCODE ...)` part is the crash guard in PowerShell form, for
 `BeforeTool` only. It was not run on Windows.
 
 Set the variables with `$env:MEZMO_GOVERNANCE_URL = "..."` and
-`$env:MEZMO_GOVERNANCE_TOKEN = "..."` before you start Gemini CLI.
+`$env:MEZMO_GOVERNANCE_TOKEN = (Get-Secret mezmo-governance -AsPlainText)` before you start Gemini CLI.
 
 ## What the hook sends
 

@@ -36,6 +36,39 @@ The `preToolUse` command ends with an `|| exit 2` guard, for VS Code Local:
 Local runs the tool when a hook exits with a code other than 0 or 2. Copilot
 blocks on any non-zero exit, so the guard changes nothing there.
 
+## Set up
+
+`./mezmo-governance setup copilot` from the repository root sets up Mezmo
+for Copilot in one run:
+
+- It asks for your Mezmo personal access token at a hidden prompt, and
+  checks it with the Mezmo Ledger.
+- It asks whether to turn Mezmo Governance on (the default is no). On yes,
+  it registers the agent with Mezmo and sends one test call.
+- Only when every check passed does it write: the token in the macOS
+  Keychain, the Linux keyring or a 0600 file, the Ledger switch in
+  `~/.mezmo/config.json`, and the hook, as `install` does.
+- Then it adds the Mezmo MCP server to ~/.copilot/mcp-config.json. The entry names the
+  variable `MEZMO_MCP_TOKEN`, never the token.
+
+`--preview` lists each file and key-store write and changes nothing. A
+refused token or registration changes nothing. A saved token stays unless
+you answer yes to replacing it. Setup never turns governance off: the
+switch is per Mezmo environment and shared with Claude Code and Codex.
+
+Setup then prints the line that sets `MEZMO_MCP_TOKEN` from the key store,
+for your shell startup file. Add it, then quit Copilot and start it again: it
+reads the variable only at start. Do not type the token on a command line
+or into a config file.
+
+After setup the hook reads the saved token, so the variables below are
+not needed. With `MEZMO_GOVERNANCE_URL` or `MEZMO_GOVERNANCE_TOKEN` set,
+the hook uses those instead, as before. With the Ledger on, the hook
+records each tool call as application `mezmo-copilot-plugin`, with output
+only for the tools `keep_output_for` lists. A Ledger failure never blocks
+a tool call. Mezmo's audit service refuses that name until LOG-25879
+ships, so until then no event is kept.
+
 ## Install
 
 `./mezmo-governance install copilot` from the repository root does this for you, and `uninstall` undoes it. The steps below are the manual way.
@@ -66,8 +99,14 @@ cp copilot/mezmo_governance_hook.py ~/.copilot/hooks/
 
 ```bash
 export MEZMO_GOVERNANCE_URL="https://api.mezmo.com/governance/workflow/authorize"
-export MEZMO_GOVERNANCE_TOKEN="<service account token>"
+# Read the token from your key store: never type it on a command line.
+export MEZMO_GOVERNANCE_TOKEN="$(security find-generic-password -s mezmo-governance -w)"
 ```
+
+Save the token in the macOS Keychain once with `security add-generic-password
+-s mezmo-governance -a mezmo -w`, which asks for it without showing it. On
+Linux use `secret-tool store` and `secret-tool lookup`, or your password
+manager's command line.
 
 Each command passes the event name as its last argument, for example
 `preToolUse`. The hook needs it: the camelCase payload does not name the event.
@@ -248,7 +287,7 @@ The example has a `powershell` command that uses `py -3` and `$HOME`. It was
 not run on Windows. VS Code Local runs it with `powershell.exe -Command`, which
 exits 1 for any failed command, even the hook's own exit 2, and Local then runs
 the tool. So the `preToolUse` command ends with `if ($LASTEXITCODE -ne 0) { exit 2 }`. In PowerShell, set the variables with
-`$env:MEZMO_GOVERNANCE_URL = "..."` and `$env:MEZMO_GOVERNANCE_TOKEN = "..."`
+`$env:MEZMO_GOVERNANCE_URL = "..."` and `$env:MEZMO_GOVERNANCE_TOKEN = (Get-Secret mezmo-governance -AsPlainText)`
 before you start Copilot.
 
 ## What the hook sends

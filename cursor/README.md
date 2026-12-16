@@ -26,6 +26,39 @@ Cursor still runs tools ungoverned when:
 - a cloud agent runs in a project without the hook in `.cursor/hooks.json`:
   cloud agents do not load `~/.cursor/hooks.json`.
 
+## Set up
+
+`./mezmo-governance setup cursor` from the repository root sets up Mezmo
+for Cursor in one run:
+
+- It asks for your Mezmo personal access token at a hidden prompt, and
+  checks it with the Mezmo Ledger.
+- It asks whether to turn Mezmo Governance on (the default is no). On yes,
+  it registers the agent with Mezmo and sends one test call.
+- Only when every check passed does it write: the token in the macOS
+  Keychain, the Linux keyring or a 0600 file, the Ledger switch in
+  `~/.mezmo/config.json`, and the hook, as `install` does.
+- Then it adds the Mezmo MCP server to ~/.cursor/mcp.json. The entry names the
+  variable `MEZMO_MCP_TOKEN`, never the token.
+
+`--preview` lists each file and key-store write and changes nothing. A
+refused token or registration changes nothing. A saved token stays unless
+you answer yes to replacing it. Setup never turns governance off: the
+switch is per Mezmo environment and shared with Claude Code and Codex.
+
+Setup then prints the line that sets `MEZMO_MCP_TOKEN` from the key store,
+for your shell startup file. Add it, then quit Cursor and start it again: it
+reads the variable only at start. Do not type the token on a command line
+or into a config file.
+
+After setup the hook reads the saved token, so the variables below are
+not needed. With `MEZMO_GOVERNANCE_URL` or `MEZMO_GOVERNANCE_TOKEN` set,
+the hook uses those instead, as before. With the Ledger on, the hook
+records each tool call as application `mezmo-cursor-plugin`, with output
+only for the tools `keep_output_for` lists. A Ledger failure never blocks
+a tool call. Mezmo's audit service refuses that name until LOG-25879
+ships, so until then no event is kept.
+
 ## Install
 
 `./mezmo-governance install cursor` from the repository root does this for you, and `uninstall` undoes it. The steps below are the manual way.
@@ -51,8 +84,14 @@ cp cursor/mezmo_governance_hook.py ~/.cursor/hooks/
 
 ```bash
 export MEZMO_GOVERNANCE_URL="https://api.mezmo.com/governance/workflow/authorize"
-export MEZMO_GOVERNANCE_TOKEN="<service account token>"
+# Read the token from your key store: never type it on a command line.
+export MEZMO_GOVERNANCE_TOKEN="$(security find-generic-password -s mezmo-governance -w)"
 ```
+
+   Save the token in the macOS Keychain once with `security add-generic-password
+   -s mezmo-governance -a mezmo -w`, which asks for it without showing it. On
+   Linux use `secret-tool store` and `secret-tool lookup`, or your password
+   manager's command line.
 
    Start Cursor from that shell (`cursor-agent`, or `cursor .` for the
    editor). Started from the Dock, the Cursor editor 3.25.9 read the variables
@@ -140,7 +179,7 @@ Windows, use an absolute path:
 ```
 
 In PowerShell, set the variables with `$env:MEZMO_GOVERNANCE_URL = "..."` and
-`$env:MEZMO_GOVERNANCE_TOKEN = "..."` before you start Cursor.
+`$env:MEZMO_GOVERNANCE_TOKEN = (Get-Secret mezmo-governance -AsPlainText)` before you start Cursor.
 
 ## What the hook sends
 

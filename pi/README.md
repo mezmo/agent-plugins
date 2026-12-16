@@ -14,6 +14,29 @@ fake runtime used `@earendil-works/pi-coding-agent` 1.2.0. Pi moved from
 
 Official docs: https://pi.dev/docs/latest/extensions
 
+## Set up
+
+`./mezmo-governance setup pi` from the repository root sets up Mezmo
+for Pi in one run:
+
+- It asks for your Mezmo personal access token at a hidden prompt, and
+  checks it with the Mezmo Ledger.
+- It asks whether to turn Mezmo Governance on (the default is no). On yes,
+  it registers the agent with Mezmo and sends one test call.
+- Only when every check passed does it write: the token in the macOS
+  Keychain, the Linux keyring or a 0600 file, the Ledger switch in
+  `~/.mezmo/config.json`, and the hook, as `install` does.
+
+`--preview` lists each file and key-store write and changes nothing. A
+refused token or registration changes nothing. A saved token stays unless
+you answer yes to replacing it. Setup never turns governance off: the
+switch is per Mezmo environment and shared with Claude Code and Codex.
+
+Pi has no MCP client, so setup adds no Mezmo MCP server.
+
+The Pi plugin does not record in the Ledger yet, and still reads
+`MEZMO_GOVERNANCE_URL` and `MEZMO_GOVERNANCE_TOKEN` as below.
+
 ## Install
 
 `./mezmo-governance install pi` from the repository root runs `pi install` on this folder, and `uninstall` runs `pi remove`. Pi then loads the extension from the checkout. The steps below copy it instead.
@@ -38,8 +61,14 @@ Then:
 
 ```bash
 export MEZMO_GOVERNANCE_URL="https://api.mezmo.com/governance/workflow/authorize"
-export MEZMO_GOVERNANCE_TOKEN="<service account token>"
+# Read the token from your key store: never type it on a command line.
+export MEZMO_GOVERNANCE_TOKEN="$(security find-generic-password -s mezmo-governance -w)"
 ```
+
+Save the token in the macOS Keychain once with `security add-generic-password
+-s mezmo-governance -a mezmo -w`, which asks for it without showing it. On
+Linux use `secret-tool store` and `secret-tool lookup`, or your password
+manager's command line.
 
 ## Settings
 
