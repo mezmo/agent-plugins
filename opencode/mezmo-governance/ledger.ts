@@ -349,41 +349,72 @@ export function apiBase(mcpUrl: string): string | null {
   return `https://${["api", ...labels.slice(1)].join(".")}${port}`;
 }
 
-function run(command: string, args: string[]): Promise<string | null> {
+// A saved key as one read found it: the key, or none, with the reason when the read failed. A failed read is
+// never "none saved": the other key is then not sent in its place (mezmo_settings.KEY_PROBLEMS).
+type KeyRead = { key: string | null; problem: string | null };
+
+const NONE: KeyRead = { key: null, problem: null };
+
+function run(command: string, args: string[]): Promise<{ status: number; out: string | null }> {
   return new Promise((resolve) => {
     execFile(command, args, { timeout: KEY_SECONDS * 1000, windowsHide: true }, (error, stdout) => {
-      resolve(error ? null : String(stdout).replace(/\n$/, "").trim() || null);
+      const code = (error as { code?: unknown } | null)?.code;
+      resolve({
+        status: error ? (typeof code === "number" ? code : -1) : 0,
+        out: String(stdout).replace(/\n$/, "").trim() || null,
+      });
     });
   });
 }
 
-async function keyFile(path: string): Promise<string | null> {
+async function keyFile(path: string): Promise<KeyRead> {
+  let info: Awaited<ReturnType<typeof lstat>>;
   try {
-    const info = await lstat(path);
-    // As read_key_file: no link, no file others may read, none another user owns.
-    if (!info.isFile() || (process.platform !== "win32" && ((info.mode & 0o077) !== 0 || info.uid !== process.getuid?.()))) {
-      return null;
-    }
-    return (await readFile(path, "utf8")).trim() || null;
-  } catch {
-    return null;
+    info = await lstat(path);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    return code === "ENOENT" ? NONE : { key: null, problem: `${path} couldn't be read (${code ?? "error"})` };
+  }
+  // As read_key_file: no link, no file others may read, none another user owns.
+  if (!info.isFile()) {
+    return { key: null, problem: `${path} is ${info.isSymbolicLink() ? "a symlink" : "not a regular file"}` };
+  }
+  if (process.platform !== "win32" && (info.mode & 0o077) !== 0) {
+    return { key: null, problem: `${path} has mode ${(info.mode & 0o777).toString(8)}; run chmod 600 on it` };
+  }
+  if (process.platform !== "win32" && info.uid !== process.getuid?.()) {
+    return { key: null, problem: `${path} belongs to another user` };
+  }
+  try {
+    return { key: (await readFile(path, "utf8")).trim() || null, problem: null };
+  } catch (error) {
+    return { key: null, problem: `${path} couldn't be read (${(error as NodeJS.ErrnoException)?.code ?? "error"})` };
   }
 }
 
-async function readKey(store: string, kind: string, host: string): Promise<string | null> {
+async function readKey(store: string, kind: string, host: string): Promise<KeyRead> {
   if (store === "keychain") {
-    return run("security", ["find-generic-password", "-s", "mezmo", "-a", `${host} ${kind}`, "-w"]);
+    const found = await run("security", ["find-generic-password", "-s", "mezmo", "-a", `${host} ${kind}`, "-w"]);
+    // 44: the item is not there; any other failure is a read that failed (mezmo_settings.read_key).
+    if (found.status === 44) {
+      return NONE;
+    }
+    return found.status === 0
+      ? { key: found.out, problem: null }
+      : { key: null, problem: `the keychain store couldn't be read: security exited ${found.status}` };
   }
   if (store === "secret-tool") {
-    return run("secret-tool", ["lookup", "service", "mezmo", "account", `${host} ${kind}`]);
+    // secret-tool exits 1 both for "not found" and for a locked keyring: none, as in mezmo_settings.read_key.
+    const found = await run("secret-tool", ["lookup", "service", "mezmo", "account", `${host} ${kind}`]);
+    return found.status === 0 ? { key: found.out, problem: null } : NONE;
   }
-  return store === "file" ? keyFile(join(settingsDir(), "keys", `${host.replaceAll(":", "_")}.${kind}`)) : null;
+  return store === "file" ? keyFile(join(settingsDir(), "keys", `${host.replaceAll(":", "_")}.${kind}`)) : NONE;
 }
 
-const cache = new Map<string, { at: number; key: Promise<string | null> }>();
+const cache = new Map<string, { at: number; key: Promise<KeyRead> }>();
 
 // One key of this kind saved for host, read at most once a minute.
-function cachedKey(store: string, kind: string, host: string): Promise<string | null> {
+function cachedKey(store: string, kind: string, host: string): Promise<KeyRead> {
   const name = `${settingsDir()}|${store}|${kind}|${host}`;
   const found = cache.get(name);
   if (found && Date.now() - found.at < KEY_CACHE_MS) {
@@ -394,9 +425,14 @@ function cachedKey(store: string, kind: string, host: string): Promise<string | 
   return key;
 }
 
-// The personal access token saved for host, else the governance service token: mezmo_settings.api_key.
+// The personal access token saved for host, else the governance service token: mezmo_settings.api_key. A token
+// that can't be read is not passed over: nothing is sent.
 async function savedKey(store: string, host: string): Promise<string | null> {
-  return (await cachedKey(store, "pat", host)) ?? cachedKey(store, "governance", host);
+  const pat = await cachedKey(store, "pat", host);
+  if (pat.key || pat.problem) {
+    return pat.key;
+  }
+  return (await cachedKey(store, "governance", host)).key;
 }
 
 // config.json, or null when there is none; "unreadable" when it is there but no JSON object.
@@ -528,19 +564,28 @@ export async function savedGovernance(options?: Record<string, unknown>): Promis
     return { on: true, problem: `no key store is saved in ${join(settingsDir(), "config.json")}; run setup again` };
   }
   // The kind setup recorded is sent; with none, a saved service token, else the token (governance_key).
+  // A key that can't be read blocks with its reason; it never gives way to the other (governance_key).
   const chosen = credential(config, host);
-  let key: string | null = null;
   if (chosen !== "pat") {
-    key = await cachedKey(store, "governance", host);
-    if (!key && chosen === "governance") {
-      return { on: true, problem: `no governance service token for ${host} can be read; run setup again` };
+    const service = await cachedKey(store, "governance", host);
+    if (service.key) {
+      return { on: true, url: base + GOVERNANCE_PATH, token: service.key };
+    }
+    if (service.problem) {
+      return { on: true, problem: `the governance service token for ${host} can't be read: ${service.problem}` };
+    }
+    if (chosen === "governance") {
+      return { on: true, problem: `no governance service token for ${host} is saved; run setup again` };
     }
   }
-  key = key ?? (await cachedKey(store, "pat", host));
-  if (!key) {
-    return { on: true, problem: `no key for Mezmo Governance in ${host} can be read; run setup again` };
+  const pat = await cachedKey(store, "pat", host);
+  if (pat.problem) {
+    return { on: true, problem: `the personal access token for ${host} can't be read: ${pat.problem}` };
   }
-  return { on: true, url: base + GOVERNANCE_PATH, token: key };
+  if (!pat.key) {
+    return { on: true, problem: `no key for Mezmo Governance in ${host} is saved; run setup again` };
+  }
+  return { on: true, url: base + GOVERNANCE_PATH, token: pat.key };
 }
 
 export type Fetch = (

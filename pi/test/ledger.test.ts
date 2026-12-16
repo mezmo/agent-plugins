@@ -249,3 +249,42 @@ test("governance follows the saved settings as the Python hooks do (saved_settin
     assert.ok(!JSON.stringify(found).includes(FAKE_KEY));
   }
 });
+
+test("a key that can't be read is never passed over for the other (shared fixture, as Python chooses)", async (t) => {
+  // tools/fixtures/agent-ledger-keys.json; tools/test_agent_ledger.py checks Python against the same cases.
+  const fixture = JSON.parse(readFileSync(join(REPO, "tools", "fixtures", "agent-ledger-keys.json"), "utf8"));
+  const shell = { URL: process.env.MEZMO_GOVERNANCE_URL, TOKEN: process.env.MEZMO_GOVERNANCE_TOKEN };
+  delete process.env.MEZMO_GOVERNANCE_URL;
+  delete process.env.MEZMO_GOVERNANCE_TOKEN;
+  t.after(() => {
+    for (const [name, value] of Object.entries(shell)) {
+      if (value !== undefined) {
+        process.env[`MEZMO_GOVERNANCE_${name}`] = value;
+      }
+    }
+  });
+  assert.equal(fixture.mcpUrl, "http://127.0.0.1:9/mcp");
+  assert.ok(fixture.cases.length >= 10);
+  const kinds: Record<string, string> = Object.fromEntries(
+    Object.entries(fixture.values as Record<string, string>).map(([kind, value]) => [value, kind]),
+  );
+  for (const item of fixture.cases) {
+    const home = await savedSettings(9, item.config, null);
+    for (const [kind, mode] of Object.entries(item.keys as Record<string, string | null>)) {
+      if (mode !== null) {
+        const path = join(home, ".mezmo", "keys", `127.0.0.1_9.${kind}`);
+        await writeFile(path, `${fixture.values[kind]}\n`);
+        await chmod(path, Number.parseInt(mode, 8));
+      }
+    }
+    const target = await withHome(home, 9, () => ledgerTarget());
+    assert.equal(target ? kinds[target.key] : null, item.ledger, item.name);
+    const found = await withHome(home, 9, () => savedGovernance());
+    assert.ok(found && found.on, item.name);
+    const outcome = "problem" in found ? "blocked" : "token" in found ? kinds[found.token] : "off";
+    assert.equal(outcome, item.governance, item.name);
+    if ("problem" in found) {
+      assert.ok(!found.problem.includes("sts_fake-fixture"), item.name);
+    }
+  }
+});

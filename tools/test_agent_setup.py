@@ -372,7 +372,8 @@ class SetupTests(unittest.TestCase):
                         self.key_file().chmod(0o644)
                         self.server.approved = True
                         blocked = self.plugin_call(agent) or ""
-                        self.assertIn("can be read", blocked)
+                        self.assertIn("can't be read", blocked)
+                        self.assertIn("chmod 600", blocked)
                         self.assertNotIn(FAKE_TOKEN, blocked)
 
     def test_opencode_installed_with_another_governance_url_then_set_up_runs_a_call(self) -> None:

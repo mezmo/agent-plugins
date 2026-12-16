@@ -403,5 +403,46 @@ class LedgerFixtureTests(unittest.TestCase):
                 self.assertEqual(python_event(case["input"]), case["event"])
 
 
+
+KEYS_FIXTURE = REPO / "tools" / "fixtures" / "agent-ledger-keys.json"
+
+
+class LedgerKeyFixtureTests(unittest.TestCase):
+    """tools/fixtures/agent-ledger-keys.json: which saved key the Ledger and governance send. A key that can't be
+    read is never passed over for the other one; ledger.ts must choose the same (pi/test/ledger.test.ts)."""
+
+    def test_the_fixture_is_what_python_chooses(self) -> None:
+        from unittest import mock
+
+        sys.path.insert(0, str(REPO / "codex"))
+        import mezmo_settings
+
+        fixture = json.loads(KEYS_FIXTURE.read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(fixture["cases"]), 10)
+        kinds = {value: kind for kind, value in fixture["values"].items()}
+        for case in fixture["cases"]:
+            with self.subTest(case=case["name"]):
+                home = Path(tempfile.mkdtemp())
+                self.addCleanup(shutil.rmtree, home, True)
+                keys = home / ".mezmo" / "keys"
+                keys.mkdir(parents=True, mode=0o700)
+                (home / ".mezmo" / "config.json").write_text(json.dumps(case["config"]))
+                for kind, mode in case["keys"].items():
+                    if mode is not None:
+                        path = keys / f"{fixture['host'].replace(':', '_')}.{kind}"
+                        path.write_text(fixture["values"][kind] + "\n")
+                        path.chmod(int(mode, 8))
+                env = {"HOME": str(home), "MEZMO_MCP_URL": fixture["mcpUrl"]}
+                with mock.patch.dict(os.environ, env), mock.patch.object(mezmo_settings, "warn", lambda *_: None):
+                    mezmo_settings._cached_key.cache_clear()
+                    host = mezmo_settings.api_host(fixture["mcpUrl"])
+                    self.assertEqual(host, fixture["host"])
+                    ledger = mezmo_settings.api_key(host).value
+                    found = mezmo_settings.governance_key(host)
+                    mezmo_settings._cached_key.cache_clear()
+                self.assertEqual(kinds.get(ledger) if ledger else None, case["ledger"])
+                self.assertEqual("blocked" if found.problem else kinds[found.key.value], case["governance"])
+
+
 if __name__ == "__main__":
     unittest.main()
