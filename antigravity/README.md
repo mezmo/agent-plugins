@@ -78,6 +78,8 @@ starts with no shell variables. A `MEZMO_MCP_URL` set where it starts
 takes over.
 The URL is saved for this agent alone: setting up another agent for
 another environment leaves it as it is.
+A later `setup antigravity` with no `--mcp-url`, such as `--ledger off`,
+keeps the environment saved for it; production only when none is.
 
 Antigravity CLI can read an MCP header from neither a file nor the environment, so setup adds no Mezmo MCP server.
 

@@ -10,6 +10,8 @@ passed does it write: the token in the key store, ~/.mezmo/config.json, the Ledg
 - A token already saved for the environment is kept unless the person answers yes to replacing it.
 - Governance is only ever turned on here, never off: the switch is per environment and shared with Claude Code
   and Codex, so turning it off for one agent would turn it off for them.
+- With neither --mcp-url nor MEZMO_MCP_URL, setup uses the environment it recorded for the agent, so a rerun,
+  --ledger on|off or --governance keeps a dev or EU setup there; production only when none is recorded.
 """
 
 from __future__ import annotations
@@ -121,14 +123,23 @@ def parse(args: List[str]) -> Options:
     return Options(preview, governance, url, ledger)
 
 
-def target(options: Options) -> Tuple[str, str, str]:
-    """(MCP URL, API base, API host) for --mcp-url, else MEZMO_MCP_URL, else production. Raises SettingsError."""
+def target(options: Options, agent: Optional[str] = None) -> Tuple[str, str, str]:
+    """(MCP URL, API base, API host) for --mcp-url, else MEZMO_MCP_URL, else the one an earlier setup recorded for
+    AGENT, else production. Raises SettingsError."""
     variable = os.environ.get(mezmo_settings.MCP_URL_ENV)
     if options.mcp_url is None and variable is not None and not variable.strip():
         raise mezmo_settings.SettingsError(f"{mezmo_settings.MCP_URL_ENV} is set but empty; set it to the MCP URL,"
                                            " or unset it for production")
-    url = (options.mcp_url or (variable or "").strip() or mezmo_settings.PRODUCTION_MCP_URL)
+    url = options.mcp_url or (variable or "").strip() or recorded(agent) or mezmo_settings.PRODUCTION_MCP_URL
     return url, mezmo_settings.api_base(url), mezmo_agent_ledger.host_key(url)
+
+
+def recorded(agent: Optional[str]) -> Optional[str]:
+    """The MCP URL an earlier setup recorded for AGENT, or None (none, or config.json can't be read)."""
+    config = mezmo_settings.read_config() if agent else None
+    if not isinstance(config, dict) or config.get("unreadable"):
+        return None
+    return mezmo_agent_ledger.recorded_url(config, agent or "")
 
 
 def planned(agent: str, url: str, host: str, platform: Optional[str] = None) -> List[Tuple[str, str]]:
@@ -382,7 +393,7 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
     send = send or mezmo_setup.http
     try:
         options = parse(args)
-        url, base, host = target(options)
+        url, base, host = target(options, agent)
     except (ValueError, mezmo_settings.SettingsError) as error:
         print(f"FAIL  {error}; nothing was changed", file=sys.stderr)
         return 2

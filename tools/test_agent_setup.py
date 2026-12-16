@@ -938,7 +938,37 @@ class SetupTests(unittest.TestCase):
         self.assertIn("stays on", out)
         connect.assert_not_called()
 
-    def test_a_switch_takes_no_value(self) -> None:
+    def setup_saved(self, agent: str, *options: str) -> tuple:
+        """(exit code, stdout, stderr) of setup AGENT OPTIONS with no --mcp-url and no MEZMO_MCP_URL."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(["setup", agent, *options])
+        return code, out.getvalue(), err.getvalue()
+
+    def save_dev_cursor(self, governance: bool) -> None:
+        # Cursor set up on this environment (the stand-in, a dev setup), production governed by another setup.
+        self.save({"key_store": "file", "governance": {self.host: governance, "api.mezmo.com": True},
+                   "agent_mcp_urls": {"cursor": self.url}}, FAKE_TOKEN)
+
+    def test_each_printed_command_keeps_a_dev_set_up_agent_in_its_environment(self) -> None:
+        # Round 12: `setup pi --ledger off` (pi/README.md) read no MCP URL and moved the agent to production.
+        # With neither --mcp-url nor MEZMO_MCP_URL, setup uses the environment saved for the agent: each command
+        # the READMEs, the notice and setup's own notes print for a set-up agent keeps it there.
+        for options in ([], ["--ledger", "off"], ["--ledger", "on"], ["--no-ledger"],
+                        ["--preview"]):
+            with self.subTest(options=options):
+                self.setUp()
+                self.save_dev_cursor(False)
+                code, out, err = self.setup_saved("cursor", *options)
+                self.assertEqual(code, 0, out + err)
+                self.assertNotIn("api.mezmo.com", out)
+                config = self.config()
+                self.assertEqual(config["agent_mcp_urls"], {"cursor": self.url})
+                self.assertEqual(config["governance"], {self.host: False, "api.mezmo.com": True})
+                # Only this environment's saved token is offered for replacing; no token is asked for.
+                self.assertEqual([prompt for prompt in self.prompts if "api.mezmo.com" in prompt
+                                  or "hidden" in prompt], [])
+
         # Round 12: --preview=no and --no-ledger=false read as the bare flag; setup refuses them.
         for option in ("--preview=no", "--no-ledger=false", "--no-ledger="):
             with self.subTest(option=option):

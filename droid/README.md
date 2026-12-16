@@ -86,6 +86,8 @@ starts with no shell variables. A `MEZMO_MCP_URL` set where it starts
 takes over.
 The URL is saved for this agent alone: setting up another agent for
 another environment leaves it as it is.
+A later `setup droid` with no `--mcp-url`, such as `--ledger off`,
+keeps the environment saved for it; production only when none is.
 
 Setup then prints the line that sets `MEZMO_MCP_TOKEN` from the key store,
 for your shell startup file. Add it, then quit Droid and start it again: it
