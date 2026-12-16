@@ -90,13 +90,14 @@ def recorded_url(config: Mapping[str, Any], agent: str) -> Optional[str]:
     return found.strip() if isinstance(found, str) and found.strip() else None
 
 
-def mcp_url() -> str:
-    """The MCP URL this hook's environment comes from: MEZMO_MCP_URL, else the one setup recorded for this hook's
-    agent (RECORDED_URLS). Raises SettingsError with neither: config.json can't be read, or setup never ran for
-    this agent; governance then blocks and the Ledger sends nothing."""
+def mcp_url(agent: Optional[str] = None) -> str:
+    """The MCP URL this hook's environment comes from: MEZMO_MCP_URL, else the one setup recorded for AGENT, this
+    hook's agent by default (RECORDED_URLS). Raises SettingsError with neither: config.json can't be read, or setup
+    never ran for this agent; governance then blocks and the Ledger sends nothing."""
     given = os.environ.get(mezmo_settings.MCP_URL_ENV, "").strip()
     config = mezmo_settings.read_config()
-    recorded = recorded_url(config, hook_agent()) if isinstance(config, dict) and not config.get("unreadable") else None
+    readable = isinstance(config, dict) and not config.get("unreadable")
+    recorded = recorded_url(config, agent or hook_agent()) if readable else None
     if recorded is None:
         raise mezmo_settings.SettingsError(f"{mezmo_settings.config_path()} can't be read, or holds no setup for this"
                                            " agent; run ./mezmo-governance setup <agent> again")
@@ -117,16 +118,16 @@ def host_key(url: str) -> str:
     return netloc
 
 
-def scope() -> str:
+def scope(agent: Optional[str] = None) -> str:
     """The key scope of this hook's environment. Raises SettingsError as mcp_url does, or for a bad MCP URL."""
-    return mezmo_settings.key_scope(host_key(mcp_url()))
+    return mezmo_settings.key_scope(host_key(mcp_url(agent)))
 
 
-def governance_on() -> bool:
+def governance_on(agent: Optional[str] = None) -> bool:
     """Whether setup turned governance on for this environment. An unreadable config.json is on: it fails closed
     (governance_on_for(None))."""
     try:
-        host: Optional[str] = scope()
+        host: Optional[str] = scope(agent)
     except mezmo_settings.SettingsError:
         host = None
     return mezmo_settings.governance_on_for(host)
@@ -142,13 +143,25 @@ def governance_url() -> str:
     return mezmo_settings.api_base(mcp_url()) + mezmo_settings.GOVERNANCE_PATH
 
 
-def governance_authorization() -> str:
+def governance_authorization(agent: Optional[str] = None) -> str:
     """The Authorization value of the key setup recorded for governance. Raises SettingsError, naming the cause and
     never the key, when it is not saved or can't be read: the hook then blocks the call."""
-    found = mezmo_settings.governance_key(scope())
+    found = mezmo_settings.governance_key(scope(agent))
     if found.problem or not found.key.value:
         raise mezmo_settings.SettingsError(found.problem or "no key is saved for Mezmo Governance; run setup again")
     return mezmo_settings.authorization(found.key.value)
+
+
+def governance_problem(agent: str) -> Optional[str]:
+    """Why AGENT's hook, following the saved settings, blocks every call: governance is on and the key it would
+    send can't be had. None when governance is off or the key is there. The doctor reports it; never the key."""
+    if not governance_on(agent):
+        return None
+    try:
+        governance_authorization(agent)
+    except mezmo_settings.SettingsError as error:
+        return str(error)
+    return None
 
 
 def ledger_config() -> Optional[Any]:

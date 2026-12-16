@@ -677,6 +677,16 @@ def reads_saved_settings(agent: str) -> bool:
     return mezmo_agent_ledger.saved_settings(agent)
 
 
+def saved_governance_problem(agent: str) -> Optional[str]:
+    """Why AGENT's hook, following the saved settings, blocks every call (mezmo_agent_ledger.governance_problem):
+    the same key the hook would send, resolved the same way. None when it would send one, or governance is off."""
+    import mezmo_agent_ledger
+
+    # The hooks' "ignoring config.json" warning would repeat here: the caller's line says it.
+    with contextlib.redirect_stderr(io.StringIO()):
+        return mezmo_agent_ledger.governance_problem(agent)
+
+
 def saved_config_unreadable() -> bool:
     """Whether ~/.mezmo/config.json is there but can't be read, which the hooks that follow it fail closed on."""
     # The hooks' "ignoring config.json" warning would repeat here: the caller's line says it once.
@@ -701,6 +711,13 @@ def check_settings(report: Report, agents: tuple = ()) -> bool:
         report.line("FAIL", "saved settings", f"{shown(codex_settings.config_path())} can't be read, so"
                     f" {', '.join(saved)} {'blocks' if len(saved) == 1 else 'block'} every call",
                     "fix or delete it, then run ./mezmo-governance setup <agent> again", stops=False)
+    elif saved:
+        # The key the hook would send, resolved as the hook does: governance on with none to send blocks every call.
+        for agent in present:
+            problem = saved_governance_problem(agent.readme) if agent.name in saved else None
+            if problem:
+                report.line("FAIL", f"{agent.name} saved settings", f"{problem}, so {agent.name} blocks every call",
+                            f"run ./mezmo-governance setup {agent.readme} again", stops=False)
     ready = True
     for name, fix in (
         ("MEZMO_GOVERNANCE_URL", f"export MEZMO_GOVERNANCE_URL={DEFAULT_URL}"),
@@ -1988,7 +2005,13 @@ def check_opencode(report: Report, version: Optional[tuple]) -> Optional[list]:
                         "fix or delete it, then run ./mezmo-governance setup opencode again")
             continue
         if saved:
-            # setup opencode wrote no options: the plugin follows ~/.mezmo/config.json (ledger.ts savedGovernance).
+            # setup opencode wrote no options: the plugin follows ~/.mezmo/config.json (ledger.ts savedGovernance),
+            # and sends the key the hooks resolve: with governance on and none to send, it blocks every call.
+            problem = saved_governance_problem("opencode")
+            if problem:
+                report.line("FAIL", "OpenCode options", f"none set, so the plugin follows the settings setup saved,"
+                            f" and {problem}: it blocks every call", "run ./mezmo-governance setup opencode again")
+                continue
             report.line("ok", "OpenCode options", f"none set; the plugin follows the settings setup saved in"
                         f" {shown(codex_settings.config_path())}")
             continue

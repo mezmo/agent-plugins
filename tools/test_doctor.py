@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ast
+import contextlib
+import io
 import json
 import os
 import re
@@ -275,6 +277,37 @@ class SettingsTests(DoctorTestCase):
         result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
         line = self.assertStatus(result, "MEZMO_GOVERNANCE_URL", "info")
         self.assertIn("Cursor reads the settings setup saved", line)
+
+    def test_a_saved_setup_with_no_key_to_send_fails_as_the_hook_blocks(self) -> None:
+        # Governance on and no personal access token saved: Droid's hook blocks every call, naming the missing
+        # token (tools/test_agent_ledger.py test_a_missing_saved_key_blocks_when_governance_is_on). The doctor
+        # resolves the key the same way and fails with the hook's words, never an ok (sd:13342 round 10).
+        self.agent("droid", "0.244.0")
+        self.copy_hook("droid", ".factory/hooks/mezmo_governance_hook.py")
+        self.copy_hook("tools", ".factory/hooks/mezmo_agent_ledger.py", "mezmo_agent_ledger.py")
+        self.set_up_mezmo(governance=True, pat=None, governance_key=None)
+        result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
+        line = self.assertStatus(result, "Droid saved settings", "FAIL")
+        self.assertIn("no personal access token is saved", line)
+        self.assertIn("blocks every call", line)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        sys.path.insert(0, str(REPO / "tools"))
+        sys.path.insert(0, str(REPO / "codex"))
+        import mezmo_agent_ledger
+        import mezmo_settings
+
+        env = {key: value for key, value in os.environ.items() if not key.startswith("MEZMO_")}
+        with mock.patch.dict(os.environ, {**env, "HOME": str(self.home)}, clear=True), \
+                contextlib.redirect_stderr(io.StringIO()):
+            mezmo_settings._cached_key.cache_clear()
+            with self.assertRaises(mezmo_settings.SettingsError) as hook:
+                mezmo_agent_ledger.governance_authorization("droid")
+        self.assertIn(str(hook.exception), line)
+        self.assertNotIn(CANARY, result.stdout)
+        # With the token saved, the same setup passes this check.
+        self.set_up_mezmo(governance=True)
+        result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
+        self.assertFalse(self.lines(result, "Droid saved settings"), result.stdout)
 
     def test_an_agent_another_setup_left_alone_reads_the_variables(self) -> None:
         # setup copilot ran, setup cursor never did: Cursor's hook reads the variables, as before setup, so their
@@ -2441,6 +2474,20 @@ class TypeScriptAgentTests(DoctorTestCase):
         self.assertIn("follows the settings setup saved", line)
         self.assertNotIn("OpenCode read it", result.stdout)
         self.assertStatus(result, "MEZMO_GOVERNANCE_TOKEN", "info")
+
+    def test_opencode_with_no_key_to_send_fails_as_the_plugin_blocks(self) -> None:
+        # Governance on and no personal access token saved: ledger.ts savedGovernance blocks every call. The
+        # doctor resolves the key as the hooks do and fails, never "follows the settings" (sd:13342 round 10).
+        self.agent("opencode", "opencode v2.5.1")
+        self.opencode_folder()
+        self.set_up_mezmo(governance=True, pat=None, governance_key=None)
+        self.write(".config/opencode/opencode.json", {"plugins": [{"package": "./mezmo-governance"}]})
+        result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
+        line = self.assertStatus(result, "OpenCode options", "FAIL")
+        self.assertIn("no personal access token is saved", line)
+        self.assertIn("blocks every call", line)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertNotIn(CANARY, result.stdout)
 
     def test_a_malformed_agent_config_fails_that_agent_and_the_doctor_goes_on(self) -> None:
         # The settings check asks each agent which settings it reads; a config it can't parse is that agent's
