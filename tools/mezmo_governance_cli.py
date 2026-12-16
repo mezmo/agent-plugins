@@ -623,12 +623,14 @@ def goose() -> Installer:
 FOR_SETUP = False
 
 
-def install_options(options: dict, key_file: Path) -> dict:
+def install_options(options: dict, key_file: Path, config: Path) -> dict:
     """The entry's options without the two install writes when its key file is not there: with them OpenCode
     reads a token from a missing file and blocks every call; without them the plugin follows the saved settings.
     Both go, whatever the URL (install writes MEZMO_GOVERNANCE_URL's dev, EU or mock value too): a URL left
-    alone is the variables' path with no token, and the plugin blocks every call (ledger.ts variablesSet)."""
-    if options.get("MEZMO_GOVERNANCE_TOKEN") != f"{{file:{key_file}}}" or key_file.is_file():
+    alone is the variables' path with no token, and the plugin blocks every call (ledger.ts variablesSet). The
+    token names key_file in any spelling OpenCode reads as it, such as opencode/README.md's ~/ (doctor.opencode_file)."""
+    named = doctor.opencode_file(options.get("MEZMO_GOVERNANCE_TOKEN"), config)
+    if named is None or named != Path(os.path.abspath(key_file)) or key_file.is_file():
         return options
     return {name: value for name, value in options.items()
             if name not in ("MEZMO_GOVERNANCE_TOKEN", "MEZMO_GOVERNANCE_URL")}
@@ -658,7 +660,7 @@ def opencode() -> Installer:
     def settings_steps(config: Path, key_file: Path) -> list:
         """setup opencode: drop the options install wrote for a key file that is not there (install_options)."""
         before = own_options(config)
-        after = install_options(before, key_file)
+        after = install_options(before, key_file, config)
         if after == before:
             return []
 
@@ -666,7 +668,7 @@ def opencode() -> Installer:
             data = load_object(config)
             plugins = as_list(data.get("plugins"))
             data["plugins"] = [{**as_dict(item), "options": install_options(as_dict(as_dict(item).get("options")),
-                                                                               key_file)}
+                                                                               key_file, config)}
                                if ours(item) and not isinstance(item, str) else item for item in plugins]
             for item in data["plugins"]:
                 if ours(item) and isinstance(item, dict) and not item.get("options"):
@@ -701,7 +703,7 @@ def opencode() -> Installer:
         }
         if FOR_SETUP:
             # setup opencode: only the person's own options; the plugin follows the settings setup saved.
-            options = install_options(as_dict(mine.get("options")), key_file)
+            options = install_options(as_dict(mine.get("options")), key_file, config)
         url = str(options.get("MEZMO_GOVERNANCE_URL") or "")
         if url and doctor.local_url(url):
             print(
@@ -1326,13 +1328,18 @@ def plugin_options(name: str, env: dict, live: bool) -> dict:
     options = {**as_dict(as_dict(entry).get("options")), **{key: env[key] for key in forced if key in env}}
 
     def read(match: re.Match) -> str:
-        path = Path(os.path.expanduser(match.group(1)))
-        text = doctor.read_text(path if path.is_absolute() else config.parent / path)
+        path = doctor.opencode_file(match.group(0), config)
+        text = doctor.read_text(path) if path is not None else None
         if text is None:
-            raise Failure(f"{shown(config)} names {{file:{match.group(1)}}}, which is missing")
+            raise Failure(f"{shown(config)} names {match.group(0)}, which is missing")
         return text.strip()
 
-    return {key: re.sub(r"\{file:([^}]+)\}", read, value) if isinstance(value, str) else value for key, value in options.items()}
+    def resolved(value: str) -> str:
+        # As OpenCode reads it: {env:NAME} first, then each {file:...} (doctor.opencode_file).
+        value = re.sub(r"\{env:([^}]+)\}", lambda match: os.environ.get(match.group(1), ""), value)
+        return re.sub(r"\{file:([^}]+)\}", read, value)
+
+    return {key: resolved(value) if isinstance(value, str) else value for key, value in options.items()}
 
 
 def live_env(scratch: Path, names: Optional[list] = None) -> dict:

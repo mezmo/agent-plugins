@@ -185,7 +185,10 @@ def _setup_auth(agent: McpAgent, value: object, urls: Tuple[object, ...]) -> boo
     for url in urls or (None,):
         if any(value == agent.auth.replace(MCP_TOKEN_ENV, name) for name in setup_names(url)):
             return True
-        if agent.name == "opencode" and any(value == f"Token {{file:{path}}}" for path in setup_key_files(url)):
+        # The file as OpenCode reads it, so ~/ or {env:HOME} naming setup's own key file is setup's too.
+        if agent.name == "opencode" and value.startswith("Token ") and \
+                doctor.opencode_file(value[len("Token "):], agent.config()) in \
+                {Path(os.path.abspath(path)) for path in setup_key_files(url)}:
             return True
     return False
 

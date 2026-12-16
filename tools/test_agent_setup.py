@@ -270,13 +270,19 @@ class SetupTests(unittest.TestCase):
         # Round 17: with the token in the Keychain setup writes no OpenCode MCP entry, so the production entry
         # opencode/README.md has the person add stayed while Governance and the Ledger moved to dev. Plugin
         # options naming another environment's Governance split it the same way. Refused before any write.
+        # Round 18: the key file named as OpenCode reads it (doctor.opencode_file), as opencode/README.md writes
+        # it with ~/, or with {env:HOME} or relative to opencode.json's folder: checked as written, none was found.
         stand_in = cli.Installer(lambda: None, list, list, "")
         entry = {"mcp": {"servers": {"mezmo": {"type": "remote", "url": "https://mcp.mezmo.com/mcp",
                                                "headers": {"Authorization": "Token {env:MEZMO_MCP_TOKEN}"}}}}}
+        file_store = {"key_store": mezmo_settings.KEY_FILE}
         cases = {
             "keychain named": ({"key_store": mezmo_settings.KEYCHAIN}, entry),
             "keychain answers": ({}, entry),
-            "plugin options": ({"key_store": mezmo_settings.KEY_FILE}, None),
+            "plugin options": (file_store, None),
+            "plugin options ~/": (file_store, "{file:~/.config/mezmo/governance-key}"),
+            "plugin options {env:HOME}": (file_store, "{file:{env:HOME}/.config/mezmo/governance-key}"),
+            "plugin options relative": (file_store, "{file:../mezmo/governance-key}"),
         }
         for name, (config, opencode) in cases.items():
             with self.subTest(case=name):
@@ -288,10 +294,10 @@ class SetupTests(unittest.TestCase):
                 key_file.parent.mkdir(parents=True, exist_ok=True)
                 key_file.write_text("sts_fake-service-token-0007\n")
                 key_file.chmod(0o600)
-                if opencode is None:
+                if not isinstance(opencode, dict):
                     opencode = {"plugins": [{"package": "./mezmo-governance", "options": {
                         "MEZMO_GOVERNANCE_URL": "https://api.mezmo.com/governance/workflow/authorize",
-                        "MEZMO_GOVERNANCE_TOKEN": f"{{file:{key_file}}}"}}]}
+                        "MEZMO_GOVERNANCE_TOKEN": opencode or f"{{file:{key_file}}}"}}]}
                 path = self.home / MCP_FILES["opencode"]
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(json.dumps(opencode, indent=2))
@@ -791,6 +797,47 @@ class SetupTests(unittest.TestCase):
                 asked = [r for r in self.server.requests if "/governance/workflow/authorize" in r["path"]]
                 expected = [] if governance == "off" else [f"Token {FAKE_TOKEN}"]
                 self.assertEqual([r["authorization"] for r in asked], expected)
+
+    def test_install_options_in_another_spelling_go_when_their_key_file_is_not_there(self) -> None:
+        # Round 18: opencode/README.md names install's key file as {file:~/.config/mezmo/governance-key}; setup
+        # matched only install's absolute spelling, so those options stayed with no file to read, and the plugin
+        # read an empty key and blocked every call. Each spelling OpenCode reads as that file now goes.
+        self.patch(cli.doctor, "binary_version", lambda path: (2, 5, 1))
+        config = self.home / ".config" / "opencode" / "opencode.json"
+        for token in ("{file:~/.config/mezmo/governance-key}", "{file:{env:HOME}/.config/mezmo/governance-key}",
+                      "{file:../mezmo/governance-key}"):
+            with self.subTest(token=token):
+                shutil.rmtree(self.home)
+                self.home.mkdir()
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(cli.main(["install", "opencode"]), 0, out.getvalue())
+                data = json.loads(config.read_text())
+                data["plugins"][0]["options"]["MEZMO_GOVERNANCE_TOKEN"] = token
+                config.write_text(json.dumps(data, indent=2))
+                self.typed.append(FAKE_TOKEN)
+                code, out, err = self.setup("opencode", "--governance", "off")
+                self.assertEqual(code, 0, out + err)
+                self.assertNotIn("options", json.loads(config.read_text())["plugins"][0])
+
+    def test_an_opencode_entry_naming_setups_key_file_another_way_moves_with_the_environment(self) -> None:
+        # Round 18: an entry whose header names setup's key file as OpenCode reads it, with ~/ or {env:HOME},
+        # read as the person's own file, so setup refused to move it with the environment.
+        stand_in = cli.Installer(lambda: None, list, list, "")
+        production = "https://mcp.mezmo.com/mcp"
+        agent_mcp = cli.agent_setup.agent_mcp
+        for prefix in ("~/", "{env:HOME}/"):
+            with self.subTest(prefix=prefix):
+                self.setUp()
+                self.patch(cli, "INSTALLERS", {**cli.INSTALLERS, "opencode": stand_in})
+                self.save({"key_store": mezmo_settings.KEY_FILE}, FAKE_TOKEN)
+                key = mezmo_settings.key_path(mezmo_settings.PAT, "api.mezmo.com")
+                agent_mcp.set_agent_mcp("opencode", production,
+                                        f"Token {{file:{prefix}{key.relative_to(self.home)}}}")
+                code, out, err = self.setup("opencode", "--governance", "off")
+                self.assertEqual(code, 0, out + err)
+                text = (self.home / MCP_FILES["opencode"]).read_text()
+                self.assertIn(self.url, text)
+                self.assertNotIn(production, text)
 
     # --- files setup did not write (sd:13342 round 2, class A) --------------------------------------
 

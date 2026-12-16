@@ -420,9 +420,10 @@ def opencode_split(url: str, host: str, store: Optional[str]) -> Optional[str]:
             continue
         governance = options.get("MEZMO_GOVERNANCE_URL")
         token = options.get("MEZMO_GOVERNANCE_TOKEN")
-        named = str(token)[len("{file:"):-1] if str(token).startswith("{file:") and str(token).endswith("}") else None
+        # The file as OpenCode reads it: ~/, {env:HOME} or relative to opencode.json's folder (doctor.opencode_file).
+        named = doctor.opencode_file(token, path)
         # install_options drops install's two options when their key file is gone; kept, they take over.
-        if governance and token and (named is None or Path(named).is_file()) and not same_environment(governance, host, False):
+        if governance and token and (named is None or named.is_file()) and not same_environment(governance, host, False):
             return (f"OpenCode's plugin options in {path} send Mezmo Governance to"
                     f" {mezmo_settings.shown_url(str(governance))}, and they take over from what setup saves for"
                     f" {shown}. Remove MEZMO_GOVERNANCE_URL and MEZMO_GOVERNANCE_TOKEN from those options, or"

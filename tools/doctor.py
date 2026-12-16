@@ -1953,17 +1953,32 @@ def yaml_plugin_off(text: str, keys: set) -> bool:
     return False
 
 
+def opencode_file(value: object, config: Path) -> Optional[Path]:
+    """The file an OpenCode {file:...} value names, read as OpenCode 2.x reads it (config variables): {env:NAME}
+    first, then a leading ~/ from the home folder, and a relative path from config's folder. None for any other
+    value. A path checked as written misses ~/.config/mezmo/governance-key, as opencode/README.md writes it."""
+    if not isinstance(value, str):
+        return None
+    text = re.sub(r"\{env:([^}]+)\}", lambda match: os.environ.get(match.group(1), ""), value.strip())
+    reference = re.fullmatch(r"\{file:([^}]+)\}", text)
+    if not reference:
+        return None
+    named = reference.group(1)
+    named = str(home() / named[2:]) if named.startswith("~/") else named
+    return Path(os.path.abspath(os.path.join(config.parent, named)))
+
+
 def opencode_option(report: Report, options: dict, name: str) -> None:
     value = options.get(name)
+    config = opencode_dir() / "opencode.json"
     if not isinstance(value, str) or not value.strip():
         report.line(
             "FAIL", "OpenCode options", f"no {name}; the background service does not see your shell, so every call is blocked",
             "add it under options, as in opencode/README.md",
         )
         return
-    reference = re.fullmatch(r"\{file:(.+)\}", value.strip())
-    if reference:
-        path = Path(os.path.expanduser(reference.group(1)))
+    path = opencode_file(value, config)
+    if path is not None:
         if not (read_text(path) or "").strip():
             report.line(
                 "FAIL", "OpenCode options", f"{name} names {shown(path)}, which is missing or empty, so every call is blocked",

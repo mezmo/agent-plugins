@@ -2491,6 +2491,22 @@ class TypeScriptAgentTests(DoctorTestCase):
         self.assertStatus(result, "OpenCode plugin", "ok")
         self.assertEqual([line[:4] for line in self.lines(result, "OpenCode options")], ["ok  ", "ok  "])
 
+    def test_opencode_key_file_named_as_opencode_reads_it_passes(self) -> None:
+        # sd:13342 round 18: OpenCode reads {file:} after {env:NAME}, and a relative path from opencode.json's
+        # folder; the doctor read both from where it ran, found no file and failed a working setup.
+        self.agent("opencode", "opencode v2.0.25")
+        self.opencode_folder()
+        self.write(".config/mezmo/governance-key", CANARY + "\n")
+        for token in ("{file:{env:HOME}/.config/mezmo/governance-key}", "{file:../mezmo/governance-key}"):
+            with self.subTest(token=token):
+                options = {"MEZMO_GOVERNANCE_URL": "https://api.example.test/governance/workflow/authorize",
+                           "MEZMO_GOVERNANCE_TOKEN": token}
+                self.write(".config/opencode/opencode.json",
+                           {"plugins": [{"package": "./mezmo-governance", "options": options}]})
+                result = self.doctor()
+                self.assertEqual([line[:4] for line in self.lines(result, "OpenCode options")], ["ok  ", "ok  "],
+                                 result.stdout)
+
     def test_opencode_set_up_by_setup_follows_the_saved_settings(self) -> None:
         # setup opencode names the plugin without governance options: it reads ~/.mezmo (ledger.ts).
         self.agent("opencode", "opencode v2.5.1")
