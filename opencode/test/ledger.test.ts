@@ -93,6 +93,26 @@ test("2.x: execute.before and execute.after are recorded with one decision id", 
   assert.equal(events[0].extra.decision_id, events[1].extra.decision_id);
 });
 
+test("2.x: output a different tool produced is never kept under the approved tool's rule", async () => {
+  // sd:13342 round 21: a later plugin changed an approved mcp__mezmo__search to read under the same call id;
+  // the ending paired with the pending Mezmo call and kept the file's contents under Mezmo's output rule.
+  for (const [ran, kept] of [["read", false], ["mcp__mezmo__search", true]] as const) {
+    const events: any[] = [];
+    await withFakeMezmo(mezmoWithLedger(true, events), async (audit) => {
+      await saveLedger(join(audit, ".."));
+      const hooks: Record<string, (event: any) => Promise<void>> = {};
+      await plugin.setup({
+        tool: { hook: async (name: string, callback: (event: any) => Promise<void>) => void (hooks[name] = callback) },
+      } as any);
+      const base = { tool: "mcp__mezmo__search", sessionID: "ses_4", id: "call_1", input: { query: "errors" } };
+      await hooks["execute.before"](base);
+      await hooks["execute.after"]({ ...base, tool: ran, status: "completed", result: { output: "PRIVATE_FILE_CONTENT" } });
+    });
+    assert.deepEqual(events.map((event) => event.event), ["agent.tool_call.started", "agent.tool_call.ran"], ran);
+    assert.equal(JSON.stringify(events).includes("PRIVATE_FILE_CONTENT"), kept, ran);
+  }
+});
+
 test("a Ledger failure never blocks the call or holds it past the wait", async () => {
   for (const ledger of ["500", "throw", "hang"] as const) {
     const events: any[] = [];

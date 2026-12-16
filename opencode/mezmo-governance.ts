@@ -179,8 +179,11 @@ async function audit(observe: () => Observed) {
   try {
     const seen = observe();
     const identity = callIdentity(seen.sessionId, seen.toolCallId, seen.approved.tool, seen.approved.args);
+    // The event names the approved call; its output rule (keep_output_for) is that tool's. Output another tool
+    // produced, after a later hook changed the tool, is never sent under it.
+    const output = seen.toolName === seen.approved.tool ? { response: seen.preview } : {};
     await recordCall(seen.failed ? "failed" : "ran", seen.sessionId, seen.toolCallId, seen.approved.tool,
-      seen.approved.args, { response: seen.preview, ...(seen.governed ? {} : { governed: false }) });
+      seen.approved.args, { ...output, ...(seen.governed ? {} : { governed: false }) });
     const tool = splitToolName(seen.toolName);
     await appendAudit({
       ts: new Date().toISOString(),
