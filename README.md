@@ -732,7 +732,7 @@ Coding agents:
 
 | Feature | [Claude Code](claude-code/) | [Codex](codex/) | [Cursor](cursor/) | [Gemini CLI](gemini-cli/) | [Copilot](copilot/) | [Windsurf](windsurf/) | [Goose](goose/) | [Droid](droid/) | [Pi](pi/) | [Antigravity](antigravity/) | [OpenCode](opencode/) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Governance check before a tool call | partial: shell, MCP (1) | partial: shell, file, MCP (2) | partial: all, not cloud agents (3) | yes: all | yes: all | partial: shell, file, MCP (4) | yes: all | yes: all | yes: all | yes: all | yes: all |
+| Governance check before a tool call | partial: shell, MCP (1) | partial: all but hosted tools (2) | partial: all, not cloud agents (3) | yes: all | yes: all | partial: shell, file, MCP (4) | yes: all | yes: all | yes: all | yes: all | yes: all |
 | Fails closed on a plugin crash or timeout | yes | partial (5) | yes | partial (5) | partial (5) | yes | yes | partial (5) | yes | yes | partial (6) |
 | Approval holds (Send for Approval) honored | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes |
 | Ledger record of calls | yes | yes | yes | no (7) | yes | yes | yes | yes | yes | yes | yes |
@@ -778,8 +778,11 @@ it can still edit `~/.mezmo/config.json`. See
    5 of 7. Today its matcher is Bash and MCP calls only
    (`claude-code/hooks/hooks.json:9`), so Read, Edit, Write and the other
    built-in tools run with no check.
-2. Platform limit: Codex runs no hook for a hosted tool such as
-   `WebSearch` (Codex 0.167.0).
+2. Platform limit: every tool call Codex runs a hook for goes to
+   Governance, as the hook's matcher is `.*`
+   (`codex/hooks/hooks.json:6`): shell, `apply_patch`, MCP and
+   `update_plan`. Codex runs no hook for a hosted tool such as
+   `WebSearch` (`codex/README.md:868`, Codex 0.167.0).
 3. Platform limit: Cursor cloud agents do not load `~/.cursor/hooks.json`;
    they run ungoverned unless the project's `.cursor/hooks.json` has the
    hook.
