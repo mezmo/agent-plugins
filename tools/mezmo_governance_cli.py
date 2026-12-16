@@ -1152,7 +1152,9 @@ def change(verb: str, names: list, dry_run: bool, hints: bool = True) -> int:
             print(f"FAIL  {name}: {error}; run the same command again to finish", flush=True)
             failed = True
             continue
-        if verb == "install" and installer.next:
+        if verb == "install" and installer.next and hints:
+            # Not under setup <agent>: an install's next step sets the variables or options setup leaves out,
+            # and OpenCode's puts the token on a command line.
             print(f"      next: {installer.next}", flush=True)
     if verb == "install" and hints:
         print(

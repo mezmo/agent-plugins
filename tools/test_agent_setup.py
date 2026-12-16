@@ -489,6 +489,23 @@ class SetupTests(unittest.TestCase):
                 self.assertIn("opencode run --standalone", out)
                 self.assertNotIn(FAKE_TOKEN, out + err)
 
+    def test_setup_prints_no_command_that_puts_a_token_on_a_command_line(self) -> None:
+        # install's own next step for OpenCode writes the key with printf '<service account token>': setup
+        # omits that option, and no line it prints may put a token on a command line (round 6).
+        installers = {"pi": cli.Installer(lambda: None, list, list, "")}
+        self.patch(cli, "INSTALLERS", {**cli.INSTALLERS, **installers})
+        self.patch(cli.doctor, "binary_version", lambda path: (2, 5, 1))
+        self.patch(cli.shutil, "which", lambda name, *args, **kwargs: f"/usr/bin/{name}")
+        for agent in ("opencode", "pi"):
+            with self.subTest(agent=agent):
+                shutil.rmtree(self.home)
+                self.home.mkdir()
+                self.typed.append(FAKE_TOKEN)
+                code, out, err = self.setup(agent, "--governance", "off")
+                self.assertEqual(code, 0, out + err)
+                for line in (out + err).splitlines():
+                    self.assertNotRegex(line, r"printf|echo |token>'|<[a-z ]*token>", line)
+
     def test_opencode_installed_with_another_governance_url_then_set_up_runs_a_call(self) -> None:
         # install opencode with a dev, EU or mock MEZMO_GOVERNANCE_URL writes that URL and a {file:} token whose
         # file is not there; setup then drops both, never the token alone: a URL with no token is the variables'
