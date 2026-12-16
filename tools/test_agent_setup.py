@@ -266,6 +266,66 @@ class SetupTests(unittest.TestCase):
                 self.assertIn("setup did not write", err)
                 self.assertEqual(tree(self.home), before)
 
+    def test_opencode_moves_to_another_environment_whole_or_not_at_all(self) -> None:
+        # Round 17: with the token in the Keychain setup writes no OpenCode MCP entry, so the production entry
+        # opencode/README.md has the person add stayed while Governance and the Ledger moved to dev. Plugin
+        # options naming another environment's Governance split it the same way. Refused before any write.
+        stand_in = cli.Installer(lambda: None, list, list, "")
+        entry = {"mcp": {"servers": {"mezmo": {"type": "remote", "url": "https://mcp.mezmo.com/mcp",
+                                               "headers": {"Authorization": "Token {env:MEZMO_MCP_TOKEN}"}}}}}
+        cases = {
+            "keychain named": ({"key_store": mezmo_settings.KEYCHAIN}, entry),
+            "keychain answers": ({}, entry),
+            "plugin options": ({"key_store": mezmo_settings.KEY_FILE}, None),
+        }
+        for name, (config, opencode) in cases.items():
+            with self.subTest(case=name):
+                self.setUp()
+                self.patch(cli, "INSTALLERS", {**cli.INSTALLERS, "opencode": stand_in})
+                self.save(config)
+                # A service key file an earlier `install opencode` wrote, which its options name.
+                key_file = self.home / ".config" / "mezmo" / "governance-key"
+                key_file.parent.mkdir(parents=True, exist_ok=True)
+                key_file.write_text("sts_fake-service-token-0007\n")
+                key_file.chmod(0o600)
+                if opencode is None:
+                    opencode = {"plugins": [{"package": "./mezmo-governance", "options": {
+                        "MEZMO_GOVERNANCE_URL": "https://api.mezmo.com/governance/workflow/authorize",
+                        "MEZMO_GOVERNANCE_TOKEN": f"{{file:{key_file}}}"}}]}
+                path = self.home / MCP_FILES["opencode"]
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(opencode, indent=2))
+                before = tree(self.home)
+                self.typed.append(FAKE_TOKEN)
+                with mock.patch.object(mezmo_setup, "store_key", mock.Mock(return_value=mezmo_settings.KEYCHAIN)):
+                    code, out, err = self.setup("opencode", "--governance", "off")
+                self.assertEqual(code, 1, out + err)
+                self.assertIn("Nothing was saved", err)
+                self.assertIn(self.url, err)
+                self.assertEqual(tree(self.home), before)
+                self.assertNotIn(FAKE_TOKEN, out + err)
+
+    def test_every_mcp_entry_setup_wrote_moves_with_the_environment(self) -> None:
+        # Round 17, the class: an environment switch moves the hooks (config.json) and the MCP entry together.
+        # Each agent's production entry, in setup's own form, follows setup to another environment.
+        stand_in = cli.Installer(lambda: None, list, list, "")
+        production = "https://mcp.mezmo.com/mcp"
+        for agent in MCP_FILES:
+            with self.subTest(agent=agent):
+                self.setUp()
+                self.patch(cli, "INSTALLERS", {**cli.INSTALLERS, "opencode": stand_in})
+                self.save({"key_store": mezmo_settings.KEY_FILE}, FAKE_TOKEN)
+                agent_mcp = cli.agent_setup.agent_mcp
+                auth = agent_mcp.file_auth("api.mezmo.com") if agent == "opencode" else None
+                agent_mcp.set_agent_mcp(agent, production, auth)
+                self.assertIn(production, (self.home / MCP_FILES[agent]).read_text())
+                code, out, err = self.setup(agent, "--governance", "off")
+                self.assertEqual(code, 0, out + err)
+                text = (self.home / MCP_FILES[agent]).read_text()
+                self.assertIn(self.url, text)
+                self.assertNotIn(production, text)
+                self.assertEqual(self.config()["agent_mcp_urls"][agent], self.url)
+
     def test_a_malformed_url_in_an_agents_entry_is_refused_cleanly(self) -> None:
         # Round 16 advisory: an existing mezmo entry whose URL a URL parser refuses (an unclosed IPv6 bracket)
         # raised ValueError through setup: a traceback, not a refusal. Now exit 1, nothing written, no traceback.

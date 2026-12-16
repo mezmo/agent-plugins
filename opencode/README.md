@@ -59,6 +59,10 @@ for OpenCode in one run:
   started with `opencode run --standalone` from a shell where
   `MEZMO_MCP_TOKEN` is set (for another environment, the variable named
   for its MCP host), and the line that sets it.
+- Setup moves OpenCode to another environment whole or not at all. It
+  changes nothing, and says what to change, while an entry it can't
+  rewrite, or plugin options naming `MEZMO_GOVERNANCE_URL`, still lead
+  to the old environment.
 
 `--preview` lists each file and key-store write and changes nothing. A
 refused token or registration changes nothing. A saved token stays unless

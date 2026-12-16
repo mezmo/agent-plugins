@@ -311,6 +311,25 @@ def new_text(name: str, url: str, auth: Optional[str] = None) -> Tuple[Path, Opt
     return path, _json_text(_with_servers(data, agent.servers, {**servers, "mezmo": entry}))
 
 
+def json_config(name: str) -> Tuple[Path, dict]:
+    """(the file, its JSON object) for an agent whose config is JSON. Raises SettingsError for one it can't
+    read."""
+    agent = mcp_agent(name)
+    if agent is None or agent.yaml:
+        raise SettingsError(f"{name} has no JSON config setup reads")
+    path = config_path(agent)
+    return path, read_json_config(path, agent.servers)
+
+
+def entry_url(name: str) -> Optional[object]:
+    """The URL of the mezmo MCP entry in a JSON agent's config, or None when it has none. Raises SettingsError for
+    a file it can't read."""
+    agent = mcp_agent(name)
+    _, data = json_config(name)
+    entry = _servers(data, agent.servers).get("mezmo") if agent is not None else None
+    return entry.get(agent.url_key) if isinstance(entry, dict) and agent is not None else None
+
+
 def set_agent_mcp(name: str, url: str, auth: Optional[str] = None) -> Optional[Path]:
     """Write the agent's mezmo MCP entry for url, with auth as its Authorization (else the agent's variable
     reference). Returns the file when it changed. Raises SettingsError or OSError."""

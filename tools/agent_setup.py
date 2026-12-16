@@ -27,6 +27,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
+from urllib.parse import urlsplit
 
 TOOLS = Path(__file__).resolve().parent
 REPO = TOOLS.parent
@@ -382,6 +383,53 @@ def check_governance_key(base: str, host: str, token: str, kept: bool, send: Cal
         print(f"ok    both tokens are account {mezmo_setup.same_account(base, token, now.key.value, send)}")
 
 
+def same_environment(url: object, host: str, mcp: bool) -> bool:
+    """Whether url, an MCP URL (mcp) or a Governance URL, leads to the Mezmo API host. False for one that can't be
+    read."""
+    if not isinstance(url, str) or not url.strip():
+        return False
+    try:
+        found = mezmo_settings.api_host(url) if mcp else urlsplit(url.strip()).netloc.rpartition("@")[2]
+    except (ValueError, mezmo_settings.SettingsError):
+        return False
+    return mezmo_settings.governance_host(found) == mezmo_settings.governance_host(host)
+
+
+def opencode_split(url: str, host: str, store: Optional[str]) -> Optional[str]:
+    """Why setup opencode would move OpenCode's Governance and Ledger to host but leave a part of it in another
+    environment, or None. Two parts setup does not move (round 17): the mezmo MCP entry, which it writes only for a
+    token in a key file, and plugin options naming a Governance URL, which take over from the saved settings."""
+    try:
+        path, data = agent_mcp.json_config("opencode")
+        entry = agent_mcp.entry_url("opencode")
+    except mezmo_settings.SettingsError as error:
+        return f"OpenCode's config can't be read: {error}"
+    shown = mezmo_settings.shown_url(url)
+    if store != mezmo_settings.KEY_FILE and entry is not None and not same_environment(entry, host, True):
+        # With the token in the Keychain or keyring setup writes no entry (agent_mcp.opencode_auth), and with no
+        # store named it can't tell which it will be: the entry would stay where it is.
+        return (f"OpenCode's mezmo MCP entry in {path} connects to {mezmo_settings.shown_url(str(entry))}, and"
+                f" setup can't move it to {shown}: it writes that entry only for a token in a key file. Change the"
+                f" entry's url to {shown} and its header's variable to {agent_mcp.token_env(url)}, or remove the"
+                " entry, then run setup again")
+    plugins = data.get("plugins")
+    for item in plugins if isinstance(plugins, list) else []:
+        options = item.get("options") if isinstance(item, dict) else None
+        package = item.get("package") if isinstance(item, dict) else None
+        if not isinstance(options, dict) or not isinstance(package, str) or Path(package).name != "mezmo-governance":
+            continue
+        governance = options.get("MEZMO_GOVERNANCE_URL")
+        token = options.get("MEZMO_GOVERNANCE_TOKEN")
+        named = str(token)[len("{file:"):-1] if str(token).startswith("{file:") and str(token).endswith("}") else None
+        # install_options drops install's two options when their key file is gone; kept, they take over.
+        if governance and token and (named is None or Path(named).is_file()) and not same_environment(governance, host, False):
+            return (f"OpenCode's plugin options in {path} send Mezmo Governance to"
+                    f" {mezmo_settings.shown_url(str(governance))}, and they take over from what setup saves for"
+                    f" {shown}. Remove MEZMO_GOVERNANCE_URL and MEZMO_GOVERNANCE_TOKEN from those options, or"
+                    " run setup for that environment, then run setup again")
+    return None
+
+
 def later_refusal(agent: str, url: str, host: str, config: dict, install: Callable[[bool], int],
                   platform: Optional[str]) -> Optional[str]:
     """Why a later write of setup <agent> would refuse, or None. Every check comes before the first write: a
@@ -397,6 +445,10 @@ def later_refusal(agent: str, url: str, host: str, config: dict, install: Callab
     if agent_mcp.mcp_agent(agent) is None:
         return None
     store = config.get("key_store") if config.get("key_store") in mezmo_settings.KEY_STORES else None
+    if agent == "opencode":
+        split = opencode_split(url, host, store)
+        if split is not None:
+            return split
     if agent == "opencode" and store not in (None, mezmo_settings.KEY_FILE):
         # No OpenCode entry is written for a token outside a key file (agent_mcp.opencode_auth), and a store
         # config.json names never falls back to one (mezmo_setup.store_key). With none named, a keyring that
