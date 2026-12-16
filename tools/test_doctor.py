@@ -2519,6 +2519,19 @@ class TypeScriptAgentTests(DoctorTestCase):
         self.assertNotIn("OpenCode read it", result.stdout)
         self.assertStatus(result, "MEZMO_GOVERNANCE_TOKEN", "info")
 
+    def test_opencode_on_saved_settings_ignores_shell_variables_set_for_other_agents(self) -> None:
+        # sd:14495: OpenCode's background service sees no shell variable, but the doctor read the shell's
+        # MEZMO_GOVERNANCE_URL, set for another agent, as OpenCode's: it then wanted MEZMO_GOVERNANCE_TOKEN too.
+        self.agent("opencode", "opencode v2.5.1")
+        self.opencode_folder()
+        self.set_up_mezmo()
+        self.write(".config/opencode/opencode.json", {"plugins": [{"package": "./mezmo-governance"}]})
+        result = self.doctor(MEZMO_GOVERNANCE_URL="https://api.example.test/governance/workflow/authorize",
+                             MEZMO_GOVERNANCE_TOKEN=None)
+        self.assertNotIn("OpenCode read it", result.stdout)
+        self.assertStatus(result, "MEZMO_GOVERNANCE_TOKEN", "info")
+        self.assertIn("follows the settings setup saved", self.assertStatus(result, "OpenCode options", "ok"))
+
     def test_opencode_with_no_key_to_send_fails_as_the_plugin_blocks(self) -> None:
         # Governance on and no personal access token saved: ledger.ts savedGovernance blocks every call. The
         # doctor resolves the key as the hooks do and fails, never "follows the settings" (sd:13342 round 10).

@@ -680,8 +680,10 @@ def reads_saved_settings(agent: str) -> bool:
     elif folder is None or not (folder / "mezmo_agent_ledger.py").is_file():
         return False
     # The one rule (tools/mezmo_agent_ledger.py saved_settings): one variable set means the hook reads both, and
-    # only an agent whose own setup ran (its agent_mcp_urls entry) reads the saved settings.
-    return mezmo_agent_ledger.saved_settings(agent)
+    # only an agent whose own setup ran (its agent_mcp_urls entry) reads the saved settings. Read where the plugin
+    # runs: OpenCode's service sees no shell variable set for another agent (sd:14495).
+    with plugin_environment(agent):
+        return mezmo_agent_ledger.saved_settings(agent)
 
 
 def saved_governance_problem(agent: str) -> Optional[str]:
