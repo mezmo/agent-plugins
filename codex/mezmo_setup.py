@@ -88,6 +88,15 @@ SETUP_KEYS = {
     MCP_ROOT: ("url", "http_headers_helper", "http_headers_helper_env_vars", "enabled_tools", "default_tools_approval_mode"),
     OTEL_ROOT: tuple(key for key, _ in OTEL_SIGNALS) + ("headers_helper", "tool_result"),
 }
+# The values of the MCP keys that differ by machine, URL or setup version: one string, or one line of strings. Every
+# other key of setup's must hold exactly what setup writes: an inline table with one more setting is someone else's.
+TOML_STRING = r'"(?:[^"\\\x00-\x1f]|\\.)*"'
+MCP_VALUE_SHAPES = {
+    "url": re.compile(TOML_STRING),
+    "http_headers_helper": re.compile(TOML_STRING),
+    "http_headers_helper_env_vars": re.compile(rf"\[ *(?:{TOML_STRING} *(?:, *{TOML_STRING} *)*,? *)?\]"),
+    "enabled_tools": re.compile(rf"\[ *(?:{TOML_STRING} *(?:, *{TOML_STRING} *)*,? *)?\]"),
+}
 # What an OTLP header list carries: the characters Claude Code's telemetry setup takes (mezmo_common.py).
 INGESTION_KEY_CHARS = frozenset(string.ascii_letters + string.digits + "-_.~+/")
 # The first Codex that hands the header helper only the variables its entry grants (http_headers_helper_env_vars).
@@ -720,6 +729,19 @@ def unreadable_line(text: str) -> Optional[int]:
     return min(lines) + 1 if lines else None
 
 
+def setup_value(root: Tuple[str, ...], key: str, line: str) -> bool:
+    """Whether line, a key of setup's in its table, holds what setup writes there: the same value text, nothing
+    more (no comment, no setting added inside an inline table); for the MCP keys that differ by URL, machine or
+    setup version, a string or one line of strings."""
+    value = line.split("=", 1)[1].strip() if "=" in line else ""
+    shape = MCP_VALUE_SHAPES.get(key) if root == MCP_ROOT else None
+    if shape is not None:
+        return bool(shape.fullmatch(value))
+    block = mcp_block("") if root == MCP_ROOT else otel_block()
+    written = {item.split(" = ", 1)[0]: item.split(" = ", 1)[1] for item in block if " = " in item}
+    return written.get(key) == value
+
+
 def foreign_lines(text: str, root: Tuple[str, ...], marker: str) -> List[int]:
     """The line numbers of definitions of root, or in it, that setup did not write: a table or key under root
     outside setup's marked [root] table (a dotted key, an inline table, a sub-table, an array of tables), a key
@@ -742,7 +764,7 @@ def foreign_lines(text: str, root: Tuple[str, ...], marker: str) -> List[int]:
             if under or root[:len(path)] == path:
                 found.append(number + 1)
         elif mine:
-            if path[len(root):] not in own:
+            if path[len(root):] not in own or not setup_value(root, path[-1], lines[number]):
                 found.append(number + 1)
         elif under or root[:len(path)] == path:
             found.append(number + 1)
@@ -757,8 +779,9 @@ def mixed_tables(text: str, path: Path, header: "re.Pattern[str]", marker: str, 
     ranges, _ = owned_tables(lines, header, marker, root)
     foreign = foreign_lines(text, root, marker)
     if foreign and any(lines[start].strip() == marker for start, _ in ranges):
-        return (f"{path} has settings setup did not write in or beside the {name} it wrote (line {foreign[0]}): remove"
-                " them, or the whole table, yourself. Nothing was changed")
+        return (f"{path} has settings setup did not write in or beside the {name} it wrote (line {foreign[0]}):"
+                " delete only the settings you added, or put back the value setup wrote, keeping setup's own lines"
+                " (the url line too), then run it again. Nothing was changed")
     return None
 
 
@@ -1591,6 +1614,8 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
     current = mezmo_settings.read_config() or {}
     config = dict(old if current.get("unreadable") else current)
     config["key_store"] = store or mezmo_settings.best_store(platform)
+    # Codex's environment, for --remove once the MCP entry is gone; the Claude Code plugin ignores it.
+    config["codex_mcp_url"] = mcp_url
     if told_ledger or "ledger" not in config:
         config["ledger"] = ledger
     if choices.governance is not None or ask or mezmo_settings.governance_decided(config, host) is None:
@@ -1681,8 +1706,9 @@ def planned_writes(mcp_url: str, host: str, platform: Optional[str] = None,
     real, text = read_codex_config()
     linked = f" (a link: setup writes {real})" if real != Path(os.path.abspath(codex_config)) else ""
     rows = [
-        (str(mezmo_settings.config_path()), "the ledger and governance switches, which tools' output is kept and the"
-                                            " key store's name, shared with the Claude Code plugin; never a key"),
+        (str(mezmo_settings.config_path()), "the ledger and governance switches, which tools' output is kept, the"
+                                            " key store's name and Codex's MCP URL, shared with the Claude Code"
+                                            " plugin; never a key"),
         *((where, f"the personal access token for {host}" if not index
            else f"the same token instead, only if {store_name(recorded or best)} refuses it")
           for index, where in enumerate(mezmo_settings.planned_key_locations(recorded, best, mezmo_settings.PAT, host))),
@@ -2013,7 +2039,7 @@ def config_without_setup(text: str, path: Path) -> Tuple[str, List[str]]:
     return new, said
 
 
-def remove() -> int:
+def remove(named_url: Optional[str] = None) -> int:
     # Everything that decides what goes is settled before anything goes: config.toml's new text, the key store and
     # the environment whose tokens are deleted. config.toml is written once, last, after config.json: a run stopped
     # anywhere leaves the MCP entry that names the environment, so running --remove again deletes the same tokens.
@@ -2029,12 +2055,24 @@ def remove() -> int:
     store = store if store in mezmo_settings.KEY_STORES else mezmo_settings.best_store()
     host: Optional[str] = None
     try:
-        if config is None and not mezmo_settings.codex_mcp_url():
-            # Neither config.json nor an MCP entry: setup is not here, or a --remove already finished. Production's,
-            # the default, is a guess, which would delete tokens setup may never have saved for Codex.
-            print("note  no Mezmo setup is left that names an environment, so no environment's tokens were deleted")
+        # The environment: Codex's MCP entry, else the one setup recorded in config.json, else --mcp-url. Never
+        # production's by default: that guess deleted another environment's tokens once the entry was gone.
+        recorded = (config or {}).get("codex_mcp_url")
+        url = mezmo_settings.codex_mcp_url() or (recorded if isinstance(recorded, str) and recorded else None) or named_url
+        if url and named_url and mezmo_settings.api_host(named_url) != mezmo_settings.api_host(url):
+            print(f"FAIL  --mcp-url names {mezmo_settings.api_host(named_url)}, but setup's Codex entry or config.json"
+                  f" names {mezmo_settings.api_host(url)}. Nothing was changed.", file=sys.stderr)
+            return 1
+        if url:
+            host = mezmo_settings.api_host(url)
+        elif config is not None:
+            print(f"FAIL  neither {path} nor {mezmo_settings.config_path()} names the Mezmo environment whose tokens"
+                  " to delete. Run --remove again with --mcp-url and the MCP URL setup was given (production's is"
+                  f" {mezmo_settings.PRODUCTION_MCP_URL}). Nothing was changed.", file=sys.stderr)
+            return 1
         else:
-            host = mezmo_settings.api_host(current_mcp_url())
+            # Neither config.json nor an MCP entry: setup is not here, or a --remove already finished.
+            print("note  no Mezmo setup is left that names an environment, so no environment's tokens were deleted")
     except mezmo_settings.SettingsError as error:
         print(f"warn  {error}; this environment's tokens were not found, so they stay in the store", file=sys.stderr)
     if host:
@@ -2168,7 +2206,7 @@ def main(argv: Optional[list] = None) -> int:
                 print(f"FAIL  {error}", file=sys.stderr)
                 return 1
         if args.remove:
-            return remove()
+            return remove(args.mcp_url)
         if args.status:
             return status(named_url=args.mcp_url)
         if args.telemetry:
@@ -2178,6 +2216,15 @@ def main(argv: Optional[list] = None) -> int:
                         return telemetry_preview()
                     print("Preview: nothing was written. --telemetry off deletes the [otel] table setup wrote from"
                           f" {codex_config_path()}, the ingestion key and {otel_dir()}.")
+                    try:
+                        path, text = read_codex_config()
+                        otel_taken(text, path)
+                        stop = mixed_tables(text, path, OTEL_HEADER, OTEL_MARKER, OTEL_ROOT, "[otel] table")
+                    except SetupError as error:
+                        stop = str(error)
+                    if stop:
+                        # As the command: it stops at the same check, before anything changes.
+                        print(f"Setup stops here: {stop}.")
                     return 0
                 if args.telemetry == "off":
                     return telemetry_off()

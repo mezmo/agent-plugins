@@ -286,8 +286,8 @@ machine has, and setup says which:
 A token is only ever sent to the host it was saved for. The hooks refuse a
 key file that is a symlink or that anyone but you can read or write.
 `~/.mezmo/config.json` (mode `0600`) holds whether the ledger and governance
-are on and which store has the tokens, never a token, and is shared with the
-Claude Code plugin. The hooks read a token from the store on each call (about
+are on, which store has the tokens and Codex's MCP URL, never a token, and is
+shared with the Claude Code plugin. The hooks read a token from the store on each call (about
 20 to 25 ms for the Keychain) and keep it in memory for that hook process
 only. A store they cannot read gives a warning and counts as no token, so with
 governance on the call is denied.
@@ -337,6 +337,9 @@ default_tools_approval_mode = "auto"
   writes `config.toml` once, last: a run stopped anywhere still names
   the same environment when you run it again, and a run with neither
   `config.json` nor the MCP entry left deletes no environment's tokens.
+  Without the MCP entry it takes the environment from `config.json`, and
+  where an older setup recorded none there, it stops until `--mcp-url`
+  names it: it never guesses production's.
 - For another Mezmo environment, give `--mcp-url`: the hooks follow it.
 - Only setup sets this server's URL, and a URL set anywhere else gets no
   token. Codex also reads `[mcp_servers.mezmo]` from profiles, `-c` overrides
@@ -405,9 +408,10 @@ tool_result = { max_bytes = 0 }
 - `--telemetry off` deletes the table setup wrote, the key and the helper;
   `--remove` does too. Setup deletes only the keys it wrote. If someone
   added settings inside or beside that table, such as
-  `environment = "dev"` in it or an `[otel.resource]` sub-table, both stop
-  and change nothing, so the settings aren't lost: remove them, or the
-  whole table, yourself. The same holds for the `mezmo` MCP entry. With
+  `environment = "dev"` in it, a setting added inside one of its inline
+  tables, or an `[otel.resource]` sub-table, both stop and change nothing,
+  so the settings aren't lost: delete only what you added, keeping
+  setup's own lines. The same holds for the `mezmo` MCP entry. With
   no table of setup's, `config.toml` stays as it is, with no new backup.
   Quit Codex completely and start it again for either to apply.
 

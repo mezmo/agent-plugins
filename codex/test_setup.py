@@ -279,7 +279,8 @@ class SetupTests(SettingsCase):
         code, text = self.run_setup("darwin", lambda name: f"/usr/bin/{name}", fake)
         self.assertEqual(code, 0, text)
         self.assertEqual(fake.keys, {f"{PRODUCTION_HOST} pat": KEY})
-        self.assertEqual(self.config(), {"governance": {"api.mezmo.com": False}, "key_store": "keychain", "ledger": True})
+        self.assertEqual(self.config(), {"governance": {"api.mezmo.com": False}, "key_store": "keychain", "ledger": True,
+                                         "codex_mcp_url": mezmo_settings.PRODUCTION_MCP_URL})
         self.assertEqual(stat.S_IMODE((self.dir / "config.json").stat().st_mode), 0o600)
         # It never asks which environment: only the token, and whether to turn governance on.
         self.assertFalse(any("URL" in prompt for prompt in self.prompts))
@@ -640,6 +641,44 @@ class NonInteractiveTests(NonInteractiveCase):
         self.assertIsNone(mezmo_settings.saved_key(mezmo_settings.PAT, PRODUCTION_HOST).value)
         self.assertFalse((self.dir / "config.json").exists())
         self.assertNotIn("[mcp_servers.mezmo]", self.codex_config())
+
+    def test_remove_never_guesses_production_after_the_mcp_entry_is_gone(self) -> None:
+        # The replay: setup for dev, a key added to its MCP entry, --remove refuses; the person then deletes the
+        # whole table. The rerun deletes dev's tokens (config.json names dev), or, with an older config.json that
+        # names none, refuses until --mcp-url names it: production's tokens stay either way.
+        for recorded in (True, False):
+            with self.subTest(recorded=recorded):
+                code, text = self.main("--key-file", str(self.key_file()), "--mcp-url", DEV_MCP)
+                self.assertEqual(code, 0, text)
+                mezmo_settings.write_key(mezmo_settings.KEY_FILE, mezmo_settings.PAT, PRODUCTION_HOST, "fake-pat-0123")
+                path = self.codex / "config.toml"
+                path.write_text(path.read_text(encoding="utf-8").replace(
+                    "[mcp_servers.mezmo]\n", "[mcp_servers.mezmo]\nstartup_timeout_sec = 30\n"), encoding="utf-8")
+                code, text = self.main("--remove")
+                self.assertEqual(code, 1, text)
+                self.assertNotIn("whole table", text)
+                self.assertIn("only the settings you added", text)
+                # The person deletes setup's whole table instead.
+                lines = path.read_text(encoding="utf-8").splitlines()
+                start = lines.index(mezmo_setup.MCP_MARKER)
+                end = next((i for i in range(start + 2, len(lines)) if lines[i].startswith("[")), len(lines))
+                path.write_text("\n".join(lines[:start] + lines[end:]) + "\n", encoding="utf-8")
+                if not recorded:
+                    config = self.config()
+                    config.pop("codex_mcp_url", None)
+                    mezmo_settings.write_config(config)
+                    code, text = self.main("--remove")
+                    self.assertEqual(code, 1, text)
+                    self.assertIn("--mcp-url", text)
+                    self.assertEqual(mezmo_settings.read_key(mezmo_settings.KEY_FILE, mezmo_settings.PAT, DEV_HOST), KEY)
+                    code, text = self.main("--remove", "--mcp-url", DEV_MCP)
+                else:
+                    code, text = self.main("--remove")
+                self.assertEqual(code, 0, text)
+                self.assertIsNone(mezmo_settings.read_key(mezmo_settings.KEY_FILE, mezmo_settings.PAT, DEV_HOST))
+                self.assertEqual(mezmo_settings.read_key(mezmo_settings.KEY_FILE, mezmo_settings.PAT, PRODUCTION_HOST),
+                                 "fake-pat-0123")
+                mezmo_settings.delete_key(mezmo_settings.KEY_FILE, mezmo_settings.PAT, PRODUCTION_HOST)
 
     def test_production_writes_the_mezmo_mcp_server_and_keeps_the_rest_of_config_toml(self) -> None:
         self.codex.mkdir()
@@ -3366,7 +3405,7 @@ class OldServerTests(NonInteractiveCase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.before = {"ledger": True, "governance": {self.HOST: False}, "key_store": "file"}
+        self.before = {"ledger": True, "governance": {self.HOST: False}, "key_store": "file", "codex_mcp_url": self.URL}
         mezmo_settings.write_config(self.before)
         mezmo_settings.write_key(mezmo_settings.KEY_FILE, mezmo_settings.PAT, self.HOST, KEY)
 
@@ -4019,6 +4058,66 @@ class TomlFormsTests(NonInteractiveCase):
                     self.assertEqual(self.codex_config(), before)
                     (self.codex / "config.toml.mezmo-backup").unlink(missing_ok=True)
 
+    def test_off_and_remove_keep_a_value_someone_changed_in_setups_tables(self) -> None:
+        # A key setup owns with a value other than the one setup writes: plain, inline, or nested inside an inline
+        # table. Setup would drop it with the key, so off and remove stop and change nothing.
+        exporter = 'exporter = { otlp-http = { endpoint = "https://logs.mezmo.com/otel/v1/logs", protocol = "binary" } }'
+        changes = (
+            (exporter, exporter.replace('"binary" }', '"binary", headers = { "x-team" = "dev" } }')),
+            (exporter, exporter.replace('"binary"', '"json"')),
+            ("tool_result = { max_bytes = 0 }", "tool_result = { max_bytes = 0, extra = 1 }"),
+            ('default_tools_approval_mode = "auto"', 'default_tools_approval_mode = "prompt"'),
+            ('default_tools_approval_mode = "auto"', 'default_tools_approval_mode = { mode = "auto" }'),
+            (f'url = "{DEV_MCP}"', f'url = "{DEV_MCP}" # the dev one'),
+        )
+        for parser in self.parsers():
+            for old, new in changes:
+                with self.subTest(parser=parser, new=new):
+                    mezmo_settings.write_config({"key_store": mezmo_settings.KEY_FILE, "ledger": True})
+                    self.write(OTHER_CONFIG)
+                    self.assertIsNotNone(mezmo_setup.edit_mcp(DEV_MCP))
+                    self.assertEqual(self.run_main("--telemetry", "on", "--ingestion-key-file",
+                                                   str(self.key_file(INGESTION_KEY)))[0], 0)
+                    self.assertIn(old + "\n", self.codex_config())
+                    before = self.codex_config().replace(old + "\n", new + "\n")
+                    self.write(before)
+                    argvs = (("--remove",),) + ((("--telemetry", "off"),) if "mcp" not in old and "url" not in old
+                                                and "approval" not in old else ())
+                    for argv in argvs:
+                        code, out = self.run_main(*argv)
+                        self.assertEqual(code, 1, (argv, out))
+                        self.assertEqual(self.codex_config(), before)
+                        self.assertIn(f"{mezmo_setup.OTEL_HOST}.{mezmo_setup.OTEL_KIND}", self.keys())
+
+    def test_values_setup_wrote_in_an_older_version_stay_setups(self) -> None:
+        # The MCP values an older setup wrote (another helper path, fewer granted variables or tools) are setup's.
+        for parser in self.parsers():
+            with self.subTest(parser=parser):
+                mezmo_settings.write_config({"key_store": mezmo_settings.KEY_FILE, "ledger": True})
+                self.write(OTHER_CONFIG)
+                self.assertIsNotNone(mezmo_setup.edit_mcp(DEV_MCP))
+                text = re.sub(r"http_headers_helper_env_vars = \[.*\]", 'http_headers_helper_env_vars = ["CODEX_HOME"]',
+                              self.codex_config())
+                text = re.sub(r'http_headers_helper = ".*"', 'http_headers_helper = "python3 /old/mezmo_mcp_headers.py"',
+                              text)
+                self.write(re.sub(r"enabled_tools = \[.*\]", 'enabled_tools = ["list_ledger_entries"]', text))
+                self.assertIsNone(mezmo_setup.mcp_taken())
+                self.assertEqual(self.run_main("--remove")[0], 0)
+                self.assertEqual(self.codex_config(), OTHER_CONFIG)
+
+    def test_the_off_preview_says_where_the_command_stops(self) -> None:
+        self.write(OTHER_CONFIG)
+        self.assertEqual(self.run_main("--telemetry", "on", "--ingestion-key-file",
+                                       str(self.key_file(INGESTION_KEY)))[0], 0)
+        code, out = self.run_main("--preview", "--telemetry", "off")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("stops here", out)
+        self.write(self.codex_config().replace("[otel]\n", '[otel]\nenvironment = "dev"\n'))
+        code, out = self.run_main("--preview", "--telemetry", "off")
+        self.assertEqual(code, 0, out)
+        self.assertIn("Setup stops here", out)
+        self.assertEqual(self.run_main("--telemetry", "off")[0], 1)
+
     def test_the_keys_setup_owns_are_the_keys_its_blocks_write(self) -> None:
         for root, block in ((mezmo_setup.MCP_ROOT, mezmo_setup.mcp_block(DEV_MCP)),
                             (mezmo_setup.OTEL_ROOT, mezmo_setup.otel_block())):
@@ -4031,7 +4130,8 @@ class TomlFormsTests(NonInteractiveCase):
         for parser in self.parsers():
             for argv in (("--telemetry", "off"), ("--remove",)):
                 with self.subTest(parser=parser, argv=argv):
-                    mezmo_settings.write_config({"key_store": mezmo_settings.KEY_FILE, "ledger": True})
+                    mezmo_settings.write_config({"key_store": mezmo_settings.KEY_FILE, "ledger": True,
+                                                 "codex_mcp_url": mezmo_settings.PRODUCTION_MCP_URL})
                     self.write(OTHER_CONFIG + "\n\n")
                     code, out = self.run_main(*argv)
                     self.assertEqual(code, 0, out)
@@ -4045,7 +4145,8 @@ class TelemetryTests(NonInteractiveCase):
 
     def setUp(self) -> None:
         super().setUp()
-        mezmo_settings.write_config({"key_store": mezmo_settings.KEY_FILE, "ledger": True})
+        mezmo_settings.write_config({"key_store": mezmo_settings.KEY_FILE, "ledger": True,
+                                     "codex_mcp_url": mezmo_settings.PRODUCTION_MCP_URL})
         self.codex.mkdir(parents=True, exist_ok=True)
         (self.codex / "config.toml").write_text(OTHER_CONFIG, encoding="utf-8")
 
