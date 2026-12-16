@@ -550,6 +550,30 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(cli.agent_setup.agent_mcp.token_env("https://user@mcp.use.dev.example.test:8443/mcp"),
                          "MEZMO_MCP_TOKEN_MCP_USE_DEV_EXAMPLE_TEST_8443")
 
+    def test_setup_cursor_is_no_consent_for_pi_or_opencode(self) -> None:
+        # setup cursor turns the Ledger on; Pi and OpenCode, installed but never set up, send no tool call to the
+        # Ledger and read no saved governance: they do what they did before setup (sd:13342 round 7).
+        if not node_strips_types():
+            self.skipTest("needs node 22.18 or later")
+        self.patch(cli.doctor, "binary_version", lambda path: (2, 5, 1))
+        self.server.approved = True
+        self.typed.append(FAKE_TOKEN)
+        code, out, err = self.setup("cursor", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+        os.environ["MEZMO_GOVERNANCE_URL"] = f"http://{self.host}/governance/workflow/authorize"
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as shown:
+                self.assertEqual(cli.main(["install", "opencode"]), 0, shown.getvalue())
+        finally:
+            del os.environ["MEZMO_GOVERNANCE_URL"]
+        self.server.requests.clear()
+        for agent in ("pi", "opencode"):
+            with self.subTest(agent=agent):
+                blocked = self.plugin_call(agent) or ""
+                # No variables, or an install's key file not there yet: blocked, as before setup.
+                self.assertIn("MEZMO_GOVERNANCE_", blocked)
+                self.assertEqual(self.server.requests, [])
+
     def test_opencode_installed_with_another_governance_url_then_set_up_runs_a_call(self) -> None:
         # install opencode with a dev, EU or mock MEZMO_GOVERNANCE_URL writes that URL and a {file:} token whose
         # file is not there; setup then drops both, never the token alone: a URL with no token is the variables'

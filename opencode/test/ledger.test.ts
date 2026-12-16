@@ -12,7 +12,13 @@ const LEDGER_KEY = "sts_fake-opencode-ledger-key-0001";
 
 async function saveLedger(home: string, keepOutputFor?: string[]) {
   await mkdir(join(home, ".mezmo", "keys"), { recursive: true, mode: 0o700 });
-  const config = { ledger: true, key_store: "file", ...(keepOutputFor ? { keep_output_for: keepOutputFor } : {}) };
+  // As setup opencode saves it: the Ledger follows only an agent whose own setup ran (agent_mcp_urls).
+  const config = {
+    ledger: true,
+    key_store: "file",
+    agent_mcp_urls: { opencode: "https://mcp.example.test/mcp" },
+    ...(keepOutputFor ? { keep_output_for: keepOutputFor } : {}),
+  };
   await writeFile(join(home, ".mezmo", "config.json"), JSON.stringify(config));
   const key = join(home, ".mezmo", "keys", "api.example.test.pat");
   await writeFile(key, `${LEDGER_KEY}\n`);

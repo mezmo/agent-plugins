@@ -76,10 +76,13 @@ async function standIn(status: number, delayMs = 0): Promise<{ server: Server; p
   return { server, port: typeof address === "object" && address ? address.port : 0, seen };
 }
 
+// Settings as setup <agent> saves them; for Pi and OpenCode both, unless CONFIG names its own agent_mcp_urls.
 async function savedSettings(port: number, config: Record<string, unknown>, key: string | null = FAKE_KEY) {
   const home = await mkdtemp(join(tmpdir(), "mezmo-ledger-"));
   await mkdir(join(home, ".mezmo", "keys"), { recursive: true, mode: 0o700 });
-  await writeFile(join(home, ".mezmo", "config.json"), JSON.stringify(config));
+  const url = `http://127.0.0.1:${port}/mcp`;
+  const saved = "agent_mcp_urls" in config ? config : { ...config, agent_mcp_urls: { pi: url, opencode: url } };
+  await writeFile(join(home, ".mezmo", "config.json"), JSON.stringify(saved));
   if (key !== null) {
     const path = join(home, ".mezmo", "keys", `127.0.0.1_${port}.pat`);
     await writeFile(path, `${key}\n`);
@@ -143,7 +146,7 @@ test("record sends nothing with the Ledger off, no settings or no key", async ()
     ] as const) {
       const home = await savedSettings(port, config, key);
       await withHome(home, port, () => record(CALL));
-      assert.equal(await withHome(home, port, () => ledgerTarget()), null);
+      assert.equal(await withHome(home, port, () => ledgerTarget("pi")), null);
     }
     const empty = await mkdtemp(join(tmpdir(), "mezmo-ledger-"));
     await withHome(empty, port, () => record(CALL));
@@ -218,23 +221,23 @@ test("governance follows the saved settings as the Python hooks do (saved_settin
   const host = `127.0.0.1:${port}`;
   const url = `http://${host}/governance/workflow/authorize`;
   const off = await savedSettings(port, { ledger: true, key_store: "file", governance: { [host]: false } });
-  assert.deepEqual(await withHome(off, port, () => savedGovernance()), { on: false });
+  assert.deepEqual(await withHome(off, port, () => savedGovernance(undefined, "pi")), { on: false });
   const on = await savedSettings(port, { ledger: true, key_store: "file", governance: { [host]: true } });
-  assert.deepEqual(await withHome(on, port, () => savedGovernance()), { on: true, url, token: FAKE_KEY });
+  assert.deepEqual(await withHome(on, port, () => savedGovernance(undefined, "pi")), { on: true, url, token: FAKE_KEY });
   // An older setup's one switch covers every host.
   const all = await savedSettings(port, { key_store: "file", governance: true });
-  assert.deepEqual(await withHome(all, port, () => savedGovernance()), { on: true, url, token: FAKE_KEY });
+  assert.deepEqual(await withHome(all, port, () => savedGovernance(undefined, "pi")), { on: true, url, token: FAKE_KEY });
   // Either variable, or an OpenCode option, set: the plugin reads those, not the saved settings.
   process.env.MEZMO_GOVERNANCE_URL = "https://api.example.test/governance/workflow/authorize";
   try {
-    assert.equal(await withHome(on, port, () => savedGovernance()), null);
+    assert.equal(await withHome(on, port, () => savedGovernance(undefined, "pi")), null);
   } finally {
     delete process.env.MEZMO_GOVERNANCE_URL;
   }
-  assert.equal(await withHome(on, port, () => savedGovernance({ MEZMO_GOVERNANCE_TOKEN: "x" })), null);
+  assert.equal(await withHome(on, port, () => savedGovernance({ MEZMO_GOVERNANCE_TOKEN: "x" }, "pi")), null);
   // No settings: the variables, as before setup.
   const empty = await mkdtemp(join(tmpdir(), "mezmo-ledger-"));
-  assert.equal(await withHome(empty, port, () => savedGovernance()), null);
+  assert.equal(await withHome(empty, port, () => savedGovernance(undefined, "pi")), null);
   // Fails closed: an unreadable config.json, a missing key, or a service token setup chose and can't find.
   const broken = await savedSettings(port, {});
   await writeFile(join(broken, ".mezmo", "config.json"), "{not json");
@@ -245,7 +248,7 @@ test("governance follows the saved settings as the Python hooks do (saved_settin
     governance_credential: { [host]: "governance" },
   });
   for (const home of [broken, noKey, chosen]) {
-    const found = await withHome(home, port, () => savedGovernance());
+    const found = await withHome(home, port, () => savedGovernance(undefined, "pi"));
     assert.ok(found && found.on && "problem" in found, JSON.stringify(found));
     assert.ok(!JSON.stringify(found).includes(FAKE_KEY));
   }
@@ -278,9 +281,9 @@ test("a key that can't be read is never passed over for the other (shared fixtur
         await chmod(path, Number.parseInt(mode, 8));
       }
     }
-    const target = await withHome(home, 9, () => ledgerTarget());
+    const target = await withHome(home, 9, () => ledgerTarget("pi"));
     assert.equal(target ? kinds[target.key] : null, item.ledger, item.name);
-    const found = await withHome(home, 9, () => savedGovernance());
+    const found = await withHome(home, 9, () => savedGovernance(undefined, "pi"));
     assert.ok(found && found.on, item.name);
     const outcome = "problem" in found ? "blocked" : "token" in found ? kinds[found.token] : "off";
     assert.equal(outcome, item.governance, item.name);
@@ -326,16 +329,48 @@ test("with no MEZMO_MCP_URL the plugin follows the environment setup used, or bl
   assert.deepEqual(await clean(two, () => savedGovernance(undefined, "opencode")), governed);
   assert.equal((await clean(two, () => ledgerTarget("opencode")))?.url, `http://${host}/v1/audit/events`);
   assert.deepEqual(await clean(two, () => savedGovernance(undefined, "pi")), { on: false });
-  for (const unknown of [
-    config,
+  // setup <agent> never ran for this agent (none saved, an empty one, or only another agent's): it does what it
+  // did before setup, no Ledger and governance from the variables, so null (round 7: no consent).
+  for (const unrecorded of [
+    { ...config, agent_mcp_urls: {} },
     { ...config, agent_mcp_urls: { opencode: "" } },
     { ...config, agent_mcp_urls: { cursor: `http://${host}/mcp` } },
   ]) {
-    const home = await savedSettings(port, unknown);
-    const found = await clean(home, () => savedGovernance(undefined, "opencode"));
-    assert.ok(found && found.on && "problem" in found, JSON.stringify(found));
+    const home = await savedSettings(port, unrecorded);
+    assert.equal(await clean(home, () => savedGovernance(undefined, "opencode")), null);
+    assert.equal(await clean(home, () => ledgerTarget("opencode")), null);
   }
-  // Governance off everywhere: production is as good a guess as any, and nothing is governed.
-  const off = await savedSettings(port, { ...config, governance: { [host]: false } });
-  assert.deepEqual(await clean(off, () => savedGovernance(undefined, "opencode")), { on: false });
+});
+
+test("another agent's setup is no consent: Pi and OpenCode send nothing until their own (sd:13342 round 7)", async (t) => {
+  // setup cursor turns the Ledger on and saves the token; Pi and OpenCode, installed but never set up, must
+  // send no Ledger event and read no saved governance, with MEZMO_MCP_URL set or not.
+  const shell = {
+    MEZMO_GOVERNANCE_URL: process.env.MEZMO_GOVERNANCE_URL,
+    MEZMO_GOVERNANCE_TOKEN: process.env.MEZMO_GOVERNANCE_TOKEN,
+  };
+  delete process.env.MEZMO_GOVERNANCE_URL;
+  delete process.env.MEZMO_GOVERNANCE_TOKEN;
+  t.after(() => {
+    for (const [name, value] of Object.entries(shell)) {
+      if (value !== undefined) {
+        process.env[name] = value;
+      }
+    }
+  });
+  const { server, port, seen } = await standIn(202);
+  t.after(() => server.close());
+  const host = `127.0.0.1:${port}`;
+  const home = await savedSettings(port, {
+    ledger: true,
+    key_store: "file",
+    governance: { [host]: false },
+    agent_mcp_urls: { cursor: `http://${host}/mcp` },
+  });
+  for (const agent of ["pi", "opencode"]) {
+    await withHome(home, port, () => record({ ...CALL, agent, kind: "started" }));
+    assert.equal(await withHome(home, port, () => ledgerTarget(agent)), null);
+    assert.equal(await withHome(home, port, () => savedGovernance(undefined, agent)), null);
+  }
+  assert.deepEqual(seen, []);
 });

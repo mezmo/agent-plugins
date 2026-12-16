@@ -81,6 +81,10 @@ another environment leaves it as it is.
 
 Antigravity CLI can read an MCP header from neither a file nor the environment, so setup adds no Mezmo MCP server.
 
+Only an agent's own setup makes it follow the saved settings and the
+Ledger: setting up another agent leaves it as it was, with no Ledger
+and governance from the variables.
+
 After setup the hook reads the saved token, so the variables below are
 not needed. With `MEZMO_GOVERNANCE_URL` or `MEZMO_GOVERNANCE_TOKEN` set,
 the hook uses those instead, as before. With the Ledger on, the hook

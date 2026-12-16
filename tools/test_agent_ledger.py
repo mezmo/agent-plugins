@@ -116,7 +116,11 @@ class AgentLedgerTests(unittest.TestCase):
     def settings(self, governance: bool, keep_output_for: Optional[list] = None) -> None:
         mezmo = self.home / ".mezmo"
         (mezmo / "keys").mkdir(parents=True, mode=0o700)
-        config: dict = {"ledger": True, "key_store": "file", "governance": {self.host: governance}}
+        # As setup <agent> saves them for every hook agent here (Gemini CLI has no setup; its hook reads them
+        # only when they name it).
+        url = f"http://{self.host}/mcp"
+        config: dict = {"ledger": True, "key_store": "file", "governance": {self.host: governance},
+                        "agent_mcp_urls": {agent: url for agent in (*CALLS, "gemini_cli")}}
         if keep_output_for is not None:
             config["keep_output_for"] = keep_output_for
         (mezmo / "config.json").write_text(json.dumps(config))
@@ -339,8 +343,9 @@ class AgentLedgerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(self.governance_requests()), 1, result.stdout + result.stderr)
         self.assertEqual([event["event"] for event in self.ledger_events()], ["agent.tool_call.started"])
-        # None saved, an empty one, or only another agent's: this hook's environment is unknown.
-        for recorded in ({}, {"agent_mcp_urls": {"droid": ""}},
+        # None saved, an empty one, or only another agent's: setup never ran for Droid, which does what it did
+        # before setup, no Ledger and the variables, unset here, so it denies (round 7: no consent).
+        for recorded in ({"agent_mcp_urls": {}}, {"agent_mcp_urls": {"droid": ""}},
                          {"agent_mcp_urls": {"cursor": f"http://{self.host}/mcp"}}):
             with self.subTest(recorded=recorded):
                 self.server.requests.clear()
@@ -349,7 +354,33 @@ class AgentLedgerTests(unittest.TestCase):
                 shutil.rmtree(folder)
                 result = self.run_hook(self.install("droid"), pre_argv, pre, {"MEZMO_MCP_URL": None})
                 self.assertIn('"permissionDecision":"deny"', result.stdout)
-                self.assertIn("can't tell", result.stdout)
+                self.assertIn("MEZMO_GOVERNANCE_URL", result.stdout)
+                self.assertEqual(self.server.requests, [])
+
+    def test_another_agents_setup_is_no_consent_for_this_hook(self) -> None:
+        # setup cursor turned the Ledger on, governance off: every other hook, whose setup never ran, sends no
+        # Ledger event and reads no saved governance; with the variables set it uses them (round 7).
+        for agent, (pre_argv, pre, post_argv, post) in CALLS.items():
+            if agent == "cursor":
+                continue
+            with self.subTest(agent=agent):
+                self.setUp()
+                self.settings(governance=False)
+                path = self.home / ".mezmo" / "config.json"
+                config = json.loads(path.read_text())
+                path.write_text(json.dumps({**config, "agent_mcp_urls": {"cursor": f"http://{self.host}/mcp"}}))
+                hook = self.install(agent)
+                env = {"MEZMO_GOVERNANCE_URL": f"http://{self.host}/governance/workflow/authorize",
+                       "MEZMO_GOVERNANCE_TOKEN": "sts_fake-variable-token-0009"}
+                first = self.run_hook(hook, pre_argv, pre, env)
+                second = self.run_hook(hook, post_argv, post, env)
+                self.assertEqual((first.returncode, second.returncode), (0, 0), first.stderr + second.stderr)
+                self.assertEqual(self.ledger_events(), [])
+                self.assertEqual({r["authorization"] for r in self.governance_requests()},
+                                 {"Token sts_fake-variable-token-0009"})
+                self.server.requests.clear()
+                denied = self.run_hook(hook, pre_argv, pre, {"MEZMO_MCP_URL": None})
+                self.assertNotIn("allow", denied.stdout.replace("disallow", ""), denied.stdout)
                 self.assertEqual(self.server.requests, [])
 
     def test_the_key_never_reaches_output(self) -> None:

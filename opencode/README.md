@@ -75,6 +75,10 @@ another environment leaves it as it is.
 
 Do not type the token on a command line or into a config file.
 
+Only an agent's own setup makes it follow the saved settings and the
+Ledger: setting up another agent leaves it as it was, with no Ledger
+and governance from the variables.
+
 With the Ledger on, the OpenCode plugin records each tool call
 through `mezmo-governance/ledger.ts`, as application `mezmo-opencode-plugin`, with output
 only for the tools `keep_output_for` lists. It reads the saved token as

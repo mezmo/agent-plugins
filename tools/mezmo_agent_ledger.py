@@ -45,8 +45,6 @@ CLIENT = "agent"
 # gets no shell variables, so MEZMO_MCP_URL alone would read a dev or EU setup as production. Per agent: setting up
 # a second agent for another environment must not move the first.
 RECORDED_URLS = "agent_mcp_urls"
-UNKNOWN_ENVIRONMENT = ("Mezmo Governance is on for an environment this hook can't tell it is in: run"
-                       " ./mezmo-governance setup <agent> again")
 # Either one set keeps the hook on the variables, as before setup.
 ENV_NAMES = ("MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN")
 # The socket timeout of the Ledger send; record() waits LEDGER_MARGIN_SECONDS longer at most.
@@ -66,10 +64,15 @@ def application(agent: str) -> str:
 
 
 def saved_settings() -> bool:
-    """Whether governance follows what setup saved: neither variable is set, and config.json is there."""
+    """Whether governance follows what setup saved: neither variable is set, and setup <agent> ran for this hook's
+    agent (its RECORDED_URLS entry): another agent's setup is no consent for this one, whose hook then does what it
+    did before setup. An unreadable config.json can't say: it is followed, and fails closed."""
     if any(os.environ.get(name, "").strip() for name in ENV_NAMES):
         return False
-    return mezmo_settings.read_config() is not None
+    config = mezmo_settings.read_config()
+    if config is None:
+        return False
+    return bool(config.get("unreadable")) or recorded_url(config, hook_agent()) is not None
 
 
 def hook_agent() -> str:
@@ -88,23 +91,15 @@ def recorded_url(config: Mapping[str, Any], agent: str) -> Optional[str]:
 
 def mcp_url() -> str:
     """The MCP URL this hook's environment comes from: MEZMO_MCP_URL, else the one setup recorded for this hook's
-    agent (RECORDED_URLS), else production. Raises SettingsError when neither names it and production has no
-    governance switch while another environment has governance on: the environment is unknown, and governance must
-    block, never be off."""
+    agent (RECORDED_URLS). Raises SettingsError with neither: config.json can't be read, or setup never ran for
+    this agent; governance then blocks and the Ledger sends nothing."""
     given = os.environ.get(mezmo_settings.MCP_URL_ENV, "").strip()
-    if given:
-        return given
     config = mezmo_settings.read_config()
-    if not isinstance(config, dict) or config.get("unreadable"):
-        return mezmo_settings.PRODUCTION_MCP_URL
-    recorded = recorded_url(config, hook_agent())
-    if recorded:
-        return recorded
-    production = mezmo_settings.api_host(mezmo_settings.PRODUCTION_MCP_URL)
-    if mezmo_settings.governance_decided(config, production) is None and any(
-            mezmo_settings.governance_hosts(config).values()):
-        raise mezmo_settings.SettingsError(UNKNOWN_ENVIRONMENT)
-    return mezmo_settings.PRODUCTION_MCP_URL
+    recorded = recorded_url(config, hook_agent()) if isinstance(config, dict) and not config.get("unreadable") else None
+    if recorded is None:
+        raise mezmo_settings.SettingsError(f"{mezmo_settings.config_path()} can't be read, or holds no setup for this"
+                                           " agent; run ./mezmo-governance setup <agent> again")
+    return given or recorded
 
 
 def scope() -> str:
@@ -113,8 +108,8 @@ def scope() -> str:
 
 
 def governance_on() -> bool:
-    """Whether setup turned governance on for this environment. An unreadable config.json is on: it fails closed,
-    and so does an environment that can't be told while governance is on anywhere (governance_on_for(None))."""
+    """Whether setup turned governance on for this environment. An unreadable config.json is on: it fails closed
+    (governance_on_for(None))."""
     try:
         host: Optional[str] = scope()
     except mezmo_settings.SettingsError:

@@ -80,6 +80,10 @@ For another environment the variable is named for its MCP host, such
 as `MEZMO_MCP_TOKEN_MCP_DEV_EXAMPLE_TEST`, so agents set up for two
 environments never send one environment's token to the other.
 
+Only an agent's own setup makes it follow the saved settings and the
+Ledger: setting up another agent leaves it as it was, with no Ledger
+and governance from the variables.
+
 After setup the hook reads the saved token, so the variables below are
 not needed. With `MEZMO_GOVERNANCE_URL` or `MEZMO_GOVERNANCE_TOKEN` set,
 the hook uses those instead, as before. With the Ledger on, the hook
