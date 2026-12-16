@@ -744,6 +744,9 @@ Coding agents:
 | A token for each environment; several environments | yes | partial (17) | partial (18) | no (7) | partial (18) | partial (18) | partial (18) | partial (18) | partial (18) | partial (18) | partial (18) |
 | `doctor` checks it | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes |
 | Governance and Ledger off are person-only | yes | partial (19) | no (20) | no (7) | no (20) | no (20) | no (20) | no (20) | no (20) | no (20) | no (20) |
+| Sends runtime and version at registration | no (32) | no (32) | no (32) | no (32) | no (32) | no (32) | no (32) | no (32) | no (32) | no (32) | no (32) |
+| Sends its tool inventory (configured servers and tools) | no (33) | no (33) | no (33) | no (33) | no (33) | no (33) | no (33) | no (33) | no (33) | no (33) | no (33) |
+| Sends a category per built-in tool (shell, file read, file write) | no (35) | no (35) | no (35) | no (35) | no (35) | no (35) | no (35) | no (35) | no (35) | no (35) | no (35) |
 | Install method | plugin | plugin or hooks file | hooks file | extension or hooks file | plugin or hooks file | hooks file | plugin | plugin or hooks file | extension | hooks file | plugin |
 
 Agent SDKs:
@@ -762,6 +765,9 @@ Agent SDKs:
 | A token for each environment; several environments | partial (28) | yes | partial (28) | yes | partial (28) |
 | `doctor` checks it | no (29) | no (29) | no (29) | no (29) | no (30) |
 | Governance and Ledger off are person-only | n/a (31) | n/a (31) | n/a (31) | n/a (31) | n/a (31) |
+| Sends runtime and version at registration | no (32) | no (32) | no (32) | no (32) | no (32) |
+| Sends its tool inventory (configured servers and tools) | no (34) | no (34) | no (34) | no (34) | yes |
+| Sends a category per built-in tool (shell, file read, file write) | no (35) | no (35) | no (35) | no (35) | no (35) |
 | Install method | package (Python) or copied files (TypeScript) | package | copied files | package | package |
 
 "Person-only" guards against a mistake, not against an agent with a shell:
@@ -851,6 +857,16 @@ it can still edit `~/.mezmo/config.json`. See
 30. Not built: sd:13521 onboards Strands into `doctor`.
 31. The app's code and environment turn these on and off; there is no
     switch for an agent to use.
+32. Not built (sd:14497): setup registers an agent with its name,
+    `instance_id` and `user_id` only (`codex/mezmo_settings.py:1319`, which
+    Claude Code, Codex and `setup <agent>` share), with no `runtime_name`
+    or version. Gemini CLI and the SDKs are registered in Mezmo by hand.
+33. Planned: design step 5 of the MCP governance design, a plugin
+    command.
+34. Not built: Strands' `sync_catalog` sends one
+    (`strands/mezmo_strands/catalog.py:85`); the other libraries have none.
+    Not filed.
+35. Not built: proposed by the MCP governance design.
 
 ## Settings
 
