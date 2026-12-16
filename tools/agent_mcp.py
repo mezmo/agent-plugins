@@ -386,7 +386,17 @@ def _yaml_set_field(lines: List[str], block: Tuple[int, int], name: str, value: 
     for i in fields:
         match = YAML_KEY.match(lines[i].rstrip("\n"))
         if _yaml_indent(lines[i]) == indent and match and _yaml_scalar(match.group(2)) == name:
-            lines[i] = f"{' ' * indent}{name}: {json.dumps(value)}\n"
+            # A value folded onto the lines below (`uri: >-`, or on the next line) goes whole: its deeper lines
+            # left under a one-line value would make the file one Goose can't read. Blank lines after it stay.
+            # In a block scalar a `#` line is text; elsewhere a deeper comment after the value is the person's.
+            block_scalar = (match.group(3) or "").strip().startswith(("|", ">"))
+            last = i
+            for j in range(i + 1, stop):
+                if lines[j].strip() and _yaml_indent(lines[j]) <= indent:
+                    break
+                if lines[j].strip() and (block_scalar or _yaml_content(lines[j])):
+                    last = j
+            lines[i:last + 1] = [f"{' ' * indent}{name}: {json.dumps(value)}\n"]
             return
     lines.insert(start + 1, f"{' ' * indent}{name}: {json.dumps(value)}\n")
 

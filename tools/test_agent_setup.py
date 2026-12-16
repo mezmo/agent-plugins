@@ -792,6 +792,41 @@ class McpEntryTests(unittest.TestCase):
         self.assertNotIn(self.URL, after)
         self.assertIsNone(mcp.set_agent_mcp("goose", "https://mcp.dev.example.test/mcp"))
 
+    def test_a_goose_rerun_replaces_a_folded_uri_whole(self) -> None:
+        # A uri the person folded onto the next lines: a rerun replaces its continuation lines too, or they would
+        # stay under the new one-line value and Goose could not read the file (sd:13342 round 4 advisory).
+        mcp = cli.agent_setup.agent_mcp
+        path = self.home / MCP_FILES["goose"]
+        mcp.set_agent_mcp("goose", self.URL)
+        line = next(line for line in path.read_text().splitlines() if line.strip().startswith("uri:"))
+        indent = " " * (len(line) - len(line.lstrip()))
+        for folded in (f"{indent}uri: >-\n{indent}  {self.URL}\n\n",
+                       f"{indent}uri:\n{indent}  {self.URL}\n",
+                       f"{indent}uri: |\n{indent}  # text, not a comment\n{indent}  {self.URL}\n"):
+            with self.subTest(folded=folded):
+                path.write_text(path.read_text().replace(line + "\n", folded))
+                self.assertEqual(mcp.set_agent_mcp("goose", "https://mcp.dev.example.test/mcp"), path)
+                after = path.read_text()
+                self.assertNotIn(self.URL, after)
+                self.assertIn(f'{indent}uri: "https://mcp.dev.example.test/mcp"\n', after)
+                lines = after.splitlines()
+                at = next(i for i, text in enumerate(lines) if text.strip().startswith("uri:"))
+                following = next(text for text in lines[at + 1:] if text.strip())
+                self.assertLessEqual(len(following) - len(following.lstrip()), len(indent), after)
+                self.assertNotIn("# text, not a comment", after)
+                mcp.set_agent_mcp("goose", self.URL)
+                line = next(text for text in path.read_text().splitlines() if text.strip().startswith("uri:"))
+
+    def test_a_goose_rerun_keeps_a_comment_below_a_one_line_uri(self) -> None:
+        mcp = cli.agent_setup.agent_mcp
+        path = self.home / MCP_FILES["goose"]
+        mcp.set_agent_mcp("goose", self.URL)
+        line = next(line for line in path.read_text().splitlines() if line.strip().startswith("uri:"))
+        indent = " " * (len(line) - len(line.lstrip()))
+        path.write_text(path.read_text().replace(line + "\n", f"{line}\n{indent}  # the person's note\n"))
+        self.assertEqual(mcp.set_agent_mcp("goose", "https://mcp.dev.example.test/mcp"), path)
+        self.assertIn(f"{indent}  # the person's note\n", path.read_text())
+
     def test_a_config_naming_a_key_twice_is_not_rewritten(self) -> None:
         # json.loads keeps the last of two keys: a rewrite would drop the first and what it holds.
         for agent, relative in MCP_FILES.items():
