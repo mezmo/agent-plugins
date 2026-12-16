@@ -469,6 +469,22 @@ class LedgerKeyFixtureTests(unittest.TestCase):
     """tools/fixtures/agent-ledger-keys.json: which saved key the Ledger and governance send. A key that can't be
     read is never passed over for the other one; ledger.ts must choose the same (pi/test/ledger.test.ts)."""
 
+    def test_the_host_keys_are_what_python_saves_and_reads(self) -> None:
+        # One rule for the host a key is saved under: setup <agent> saves it there, the hooks read it there, and
+        # ledger.ts reads the same (pi/test/ledger.test.ts). https://mcp.mezmo.com:443/mcp saved the key under
+        # api.mezmo.com:443, where the plugins never looked (sd:13342 round 10).
+        sys.path.insert(0, str(REPO / "codex"))
+        import agent_setup
+        import mezmo_agent_ledger
+
+        fixture = json.loads(KEYS_FIXTURE.read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(fixture["hosts"]), 8)
+        for case in fixture["hosts"]:
+            with self.subTest(url=case["mcpUrl"]):
+                options = agent_setup.Options(False, None, case["mcpUrl"])
+                self.assertEqual(agent_setup.target(options)[2], case["host"])
+                self.assertEqual(mezmo_agent_ledger.host_key(case["mcpUrl"]), case["host"])
+
     def test_the_fixture_is_what_python_chooses(self) -> None:
         from unittest import mock
 

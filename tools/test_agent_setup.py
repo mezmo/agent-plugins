@@ -172,6 +172,25 @@ class SetupTests(unittest.TestCase):
     def key_file(self) -> Path:
         return self.home / ".mezmo" / "keys" / f"{self.host.replace(':', '_')}.pat"
 
+    def test_a_rerun_reads_the_token_an_earlier_setup_saved_under_the_default_port(self) -> None:
+        # Before round 10, setup <agent> --mcp-url https://mcp.mezmo.com:443/mcp saved the token under
+        # api.mezmo.com:443, where no plugin reads it. A rerun saves that token again under api.mezmo.com.
+        import agent_setup
+
+        self.assertEqual(agent_setup.target(agent_setup.Options(False, None, "https://mcp.mezmo.com:443/mcp"))[2],
+                         "api.mezmo.com")
+        self.save({"key_store": "file"})
+        older = self.home / ".mezmo" / "keys" / "api.mezmo.com_443.pat"
+        older.write_text(FAKE_TOKEN + "\n")
+        older.chmod(0o600)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            token, kept = agent_setup.read_token("api.mezmo.com", input, None, True, "api.mezmo.com:443")
+        self.assertEqual((token, kept), (FAKE_TOKEN, False))
+        self.assertEqual(self.prompts, [])
+        self.assertIn("api.mezmo.com:443 again for api.mezmo.com", out.getvalue())
+        self.assertNotIn(FAKE_TOKEN, out.getvalue())
+
     # --- each agent ---------------------------------------------------------------------------------
 
     def test_each_agent_is_set_up(self) -> None:

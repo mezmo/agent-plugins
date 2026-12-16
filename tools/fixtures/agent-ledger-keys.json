@@ -182,5 +182,44 @@
       "ledger": null,
       "governance": "blocked"
     }
+  ],
+  "hostsComment": "The API host keys and governance switches are saved under, for an MCP URL: lowercase, no user, no port where it is the scheme's default. setup <agent> and mezmo_agent_ledger.host_key (Python) and ledger.ts hostKey must agree.",
+  "hosts": [
+    {
+      "mcpUrl": "https://mcp.mezmo.com/mcp",
+      "host": "api.mezmo.com"
+    },
+    {
+      "mcpUrl": "https://mcp.mezmo.com:443/mcp",
+      "host": "api.mezmo.com"
+    },
+    {
+      "mcpUrl": "https://MCP.Mezmo.COM/mcp",
+      "host": "api.mezmo.com"
+    },
+    {
+      "mcpUrl": "https://mcp.dev.example.test:80/mcp",
+      "host": "api.dev.example.test:80"
+    },
+    {
+      "mcpUrl": "https://mcp.dev.example.test:8443/mcp",
+      "host": "api.dev.example.test:8443"
+    },
+    {
+      "mcpUrl": "http://127.0.0.1:80/mcp",
+      "host": "127.0.0.1"
+    },
+    {
+      "mcpUrl": "http://127.0.0.1:9/mcp",
+      "host": "127.0.0.1:9"
+    },
+    {
+      "mcpUrl": "http://localhost:443/mcp",
+      "host": "localhost:443"
+    },
+    {
+      "mcpUrl": "https://[::1]:443/mcp",
+      "host": "[::1]"
+    }
   ]
 }

@@ -349,6 +349,12 @@ export function apiBase(mcpUrl: string): string | null {
   return `https://${["api", ...labels.slice(1)].join(".")}${port}`;
 }
 
+// The API host keys and switches are saved under for an API base: lowercase, no user, no port where it is the
+// scheme's default (URL drops it). mezmo_agent_ledger.host_key gives the same; the shared fixture checks both.
+export function hostKey(base: string): string {
+  return new URL(base).host;
+}
+
 // A saved key as one read found it: the key, or none, with the reason when the read failed. A failed read is
 // never "none saved": the other key is then not sent in its place (mezmo_settings.KEY_PROBLEMS).
 type KeyRead = { key: string | null; problem: string | null };
@@ -467,7 +473,7 @@ export async function ledgerTarget(agent?: string): Promise<LedgerTarget | null>
   if (base === null) {
     return null;
   }
-  const key = await savedKey(store, new URL(base).host);
+  const key = await savedKey(store, hostKey(base));
   if (!key || !/^[\x21-\x7e]+$/.test(key.replace(/^(token|bearer) /i, ""))) {
     return null;
   }
@@ -580,7 +586,7 @@ export async function savedGovernance(
       ? { on: true, problem: "MEZMO_MCP_URL names no Mezmo API, and Mezmo Governance is on" }
       : { on: false };
   }
-  const host = governanceHost(new URL(base).host);
+  const host = governanceHost(hostKey(base));
   if ((hosts[host] ?? hosts["*"]) !== true) {
     return { on: false };
   }

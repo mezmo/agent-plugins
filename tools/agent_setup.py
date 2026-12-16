@@ -126,7 +126,7 @@ def target(options: Options) -> Tuple[str, str, str]:
         raise mezmo_settings.SettingsError(f"{mezmo_settings.MCP_URL_ENV} is set but empty; set it to the MCP URL,"
                                            " or unset it for production")
     url = (options.mcp_url or (variable or "").strip() or mezmo_settings.PRODUCTION_MCP_URL)
-    return url, mezmo_settings.api_base(url), mezmo_settings.api_host(url)
+    return url, mezmo_settings.api_base(url), mezmo_agent_ledger.host_key(url)
 
 
 def planned(agent: str, url: str, host: str, platform: Optional[str] = None) -> List[Tuple[str, str]]:
@@ -176,10 +176,16 @@ def bare_token(token: str) -> str:
 
 
 def read_token(host: str, ask: Callable[[str], str], ask_hidden: Optional[Callable[[str], str]],
-               interactive: bool) -> Tuple[str, bool]:
-    """(the token to use, whether it is the one already saved). Raises SetupError with nothing to save."""
+               interactive: bool, older: Optional[str] = None) -> Tuple[str, bool]:
+    """(the token to use, whether it is the one already saved). Raises SetupError with nothing to save. older is
+    the host an earlier setup saved it under, such as api.mezmo.com:443 before the default port was dropped: a
+    token found only there is saved again under host."""
     saved = mezmo_settings.saved_key(mezmo_settings.PAT, host).value
     problem = "" if saved else mezmo_settings.key_problem(mezmo_settings.PAT, host)
+    moved = mezmo_settings.saved_key(mezmo_settings.PAT, older).value if older and not saved and not problem else None
+    if moved:
+        print(f"ok    saving the personal access token saved for {older} again for {host}")
+        return mezmo_setup.check_key(bare_token(moved)), False
     if problem:
         # A token is saved but can't be read: it may be the one Claude Code and Codex send, so it is replaced
         # only when the person says so.
@@ -407,7 +413,8 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
     was_on = mezmo_settings.governance_decided(config, host) is True
     earlier = mezmo_settings.saved_key(mezmo_settings.PAT, host).value
     try:
-        token, kept = read_token(host, ask, ask_hidden, interactive)
+        older = mezmo_settings.api_host(url)
+        token, kept = read_token(host, ask, ask_hidden, interactive, older if older != host else None)
         setup_output.keep_secret(token)
         mezmo_setup.check_ledger(base + mezmo_settings.LEDGER_PATH, token, send)
         print(f"ok    the Ledger took the personal access token for {host}")

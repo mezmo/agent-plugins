@@ -32,6 +32,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Mapping, Optional
+from urllib.parse import urlsplit
 
 # The files beside this one: Python puts a script's own folder first only without PYTHONSAFEPATH.
 if str(Path(__file__).resolve().parent) not in sys.path:
@@ -102,9 +103,23 @@ def mcp_url() -> str:
     return given or recorded
 
 
+DEFAULT_PORTS = {"https": 443, "http": 80}
+
+
+def host_key(url: str) -> str:
+    """The API host keys and switches are saved under for an MCP URL: lowercase, no user, and no port where it is
+    the scheme's default, as a URL parser gives it, so ledger.ts (new URL().host) reads the same key:
+    https://mcp.mezmo.com:443/mcp is api.mezmo.com. Raises SettingsError for a bad MCP URL (api_base)."""
+    base = urlsplit(mezmo_settings.api_base(url))
+    netloc = base.netloc.rpartition("@")[2].lower()
+    if base.port is not None and base.port == DEFAULT_PORTS.get(base.scheme):
+        netloc = netloc.rpartition(":")[0]
+    return netloc
+
+
 def scope() -> str:
     """The key scope of this hook's environment. Raises SettingsError as mcp_url does, or for a bad MCP URL."""
-    return mezmo_settings.key_scope(mezmo_settings.api_host(mcp_url()))
+    return mezmo_settings.key_scope(host_key(mcp_url()))
 
 
 def governance_on() -> bool:
