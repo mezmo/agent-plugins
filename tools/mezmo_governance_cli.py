@@ -1335,8 +1335,9 @@ def plugin_options(name: str, env: dict, live: bool) -> dict:
         return text.strip()
 
     def resolved(value: str) -> str:
-        # As OpenCode reads it: {env:NAME} first, then each {file:...} (doctor.opencode_file).
-        value = re.sub(r"\{env:([^}]+)\}", lambda match: os.environ.get(match.group(1), ""), value)
+        # As OpenCode's service reads it: {env:NAME} first (doctor.opencode_value), then each {file:...}
+        # (doctor.opencode_file).
+        value = str(doctor.opencode_value(value))
         return re.sub(r"\{file:([^}]+)\}", read, value)
 
     return {key: resolved(value) if isinstance(value, str) else value for key, value in options.items()}

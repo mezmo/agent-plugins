@@ -328,11 +328,21 @@ class SetupTests(unittest.TestCase):
                                    "MEZMO_GOVERNANCE_TOKEN": "{file:~/keys/service}"}, True),
             "install's file missing": ({"MEZMO_GOVERNANCE_URL": governance,
                                         "MEZMO_GOVERNANCE_TOKEN": "{file:~/.config/mezmo/governance-key}"}, True),
+            # Round 23: OpenCode 2.x's service starts without the shell's exports (opencode/README.md), so these
+            # read as empty there, though this shell has them.
+            "token from a shell variable": ({"MEZMO_GOVERNANCE_URL": governance,
+                                             "MEZMO_GOVERNANCE_TOKEN": "{env:MY_SERVICE_TOKEN}"}, False),
+            "file under a shell variable": ({"MEZMO_GOVERNANCE_URL": governance,
+                                             "MEZMO_GOVERNANCE_TOKEN": "{file:{env:MY_KEYS}/service}"}, False),
+            "file under HOME": ({"MEZMO_GOVERNANCE_URL": governance,
+                                 "MEZMO_GOVERNANCE_TOKEN": "{file:{env:HOME}/keys/service}"}, True),
         }
         for name, (options, ok) in cases.items():
             with self.subTest(case=name):
                 self.setUp()
                 self.patch(cli, "INSTALLERS", {**cli.INSTALLERS, "opencode": stand_in})
+                shell = {"MY_SERVICE_TOKEN": "sts_fake-shell-token-0012", "MY_KEYS": str(self.home / "keys")}
+                self.enterContext(mock.patch.dict(os.environ, shell))
                 self.save({"key_store": mezmo_settings.KEY_FILE})
                 (self.home / "keys").mkdir()
                 (self.home / "keys" / "empty").write_text("")
@@ -353,6 +363,7 @@ class SetupTests(unittest.TestCase):
                 self.assertIn("Nothing was saved or changed.", err)
                 self.assertEqual(tree(self.home), before)
                 self.assertNotIn("sts_fake-option-token-0008", out + err)
+                self.assertNotIn("sts_fake-shell-token-0012", out + err)
 
     def test_every_mcp_entry_setup_wrote_moves_with_the_environment(self) -> None:
         # Round 17, the class: an environment switch moves the hooks (config.json) and the MCP entry together.

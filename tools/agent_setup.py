@@ -423,8 +423,9 @@ def opencode_split(url: str, host: str, store: Optional[str]) -> Optional[str]:
             continue
         # install drops its own two options when their key file is gone (install_options); what it keeps stays.
         options = cli.install_options(options, key_file, path)
-        governance = options.get("MEZMO_GOVERNANCE_URL")
-        token = options.get("MEZMO_GOVERNANCE_TOKEN")
+        # As the plugin gets them: {env:NAME} as OpenCode's service has it, which lacks the shell's exports.
+        governance = doctor.opencode_value(options.get("MEZMO_GOVERNANCE_URL"))
+        token = doctor.opencode_value(options.get("MEZMO_GOVERNANCE_TOKEN"))
         if not option_set(governance) and not option_set(token):
             continue
         # Either option set takes over from the saved settings (ledger.ts variablesSet), so the plugin then needs
@@ -433,7 +434,7 @@ def opencode_split(url: str, host: str, store: Optional[str]) -> Optional[str]:
         if not option_set(governance) or missing:
             lacks = "MEZMO_GOVERNANCE_URL" if not option_set(governance) else f"a usable token: {missing}"
             return (f"OpenCode's mezmo-governance plugin entry in {path} sets plugin options that take over from"
-                    f" what setup saves, but it has no {lacks}, so OpenCode would block every call. Remove"
+                    f" what setup saves, but it lacks {lacks}, so OpenCode would block every call. Remove"
                     " MEZMO_GOVERNANCE_URL and MEZMO_GOVERNANCE_TOKEN from that entry's options, or set both,"
                     " then run setup again")
         if not same_environment(governance, host, False):
@@ -454,7 +455,7 @@ def opencode_token_problem(token: Any, config: Path) -> Optional[str]:
     """Why the token option gives OpenCode no token, or None: unset, or a {file:} (as OpenCode reads it,
     doctor.opencode_file) that is missing, unreadable or blank. A failed read is no token, never a pass."""
     if not option_set(token):
-        return "MEZMO_GOVERNANCE_TOKEN is not set"
+        return "MEZMO_GOVERNANCE_TOKEN is not set, or names an {env:} variable OpenCode's service lacks"
     named = doctor.opencode_file(token, config)
     if named is None:
         return None

@@ -2507,6 +2507,24 @@ class TypeScriptAgentTests(DoctorTestCase):
                 self.assertEqual([line[:4] for line in self.lines(result, "OpenCode options")], ["ok  ", "ok  "],
                                  result.stdout)
 
+    def test_opencode_options_from_shell_variables_fail_as_the_service_reads_them(self) -> None:
+        # sd:13342 round 23: OpenCode 2.x's background service starts on its own, without the shell's exports
+        # (opencode/README.md), so {env:NAME} for such a variable is empty there and the plugin blocks every call.
+        # The doctor read the shell's value and said the option was set.
+        self.agent("opencode", "opencode v2.5.1")
+        self.opencode_folder()
+        self.write("keys/service", CANARY + "\n")
+        for token in ("{env:MY_SERVICE_TOKEN}", "{file:{env:MY_KEYS}/service}"):
+            with self.subTest(token=token):
+                options = {"MEZMO_GOVERNANCE_URL": "https://api.example.test/governance/workflow/authorize",
+                           "MEZMO_GOVERNANCE_TOKEN": token}
+                self.write(".config/opencode/opencode.json",
+                           {"plugins": [{"package": "./mezmo-governance", "options": options}]})
+                result = self.doctor(MY_SERVICE_TOKEN=CANARY, MY_KEYS=str(self.home / "keys"))
+                self.assertEqual([line[:4] for line in self.lines(result, "OpenCode options")], ["ok  ", "FAIL"],
+                                 result.stdout)
+                self.assertNotIn(CANARY, result.stdout + result.stderr)
+
     def test_opencode_set_up_by_setup_follows_the_saved_settings(self) -> None:
         # setup opencode names the plugin without governance options: it reads ~/.mezmo (ledger.ts).
         self.agent("opencode", "opencode v2.5.1")

@@ -1955,13 +1955,28 @@ def yaml_plugin_off(text: str, keys: set) -> bool:
     return False
 
 
+# The variables OpenCode 2.x's background service has: it starts on its own, not from the shell that runs opencode,
+# so a variable that shell exports is not there (opencode/README.md). These the login session gives every process.
+OPENCODE_SERVICE_VARIABLES = ("HOME", "LOGNAME", "PATH", "SHELL", "TMPDIR", "USER")
+
+
+def opencode_value(value: object) -> object:
+    """VALUE, an OpenCode config string, with each {env:NAME} as the background service substitutes it: the
+    variable's value when the service has it, else empty. Any other value as it is."""
+    if not isinstance(value, str):
+        return value
+    return re.sub(r"\{env:([^}]+)\}", lambda match: os.environ.get(match.group(1), "")
+                  if match.group(1) in OPENCODE_SERVICE_VARIABLES else "", value)
+
+
 def opencode_file(value: object, config: Path) -> Optional[Path]:
     """The file an OpenCode {file:...} value names, read as OpenCode 2.x reads it (config variables): {env:NAME}
-    first, then a leading ~/ from the home folder, and a relative path from config's folder. None for any other
-    value. A path checked as written misses ~/.config/mezmo/governance-key, as opencode/README.md writes it."""
+    first, as its service has it (opencode_value), then a leading ~/ from the home folder, and a relative path from
+    config's folder. None for any other value. A path checked as written misses ~/.config/mezmo/governance-key, as
+    opencode/README.md writes it."""
     if not isinstance(value, str):
         return None
-    text = re.sub(r"\{env:([^}]+)\}", lambda match: os.environ.get(match.group(1), ""), value.strip())
+    text = str(opencode_value(value.strip()))
     reference = re.fullmatch(r"\{file:([^}]+)\}", text)
     if not reference:
         return None
@@ -1971,12 +1986,15 @@ def opencode_file(value: object, config: Path) -> Optional[Path]:
 
 
 def opencode_option(report: Report, options: dict, name: str) -> None:
-    value = options.get(name)
+    raw = options.get(name)
+    # As the background service reads it: an {env:NAME} the shell exports is empty there (round 23).
+    value = opencode_value(raw)
     config = opencode_dir() / "opencode.json"
     if not isinstance(value, str) or not value.strip():
+        why = " ({env:} names a variable it lacks)" if isinstance(raw, str) and raw.strip() else ""
         report.line(
-            "FAIL", "OpenCode options", f"no {name}; the background service does not see your shell, so every call is blocked",
-            "add it under options, as in opencode/README.md",
+            "FAIL", "OpenCode options", f"no {name}; the background service does not see your shell{why}, so every"
+            " call is blocked", "add it under options, as in opencode/README.md",
         )
         return
     path = opencode_file(value, config)
@@ -2010,8 +2028,9 @@ def opencode_entries() -> list:
 
 def opencode_governance_options(options: dict) -> bool:
     """Whether the entry sets either governance option, which the plugin then reads, not the saved settings."""
-    return any(isinstance(options.get(name), (str, int, float)) and str(options.get(name)).strip()
-               for name in ("MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN"))
+    values = [opencode_value(options.get(name)) for name in ("MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN")]
+    return any(isinstance(value, (str, int, float)) and not isinstance(value, bool) and str(value).strip()
+               for value in values)
 
 
 def ts_plugin_folders(agent: str) -> list:
