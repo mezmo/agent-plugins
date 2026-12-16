@@ -295,14 +295,21 @@ def stale_manual_copy(agent: str) -> Optional[Path]:
     return None
 
 
-def check_new_token(base: str, host: str, token: str, send: Callable) -> None:
-    """Governance is on for host and token replaces the saved personal access token: check it as Codex setup does
-    before it is saved (codex/mezmo_setup.py check_keys_in_use, agent_or_service_token). Raises SetupError."""
+def check_governance_key(base: str, host: str, token: str, kept: bool, send: Callable) -> None:
+    """Governance is on for host: check the key it will send, as Codex setup does before it saves one
+    (codex/mezmo_setup.py check_keys_in_use, agent_or_service_token). Raises SetupError."""
     now = mezmo_settings.governance_key(host)
     if now.kind == mezmo_settings.PAT:
-        # Governance sends this token next: it needs its agent, or every governed call is blocked.
-        mezmo_setup.connect_agent(base, token, send, host)
-    elif now.key.value:
+        if not kept:
+            # Governance sends this token next: it needs its agent, or every governed call is blocked.
+            mezmo_setup.connect_agent(base, token, send, host)
+    elif now.problem:
+        # The service token governance sends is not saved, or can't be read: every governed call is blocked, so
+        # setup must not end ok, whichever personal access token it saves.
+        raise mezmo_setup.SetupError(
+            f"Mezmo Governance is on for {host} and sends the governance service token, but {now.problem}."
+            " Save or fix it, then run setup again")
+    elif not kept:
         # Governance stays on the service token: another account's token would get this account's tool calls.
         print(f"ok    both tokens are account {mezmo_setup.same_account(base, token, now.key.value, send)}")
 
@@ -360,8 +367,8 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
             governance = True
         if governance and not was_on:
             mezmo_setup.connect_agent(base, token, send, host)
-        elif was_on and not kept:
-            check_new_token(base, host, token, send)
+        elif was_on:
+            check_governance_key(base, host, token, kept, send)
     except (mezmo_setup.SetupError, mezmo_settings.SettingsError, OSError) as error:
         print(f"FAIL  {error}. Nothing was saved or changed.", file=sys.stderr)
         for line in getattr(error, "lines", []) or []:

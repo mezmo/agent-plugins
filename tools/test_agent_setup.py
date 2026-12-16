@@ -661,6 +661,36 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual(code, 1 if other else 0, out + err)
                 self.assertEqual(self.key_file().read_text().strip(), OLD_TOKEN if other else FAKE_TOKEN)
 
+    def test_governance_on_a_service_token_it_cannot_send_is_no_success(self) -> None:
+        # Governance on, sending the service token: one that is not saved, or can't be read, blocks every
+        # governed call, so setup must not end ok, whether it keeps the token or replaces it (sd:13342 round 4).
+        for case in ("chosen and missing", "unreadable"):
+            for replace in (False, True):
+                with self.subTest(case=case, replace=replace):
+                    self.setUp()
+                    config = {"key_store": "file", "governance": {self.host: True}}
+                    if case == "chosen and missing":
+                        config["governance_credential"] = {self.host: "governance"}
+                    self.save(config, OLD_TOKEN)
+                    if case == "unreadable":
+                        service = self.home / ".mezmo" / "keys" / f"{self.host.replace(':', '_')}.governance"
+                        service.write_text("sts_fake-service-token-0004\n")
+                        service.chmod(0o644)
+                    mezmo_settings._cached_key.cache_clear()
+                    connect, same = mock.Mock(return_value=None), mock.Mock(return_value="acct")
+                    self.patch(mezmo_setup, "connect_agent", connect)
+                    self.patch(mezmo_setup, "same_account", same)
+                    self.answers.append("y" if replace else "")
+                    if replace:
+                        self.typed.append(FAKE_TOKEN)
+                    before = tree(self.home)
+                    code, out, err = self.setup("cursor")
+                    self.assertEqual(code, 1, out + err)
+                    self.assertIn("governance service token", err)
+                    self.assertNotIn("sts_fake-service-token-0004", out + err)
+                    self.assertEqual(tree(self.home), before)
+                    connect.assert_not_called()
+
     def test_unreadable_settings_are_refused_before_any_write(self) -> None:
         mezmo = self.home / ".mezmo"
         mezmo.mkdir(mode=0o700)
