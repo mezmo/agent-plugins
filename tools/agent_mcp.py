@@ -465,6 +465,40 @@ def _yaml_set_field(lines: List[str], block: Tuple[int, int], name: str, value: 
     lines.insert(start + 1, f"{' ' * indent}{name}: {json.dumps(value)}\n")
 
 
+def _yaml_renamed(lines: List[str], variable: str) -> List[str]:
+    """Setup's own entry lines with its token variable renamed to variable: only the Authorization reference and
+    the env_keys element that names the same variable. The person's other fields, such as a header that names a
+    similar variable, stay as they are."""
+    auth = _yaml_field(lines, "Authorization") or ""
+    found = TOKEN_NAME.search(auth)
+    if found is None:
+        return lines
+    old = found.group(0)
+    whole = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(old) + r"(?![A-Za-z0-9_])")
+    renamed = list(lines)
+    keys_indent = None
+    for i, line in enumerate(lines):
+        match = YAML_KEY.match(line.rstrip("\n"))
+        if match and not _yaml_item(line):
+            name = _yaml_scalar(match.group(2))
+            keys_indent = _yaml_indent(line) if name == "env_keys" else None
+            if name == "Authorization" and _yaml_scalar(match.group(3) or "") == auth:
+                renamed[i] = whole.sub(variable, line)
+            elif name == "env_keys" and (match.group(3) or "").strip().startswith("["):
+                items = (match.group(3) or "").strip()
+                kept = [part for part in items[1:].split("]", 1)[0].split(",")]
+                if any(_yaml_scalar(part) == old for part in kept):
+                    renamed[i] = line.replace(items, "[" + ",".join(
+                        whole.sub(variable, part) if _yaml_scalar(part) == old else part for part in kept)
+                        + "]" + items.split("]", 1)[1], 1)
+        elif keys_indent is not None and _yaml_item(line) and _yaml_indent(line) >= keys_indent:
+            if _yaml_scalar(line.strip()[1:]) == old:
+                renamed[i] = whole.sub(variable, line)
+        elif _yaml_content(line) and _yaml_indent(line) <= (keys_indent if keys_indent is not None else -1):
+            keys_indent = None
+    return renamed
+
+
 def yaml_set(path: Path, agent: McpAgent, entry: dict) -> str:
     """path's text with the agent's servers key holding setup's mezmo entry. Raises SettingsError."""
     found = _yaml_servers(path, _read_yaml(path), agent.servers[0])
@@ -480,9 +514,8 @@ def yaml_set(path: Path, agent: McpAgent, entry: dict) -> str:
         # Setup's own entry: only its URL and token variable change; the person's other fields, such as
         # enabled: false, stay. The variable is named for the environment, in the header and env_keys alike.
         _yaml_set_field(lines, found.mezmo, agent.url_key, entry[agent.url_key])
-        variable = token_env(entry[agent.url_key])
         start, stop = _yaml_servers(path, "".join(lines), agent.servers[0]).mezmo  # type: ignore[misc]
-        lines[start + 1:stop] = [TOKEN_NAME.sub(variable, line) for line in lines[start + 1:stop]]
+        lines[start + 1:stop] = _yaml_renamed(lines[start + 1:stop], token_env(entry[agent.url_key]))
     else:
         lines[found.end:found.end] = _yaml_lines({"mezmo": entry}, found.child or 2)
     text = "".join(lines)

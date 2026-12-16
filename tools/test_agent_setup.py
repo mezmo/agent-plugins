@@ -991,6 +991,51 @@ class McpEntryTests(unittest.TestCase):
         self.assertNotIn(self.URL, after)
         self.assertIsNone(mcp.set_agent_mcp("goose", "https://mcp.dev.example.test/mcp"))
 
+    def test_a_rerun_renames_only_setups_token_reference(self) -> None:
+        # A rerun for another environment renames setup's Authorization reference and the matching env_keys
+        # element; a field of the person's that names a similar variable stays as it was (sd:13342 round 8).
+        mcp = cli.agent_setup.agent_mcp
+        dev = "https://mcp.dev.example.test/mcp"
+        for agent, relative in MCP_FILES.items():
+            with self.subTest(agent=agent):
+                path = self.home / relative
+                mcp.set_agent_mcp(agent, self.URL)
+                text = path.read_text()
+                if agent == "goose":
+                    line = next(line for line in text.splitlines() if line.strip().startswith("Authorization:"))
+                    indent = " " * (len(line) - len(line.lstrip()))
+                    keys = next(line for line in text.splitlines() if line.strip().startswith("env_keys:"))
+                    pad = " " * (len(keys) - len(keys.lstrip()))
+                    text = text.replace(line + "\n", f'{line}\n{indent}X-Extra: "MY_MEZMO_MCP_TOKEN_BACKUP"\n'
+                                                      f'{indent}X-Other: "MEZMO_MCP_TOKEN_BACKUP"\n')
+                    text = text.replace(keys + "\n", f"{keys}\n{pad}  - MEZMO_MCP_TOKEN_BACKUP\n", 1)
+                    path.write_text(text)
+                    self.assertEqual(mcp.set_agent_mcp(agent, dev), path)
+                    after = path.read_text()
+                    variable = mcp.token_env(dev)
+                    self.assertIn('X-Extra: "MY_MEZMO_MCP_TOKEN_BACKUP"', after)
+                    self.assertIn('X-Other: "MEZMO_MCP_TOKEN_BACKUP"', after)
+                    self.assertIn("- MEZMO_MCP_TOKEN_BACKUP\n", after)
+                    self.assertIn(f'Authorization: "Token ${{{variable}}}"', after)
+                    self.assertIn(f"- {json.dumps(variable)}\n", after)
+                    self.assertNotIn('- "MEZMO_MCP_TOKEN"', after)
+                else:
+                    data = json.loads(text)
+                    entry = data
+                    for key in mcp.mcp_agent(agent).servers:
+                        entry = entry[key]
+                    entry = entry["mezmo"]
+                    entry["headers"]["X-Extra"] = "MY_MEZMO_MCP_TOKEN_BACKUP"
+                    entry["note"] = "MEZMO_MCP_TOKEN_BACKUP"
+                    path.write_text(json.dumps(data))
+                    mcp.set_agent_mcp(agent, dev)
+                    after = json.loads(path.read_text())
+                    for key in mcp.mcp_agent(agent).servers:
+                        after = after[key]
+                    self.assertEqual(after["mezmo"]["headers"]["X-Extra"], "MY_MEZMO_MCP_TOKEN_BACKUP")
+                    self.assertEqual(after["mezmo"]["note"], "MEZMO_MCP_TOKEN_BACKUP")
+                    self.assertEqual(after["mezmo"]["headers"]["Authorization"], reference(agent, dev))
+
     def test_a_goose_rerun_replaces_a_folded_uri_whole(self) -> None:
         # A uri the person folded onto the next lines: a rerun replaces its continuation lines too, or they would
         # stay under the new one-line value and Goose could not read the file (sd:13342 round 4 advisory).
