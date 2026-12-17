@@ -306,7 +306,8 @@ After an approved tool runs, observe hooks append one JSON object per line:
 `decision_id` and `request_id` are `null` when the event carries no tool call
 id, as with Cursor's shell and MCP events and every Gemini CLI, Antigravity
 CLI, Copilot, Droid and Windsurf event. VS Code Local's events carry one, so
-its Copilot records are joined.
+its Copilot records are joined. In Claude Code and Codex they are the ids the
+call was approved under, also when a hook changed its input before it ran.
 
 Claude Code also appends a line with `"status": "blocked_by_auto_mode"` and the
 classifier's `reason` (never the arguments) when auto mode's classifier blocks

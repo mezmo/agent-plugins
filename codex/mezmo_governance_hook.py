@@ -1068,7 +1068,10 @@ def handle_pre_tool_use(
 
 def handle_post_tool_use(event: Mapping[str, Any]) -> None:
     tool_call = normalize_tool_call(event)
+    # The ids the approval used: the ledger hook rewrites the investigation writes' input after
+    # they are approved.
     identity = call_identity(event, tool_call)
+    identity = _tell_ledger("_started_identity", hook_input=event, identity=identity) or identity
     response = event.get("tool_response")
     append_audit(
         {
@@ -1129,10 +1132,11 @@ def deny_output(reason: str) -> dict[str, Any]:
     }
 
 
-def _tell_ledger(name: str, **details: Any) -> None:
-    """Call a function in mezmo_ledger_hook.py.
+def _tell_ledger(name: str, **details: Any) -> Any:
+    """Call a function in mezmo_ledger_hook.py and return what it returns.
 
-    Any failure there is ignored, including a missing file, so the ledger can never change a decision.
+    Any failure there is ignored and returns None, including a missing file, so the ledger can
+    never change a decision.
     """
     try:
         # The ledger file sits beside this one, a folder PYTHONSAFEPATH keeps off sys.path.
@@ -1141,9 +1145,9 @@ def _tell_ledger(name: str, **details: Any) -> None:
             sys.path.insert(0, folder)
         import mezmo_ledger_hook
 
-        getattr(mezmo_ledger_hook, name)(**details)
+        return getattr(mezmo_ledger_hook, name)(**details)
     except BaseException:
-        pass
+        return None
 
 
 # Set while handling a call governance decided and then turned itself off for: the ledger, told

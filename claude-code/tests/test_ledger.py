@@ -53,8 +53,8 @@ GOVERNANCE = {
     "MEZMO_GOVERNANCE_TIMEOUT_SECONDS": "30",
 }
 DENY_REASON = "mock policy: Bash is denied"
-INVESTIGATION_ID = "inv_7c1e9b2a5d3f4e60"
-OTHER_INVESTIGATION_ID = "inv_0b9d2f4c6e8a1357"
+INVESTIGATION_ID = "6b1b0e91958c5c840b48fc68"
+OTHER_INVESTIGATION_ID = "6b1b0e91958c5c840b48fc69"
 # The name Claude Code gives the plugin's own Mezmo server in tool names; the hook normalizes it to mezmo.
 MEZMO_SERVER = "plugin_mezmo_mezmo"
 
@@ -203,11 +203,26 @@ class FakeLedger:
         return [call for call in self.calls if call["resend"]]
 
 
+def scope_refusal(payload: Any) -> Optional[Tuple[int, Dict[str, Any]]]:
+    """Mezmo Governance's 400 to an authorize request whose scope names an investigation by anything
+    but an ObjectId, or None."""
+    scope = payload.get("scope") if isinstance(payload, dict) else None
+    if isinstance(scope, dict) and "investigation_id" in scope \
+            and not re.fullmatch(r"[0-9a-f]{24}", str(scope["investigation_id"])):
+        return 400, {"code": "EINVAL", "message": "scope.investigation_id must be an ObjectId"}
+    return None
+
+
 class GovernanceHttp:
     def __init__(self, *answers: Any) -> None:
         self.answers = list(answers)
+        self.payloads: List[Any] = []
 
     def __call__(self, method: str, url: str, payload: Any, timeout: float) -> Tuple[int, Dict[str, Any]]:
+        self.payloads.append(payload)
+        refusal = scope_refusal(payload)
+        if refusal is not None:
+            return refusal
         answer = self.answers.pop(0)
         if isinstance(answer, BaseException):
             raise answer
@@ -247,8 +262,9 @@ def serve(test: unittest.TestCase, recorder: Recorder) -> str:
             raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
             if self.path.startswith("/governance/") and recorder.deny_governance:
                 # Governance and the ledger share the API host: deny every call, record nothing.
-                body = json.dumps({"approved": False, "reason": DENY_REASON}).encode()
-                self.send_response(200)
+                status, answer = scope_refusal(json.loads(raw)) or (200, {"approved": False, "reason": DENY_REASON})
+                body = json.dumps(answer).encode()
+                self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -1403,6 +1419,24 @@ class NumberedCallTests(LedgerTestCase):
         for event in (started, ran):
             self.assertEqual(event["extra"]["call_id"], decided)
             self.assertEqual(event["extra"]["decision_id"], decided)
+
+    def test_a_rewritten_calls_result_line_keeps_the_approvals_ids(self) -> None:
+        self.use_governance()
+        self.numbered(1)
+        before = self.finding(cites=[1])
+        fake = self.fake()
+        http = GovernanceHttp((200, {"approved": True}))
+        self.assertIsNone(self.run_governance(before, fake, http=http))
+        updated = self.updated(self.run_hook(before, fake))
+        after = investigation_call("add_investigation_finding", tool_input=updated, reply={"state": "open"})
+        self.assertNotEqual(hook.call_identity(after), hook.call_identity(before))
+        self.run_governance(after, fake)
+        lines = [json.loads(line) for line in self.audit_log.read_text(encoding="utf-8").splitlines()]
+        (approved,) = http.payloads
+        self.assertEqual(
+            [(line["status"], line["decision_id"], line["request_id"]) for line in lines],
+            [("observed", approved["decision_id"], approved["request_id"])],
+        )
 
     def test_a_failure_inside_the_rewrite_sends_the_call_unchanged(self) -> None:
         self.numbered(1)
