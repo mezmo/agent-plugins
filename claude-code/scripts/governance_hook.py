@@ -1280,6 +1280,14 @@ def handle_pre_tool_use(event: Mapping[str, Any], http: HttpJson, clock: Clock, 
 def handle_post_tool_use(event: Mapping[str, Any]) -> None:
     tool_call = normalize_tool_call(event)
     identity = call_identity(event)
+    # The ids the approval used: a hook beside this one, such as the ledger's on the investigation
+    # writes, can rewrite the input after it is approved.
+    try:
+        import ledger
+
+        identity = ledger._started_identity(hook_input=event, identity=identity)
+    except Exception:
+        pass
     response = event.get("tool_response")
     failed = event.get("hook_event_name") == "PostToolUseFailure" or result_has_known_error(response)
     preview = event.get("error") if failed and event.get("error") is not None else response

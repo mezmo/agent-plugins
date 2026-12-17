@@ -829,9 +829,11 @@ from Codex, and the hook replaces any Codex sends. Codex takes a hook's new
 input only beside `permissionDecision: allow`, which the hook sets; it skips
 none of the tool's own approval. A number the session didn't give, or one cited
 twice, denies the call with a reason. If the hook fails, the call goes out as
-Codex wrote it, and the tool refuses `cites` with its own message. After a
-compaction, the `SessionStart` hook lists the last 40 numbered calls for Codex
-again, so Codex can cite an earlier call without running it again.
+Codex wrote it, and the tool refuses `cites` with its own message. The call's
+ledger end and its line in the governance audit log keep the ids of the call as
+it was approved. After a compaction, the `SessionStart` hook lists the last 40
+numbered calls for Codex again, so Codex can cite an earlier call without
+running it again.
 
 ### References
 

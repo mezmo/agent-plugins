@@ -177,6 +177,11 @@ PENDING_AWAITING_EXIT = "awaiting_exit"
 # A shell call's exit code another hook read from the rollout before this call's own PostToolUse.
 PENDING_EXIT_CODE = "exit_code"
 MAX_PENDING_CALLS = 200
+# Each call's start ids, {tool_use_id: {decision_id, request_id}}, so its end keeps them after this
+# hook rewrote the call's input: the end sees the rewritten input, whose hash would give it other ids.
+CALL_IDS_FIELD = "call_ids"
+# The most start ids kept, newest last. A call that never ends drops out once this many follow it.
+MAX_KEPT_CALL_IDS = 64
 # The most of the rollout one hook run reads; the rest waits for the next run.
 MAX_ROLLOUT_READ_BYTES = 8 * 1024 * 1024
 # What Codex says between its calls, sent once each as a step of the session, under the
@@ -1159,6 +1164,8 @@ def ledger_event(
         identity = call_identity(hook_input, tool)
     except Exception:
         return None
+    if kind != "started":
+        identity = _started_identity(hook_input=hook_input, identity=identity)
     target, access = resolve_target(tool.namespace, tool.name, tool.arguments)
     intent = call_intent(tool)
     context = ledger_context(hook_input=hook_input) if started_under is None else dict(started_under)
@@ -1734,7 +1741,8 @@ def _call_duration_ms(*, hook_input: Mapping[str, Any]) -> Optional[int]:
     or lies ahead, as after the clock was set back.
     """
     try:
-        path = start_time_path(call_identity(hook_input, normalize_tool_call(hook_input)).decision_id)
+        identity = call_identity(hook_input, normalize_tool_call(hook_input))
+        path = start_time_path(_started_identity(hook_input=hook_input, identity=identity).decision_id)
         text = path.read_text(encoding="utf-8")
     except Exception:
         return None
@@ -1835,6 +1843,41 @@ def _apply_investigation_reply(*, change: Tuple[str, str], deadline: float, hook
         ledger_warn(
             message=f"Mezmo ledger could not {action} investigation {investigation_id}: the session state was not written"
         )
+
+
+def _request_head(request_id: str) -> str:
+    """The part of a request id before its input hash: the session, turn and tool-use ids."""
+    return request_id.rsplit("#", 1)[0]
+
+
+def _started_identity(*, hook_input: Mapping[str, Any], identity: Any) -> Any:
+    """`identity` with the ids this call's start kept, when they are for the same session, turn and
+    tool use. Otherwise `identity` as it is. Never raises."""
+    try:
+        tool_use_id = hook_input.get("tool_use_id")
+        kept = _session_state(hook_input=hook_input).get(CALL_IDS_FIELD)
+        entry = kept.get(tool_use_id) if isinstance(kept, dict) and isinstance(tool_use_id, str) else None
+        if not isinstance(entry, dict):
+            return identity
+        decision_id, request_id = entry.get("decision_id"), entry.get("request_id")
+        if not isinstance(decision_id, str) or not isinstance(request_id, str) or not decision_id:
+            return identity
+        if _request_head(request_id) != _request_head(identity.request_id):
+            return identity
+        return identity._replace(decision_id=decision_id, request_id=request_id)
+    except Exception:
+        return identity
+
+
+def keep_call_ids(state: Dict[str, Any], *, event: Mapping[str, Any], tool_use_id: str) -> None:
+    """Keep a `started` event's ids in `state` under `tool_use_id`, newest last, at most
+    MAX_KEPT_CALL_IDS of them. A state change for update_session_state."""
+    kept = state.get(CALL_IDS_FIELD)
+    kept = dict(kept) if isinstance(kept, dict) else {}
+    kept.pop(tool_use_id, None)
+    extra = event["extra"]
+    kept[tool_use_id] = {"decision_id": extra["call_id"], "request_id": extra["request_id"]}
+    state[CALL_IDS_FIELD] = dict(list(kept.items())[-MAX_KEPT_CALL_IDS:])
 
 
 def _track_pending(
@@ -2095,19 +2138,6 @@ def _record_references(*, deadline: float, hook_input: Mapping[str, Any]) -> Non
         pass
 
 
-def _started_input(*, hook_input: Mapping[str, Any]) -> Mapping[str, Any]:
-    """`hook_input` with the input its start kept in the session state, for a call the hook
-    rewrote: its end then has the start's ids. As it is when nothing was kept. Never raises."""
-    try:
-        pending = _session_state(hook_input=hook_input).get(PENDING_CALLS_FIELD)
-        kept = pending.get(hook_input.get("tool_use_id")) if isinstance(pending, dict) else None
-        if isinstance(kept, dict) and isinstance(kept.get("tool_input"), dict):
-            return {**hook_input, "tool_input": kept["tool_input"]}
-    except Exception:
-        pass
-    return hook_input
-
-
 def _investigation_answer(*, event: Mapping[str, Any], started: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
     """PreToolUse's answer for one of the Mezmo server's investigation writes: its input with the
     hook's fields, or a deny for a number the session didn't give. None when the input can't be
@@ -2229,8 +2259,6 @@ def handle(event: Mapping[str, Any], *, ledger_http: Optional[LedgerHttp] = None
         if compacted:
             return _listed_calls(event=event)
         tool_name = _mezmo_tool_name(hook_input=event)
-        if name == "PostToolUse" and tool_name in REWRITTEN_TOOL_NAMES:
-            event = _started_input(hook_input=event)
         # Real monotonic time, so nothing a caller passes can stretch the deadline. From before the
         # events are built and the state written, so a slow git lookup or lock can't push the save
         # past main()'s timer.
@@ -2265,6 +2293,11 @@ def handle(event: Mapping[str, Any], *, ledger_http: Optional[LedgerHttp] = None
                 and str(event.get("tool_use_id")) not in exits and new_event.get("event") == "agent.tool_call.ran" \
                 and new_event.get("extra", {}).get("exit_status") is None
             _track_pending(awaiting_exit=awaiting, hook_input=event, update=update)
+            # The call's end, here and in the governance hook, pairs with these ids even when the
+            # input was rewritten in between.
+            tool_use_id = event.get("tool_use_id")
+            if new_event.get("event") == "agent.tool_call.started" and isinstance(tool_use_id, str) and tool_use_id:
+                update(partial(keep_call_ids, event=new_event, tool_use_id=tool_use_id))
         sent: List[LedgerSendResult] = []
         sent_caught_up: List[LedgerSendResult] = []
         outcome: Dict[str, Any] = {}

@@ -617,8 +617,9 @@ Claude, and the hook replaces any Claude sends. A number the session didn't give
 twice, denies the call with a reason. If the hook fails, the call goes out as Claude wrote it, and
 the tool refuses `cites` with its own message. The hook allows the four calls it rewrites: without
 an allow, auto mode refuses a call whose input a hook changed. Your deny and ask rules still apply
-to them, and Mezmo Governance still decides. After `/compact`, the hook lists the last 40 numbered
-calls for Claude again, so Claude can cite an earlier call without running it again.
+to them, and Mezmo Governance still decides. The call's ledger end and its line in the governance
+audit log keep the ids of the call as it was approved. After `/compact`, the hook lists the last 40
+numbered calls for Claude again, so Claude can cite an earlier call without running it again.
 
 ### References
 

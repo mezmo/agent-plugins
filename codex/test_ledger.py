@@ -67,8 +67,8 @@ DENY_STDOUT = (
     json.dumps(hook.deny_output(f"Mezmo Governance denied this exact tool call: {DENY_REASON}"), separators=(",", ":"))
     + "\n"
 ).encode()
-INVESTIGATION_ID = "inv_7c1e9b2a5d3f4e60"
-OTHER_INVESTIGATION_ID = "inv_0b9d2f4c6e8a1357"
+INVESTIGATION_ID = "6b1b0e91958c5c840b48fc68"
+OTHER_INVESTIGATION_ID = "6b1b0e91958c5c840b48fc69"
 DROP = object()
 
 
@@ -242,11 +242,26 @@ class FakeLedger:
         return [call for call in self.calls if call["resend"]]
 
 
+def scope_refusal(payload: Any) -> tuple[int, dict[str, Any]] | None:
+    """Mezmo Governance's 400 to an authorize request whose scope names an investigation by anything
+    but an ObjectId, or None."""
+    scope = payload.get("scope") if isinstance(payload, dict) else None
+    if isinstance(scope, dict) and "investigation_id" in scope \
+            and not re.fullmatch(r"[0-9a-f]{24}", str(scope["investigation_id"])):
+        return 400, {"code": "EINVAL", "message": "scope.investigation_id must be an ObjectId"}
+    return None
+
+
 class GovernanceHttp:
     def __init__(self, *answers: Any) -> None:
         self.answers = list(answers)
+        self.payloads: list[Any] = []
 
     def __call__(self, method: str, url: str, payload: Any, timeout: float) -> tuple[int, dict[str, Any]]:
+        self.payloads.append(payload)
+        refusal = scope_refusal(payload)
+        if refusal is not None:
+            return refusal
         answer = self.answers.pop(0)
         if isinstance(answer, BaseException):
             raise answer
@@ -289,7 +304,10 @@ def serve(recorder: Recorder, test: unittest.TestCase) -> str:
             if self.path.startswith("/governance/") and recorder.governance:
                 # Governance and the ledger share the API host.
                 time.sleep(recorder.delay)
-                if recorder.governance == "pending":
+                refusal = scope_refusal(json.loads(raw))
+                if refusal is not None:
+                    self.governance(*refusal)
+                elif recorder.governance == "pending":
                     self.governance(207, {"approved": False})
                 elif recorder.governance == "ended":
                     self.governance(401, {"code": "EACCOUNT", "status": 401, "message": "Unauthorized"})
@@ -904,14 +922,14 @@ class InvestigationTests(LedgerTestCase):
         del os.environ["MEZMO_GOVERNANCE_STATE_DIR"]
         self.assertEqual(ledger.session_state_path("session-1"), self.default_state_dir / "session-1.json")
 
-    def test_the_hook_writes_only_its_last_send_to_the_state(self) -> None:
+    def test_the_hook_writes_only_its_last_send_and_call_ids_to_the_state(self) -> None:
         path = ledger.session_state_path("session-1")
         self.assertFalse(ledger.record_governance_refusal(hook_input=hook_input(), ledger_http=self.fake(), outcome="denied", reason="No."))
         self.assertFalse(self.state_dir.exists())
         self.run_hook(hook_input("PreToolUse"))
         self.run_hook(hook_input("PostToolUse"))
         state = json.loads(path.read_text(encoding="utf-8"))
-        self.assertEqual(sorted(state), ["ledger_last_send", "session_id", "updated", "version"])
+        self.assertEqual(sorted(state), ["call_ids", "ledger_last_send", "session_id", "updated", "version"])
         self.write_state({"investigation": {"investigation_id": INVESTIGATION_ID}})
         self.run_hook(hook_input("PostToolUse"))
         state = json.loads(path.read_text(encoding="utf-8"))
@@ -1601,6 +1619,36 @@ class NumberedCallTests(LedgerTestCase):
             self.assertEqual(event["extra"]["decision_id"], decided)
         self.assertIn("duration_ms", ran["extra"])
         self.assertNotIn("pending_calls", json.loads(ledger.session_state_path("session-1").read_text(encoding="utf-8")))
+
+    def test_a_rewritten_calls_result_line_keeps_the_approvals_ids(self) -> None:
+        # Codex runs the ledger's PostToolUse beside governance's, so either can end first.
+        self.use_governance()
+        self.numbered(1)
+        for order in ("governance", "ledger"):
+            with self.subTest(first=order):
+                tool_use_id = f"finding-{order}-first"
+                before = investigation_call(
+                    "add_investigation_finding", "PreToolUse", tool_input={**self.FINDING, "cites": [1]},
+                    tool_use_id=tool_use_id,
+                )
+                fake = self.fake()
+                http = GovernanceHttp((200, {"approved": True}))
+                self.assertIsNone(hook.handle_event(before, http=http))
+                updated = self.updated(self.run_hook(before, fake))
+                after = investigation_call(
+                    "add_investigation_finding", tool_input=updated, answer={"state": "open"}, tool_use_id=tool_use_id,
+                )
+                self.assertNotEqual(identity(after), identity(before))
+                ends = [lambda: hook.handle_event(after), lambda: self.run_hook(after, fake)]
+                for end in ends if order == "governance" else reversed(ends):
+                    end()
+                lines = [json.loads(line) for line in self.audit_log.read_text(encoding="utf-8").splitlines()]
+                (approved,) = http.payloads
+                self.assertEqual(
+                    [(line["status"], line["decision_id"], line["request_id"])
+                     for line in lines if tool_use_id in line["request_id"]],
+                    [("observed", approved["decision_id"], approved["request_id"])],
+                )
 
     def test_a_failure_inside_the_rewrite_sends_the_call_unchanged(self) -> None:
         self.numbered(1)
@@ -3403,16 +3451,19 @@ CLAUDE_CODE_LEDGER_DEFINITIONS = (
     "_read_lines",
     "_reference",
     "_reference_string",
+    "_request_head",
     "_resend_ledger_events",
     "_response_object",
     "_retryable",
     "_skip_ledger_mcp_tool",
     "_spool_ledger_events",
     "_spool_locked",
+    "_started_identity",
     "drain_ledger_spool",
     "investigation_change",
     "investigation_reply",
     "_one_line",
+    "keep_call_ids",
     "key_fingerprint",
     "last_send",
     "ledger_context",
@@ -3424,8 +3475,10 @@ CLAUDE_CODE_LEDGER_DEFINITIONS = (
     "save_ledger_events",
     "send_ledger_events",
     "tool_references",
+    "CALL_IDS_FIELD",
     "HOOK_INPUT_FIELDS",
     "INVESTIGATION_TOOL_NAMES",
+    "MAX_KEPT_CALL_IDS",
     "MAX_COPY_TITLE_CHARACTERS",
     "MAX_LISTED_ARGUMENT_CHARACTERS",
     "MAX_LISTED_CALLS",
