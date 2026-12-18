@@ -604,11 +604,17 @@ function mcpUrl(config: Record<string, unknown>, agent?: string): string | null 
 }
 
 // Whether the person set either variable (or OpenCode plugin option): then the plugin reads those, as before
-// setup, and not the saved settings (mezmo_agent_ledger.saved_settings).
+// setup, and not the saved settings (mezmo_agent_ledger.saved_settings). An option counts once it is given,
+// whatever its value: OpenCode turns a {file:} or {env:} reference that does not resolve into "", and the
+// client blocks such a call (options.test.ts); the saved settings must not let it run. An empty variable
+// counts as unset, as the Python hooks read one (governance_hook._setting).
 export function variablesSet(options?: Record<string, unknown>): boolean {
   return GOVERNANCE_VARIABLES.some((name) => {
-    const value = options?.[name] ?? process.env[name];
-    return (typeof value === "string" || typeof value === "number") && String(value).trim() !== "";
+    if (options !== undefined && options !== null && Object.hasOwn(options, name) && options[name] !== undefined) {
+      return true;
+    }
+    const value = process.env[name];
+    return typeof value === "string" && value.trim() !== "";
   });
 }
 

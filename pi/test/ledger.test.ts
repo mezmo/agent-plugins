@@ -246,6 +246,17 @@ test("governance follows the saved settings as the Python hooks do (saved_settin
     delete process.env.MEZMO_GOVERNANCE_URL;
   }
   assert.equal(await withHome(on, port, () => savedGovernance({ MEZMO_GOVERNANCE_TOKEN: "x" }, "pi")), null);
+  // An option given counts whatever its value: OpenCode makes an unresolved reference "", which must block.
+  for (const value of ["", "  ", null, {}]) {
+    assert.equal(await withHome(off, port, () => savedGovernance({ MEZMO_GOVERNANCE_TOKEN: value }, "pi")), null);
+  }
+  // An empty variable counts as unset, as the Python hooks read one (governance_hook._setting).
+  process.env.MEZMO_GOVERNANCE_TOKEN = " ";
+  try {
+    assert.deepEqual(await withHome(off, port, () => savedGovernance(undefined, "pi")), { on: false });
+  } finally {
+    delete process.env.MEZMO_GOVERNANCE_TOKEN;
+  }
   // No settings: the variables, as before setup.
   const empty = await mkdtemp(join(tmpdir(), "mezmo-ledger-"));
   assert.equal(await withHome(empty, port, () => savedGovernance(undefined, "pi")), null);

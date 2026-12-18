@@ -188,3 +188,54 @@ test("a token setup swaps in is sent at once, from a key file or the keychain (s
     assert.equal(await sent(), `${store}: Ledger sts_fake-account-B-0002 Governance sts_fake-account-B-0002`);
   }
 });
+
+test("a plugin option given but empty or unusable blocks, even with governance off in the saved settings", async () => {
+  // OpenCode turns a {file:} or {env:} reference that does not resolve into "". Such an option was read as
+  // unset, so the saved settings (governance off) let the call run where it must block (options.test.ts).
+  const host = "api.example.test";
+  const save = async (home: string) => {
+    await mkdir(join(home, ".mezmo", "keys"), { recursive: true, mode: 0o700 });
+    const config = {
+      ledger: true,
+      key_store: "file",
+      governance: { [host]: false },
+      agent_mcp_urls: { opencode: "https://mcp.example.test/mcp" },
+    };
+    await writeFile(join(home, ".mezmo", "config.json"), JSON.stringify(config));
+  };
+  for (const name of ["MEZMO_GOVERNANCE_TOKEN", "MEZMO_GOVERNANCE_URL"]) {
+    for (const value of ["", "  ", null, {}]) {
+      const label = `${name}=${JSON.stringify(value)}`;
+      await withFakeMezmo(mezmoWithLedger(true, []), async (audit) => {
+        await save(join(audit, ".."));
+        delete process.env.MEZMO_GOVERNANCE_URL;
+        delete process.env.MEZMO_GOVERNANCE_TOKEN;
+        const options = { [name]: value };
+        const v1 = await MezmoGovernance(undefined, options);
+        await assert.rejects(
+          v1["tool.execute.before"]({ tool: "bash", sessionID: "s", callID: "c" }, { args: { command: "ls" } }),
+          /could not authorize.*is required/,
+          `1.x ${label}`,
+        );
+        const hooks: Record<string, (event: any) => Promise<void>> = {};
+        await plugin.setup({
+          options,
+          tool: { hook: async (hook: string, callback: (event: any) => Promise<void>) => void (hooks[hook] = callback) },
+        } as any);
+        await assert.rejects(
+          hooks["execute.before"]({ tool: "shell", sessionID: "s", id: "c", input: { command: "ls" } }),
+          /could not authorize.*is required/,
+          `2.x ${label}`,
+        );
+      });
+    }
+  }
+  // The control: with no option at all, the saved settings govern, and governance off lets the call run.
+  await withFakeMezmo(mezmoWithLedger(true, []), async (audit) => {
+    await save(join(audit, ".."));
+    delete process.env.MEZMO_GOVERNANCE_URL;
+    delete process.env.MEZMO_GOVERNANCE_TOKEN;
+    const v1 = await MezmoGovernance(undefined, {});
+    await v1["tool.execute.before"]({ tool: "bash", sessionID: "s", callID: "c" }, { args: { command: "ls" } });
+  });
+});
