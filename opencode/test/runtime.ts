@@ -15,7 +15,13 @@ export type FakeFetch = (url: string, init?: { body?: string }) => Promise<unkno
 export async function withFakeMezmo(fetchImpl: FakeFetch, fn: (audit: string) => Promise<void>) {
   const dir = await mkdtemp(join(tmpdir(), "mezmo-gov-oc-"));
   const audit = join(dir, "audit.jsonl");
-  const values: Record<string, string> = { ...ENV, MEZMO_GOVERNANCE_AUDIT_LOG: audit };
+  // HOME is the temporary folder: the Ledger reads ~/.mezmo, which holds nothing there unless a test saves it.
+  const values: Record<string, string> = {
+    ...ENV,
+    MEZMO_GOVERNANCE_AUDIT_LOG: audit,
+    HOME: dir,
+    MEZMO_MCP_URL: "https://mcp.example.test/mcp",
+  };
   const previous = new Map<string, string | undefined>();
   for (const [key, value] of Object.entries(values)) {
     previous.set(key, process.env[key]);
