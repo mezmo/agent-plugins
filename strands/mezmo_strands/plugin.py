@@ -37,6 +37,7 @@ from .investigation import (
     recorded_text,
     result_text,
 )
+from .outbox import Outbox, sort_reply
 from .references import read_references
 
 LOG = logging.getLogger(__name__)
@@ -45,6 +46,7 @@ VERSION = "0.2.0"
 LEDGER_APPLICATION = "mezmo-strands-plugin"
 DEFAULT_MCP_URL = "https://mcp.mezmo.com/mcp"
 AUDIT_TIMEOUT = 3.0
+LEDGER_HTTP: dict[str, Any] = {"timeout": AUDIT_TIMEOUT, "follow_redirects": False, "trust_env": False}
 MAX_MESSAGE_CHARACTERS = 200
 MAX_STEP_CHARACTERS = 2000
 # How a call's last message ends. Its first only names the call, which Mezmo shows as what it was for.
@@ -140,6 +142,7 @@ class MezmoStrands(Plugin):
         self._record_arguments = record_arguments
         self._keep_output_for = tuple(keep_output_for)
         self._record_steps = record_steps
+        self._outbox = Outbox(self._post_again)
         super().__init__()
 
     @classmethod
@@ -153,6 +156,12 @@ class MezmoStrands(Plugin):
             ledger_token=os.environ["MEZMO_PERSONAL_ACCESS_TOKEN"] if ledger else None,
             **kwargs,
         )
+
+    def flush(self, timeout: float = 3.0) -> bool:
+        """Send the Ledger events that did not get through now, for up to ``timeout`` seconds. Returns whether none is
+        left. They are sent in the background anyway: call this only before the process is frozen or killed, and in
+        async code as ``await asyncio.to_thread(mezmo.flush)``, since it blocks."""
+        return self._outbox.flush(timeout)
 
     def init_agent(self, agent) -> None:
         session = AgentSession(self._investigation_id)
@@ -362,7 +371,7 @@ class MezmoStrands(Plugin):
         self, *, session_id: str, event: str, entity_type: str, entity_id: str, message: str,
         extra: dict[str, Any], investigation_id: str | None, timestamp: str | None = None,
     ) -> None:
-        """Send one Ledger event. A failure is logged and never reaches the agent."""
+        """Send one Ledger event. A failure is logged and never reaches the agent, and is tried again if that can help."""
         record = {
             "actor": {"type": "agent", "pk": f"{client.AGENT}:{session_id}"},
             "application": {"name": LEDGER_APPLICATION, "version": VERSION},
@@ -375,23 +384,38 @@ class MezmoStrands(Plugin):
         about = extra.get("call_id", session_id)
 
         async def send():
-            async with httpx.AsyncClient(timeout=AUDIT_TIMEOUT, follow_redirects=False, trust_env=False) as http:
-                return await http.post(
-                    self._base + "/v1/audit/events", json=[record],
-                    headers={"Authorization": client.authorization_header(self._ledger_token)},
-                )
+            async with httpx.AsyncClient(**LEDGER_HTTP) as http:
+                return await http.post(**self._ledger_request([record]))
 
         try:
-            response = await asyncio.wait_for(send(), AUDIT_TIMEOUT)
-            if response.status_code == 207:
-                confirmed = any(
-                    isinstance(item, dict) and item.get("index") == 0
-                    and item.get("status") in {"accepted", "duplicate"}
-                    for item in response.json().get("events", [])
-                )
-            else:
-                confirmed = 200 <= response.status_code < 300
-            if not confirmed:
-                LOG.warning("Mezmo Ledger did not accept %s for %s (HTTP %s)", event, about, response.status_code)
+            try:
+                response = await asyncio.wait_for(send(), AUDIT_TIMEOUT)
+            except (httpx.TransportError, asyncio.TimeoutError):
+                # Ledger may have it. It shows two copies as one call or step, and a lost one as a gap.
+                LOG.warning("Mezmo Ledger did not confirm %s for %s. It will be sent again", event, about)
+                self._outbox.keep(record, None)
+                return
+            again, refused = sort_reply(response, [record])
+            if again:
+                LOG.warning("Mezmo Ledger did not accept %s for %s (HTTP %s). It will be sent again",
+                            event, about, response.status_code)
+                self._outbox.keep(record, response)
+            elif refused:
+                LOG.warning("Mezmo Ledger did not accept %s for %s (HTTP %s). It is lost",
+                            event, about, response.status_code)
         except Exception:
-            LOG.warning("Mezmo Ledger did not confirm %s for %s", event, about)
+            LOG.warning("Mezmo Ledger could not be sent %s for %s. It is lost", event, about)
+
+    def _ledger_request(self, events: list[dict[str, Any]]) -> dict[str, Any]:
+        return {
+            "url": self._base + "/v1/audit/events", "json": events,
+            "headers": {"Authorization": client.authorization_header(self._ledger_token)},
+        }
+
+    def _post_again(self, events: list[dict[str, Any]]) -> httpx.Response | None:
+        """Send events from the outbox's thread. None when there was no answer."""
+        try:
+            with httpx.Client(**LEDGER_HTTP) as http:
+                return http.post(**self._ledger_request(events))
+        except Exception:
+            return None
