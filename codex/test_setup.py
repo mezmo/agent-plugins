@@ -1313,6 +1313,20 @@ class ReviewFixTests(NonInteractiveCase):
         self.assertIn("can't be read", text)
         self.assertEqual((self.dir / "config.json").read_text(), "{broken")
 
+    def test_a_config_naming_a_key_twice_is_unreadable_and_never_replaced(self) -> None:
+        # json.loads keeps the last of two keys, so a rewrite dropped the first: two agent_mcp_urls objects
+        # lost one's agents.
+        self.dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        before = '{"ledger": true, "agent_mcp_urls": {"cursor": "u"}, "agent_mcp_urls": {"goose": "v"}}'
+        (self.dir / "config.json").write_text(before)
+        with redirect_stderr(StringIO()) as warned:
+            self.assertEqual(mezmo_settings.read_config(), {"unreadable": True})
+        self.assertIn('the key "agent_mcp_urls" appears twice', warned.getvalue())
+        code, text = self.main("--key-file", str(self.key_file()), "--delete-key-file")
+        self.assertEqual(code, 1)
+        self.assertIn("can't be read", text)
+        self.assertEqual((self.dir / "config.json").read_text(), before)
+
     def test_a_poll_keeps_the_url_its_run_started_with(self) -> None:
         import mezmo_governance_hook as hook
         import support_settings

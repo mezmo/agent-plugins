@@ -125,12 +125,23 @@ def config_path() -> Path:
     return settings_dir() / "config.json"
 
 
+def no_duplicate_keys(pairs: list) -> dict:
+    """A JSON object, refused when it names a key twice: json.loads keeps only the last, and a rewrite would drop
+    the others (two agent_mcp_urls objects would lose one's agents)."""
+    data: dict = {}
+    for key, value in pairs:
+        if key in data:
+            raise ValueError(f"the key {json.dumps(key)} appears twice")
+        data[key] = value
+    return data
+
+
 def read_config() -> Optional[dict]:
-    """config.json as a dict; None when it is missing (never set up). An unreadable one warns and reads
-    as {"unreadable": True}: set up, ledger off, governance on, so governance fails closed."""
+    """config.json as a dict; None when it is missing (never set up). An unreadable one, or one naming a key twice,
+    warns and reads as {"unreadable": True}: set up, ledger off, governance on, so governance fails closed."""
     path = config_path()
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=no_duplicate_keys)
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as error:
