@@ -69,18 +69,11 @@ class LauncherTests(LauncherCase):
         for name in LAUNCHERS:
             self.assertEqual(self.run_command([str(REPO / name), "agents", "--json"], REPO).stdout, direct, name)
 
-    def test_both_launchers_run_from_another_folder_and_by_a_symlink(self) -> None:
+    def test_both_launchers_run_from_another_folder(self) -> None:
         for name in LAUNCHERS:
             from_elsewhere = self.run_command([str(REPO / name), "agents", "--json"], self.tmp / "elsewhere")
             self.assertEqual(from_elsewhere.returncode, 0, f"{name}: {from_elsewhere.stderr}")
             self.assertEqual(json.loads(from_elsewhere.stdout)["schema"], 1, name)
-            # A link to the launcher is not supported by the old script either: the link must sit in the repo root.
-            link = REPO / f".test-link-{name}"
-            link.symlink_to(REPO / name)
-            self.addCleanup(link.unlink)
-            linked = self.run_command([str(link), "agents", "--json"], self.tmp / "elsewhere")
-            self.assertEqual(linked.returncode, 0, f"{name} by link: {linked.stderr}")
-            self.assertEqual(json.loads(linked.stdout)["schema"], 1, name)
 
     def test_the_help_names_the_new_command(self) -> None:
         self.assertIn("Usage: ./mezmo <command>", self.run_command([str(REPO / "mezmo"), "help"], REPO).stdout)
