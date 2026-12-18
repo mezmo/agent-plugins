@@ -721,7 +721,13 @@ class LedgerPairTests(unittest.TestCase):
         for host, key in (("api.a.test", "KEY-A"), ("api.b.test", "KEY-B")):
             (keys / f"{host}.pat").write_text(key + "\n")
             (keys / f"{host}.pat").chmod(0o600)
-        patcher = mock.patch.dict(os.environ, {"HOME": str(home)})
+        # The governance hook binds its session folder from HOME when it is first imported, which an earlier
+        # test may have done with the developer's own home: name every folder it writes or reads outright.
+        state = home / ".mezmo" / "governance"
+        patcher = mock.patch.dict(os.environ, {
+            "HOME": str(home), "MEZMO_GOVERNANCE_STATE_DIR": str(state),
+            "MEZMO_GOVERNANCE_AUDIT_LOG": str(state / "audit.jsonl"),
+            "MEZMO_LEDGER_SPOOL": str(home / ".mezmo" / "ledger-spool.jsonl")})
         patcher.start()
         self.addCleanup(patcher.stop)
         mezmo_settings._cached_key.cache_clear()
