@@ -452,6 +452,45 @@ class SessionTest(unittest.TestCase):
         _, after, _ = self.run_agent(("inspect", {}), snapshot=first.take_snapshot(preset="session"))
         self.assertEqual({event.get("investigation_id") for event in after}, {None})
 
+    def test_a_snapshot_loaded_into_the_same_agent_brings_back_what_it_held(self):
+        mezmo = mcp_client(
+            open_investigation=[joined(FIRST), joined(SECOND)], add_investigation_finding={"state": "open"},
+            close_investigation={"investigation_id": FIRST, "state": "closed"},
+            mezmo_memory_brief={"records": [{"id": "lesson-1", "type": "lesson", "version": 1}]},
+        )
+        with server() as (url, requests):
+            agent = Agent(
+                model=Calls(), tools=[inspect, *mezmo.tools], callback_handler=None,
+                plugins=[MezmoStrands(mcp_url=url, ledger_token="ledger-key", mezmo_mcp=mezmo, record_arguments=True)],
+            )
+
+            def go_on(*calls):
+                agent.model.calls, sent = list(calls), len(requests)
+                agent("Work the incident.")
+                return [request[3][0] for request in requests[sent:]]
+
+            session_id = go_on(("inspect", {}))[0]["extra"]["session_id"]
+            before = agent.take_snapshot(preset="session")
+            go_on(("open_investigation", {}), ("inspect", {"service": "old"}))
+            during = agent.take_snapshot(preset="session")
+            for left_by in ("close_investigation", "open_investigation"):
+                with self.subTest(left_by=left_by):
+                    go_on((left_by, {}), ("mezmo_memory_brief", {}), ("inspect", {"service": "other"}))
+                    agent.load_snapshot(during)
+                    events = go_on(("inspect", {"service": "new"}), ("add_investigation_finding", {"cites": [1, 2]}))
+                    self.assertEqual({event.get("investigation_id") for event in events}, {FIRST})
+                    self.assertEqual({event["extra"]["session_id"] for event in events}, {session_id})
+                    self.assertFalse([event for event in events if "references" in event["extra"]])
+                    cited = mezmo.call_tool_async.await_args.kwargs["arguments"]["calls"]
+                    self.assertEqual([json.loads(call["arguments"])["service"] for call in cited], ["old", "new"])
+            with self.subTest("a snapshot from before the investigation"):
+                go_on(("mezmo_memory_brief", {}))
+                agent.load_snapshot(before)
+                events = go_on(("inspect", {}))
+                self.assertEqual({event.get("investigation_id") for event in events}, {None})
+                self.assertEqual({event["extra"]["session_id"] for event in events}, {session_id})
+                self.assertFalse([event for event in events if "references" in event["extra"]])
+
     def test_an_investigation_given_at_setup_wins_over_a_saved_one(self):
         first, _, _ = self.run_agent(("open_investigation", {}))
         _, after, _ = self.run_agent(("inspect", {}), snapshot=first.take_snapshot(preset="session"),
@@ -484,10 +523,14 @@ class SessionTest(unittest.TestCase):
 
         agent = Agent(model=Calls(), callback_handler=None)
         session = AgentSession()
+        session.restore(agent.state)
         for _ in range(60):
             last = session.number({"arguments": "a" * 4096, "output": "b" * 4096}, [])
         session.save(agent.state)
         self.assertLess(len(json.dumps(agent.state.get())), MAX_SAVED_CHARACTERS * 1.1)
+        # The agent that made them can still cite them all.
+        session.restore(agent.state)
+        self.assertEqual(len(session.cited({"cites": [1, last]})), 2)
         restored = AgentSession()
         restored.restore(agent.state)
         self.assertEqual(len(restored.cited({"cites": [last]})), 1)
