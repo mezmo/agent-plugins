@@ -1,4 +1,5 @@
 import asyncio
+import atexit
 import importlib.util
 import json
 import threading
@@ -17,7 +18,12 @@ from strands.plugins import Plugin
 from strands.tools.mcp import MCPAgentTool
 from mcp.types import Tool as MCPTool
 
-from mezmo_strands import CatalogSyncError, MezmoStrands
+from mezmo_strands import CatalogSyncError, MezmoStrands, outbox
+
+
+def setUpModule():
+    # These tests' servers are gone when the process ends, so there is nobody to send kept events to.
+    atexit.unregister(outbox.flush_at_exit)
 
 
 class OneCall(Model):
@@ -49,15 +55,18 @@ class OneCall(Model):
 
 
 @contextmanager
-def server(verdict="allow", audit_status=202, audit_body=None, catalog_status=202, denied_pairs=()):
-    requests = []
+def server(verdict="allow", audit_status=202, audit_body=None, catalog_status=202, denied_pairs=(), audit_replies=()):
+    """``audit_replies`` are (status, body, headers) for the first Ledger requests, before ``audit_status``."""
+    requests, first_replies = [], list(audit_replies)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
-        def reply(self, status, content):
+        def reply(self, status, content, headers=None):
             self.send_response(status)
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
             self.send_header("Content-Type", "application/json")
             if status == 302:
                 self.send_header("Location", "/must-not-follow")
@@ -68,7 +77,7 @@ def server(verdict="allow", audit_status=202, audit_body=None, catalog_status=20
             data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.append((self.command, self.path, self.headers.get("Authorization"), data))
             if self.path == "/v1/audit/events":
-                self.reply(audit_status, audit_body or {})
+                self.reply(*(first_replies.pop(0) if first_replies else (audit_status, audit_body or {})))
                 return
             if self.path == "/v3/governance/catalog":
                 self.reply(catalog_status, {})
