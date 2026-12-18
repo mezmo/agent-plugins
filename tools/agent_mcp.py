@@ -21,7 +21,7 @@ import re
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
-from typing import Any, Callable, List, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "codex"))
 import mezmo_settings  # noqa: E402
@@ -534,99 +534,128 @@ def _yaml_servers(path: Path, text: str, key: str) -> _YamlServers:
     return _YamlServers(lines, header, False, end, child, mezmo, block)
 
 
-def _yaml_field(lines: List[str], name: str) -> Optional[str]:
-    """The last `name: value` among lines, unquoted."""
-    found = None
-    for line in lines:
+class _YamlField(NamedTuple):
+    key: int  # the key's line among the entry's lines
+    value: str  # what follows the colon on that line, stripped
+    below: List[int]  # the lines under it up to the next field: deeper ones, and sequence items at its indent
+
+
+def _yaml_entry(block: List[str]) -> Optional[Dict[str, _YamlField]]:
+    """The top-level fields of a mezmo entry, from its lines below its key, by name. Each field's lines are its
+    own, so a key inside a description or under headers is never read as the entry's. None when the lines are no
+    plain block mapping setup reads with confidence: a line at the fields' indent that is no key, a deeper line
+    before the first key, or a name given twice."""
+    content = [i for i, line in enumerate(block) if _yaml_content(line)]
+    if not content:
+        return {}
+    indent = min(_yaml_indent(block[i]) for i in content)
+    fields: Dict[str, _YamlField] = {}
+    current: Optional[str] = None
+    for i, line in enumerate(block):
+        if not line.strip():
+            continue
+        if _yaml_indent(line) > indent or (_yaml_item(line) and _yaml_indent(line) == indent):
+            if current is None:
+                return None
+            fields[current].below.append(i)
+            continue
+        if not _yaml_content(line):
+            continue  # a comment at the fields' indent
         match = YAML_KEY.match(line.rstrip("\n"))
-        if match and _yaml_scalar(match.group(2)) == name and match.group(3):
-            found = _yaml_scalar(match.group(3))
-    return found
+        if match is None:
+            return None
+        name = _yaml_scalar(match.group(2))
+        if name in fields:
+            return None
+        fields[name] = _YamlField(i, (match.group(3) or "").strip(), [])
+        current = name
+    return fields
+
+
+def _yaml_bare(value: str) -> str:
+    """A field's value on its key's line without a trailing comment; a comment alone is no value."""
+    value = value.strip()
+    if value.startswith("#"):
+        return ""
+    return value if value.startswith(("'", '"')) else re.sub(r"\s+#.*$", "", value)
+
+
+def _yaml_uri(block: List[str], field: _YamlField) -> Optional[Tuple[str, ...]]:
+    """The entry's own URL field: its one-line value, or each line of a value folded onto the lines below it
+    (`uri: >-`, or on the next line), unquoted. None for one that is not a scalar, such as a mapping."""
+    value = _yaml_bare(field.value)
+    folded = value.startswith(("|", ">"))
+    lines = [block[i].strip() for i in field.below if folded or _yaml_content(block[i])]
+    if value and not folded:
+        return (_yaml_scalar(value),) if not lines else None
+    if not folded and any(YAML_KEY.match(block[i].rstrip("\n")) or _yaml_item(block[i])
+                          for i in field.below if _yaml_content(block[i])):
+        return None
+    texts = tuple(line if line.startswith("#") else _yaml_scalar(line) for line in lines)
+    return texts or None
+
+
+def _yaml_headers(block: List[str], field: _YamlField) -> Optional[Dict[str, Tuple[int, str]]]:
+    """The entry's headers mapping: name -> (its line, its value). None when it is no plain block mapping of
+    one-line values: flow style, a sequence, a nested block, a name given twice."""
+    rows = [i for i in field.below if _yaml_content(block[i])]
+    value = _yaml_bare(field.value)
+    if value == "{}" and not rows:
+        return {}
+    if value:
+        return None
+    headers: Dict[str, Tuple[int, str]] = {}
+    for i in rows:
+        match = YAML_KEY.match(block[i].rstrip("\n"))
+        if _yaml_indent(block[i]) != _yaml_indent(block[rows[0]]) or match is None or _yaml_item(block[i]):
+            return None
+        name, raw = _yaml_scalar(match.group(2)), _yaml_bare(match.group(3) or "")
+        if name in headers or not raw or raw.startswith(("|", ">", "{", "[", "&", "*", "!")):
+            return None
+        headers[name] = (i, _yaml_scalar(raw))
+    return headers
+
+
+class _GooseEntry(NamedTuple):
+    fields: Dict[str, _YamlField]
+    uri: Tuple[str, ...]
+    headers: Dict[str, Tuple[int, str]]
+
+
+def _goose_entry(block: List[str], url_key: str) -> Optional[_GooseEntry]:
+    """The entry read structurally (_yaml_entry): its own URL and headers. None when any of the three can't be
+    read with confidence."""
+    fields = _yaml_entry(block)
+    if fields is None or url_key not in fields:
+        return None
+    uri = _yaml_uri(block, fields[url_key])
+    headers = _yaml_headers(block, fields["headers"]) if "headers" in fields else {}
+    if uri is None or headers is None:
+        return None
+    return _GooseEntry(fields, uri, headers)
 
 
 def _yaml_owned(agent: McpAgent, found: _YamlServers) -> bool:
     if found.mezmo is None or not found.mezmo_block:
         return False
-    block = found.lines[found.mezmo[0] + 1:found.mezmo[1]]
-    return _setup_auth(agent, _yaml_field(block, "Authorization"), _yaml_texts(block, agent.url_key))
+    entry = _goose_entry(found.lines[found.mezmo[0] + 1:found.mezmo[1]], agent.url_key)
+    if entry is None:
+        return False
+    auth = entry.headers["Authorization"][1] if "Authorization" in entry.headers else None
+    return _setup_auth(agent, auth, entry.uri)
 
 
-def _yaml_texts(lines: List[str], name: str) -> Tuple[str, ...]:
-    """The text of the last `name:` field among lines: its one-line value, or each line of a value folded onto the
-    lines below it (`uri: >-`, or on the next line), unquoted."""
-    at = None
-    for i, line in enumerate(lines):
-        match = YAML_KEY.match(line.rstrip("\n"))
-        if match and _yaml_scalar(match.group(2)) == name:
-            at = i
-    if at is None:
-        return ()
-    value = (YAML_KEY.match(lines[at].rstrip("\n")).group(3) or "").strip()  # type: ignore[union-attr]
-    if value and not value.startswith(("|", ">", "#")):
-        return (_yaml_scalar(value),)
-    indent = _yaml_indent(lines[at])
-    texts = []
-    for line in lines[at + 1:]:
-        if line.strip() and _yaml_indent(line) <= indent:
-            break
-        if line.strip():
-            texts.append(_yaml_scalar(line.strip()) if not line.strip().startswith("#") else line.strip())
-    return tuple(texts)
-
-
-def _yaml_header_names(block: List[str]) -> Optional[List[str]]:
-    """The names of the headers in setup's mezmo entry other than Authorization, from the entry's lines below its
-    key; None when they can't be read as a plain block mapping (flow style, a sequence, a key setup can't parse)."""
-    fields = [line for line in block if _yaml_content(line)]
-    if not fields:
-        return []
-    indent = min(_yaml_indent(line) for line in fields)
-    names: Optional[List[str]] = None
-    below: Optional[int] = None
-    for line in fields:
-        match = YAML_KEY.match(line.rstrip("\n"))
-        if _yaml_indent(line) <= indent:
-            if names is not None:
-                break
-            if match and not _yaml_item(line) and _yaml_scalar(match.group(2)) == "headers":
-                value = (match.group(3) or "").strip()
-                if value and not value.startswith("#"):
-                    return None
-                names = []
-            continue
-        if names is None:
-            continue
-        below = _yaml_indent(line) if below is None else below
-        if _yaml_indent(line) > below:
-            continue  # a value folded onto the lines below its header
-        if match is None or _yaml_item(line):
-            return None
-        names.append(_yaml_scalar(match.group(2)))
-    return [name for name in names or [] if name != "Authorization"]
-
-
-def _yaml_held(block: List[str]) -> Optional[List[str]]:
-    """As _json_held, for Goose's entry lines below its key; None when its headers can't be read. A field holds a
-    credential with a value on its line other than an empty or off one, or with lines below it."""
-    names = _yaml_header_names(block)
-    if names is None:
-        return None
-    held = [f"header {json.dumps(name)}" for name in names]
-    fields = [i for i, line in enumerate(block) if _yaml_content(line)]
-    if not fields:
-        return held
-    indent = min(_yaml_indent(block[i]) for i in fields)
-    for at, i in enumerate(fields):
-        match = YAML_KEY.match(block[i].rstrip("\n"))
-        if _yaml_indent(block[i]) != indent or match is None or _yaml_item(block[i]):
-            continue
-        name = _yaml_scalar(match.group(2))
+def _yaml_held(block: List[str], entry: _GooseEntry) -> List[str]:
+    """As _json_held, for Goose's entry: each header but Authorization, and each credential field with a value on
+    its line other than an empty or off one, or with lines below it."""
+    held = [f"header {json.dumps(name)}" for name in entry.headers if name != "Authorization"]
+    for name, field in entry.fields.items():
         if name.lower() not in CREDENTIAL_FIELDS:
             continue
-        value = re.sub(r"(^|\s+)#.*$", "", (match.group(3) or "").strip()).strip()
-        below = at + 1 < len(fields) and _yaml_indent(block[fields[at + 1]]) > indent
-        if below if value in ("", "|", ">", "|-", ">-") else value not in ("false", "False", "null", "~", "{}", "[]",
-                                                                       "''", '""'):
+        value = _yaml_bare(field.value)
+        below = any(block[i].strip() for i in field.below)
+        if below if value in ("", "|", ">", "|-", ">-", "|+", ">+") else value not in (
+                "false", "False", "null", "~", "{}", "[]", "''", '""'):
             held.append(f"field {json.dumps(name)}")
     return held
 
@@ -665,37 +694,38 @@ def _yaml_set_field(lines: List[str], block: Tuple[int, int], name: str, value: 
     lines.insert(start + 1, f"{' ' * indent}{name}: {json.dumps(value)}\n")
 
 
-def _yaml_renamed(lines: List[str], variable: str) -> List[str]:
-    """Setup's own entry lines with its token variable renamed to variable: only the Authorization reference and
-    the env_keys element that names the same variable. The person's other fields, such as a header that names a
-    similar variable, stay as they are."""
-    auth = _yaml_field(lines, "Authorization") or ""
+def _yaml_renamed(lines: List[str], variable: str, url_key: str) -> List[str]:
+    """Setup's own entry lines with its token variable renamed to variable: only headers.Authorization's reference
+    and the env_keys element that names the same variable, found structurally (_goose_entry). The person's other
+    fields, such as a description that quotes either, stay as they are."""
+    entry = _goose_entry(lines, url_key)
+    if entry is None or "Authorization" not in entry.headers:
+        return lines
+    at, auth = entry.headers["Authorization"]
     found = TOKEN_NAME.search(auth)
     if found is None:
         return lines
     old = found.group(0)
     whole = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(old) + r"(?![A-Za-z0-9_])")
     renamed = list(lines)
-    keys_indent = None
-    for i, line in enumerate(lines):
-        match = YAML_KEY.match(line.rstrip("\n"))
-        if match and not _yaml_item(line):
-            name = _yaml_scalar(match.group(2))
-            keys_indent = _yaml_indent(line) if name == "env_keys" else None
-            if name == "Authorization" and _yaml_scalar(match.group(3) or "") == auth:
-                renamed[i] = whole.sub(variable, line)
-            elif name == "env_keys" and (match.group(3) or "").strip().startswith("["):
-                items = (match.group(3) or "").strip()
-                kept = [part for part in items[1:].split("]", 1)[0].split(",")]
-                if any(_yaml_scalar(part) == old for part in kept):
-                    renamed[i] = line.replace(items, "[" + ",".join(
-                        whole.sub(variable, part) if _yaml_scalar(part) == old else part for part in kept)
-                        + "]" + items.split("]", 1)[1], 1)
-        elif keys_indent is not None and _yaml_item(line) and _yaml_indent(line) >= keys_indent:
-            if _yaml_scalar(line.strip()[1:]) == old:
-                renamed[i] = whole.sub(variable, line)
-        elif _yaml_content(line) and _yaml_indent(line) <= (keys_indent if keys_indent is not None else -1):
-            keys_indent = None
+    renamed[at] = whole.sub(variable, lines[at])
+    keys = entry.fields.get("env_keys")
+    if keys is None:
+        return renamed
+    items = _yaml_bare(keys.value)
+    if items.startswith("["):
+        kept = items[1:].split("]", 1)[0].split(",")
+        if any(_yaml_scalar(part) == old for part in kept):
+            line = lines[keys.key]
+            renamed[keys.key] = line.replace(items, "[" + ",".join(
+                whole.sub(variable, part) if _yaml_scalar(part) == old else part for part in kept)
+                + "]" + items.split("]", 1)[1], 1)
+        return renamed
+    rows = [i for i in keys.below if _yaml_content(lines[i])]
+    for i in rows:
+        if _yaml_item(lines[i]) and _yaml_indent(lines[i]) == _yaml_indent(lines[rows[0]]) and \
+                _yaml_scalar(lines[i].strip()[1:]) == old:
+            renamed[i] = whole.sub(variable, lines[i])
     return renamed
 
 
@@ -703,6 +733,10 @@ def yaml_set(path: Path, agent: McpAgent, entry: dict) -> str:
     """path's text with the agent's servers key holding setup's mezmo entry. Raises SettingsError."""
     found = _yaml_servers(path, _read_yaml(path), agent.servers[0])
     lines = list(found.lines)
+    if found.mezmo is not None and found.mezmo_block and \
+            _goose_entry(found.lines[found.mezmo[0] + 1:found.mezmo[1]], agent.url_key) is None:
+        raise SettingsError(f"{path}: setup can't read its mezmo entry with confidence (a field given twice, or a"
+                            f" {agent.url_key} or headers that is not a plain value or mapping); nothing was changed")
     if found.mezmo is not None and not _yaml_owned(agent, found):
         raise SettingsError(f"{path} already has an MCP server named mezmo that setup did not write; nothing was"
                             " changed")
@@ -714,17 +748,20 @@ def yaml_set(path: Path, agent: McpAgent, entry: dict) -> str:
         # Setup's own entry: only its URL and token variable change; the person's other fields, such as
         # enabled: false, stay. The variable is named for the environment, in the header and env_keys alike.
         block = found.lines[found.mezmo[0] + 1:found.mezmo[1]]
-        olds = _yaml_texts(block, agent.url_key)
-        refuse_move(agent, olds[0] if len(olds) == 1 else None, entry[agent.url_key], _yaml_held(block))
+        own = _goose_entry(block, agent.url_key)
+        if own is None:  # refused above; never guessed
+            raise SettingsError(f"{path} could not be edited safely; nothing was changed")
+        refuse_move(agent, own.uri[0] if len(own.uri) == 1 else None, entry[agent.url_key], _yaml_held(block, own))
         _yaml_set_field(lines, found.mezmo, agent.url_key, entry[agent.url_key])
         start, stop = _yaml_servers(path, "".join(lines), agent.servers[0]).mezmo  # type: ignore[misc]
-        lines[start + 1:stop] = _yaml_renamed(lines[start + 1:stop], token_env(entry[agent.url_key]))
+        lines[start + 1:stop] = _yaml_renamed(lines[start + 1:stop], token_env(entry[agent.url_key]), agent.url_key)
     else:
         lines[found.end:found.end] = _yaml_lines({"mezmo": entry}, found.child or 2)
     text = "".join(lines)
     check = _yaml_servers(path, text, agent.servers[0])
-    block = check.lines[check.mezmo[0]:check.mezmo[1]] if check.mezmo is not None else []
-    if not _yaml_owned(agent, check) or _yaml_field(block, agent.url_key) != entry[agent.url_key] or \
-            _yaml_field(block, "Authorization") != entry["headers"]["Authorization"]:
+    written = _goose_entry(check.lines[check.mezmo[0] + 1:check.mezmo[1]], agent.url_key) \
+        if check.mezmo is not None else None
+    if not _yaml_owned(agent, check) or written is None or written.uri != (entry[agent.url_key],) or \
+            written.headers.get("Authorization", (0, None))[1] != entry["headers"]["Authorization"]:
         raise SettingsError(f"{path} could not be edited safely; nothing was changed")
     return text

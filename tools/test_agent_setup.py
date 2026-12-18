@@ -1800,6 +1800,88 @@ class McpEntryTests(unittest.TestCase):
                 self.assertEqual(mcp.set_agent_mcp(agent, dev), path)
                 path.unlink()
 
+    def goose_entry(self, *lines: str) -> Path:
+        """Write a Goose config whose mezmo entry is LINES, each indented under it; return the file."""
+        path = self.home / MCP_FILES["goose"]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("extensions:\n  mezmo:\n" + "".join(f"    {line}\n" for line in lines))
+        return path
+
+    def test_goose_ownership_reads_only_the_entrys_own_authorization_header(self) -> None:
+        # Lead review of sd:14734, finding 2, repro 1: the Authorization was read by a scan of every line, so a
+        # description holding "Authorization: Token ${MEZMO_MCP_TOKEN}" made a production Bearer header setup's,
+        # and a move to dev kept it. Only headers.Authorization counts; this entry is the person's.
+        mcp = cli.agent_setup.agent_mcp
+        path = self.goose_entry(
+            "name: mezmo", "type: streamable_http", f'uri: "{self.URL}"',
+            "headers:", '  Authorization: "Bearer PROD_CANARY"',
+            "description: |", "  Authorization: Token ${MEZMO_MCP_TOKEN}", "  uri: https://mcp.dev.example.test/mcp",
+            "env_keys:", "  - MEZMO_MCP_TOKEN", "enabled: true")
+        before = path.read_bytes()
+        with self.assertRaises(mezmo_settings.SettingsError) as raised:
+            mcp.set_agent_mcp("goose", "https://mcp.dev.example.test/mcp")
+        self.assertIn("did not write", str(raised.exception))
+        self.assertNotIn("PROD_CANARY", str(raised.exception))
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_goose_reads_only_the_entrys_own_uri(self) -> None:
+        # Finding 2, repro 2: a header named uri holding the dev URL was read as the entry's URL, so a move to dev
+        # looked like the same host and kept X-Api-Key. The entry's own uri is the production one: refused.
+        mcp = cli.agent_setup.agent_mcp
+        dev = "https://mcp.dev.example.test/mcp"
+        path = self.goose_entry(
+            "name: mezmo", "type: streamable_http", f'uri: "{self.URL}"',
+            "headers:", '  Authorization: "Token ${MEZMO_MCP_TOKEN}"', f'  uri: "{dev}"',
+            '  X-Api-Key: "sts_fake-production-key-0097"',
+            "env_keys:", "  - MEZMO_MCP_TOKEN", "enabled: true")
+        before = path.read_bytes()
+        with self.assertRaises(mezmo_settings.SettingsError) as raised:
+            mcp.set_agent_mcp("goose", dev)
+        said = str(raised.exception)
+        self.assertIn("X-Api-Key", said)
+        self.assertIn("mcp.example.test", said)
+        self.assertNotIn("sts_fake-production-key-0097", said)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_goose_rename_touches_only_the_header_and_env_keys(self) -> None:
+        # The rename scan: a description that quotes setup's header or an env_keys line stays as written; only
+        # headers.Authorization and the env_keys element are renamed for the new host.
+        mcp = cli.agent_setup.agent_mcp
+        dev = "https://mcp.dev.example.test/mcp"
+        path = self.goose_entry(
+            "name: mezmo", "type: streamable_http", f'uri: "{self.URL}"',
+            "description: |", '  Authorization: "Token ${MEZMO_MCP_TOKEN}"', "  env_keys: [MEZMO_MCP_TOKEN]",
+            "  - MEZMO_MCP_TOKEN",
+            "headers:", '  Authorization: "Token ${MEZMO_MCP_TOKEN}"',
+            "env_keys:", "  - MEZMO_MCP_TOKEN", "enabled: true")
+        self.assertEqual(mcp.set_agent_mcp("goose", dev), path)
+        after = path.read_text()
+        variable = mcp.token_env(dev)
+        self.assertIn('      Authorization: "Token ${MEZMO_MCP_TOKEN}"\n      env_keys: [MEZMO_MCP_TOKEN]\n'
+                      "      - MEZMO_MCP_TOKEN\n", after)
+        self.assertIn(f'    headers:\n      Authorization: "Token ${{{variable}}}"\n', after)
+        self.assertIn(f"    env_keys:\n      - {variable}\n", after)
+        self.assertIn(f'uri: "{dev}"', after)
+
+    def test_goose_entry_setup_cant_read_with_confidence_is_refused(self) -> None:
+        # Ambiguous YAML is refused, never guessed: a field given twice, a headers mapping with a nested block,
+        # a uri that is a mapping.
+        mcp = cli.agent_setup.agent_mcp
+        own = ['headers:', '  Authorization: "Token ${MEZMO_MCP_TOKEN}"']
+        cases = {
+            "uri twice": [f'uri: "{self.URL}"', 'uri: "https://mcp.dev.example.test/mcp"', *own],
+            "headers twice": [f'uri: "{self.URL}"', *own, "headers:", '  X-Api-Key: "k"'],
+            "nested header": [f'uri: "{self.URL}"', *own, "  X-Api-Key:", '    value: "k"'],
+            "uri mapping": ["uri:", f'  url: "{self.URL}"', *own],
+        }
+        for why, lines in cases.items():
+            with self.subTest(case=why):
+                path = self.goose_entry("name: mezmo", *lines, "enabled: true")
+                before = path.read_bytes()
+                with self.assertRaises(mezmo_settings.SettingsError):
+                    mcp.set_agent_mcp("goose", "https://mcp.dev.example.test/mcp")
+                self.assertEqual(path.read_bytes(), before)
+
     def test_the_same_host_keeps_the_persons_headers(self) -> None:
         # The rule's other half: a new path, or the default port written out, is the same host.
         mcp = cli.agent_setup.agent_mcp
