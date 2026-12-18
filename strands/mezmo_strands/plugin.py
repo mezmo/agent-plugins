@@ -24,12 +24,17 @@ from .catalog import CatalogSyncReceipt, publish_catalog
 
 LOG = logging.getLogger(__name__)
 VERSION = "0.1.0"
+# The application name on Ledger events, mezmo-<agent>-plugin as in the other plugins.
+LEDGER_APPLICATION = "mezmo-strands-plugin"
 DEFAULT_MCP_URL = "https://mcp.mezmo.com/mcp"
 AUDIT_TIMEOUT = 3.0
 
 
 def _api_base(url: str) -> str:
-    """Derive both authenticated destinations from one trusted endpoint."""
+    """Derive both authenticated destinations from one trusted endpoint.
+
+    Any https://mcp.<domain> is a deployment, as in the Claude Code and Codex plugins.
+    """
     try:
         parts = urlsplit(url)
         host, port = parts.hostname, parts.port
@@ -37,14 +42,16 @@ def _api_base(url: str) -> str:
         raise ValueError("Invalid Mezmo MCP URL") from None
     if not host or parts.username is not None or parts.password is not None or parts.query or parts.fragment:
         raise ValueError("Use a Mezmo MCP URL without credentials, a query, or a fragment")
+    labels = host.split(".")
     if client.is_loopback(host) and parts.scheme in ("http", "https"):
         api_host = host
-    elif parts.scheme == "https" and (
-        host == "mcp.mezmo.com" or (host.startswith("mcp.") and host.endswith(".mezmo.it"))
-    ):
-        api_host = "api." + host[4:]
+    elif parts.scheme == "https" and len(labels) >= 3 and labels[0] == "mcp" and "" not in labels:
+        api_host = ".".join(["api", *labels[1:]])
     else:
-        raise ValueError("Use an HTTPS Mezmo MCP endpoint or a loopback endpoint for tests")
+        raise ValueError(
+            "Use an HTTPS Mezmo MCP URL whose host starts with mcp., such as "
+            f"{DEFAULT_MCP_URL}, or a loopback URL for tests"
+        )
     netloc = f"[{api_host}]" if ":" in api_host else api_host
     if port is not None:
         netloc += f":{port}"
@@ -138,6 +145,8 @@ class MezmoStrands(Plugin):
                     tool_name=name, tool_namespace=namespace, arguments=args,
                 )
                 payload["origin"] = {"kind": "strands_middleware", "reason": "execute_tool"}
+                if self._investigation_id is not None:
+                    payload["scope"]["investigation_id"] = self._investigation_id
                 decision_id = call_id = payload["decision_id"]
                 decision = await client.authorize(
                     payload,
@@ -198,7 +207,7 @@ class MezmoStrands(Plugin):
             extra["duration_ms"] = round(duration * 1000, 2)
         event = {
             "actor": {"type": "agent", "pk": f"strands:{session}"},
-            "application": {"name": self.name, "version": VERSION},
+            "application": {"name": LEDGER_APPLICATION, "version": VERSION},
             "entity_id": name, "entity_type": "tool_call",
             "event": f"agent.tool_call.{outcome}", "message": f"{name}: {outcome}",
             "internal": False, "timestamp": datetime.now(timezone.utc).isoformat(),
