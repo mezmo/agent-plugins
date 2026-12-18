@@ -34,6 +34,7 @@ import doctor  # noqa: E402
 import mock_governance  # noqa: E402
 import policy_rules  # noqa: E402
 import setup_output  # noqa: E402
+import agent_setup  # noqa: E402
 from doctor import HOOK_FILE, LAUNCHER, REPO, as_dict, as_list, read_json, shown  # noqa: E402
 from policy_rules import safe  # noqa: E402
 
@@ -103,6 +104,14 @@ Commands:
                            access token and whether to turn governance on, check them, and save them
                            (keys in the OS key store); --status, --remove, --no-ledger, --mcp-url URL,
                            --governance on|off and the key-file options go to it as they are
+  setup <agent> [option...]
+                           set up Mezmo for cursor, copilot, antigravity, opencode, windsurf, goose,
+                           droid or pi: ask for the personal access token at a hidden prompt, check it,
+                           register the agent if you turn governance on, then save the token in the OS
+                           key store, turn the Ledger on, install the hook and write the Mezmo MCP entry,
+                           which names MEZMO_MCP_TOKEN, never the token; --preview lists each write
+                           and writes nothing; --governance on|off; --mcp-url URL; --ledger on|off
+                           or --no-ledger (else the saved Ledger switch stays, on when none is saved)
   doctor [agent...]        check the settings, Mezmo and each agent; --probe sends Mezmo one test call;
                            --check GROUP|ID (repeatable) shows only those checks, --list-checks names
                            the groups, --json adds the lines shown as checks, --mws runs fabric doctor
@@ -250,6 +259,11 @@ def load_object(path: Path) -> dict:
         return {}
     if not isinstance(data, dict):
         raise doctor.Unknown(f"{shown(path)} is not a JSON object")
+    # json.loads keeps the last of two equal keys, and the rewrite would drop the others: refuse such a file.
+    try:
+        json.loads(doctor.read_text(path) or "{}", object_pairs_hook=agent_setup.agent_mcp.no_duplicates)
+    except ValueError as error:
+        raise doctor.Unknown(f"{shown(path)}: {error}; nothing was changed") from error
     return data
 
 
@@ -610,6 +624,24 @@ def goose() -> Installer:
     return Installer(installed, install, uninstall, "")
 
 
+# True while `setup <agent>` runs install: the OpenCode entry then gets no governance options, so the plugin
+# follows the settings setup saved (ledger.ts savedGovernance), as the Python hooks do.
+FOR_SETUP = False
+
+
+def install_options(options: dict, key_file: Path, config: Path) -> dict:
+    """The entry's options without the two install writes when its key file is not there: with them OpenCode
+    reads a token from a missing file and blocks every call; without them the plugin follows the saved settings.
+    Both go, whatever the URL (install writes MEZMO_GOVERNANCE_URL's dev, EU or mock value too): a URL left
+    alone is the variables' path with no token, and the plugin blocks every call (ledger.ts variablesSet). The
+    token names key_file in any spelling OpenCode reads as it, such as opencode/README.md's ~/ (doctor.opencode_file)."""
+    named = doctor.opencode_file(options.get("MEZMO_GOVERNANCE_TOKEN"), config)
+    if named is None or named != Path(os.path.abspath(key_file)) or key_file.is_file():
+        return options
+    return {name: value for name, value in options.items()
+            if name not in ("MEZMO_GOVERNANCE_TOKEN", "MEZMO_GOVERNANCE_URL")}
+
+
 def ours(item: Any) -> bool:
     """Whether an opencode.json plugins entry names this plugin."""
     package = item if isinstance(item, str) else as_dict(item).get("package")
@@ -627,6 +659,31 @@ def opencode() -> Installer:
         entries = [item for item in as_list(load_object(config).get("plugins")) if ours(item)]
         return shown(config) if entries and (folder / "index.ts").is_file() else None
 
+    def own_options(config: Path) -> dict:
+        mine = next((as_dict(item) for item in as_list(load_object(config).get("plugins")) if ours(item)), {})
+        return as_dict(mine.get("options"))
+
+    def settings_steps(config: Path, key_file: Path) -> list:
+        """setup opencode: drop the options install wrote for a key file that is not there (install_options)."""
+        before = own_options(config)
+        after = install_options(before, key_file, config)
+        if after == before:
+            return []
+
+        def drop() -> None:
+            data = load_object(config)
+            plugins = as_list(data.get("plugins"))
+            data["plugins"] = [{**as_dict(item), "options": install_options(as_dict(as_dict(item).get("options")),
+                                                                               key_file, config)}
+                               if ours(item) and not isinstance(item, str) else item for item in plugins]
+            for item in data["plugins"]:
+                if ours(item) and isinstance(item, dict) and not item.get("options"):
+                    del item["options"]
+            write_json(config, data)
+
+        return [Step(f"drop the governance options install wrote from {shown(config)}: {shown(key_file)} is not"
+                     " there, so the plugin follows the settings setup saved", (config,), drop)]
+
     def install() -> list:
         if installed():
             source, folder = REPO / "opencode", paths()[1]
@@ -635,6 +692,9 @@ def opencode() -> Installer:
                 target = folder / path.relative_to(source)
                 if path.is_file() and not {"test", "node_modules", "README.md"} & set(path.relative_to(source).parts):
                     steps += hook_refresh(path, target)
+            if FOR_SETUP:
+                config, _, key_file = paths()
+                steps += settings_steps(config, key_file)
             return steps
         version = doctor.binary_version(shutil.which("opencode") or "opencode")
         if version is not None and version[0] < 2:
@@ -647,14 +707,19 @@ def opencode() -> Installer:
             "MEZMO_GOVERNANCE_TOKEN": f"{{file:{key_file}}}",
             **as_dict(mine.get("options")),
         }
-        url = str(options["MEZMO_GOVERNANCE_URL"])
-        if doctor.local_url(url):
+        if FOR_SETUP:
+            # setup opencode: only the person's own options; the plugin follows the settings setup saved.
+            options = install_options(as_dict(mine.get("options")), key_file, config)
+        url = str(options.get("MEZMO_GOVERNANCE_URL") or "")
+        if url and doctor.local_url(url):
             print(
                 f"warn  opencode: MEZMO_GOVERNANCE_URL {doctor.shown_url(url)} is a local mock, and opencode.json keeps it"
                 " after the mock stops; set MEZMO_GOVERNANCE_URL in opencode.json to Mezmo's when you are done",
                 flush=True,
             )
         entry = {**mine, "package": "./mezmo-governance", "options": options}
+        if not options:
+            entry = {key: value for key, value in entry.items() if key != "options"}
 
         def add_entry() -> None:
             data = load_object(config)
@@ -668,9 +733,12 @@ def opencode() -> Installer:
             ignore = shutil.ignore_patterns("test", "node_modules", "README.md")
             shutil.copytree(REPO / "opencode", folder, ignore=ignore, dirs_exist_ok=True)
 
+        named = (f"name it in {shown(config)}, URL {doctor.shown_url(url)}, key from {shown(key_file)}"
+                 if "MEZMO_GOVERNANCE_TOKEN" in options else
+                 f"name it in {shown(config)}; it follows the settings setup saved")
         return [
             Step(f"copy opencode/ to {shown(folder)}", (), copy),
-            Step(f"name it in {shown(config)}, URL {doctor.shown_url(url)}, key from {shown(key_file)}", (config,), add_entry),
+            Step(named, (config,), add_entry),
         ]
 
     def uninstall() -> list:
@@ -818,7 +886,9 @@ def pi() -> Installer:
     def install() -> list:
         if installed():
             return []
-        return [Step(f"pi install {shown(source)}", (settings(),), lambda: run_cli(need("pi"), "install", str(source)))]
+        # Found while planning, so a dry run, and setup pi before its first write, refuse a missing Pi.
+        binary = need("pi")
+        return [Step(f"pi install {shown(source)}", (settings(),), lambda: run_cli(binary, "install", str(source)))]
 
     def uninstall() -> list:
         if source not in doctor.pi_packages():
@@ -1045,12 +1115,28 @@ def installed_at(name: str) -> Optional[str]:
         return "unknown"
 
 
-def change(verb: str, names: list, dry_run: bool) -> int:
+def ledger_removal(name: str) -> list:
+    """Delete the Ledger files `setup <agent>` copied beside the agent's hook; keep, and name, one it did not
+    write or that changed since."""
+    folder = agent_setup.hook_folder(name) if name in agent_setup.AGENTS else None
+    if folder is None:
+        return []
+    try:
+        mine, kept = agent_setup.ledger_files_to_delete(name)
+    except OSError as error:
+        raise Failure(f"could not tell which Ledger files setup wrote: {error}; nothing changed") from error
+    for path in kept:
+        print(f"keep  {shown(path)}: setup {name} did not write it, or it changed since", flush=True)
+    return [step for path in mine for step in hook_removal(path, folder)]
+
+
+def change(verb: str, names: list, dry_run: bool, hints: bool = True) -> int:
+    """Install or uninstall each agent's hook. hints prints the closing next steps: setup prints its own."""
     failed = False
     for name in names:
         installer = INSTALLERS[name]
         try:
-            steps = installer.install() if verb == "install" else installer.uninstall()
+            steps = installer.install() if verb == "install" else ledger_removal(name) + installer.uninstall()
         except (doctor.Unknown, Failure) as error:
             print(f"FAIL  {name}: {error}", flush=True)
             failed = True
@@ -1077,9 +1163,11 @@ def change(verb: str, names: list, dry_run: bool) -> int:
             print(f"FAIL  {name}: {error}; run the same command again to finish", flush=True)
             failed = True
             continue
-        if verb == "install" and installer.next:
+        if verb == "install" and installer.next and hints:
+            # Not under setup <agent>: an install's next step sets the variables or options setup leaves out,
+            # and OpenCode's puts the token on a command line.
             print(f"      next: {installer.next}", flush=True)
-    if verb == "install":
+    if verb == "install" and hints:
         print(
             "Next: export MEZMO_GOVERNANCE_URL and MEZMO_GOVERNANCE_TOKEN in the shell that starts the agent,"
             f" then run {LAUNCHER} doctor and {LAUNCHER} smoke.",
@@ -1246,14 +1334,20 @@ def plugin_options(name: str, env: dict, live: bool) -> dict:
     options = {**as_dict(as_dict(entry).get("options")), **{key: env[key] for key in forced if key in env}}
 
     def read(match: re.Match) -> str:
-        path = Path(os.path.expanduser(match.group(1)))
-        text = doctor.read_text(path if path.is_absolute() else config.parent / path)
+        path = doctor.opencode_file(match.group(0), config)
+        text = doctor.read_text(path) if path is not None else None
         if text is None:
             raise Failure(f"{shown(config)} names {{file:{match.group(1)}}}, which is missing")
         # A file read here holds a key, as setup writes it: a reply that echoes it is masked from every line.
         return setup_output.keep_secret(text.strip()) or ""
 
-    return {key: re.sub(r"\{file:([^}]+)\}", read, value) if isinstance(value, str) else value for key, value in options.items()}
+    def resolved(value: str) -> str:
+        # As OpenCode's service reads it: {env:NAME} first (doctor.opencode_value), then each {file:...}
+        # (doctor.opencode_file).
+        value = str(doctor.opencode_value(value))
+        return re.sub(r"\{file:([^}]+)\}", read, value)
+
+    return {key: resolved(value) if isinstance(value, str) else value for key, value in options.items()}
 
 
 def live_env(scratch: Path, names: Optional[list] = None) -> dict:
@@ -1270,6 +1364,12 @@ def live_env(scratch: Path, names: Optional[list] = None) -> dict:
             raise Failure(f"set {name} in this shell, as for the hooks")
     if names is None or any(name in doctor.OWN_SETUP for name in names):
         env.update(stand_in(scratch, env["MEZMO_GOVERNANCE_URL"].strip(), env["MEZMO_GOVERNANCE_TOKEN"].strip()))
+    else:
+        # The other hooks read the variables for governance, but their Ledger reads ~/.mezmo (setup <agent>):
+        # a home with no settings keeps the smoke calls out of the real Ledger.
+        empty = scratch / "no-ledger-home"
+        empty.mkdir(parents=True, exist_ok=True)
+        env["HOME"] = str(empty)
     if not (env.get("MEZMO_GOVERNANCE_TIMEOUT_SECONDS") or "").strip():
         # A call held for approval then reports pending after 15 s, not 590.
         env["MEZMO_GOVERNANCE_TIMEOUT_SECONDS"] = "15"
@@ -2185,7 +2285,8 @@ FLAGS = {
 def setup_args(args: list) -> list:
     """The options after `setup codex`, checked against SETUP_OPTIONS. Raises Usage."""
     if not args or args[0] != "codex":
-        raise Usage(f"setup: only codex has a setup command: {command_line('setup', 'codex')}")
+        raise Usage(f"setup: codex, {', '.join(agent_setup.AGENTS)} have a setup command:"
+                    f" {command_line('setup', 'codex')}")
     options = args[1:]
     i = 0
     while i < len(options):
@@ -2254,7 +2355,9 @@ def main(argv: Optional[list] = None) -> int:
     # The command as given, for a stop's next step: parsing below takes options out of args.
     given = list(args)
     again = command_line(verb, *given)
-    if verb == "setup":
+    if verb == "setup" and given[:1] and given[0] in agent_setup.AGENTS:
+        again = command_line(verb, *given)
+    elif verb == "setup":
         # Ctrl-C ends setup's child too, whose finally block deletes the key files: what is saved is unknown,
         # so the retry is built as for a failure with no FAIL line, a deleted file named as FILE.
         again = setup_line(given[1:], "--keep-key" in given)
@@ -2264,7 +2367,17 @@ def main(argv: Optional[list] = None) -> int:
     try:
         if verb == "doctor":
             args, checks = doctor_checks(args)
-        if verb == "setup":
+        if verb == "setup" and args[:1] and args[0] in agent_setup.AGENTS:
+            # setup <agent> for the agents other than Codex and Claude Code: tools/agent_setup.py.
+            flags, chosen = args[1:], args[:1]
+            try:
+                parsed_setup = agent_setup.parse(flags)
+            except ValueError as error:
+                raise Usage(str(error)) from error
+            # As setup codex does: the retry line is built from argv, so refuse a URL holding a secret first.
+            # Setup reads MEZMO_MCP_URL too, and its next steps name the URL in use.
+            url_inputs(parsed_setup.mcp_url, "--mcp-url", (agent_setup.mezmo_settings.MCP_URL_ENV,))
+        elif verb == "setup":
             # The options go to codex/mezmo_setup.py as they are, values and all.
             flags, chosen = setup_args(args), ["codex"]
         elif verb == "policy":
@@ -2296,16 +2409,23 @@ def main(argv: Optional[list] = None) -> int:
         print(file=sys.stderr)
         print(HELP, end="", file=sys.stderr)
         return 2
-    if verb in ("install", "setup"):
+    if verb == "setup" and chosen and chosen[0] in agent_setup.AGENTS:
+        # On stderr, so --json stdout stays one object: what this agent's hook sends, before setup turns it on.
+        setup_output.emit_notice(agent=chosen[0], label=agent_setup.LABELS[chosen[0]])
+    elif verb in ("install", "setup"):
         setup_output.emit_notice()  # on stderr, so --json stdout stays one object
     if verb == "policy":
         command, handler = f"policy {parsed[0]}", lambda: policy(*parsed)
     else:
-        command = "setup codex" if verb == "setup" else verb
+        command = f"setup {chosen[0]}" if verb == "setup" else verb
         handler = lambda: run_verb(verb, chosen, flags, checks, extra if as_json else None)  # noqa: E731
     if as_json:
         # Progress goes to stderr: stdout is one object, the stop or ok, whatever the command prints.
-        return run_json(command, handler, json_default(verb, given), again, extra)
+        default = json_default(verb, given)
+        if verb == "setup" and chosen != ["codex"]:
+            default = setup_output.Stop(f"{command} failed; its FAIL line is on stderr", "the cause the FAIL line names"
+                                        " fixed", setup_output.WHO_YOU, again)
+        return run_json(command, handler, default, again, extra)
     return setup_output.run_text(handler)
 
 
@@ -2404,6 +2524,13 @@ def setup_stop(output: str, flags: Sequence[str] = ()) -> setup_output.Stop:
 def run_verb(verb: str, chosen: list, flags: list, checks: Sequence[str] = (), extra: Optional[dict] = None) -> int:
     if verb in ("agents", "status"):
         return agents(chosen, extra)
+    if verb == "setup" and chosen != ["codex"]:
+        global FOR_SETUP
+        FOR_SETUP = True
+        try:
+            return agent_setup.run(chosen[0], flags, lambda dry_run: change("install", chosen, dry_run, hints=False))
+        finally:
+            FOR_SETUP = False
     if verb == "setup":
         return setup_codex(flags, extra is not None)
     if verb == "doctor":

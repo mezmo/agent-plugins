@@ -947,11 +947,12 @@ class LedgerKeyFixtureTests(unittest.TestCase):
     read is never passed over for the other one; ledger.ts must choose the same (pi/test/ledger.test.ts)."""
 
     def test_the_host_keys_are_what_python_reads(self) -> None:
-        # One rule for the host a key is saved under: setup saves it under mezmo_settings.api_host, and the hooks
-        # read it there. A URL that spells out its default port keeps it on both sides: stripping it here alone
+        # One rule for the host a key is saved under: setup and setup <agent> save it under
+        # mezmo_settings.api_host, and the hooks read it there. A URL that spells out its default port keeps it on both sides: stripping it here alone
         # read no key and no governance switch for https://mcp.mezmo.com:443/mcp (sd:14928).
         sys.path.insert(0, str(REPO / "codex"))
         sys.path.insert(0, str(REPO / "tools"))
+        import agent_setup
         import mezmo_agent_ledger
         import mezmo_settings
 
@@ -959,6 +960,8 @@ class LedgerKeyFixtureTests(unittest.TestCase):
         self.assertGreaterEqual(len(fixture["hosts"]), 8)
         for case in fixture["hosts"]:
             with self.subTest(url=case["mcpUrl"]):
+                options = agent_setup.Options(False, None, case["mcpUrl"])
+                self.assertEqual(agent_setup.target(options)[2], case["host"])
                 self.assertEqual(mezmo_agent_ledger.host_key(case["mcpUrl"]), case["host"])
                 self.assertEqual(mezmo_settings.api_host(case["mcpUrl"]), case["host"])
 

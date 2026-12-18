@@ -17,6 +17,7 @@ import os
 import re
 import sys
 import traceback
+import textwrap
 import urllib.parse
 from typing import Callable, List, NamedTuple, Optional, TextIO
 
@@ -42,6 +43,44 @@ Before this changes anything, what leaves this machine and why
   turn it off.
 - Telemetry goes only if you turn it on (/mezmo:setup telemetry).
 Keep secrets out of tool arguments: Mezmo sees every argument."""
+
+
+# What setup <agent>'s hook sends the Ledger, by the event's keys (codex/mezmo_ledger_hook.ledger_event, which the
+# Python hooks reuse and pi/ledger.ts matches): each key, and what the notice calls it. test_setup_output checks
+# every key the hooks send is here, and each description is in the notice.
+LEDGER_SENDS = {
+    "arguments": "the full arguments of every tool call, not only Bash and MCP, when it starts",
+    "output": "its output only for the tools setup lists (the Mezmo MCP by default), and why a call did not run",
+    "message": "the tool name and the first 80 characters of its command",
+    "ids": "the session and call ids",
+    "tool": "the tool, what it reads or writes, and whether and how it ended",
+    "agent": "the agent and plugin names",
+}
+LEDGER_FIELDS = {
+    "arguments": "arguments", "output": "output", "message": "message",
+    "actor": "ids", "call_id": "ids", "decision_id": "ids", "entry_key": "ids", "request_id": "ids",
+    "session_id": "ids", "incident_key": "ids", "references": "ids",
+    "access": "tool", "entity_id": "tool", "entity_type": "tool", "event": "tool", "target": "tool",
+    "tool_name": "tool", "tool_namespace": "tool", "duration_ms": "tool", "exit_status": "tool",
+    "agent": "agent", "application": "agent", "internal": "agent", "intent_source": "agent", "extra": "agent",
+}
+
+
+def agent_notice(agent: str, label: str) -> str:
+    """The notice for setup AGENT: what its hook sends Mezmo, the Ledger included, and how to keep the Ledger off."""
+    bullets = (
+        f"Governance, once it is on: before each tool call the {label} hook governs, the tool name and its full"
+        " arguments go to Mezmo, which decides whether the call may run.",
+        f"Ledger ({label}): this setup turns it on unless it is saved off, so each {label} tool call goes to the"
+        f" Mezmo Ledger with {'; '.join(LEDGER_SENDS.values())}. Arguments and output are cut at 4,096 characters"
+        f" each. To keep it off, run `./mezmo-governance setup {agent} --ledger off`: one switch for every agent,"
+        " Claude Code and Codex included.",
+    )
+    lines = ["Before this changes anything, what leaves this machine and why",
+             '(the README\'s "What leaves your machine" has the detail):']
+    lines += [textwrap.fill(bullet, 76, initial_indent="- ", subsequent_indent="  ") for bullet in bullets]
+    lines.append("Keep secrets out of tool arguments: Mezmo sees every argument.")
+    return "\n".join(lines)
 
 
 class Stop(NamedTuple):
@@ -139,7 +178,8 @@ def stop_json(stop: Stop, command: str) -> dict:
 
 
 class Capture(io.TextIOBase):
-    """sys.stdout under run_json: text goes on to TARGET, and the stops and FAIL lines are kept."""
+    """sys.stdout or sys.stderr under run_json and run_text: text goes on to TARGET, each line masked whole, and
+    the stops and FAIL lines are kept."""
 
     def __init__(self, target: TextIO) -> None:
         super().__init__()
@@ -147,6 +187,7 @@ class Capture(io.TextIOBase):
         self.stops: List[Stop] = []
         self.fails: List[str] = []
         self.partial = ""
+        self.head = ""  # the open line's start that flush_partial already wrote, masked; read for a FAIL
 
     def writable(self) -> bool:
         return True
@@ -156,11 +197,15 @@ class Capture(io.TextIOBase):
         *lines, self.partial = (self.partial + text).split("\n")
         for line in lines:
             self.target.write(mask(line) + "\n")
+        if lines:
+            lines[0], self.head = self.head + lines[0], ""
         self.fails.extend(line[len("FAIL  "):] for line in lines if line.startswith("FAIL  "))
         return len(text)
 
     def flush(self) -> None:
-        self.target.flush()
+        # input() writes its prompt with no newline, then flushes: the person must see the question before
+        # answering it. setup <agent> asks in this process (sd:13342).
+        self.flush_partial()
 
     def flush_partial(self) -> None:
         """Write the line so far, masked, with no newline: a prompt shows before its answer is typed. An end
@@ -168,6 +213,7 @@ class Capture(io.TextIOBase):
         cut = held_from(self.partial)
         if cut:
             self.target.write(mask(self.partial[:cut]))
+            self.head += self.partial[:cut]
             self.partial = self.partial[cut:]
         if isinstance(self.target, Capture):
             # Under run_json stderr is a Capture too: it would hold the prompt for a newline.
@@ -212,6 +258,8 @@ def run_json(command: str, handler: Callable[[], int], default: Stop, extra: Opt
         capture.close_line()
         err_capture.close_line()
         sys.stdout, sys.stderr = real, err
+        # A FAIL written to stderr is a reason too: it goes into the object, masked like every line.
+        capture.fails.extend(err_capture.fails)
         err.flush()
         os.dup2(saved, 1)
         os.close(saved)
@@ -265,6 +313,7 @@ def emit_stop(stop: Stop, command: str, as_json: bool, out: Optional[TextIO] = N
     out.flush()
 
 
-def emit_notice(out: Optional[TextIO] = None) -> None:
-    """The trust notice, on stderr so --json output stays one object."""
-    print(NOTICE + "\n", file=out or sys.stderr, flush=True)
+def emit_notice(out: Optional[TextIO] = None, agent: Optional[str] = None, label: str = "") -> None:
+    """The trust notice, on stderr so --json output stays one object; setup AGENT's names what that agent sends."""
+    text = agent_notice(agent, label or agent) if agent else NOTICE
+    print(text + "\n", file=out or sys.stderr, flush=True)

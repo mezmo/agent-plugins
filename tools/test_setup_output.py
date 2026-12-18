@@ -80,6 +80,35 @@ class NoticeTests(unittest.TestCase):
         self.assertNotIn("arguments and output cut", text)
 
 
+    def test_setup_agent_names_what_that_agent_sends_the_ledger(self) -> None:
+        # setup <agent> turns the Ledger on, and the agent's hook sends every call's arguments and the listed
+        # tools' output: the notice says so for that agent, from the keys its events carry (round 11).
+        import agent_setup
+        import test_agent_ledger
+
+        cases = json.loads(test_agent_ledger.FIXTURE.read_text(encoding="utf-8"))
+        for agent in agent_setup.AGENTS:
+            label = agent_setup.LABELS[agent]
+            text = " ".join(so.agent_notice(agent, label).split())
+            with self.subTest(agent=agent):
+                self.assertNotIn("Ledger (Claude Code, Codex)", text)
+                self.assertIn(f"Ledger ({label})", text)
+                self.assertIn(f"setup {agent} --ledger off", text)
+                sent: set = set()
+                for case in cases:
+                    event = test_agent_ledger.python_event({**case["input"], "agent": agent})
+                    sent |= set(event) | set(event["extra"])
+                self.assertTrue({"arguments", "output", "message", "session_id"} <= sent, sent)
+                self.assertEqual(sent - set(so.LEDGER_FIELDS), set())
+                for key in sent:
+                    self.assertIn(so.LEDGER_SENDS[so.LEDGER_FIELDS[key]], text, key)
+
+    def test_setup_agent_prints_its_own_notice(self) -> None:
+        out = io.StringIO()
+        so.emit_notice(out, "cursor", "Cursor")
+        self.assertIn("Ledger (Cursor)", out.getvalue())
+        self.assertNotIn("Claude Code, Codex)", out.getvalue())
+
 RUN_JSON = """
 import subprocess, sys
 sys.path.insert(0, sys.argv[1])
@@ -310,6 +339,96 @@ class RunJsonTests(unittest.TestCase):
             "ok": True, "command": "x",
             "checks": [{"id": "mezmo.key", "detail": "saw ***", "n": 1, "ok": True}],
         })
+
+
+PROMPT = r"""
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import setup_output as so
+class Stdin:
+    # A read marks the stream it waits on, so the test sees what was shown before it.
+    def readline(self, *_):
+        os.write(int(sys.argv[3]), b"<read>\n")
+        return "y\n"
+sys.stdin = Stdin()
+def handler():
+    print("plan  one step")
+    answer = input("Replace it? [y/N]: ")
+    print(f"ok    answered {answer}")
+    return 0
+if sys.argv[2] == "json":
+    sys.exit(so.run_json("x", handler, so.Stop("x failed", "fixed")))
+sys.exit(so.run_text(handler))
+"""
+
+
+SPLIT = r"""
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import setup_output as so
+secret = sys.argv[2]
+so.keep_secret(secret)
+def handler(at):
+    def run():
+        for stream in (sys.stdout, sys.stderr):
+            stream.write("x " + secret[:at])
+            stream.flush()
+            stream.write(secret[at:] + " y\n")
+            stream.flush()
+        print("FAIL  stderr " + secret + " reason", file=sys.stderr)
+        return 1
+    return run
+for at in range(len(secret) + 1):
+    so.run_text(handler(at))
+    so.run_json("x", handler(at), so.Stop("x failed", "fixed"))
+"""
+
+
+class PromptTests(unittest.TestCase):
+    """A question shows before setup waits for its answer, with or without --json (sd:13342)."""
+
+    def run_prompt(self, mode: str, fd: int) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-c", PROMPT, str(Path(so.__file__).parent), mode, str(fd)],
+                              capture_output=True, text=True, timeout=60, check=False)
+
+    def test_a_prompt_shows_before_the_answer_is_read(self) -> None:
+        result = self.run_prompt("text", 1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("plan  one step\nReplace it? [y/N]: <read>\n", result.stdout)
+        self.assertIn("ok    answered y\n", result.stdout)
+
+    def test_with_json_a_prompt_shows_on_stderr_and_stdout_stays_one_object(self) -> None:
+        result = self.run_prompt("json", 2)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Replace it? [y/N]: <read>\n", result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"ok": True, "command": "x"})
+
+    def test_a_secret_split_at_any_offset_by_a_flush_is_never_shown(self) -> None:
+        # A flush between two writes that split a kept secret: no part of it reaches stdout or stderr, with or
+        # without --json (sd:13342 round 5).
+        secret = "sts_fake-split-secret-0005"
+        result = subprocess.run([sys.executable, "-c", SPLIT, str(Path(so.__file__).parent), secret],
+                                capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        shown = result.stdout + result.stderr
+        for size in range(so.MIN_SECRET, len(secret) + 1):
+            for start in range(0, len(secret) - size + 1):
+                self.assertNotIn(secret[start:start + size], shown)
+        self.assertEqual(shown.count("x *** y"), 4 * (len(secret) + 1), shown)
+        # Under --json the FAIL written to stderr is the reason in the object, masked.
+        objects = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+        self.assertEqual({o["failed"] for o in objects}, {"stderr *** reason"})
+
+    def test_a_flushed_line_is_still_masked_and_read_for_its_fail(self) -> None:
+        out = io.StringIO()
+        capture = so.Capture(out)
+        so.keep_secret("sts_fake-prompt-secret-0001")
+        capture.write("FAIL  token sts_fake-prompt-secret-0001 ")
+        capture.flush()
+        capture.write("refused\n")
+        self.assertNotIn("sts_fake-prompt-secret-0001", out.getvalue())
+        self.assertEqual(out.getvalue(), "FAIL  token *** refused\n")
+        self.assertEqual(capture.fails, ["token sts_fake-prompt-secret-0001 refused"])
 
 
 if __name__ == "__main__":

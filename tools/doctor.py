@@ -37,7 +37,7 @@ import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, NamedTuple, Optional
+from typing import Any, Iterator, NamedTuple, Optional
 from urllib.error import HTTPError, URLError
 from urllib.parse import ParseResult, urlparse, urlsplit, urlunsplit
 from urllib.request import Request, build_opener
@@ -459,6 +459,13 @@ def copilot_dir() -> Path:
     return env_dir("COPILOT_HOME", home() / ".copilot")
 
 
+def goose_root() -> Optional[Path]:
+    """GOOSE_PATH_ROOT when it names an absolute folder, else None: Goose then keeps its config.yaml under
+    <root>/config, and setup's MCP entry (agent_mcp) and goose_disabled read it there."""
+    root = os.environ.get("GOOSE_PATH_ROOT")
+    return Path(os.path.expanduser(root)) if root and Path(os.path.expanduser(root)).is_absolute() else None
+
+
 def goose_dir() -> Path:
     return env_dir("GOOSE_PATH_ROOT", home()) / ".agents" / "plugins" / "mezmo-governance"
 
@@ -655,9 +662,99 @@ def shown_url(url: str) -> str:
 OWN_SETUP = ("claude-code", "codex")
 
 
+def reads_saved_settings(agent: str) -> bool:
+    """Whether the agent's hook reads what `setup <agent>` saved, not the shell variables: the Ledger adapter is
+    beside its hook, and the hook's own rule holds: neither variable is set and ~/.mezmo/config.json is there."""
+    import agent_setup
+    import mezmo_agent_ledger
+
+    folder = agent_setup.hook_folder(agent) if agent in agent_setup.AGENTS else None
+    if agent in ("pi", "opencode"):
+        # Their ledger.ts reads the saved setting (savedGovernance); OpenCode's options win over it.
+        if not any((path / "ledger.ts").is_file() for path in ts_plugin_folders(agent)):
+            return False
+        if agent == "opencode" and any(opencode_governance_options(options) for options in opencode_entries()):
+            return False
+    elif folder is None or not (folder / "mezmo_agent_ledger.py").is_file():
+        return False
+    # The one rule (tools/mezmo_agent_ledger.py saved_settings): one variable set means the hook reads both, and
+    # only an agent whose own setup ran (its agent_mcp_urls entry) reads the saved settings. Read where the plugin
+    # runs: OpenCode's service sees no shell variable set for another agent (sd:14495).
+    with plugin_environment(agent):
+        return mezmo_agent_ledger.saved_settings(agent)
+
+
+def saved_governance_problem(agent: str) -> Optional[str]:
+    """Why AGENT's hook, following the saved settings, blocks every call (mezmo_agent_ledger.governance_problem):
+    the same key the hook would send, resolved the same way. None when it would send one, or governance is off."""
+    import mezmo_agent_ledger
+
+    # The hooks' "ignoring config.json" warning would repeat here: the caller's line says it.
+    with contextlib.redirect_stderr(io.StringIO()), plugin_environment(agent):
+        return mezmo_agent_ledger.governance_problem(agent)
+
+
+# Agents whose plugin runs where no shell variable reaches it: OpenCode's background service. Pi runs in the
+# terminal that starts it, and the hooks of the others in their agent's process, which inherits the shell.
+SHELLESS_AGENTS = ("opencode",)
+
+
+@contextlib.contextmanager
+def plugin_environment(agent: str) -> Iterator[None]:
+    """The environment AGENT's plugin resolves its settings in: for one in SHELLESS_AGENTS, none of the shell's
+    MEZMO_ variables, such as MEZMO_MCP_URL naming another environment (round 16). Restored after."""
+    hidden = {name: value for name, value in os.environ.items() if name.startswith("MEZMO_")} \
+        if agent in SHELLESS_AGENTS else {}
+    for name in hidden:
+        del os.environ[name]
+    try:
+        yield
+    finally:
+        os.environ.update(hidden)
+
+
+def saved_config_unreadable() -> bool:
+    """Whether ~/.mezmo/config.json is there but can't be read, which the hooks that follow it fail closed on."""
+    # The hooks' "ignoring config.json" warning would repeat here: the caller's line says it once.
+    with contextlib.redirect_stderr(io.StringIO()):
+        config = codex_settings.read_config()
+    return bool(config and config.get("unreadable"))
+
+
+def unkeyed(report: Report, names: list, subject: str) -> None:
+    """Mark NAMES' hooks as lacking the key they run with outside a smoke, by the FAIL line SUBJECT: finish() voids
+    the pass of each one's smoke on it, whatever --check shows."""
+    report.unkeyed = list(dict.fromkeys([*report.unkeyed, *names]))
+    report.unkeyed_ids.append(check_id(report.group, subject))
+
+
 def check_settings(report: Report, agents: tuple = ()) -> bool:
     """The shell variables the other agents read. Unset is a failure only when one of those is installed."""
-    readers = [agent.name for agent in agents if agent.readme not in OWN_SETUP and shutil.which(agent.binary)]
+    present = [agent for agent in agents if agent.readme not in OWN_SETUP and shutil.which(agent.binary)]
+    saved, readers = [], []
+    for agent in present:
+        try:
+            (saved if reads_saved_settings(agent.readme) else readers).append(agent.name)
+        except Unknown as error:
+            # Its own config can't be parsed: that agent's FAIL; the report goes on for every other.
+            report.line("FAIL", f"{agent.name} settings", f"can't tell which Mezmo settings it reads: {error}",
+                        "fix the file, then run the doctor again", stops=False)
+    if saved and saved_config_unreadable():
+        # Their hooks fail closed on it, as ledger.ts and mezmo_agent_ledger.py do: every call is blocked.
+        report.line("FAIL", "saved settings", f"{shown(codex_settings.config_path())} can't be read, so"
+                    f" {', '.join(saved)} {'blocks' if len(saved) == 1 else 'block'} every call",
+                    "fix or delete it, then run ./mezmo-governance setup <agent> again", stops=False)
+        # Their smokes give the hook a key of its own: finish() voids such a smoke's pass on this FAIL, as for an
+        # unset variable, also in a run --check filters to the smoke (round 13).
+        unkeyed(report, saved, "saved settings")
+    elif saved:
+        # The key the hook would send, resolved as the hook does: governance on with none to send blocks every call.
+        for agent in present:
+            problem = saved_governance_problem(agent.readme) if agent.name in saved else None
+            if problem:
+                report.line("FAIL", f"{agent.name} saved settings", f"{problem}, so {agent.name} blocks every call",
+                            f"run ./mezmo-governance setup {agent.readme} again", stops=False)
+                unkeyed(report, [agent.name], f"{agent.name} saved settings")
     ready = True
     for name, fix in (
         ("MEZMO_GOVERNANCE_URL", f"export MEZMO_GOVERNANCE_URL={DEFAULT_URL}"),
@@ -675,10 +772,11 @@ def check_settings(report: Report, agents: tuple = ()) -> bool:
             if readers:
                 report.line("FAIL", name, f"not set, and {', '.join(readers)} read it", f"{fix}. {note}")
                 # Their smokes give the hook a key this shell lacks: finish() voids such a smoke's pass on this FAIL.
-                report.unkeyed = readers
-                report.unkeyed_ids.append(check_id(report.group, name))
+                unkeyed(report, readers, name)
             else:
-                report.line("info", name, "not set; no agent here reads it, so the check below is skipped", f"{fix} for one that does. {note}")
+                also = f"; {', '.join(saved)} {'reads' if len(saved) == 1 else 'read'} the settings setup saved" if saved else ""
+                report.line("info", name, f"not set; no agent here reads it, so the check below is skipped{also}",
+                            f"{fix} for one that does. {note}")
             ready = False
             continue
         if name == "MEZMO_GOVERNANCE_URL":
@@ -687,8 +785,7 @@ def check_settings(report: Report, agents: tuple = ()) -> bool:
                 report.line("FAIL", name, f"{shown_url(value)} {problem}", f"use {DEFAULT_URL}")
                 if readers:
                     # Their smokes point the hook at a URL of their own, not this one: void such a pass too.
-                    report.unkeyed = readers
-                    report.unkeyed_ids.append(check_id(report.group, name))
+                    unkeyed(report, readers, name)
                 ready = False
             else:
                 local = " (local mock)" if local_url(value) else ""
@@ -1031,7 +1128,7 @@ def claude_ledger(report: Report, state: MezmoSetup) -> bool:
         report.line("skip", "Claude Code ledger", "off: Mezmo is not set up")
         return False
     if not state.ledger:
-        report.line("ok", "Claude Code ledger", "off: /mezmo:setup turned it off")
+        report.line("ok", "Claude Code ledger", "off: turn it on with /mezmo:setup ledger")
         return False
     # The personal access token, else the governance service token: the ledger hook sends either (sd:14195).
     key = codex_settings.api_key(state.host or "").value or ""
@@ -1826,8 +1923,7 @@ def check_goose(report: Report, version: Optional[tuple]) -> Optional[list]:
 
 def goose_disabled(folder: Path) -> list:
     """Where Goose 1.54.0 turns the plugin off (crates/goose/src/plugins/discovery.rs)."""
-    root = os.environ.get("GOOSE_PATH_ROOT")
-    root = Path(root) if root and Path(root).is_absolute() else None
+    root = goose_root()
     settings = (root or home()) / ".config" / "goose" / "settings.json"
     config = root / "config" / "config.yaml" if root else env_dir("XDG_CONFIG_HOME", home() / ".config") / "goose" / "config.yaml"
     found = []
@@ -1856,17 +1952,50 @@ def yaml_plugin_off(text: str, keys: set) -> bool:
     return False
 
 
+# The variables OpenCode 2.x's background service has: it starts on its own, not from the shell that runs opencode,
+# so a variable that shell exports is not there (opencode/README.md). These the login session gives every process.
+OPENCODE_SERVICE_VARIABLES = ("HOME", "LOGNAME", "PATH", "SHELL", "TMPDIR", "USER")
+
+
+def opencode_value(value: object) -> object:
+    """VALUE, an OpenCode config string, with each {env:NAME} as the background service substitutes it: the
+    variable's value when the service has it, else empty. Any other value as it is."""
+    if not isinstance(value, str):
+        return value
+    return re.sub(r"\{env:([^}]+)\}", lambda match: os.environ.get(match.group(1), "")
+                  if match.group(1) in OPENCODE_SERVICE_VARIABLES else "", value)
+
+
+def opencode_file(value: object, config: Path) -> Optional[Path]:
+    """The file an OpenCode {file:...} value names, read as OpenCode 2.x reads it (config variables): {env:NAME}
+    first, as its service has it (opencode_value), then a leading ~/ from the home folder, and a relative path from
+    config's folder. None for any other value. A path checked as written misses ~/.config/mezmo/governance-key, as
+    opencode/README.md writes it."""
+    if not isinstance(value, str):
+        return None
+    text = str(opencode_value(value.strip()))
+    reference = re.fullmatch(r"\{file:([^}]+)\}", text)
+    if not reference:
+        return None
+    named = reference.group(1)
+    named = str(home() / named[2:]) if named.startswith("~/") else named
+    return Path(os.path.abspath(os.path.join(config.parent, named)))
+
+
 def opencode_option(report: Report, options: dict, name: str) -> None:
-    value = options.get(name)
+    raw = options.get(name)
+    # As the background service reads it: an {env:NAME} the shell exports is empty there (round 23).
+    value = opencode_value(raw)
+    config = opencode_dir() / "opencode.json"
     if not isinstance(value, str) or not value.strip():
+        why = " ({env:} names a variable it lacks)" if isinstance(raw, str) and raw.strip() else ""
         report.line(
-            "FAIL", "OpenCode options", f"no {name}; the background service does not see your shell, so every call is blocked",
-            "add it under options, as in opencode/README.md",
+            "FAIL", "OpenCode options", f"no {name}; the background service does not see your shell{why}, so every"
+            " call is blocked", "add it under options, as in opencode/README.md",
         )
         return
-    reference = re.fullmatch(r"\{file:(.+)\}", value.strip())
-    if reference:
-        path = Path(os.path.expanduser(reference.group(1)))
+    path = opencode_file(value, config)
+    if path is not None:
         if not (read_text(path) or "").strip():
             report.line(
                 "FAIL", "OpenCode options", f"{name} names {shown(path)}, which is missing or empty, so every call is blocked",
@@ -1880,14 +2009,43 @@ def opencode_option(report: Report, options: dict, name: str) -> None:
     report.line("ok", "OpenCode options", f"{name} is set{local}")
 
 
-def check_opencode(report: Report, version: Optional[tuple]) -> Optional[list]:
-    config = opencode_dir()
-    plugins = config / "plugins"
+def opencode_plugin_entries() -> list:
+    """(package, options) of each mezmo-governance entry in opencode.json."""
     entries = []
-    for item in as_list(as_dict(read_json(config / "opencode.json")).get("plugins")):
+    for item in as_list(as_dict(read_json(opencode_dir() / "opencode.json")).get("plugins")):
         package = item if isinstance(item, str) else as_dict(item).get("package")
         if isinstance(package, str) and Path(package).name == "mezmo-governance":
             entries.append((package, as_dict(as_dict(item).get("options"))))
+    return entries
+
+
+def opencode_entries() -> list:
+    return [options for _, options in opencode_plugin_entries()]
+
+
+def opencode_governance_options(options: dict) -> bool:
+    """Whether the entry gives either governance option, whatever its value: the plugin then reads the options, not
+    the saved settings (ledger.ts variablesSet). OpenCode turns a {file:} or {env:} that does not resolve into "",
+    and the plugin blocks such a call; opencode_option then fails it."""
+    return any(name in options for name in ("MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN"))
+
+
+def ts_plugin_folders(agent: str) -> list:
+    """The folders the Pi extension or the OpenCode plugin's ledger.ts would be in."""
+    if agent == "opencode":
+        folders = []
+        for package, _ in opencode_plugin_entries():
+            folder = Path(os.path.expanduser(package))
+            folders.append((folder if folder.is_absolute() else opencode_dir() / folder) / "mezmo-governance")
+        return folders
+    folders = [folder for folder in pi_packages() if (folder / "mezmo-governance.ts").is_file()]
+    return folders + [pi_dir() / "extensions" / "mezmo-governance"]
+
+
+def check_opencode(report: Report, version: Optional[tuple]) -> Optional[list]:
+    config = opencode_dir()
+    plugins = config / "plugins"
+    entries = opencode_plugin_entries()
     file_install = (plugins / "mezmo-governance.ts").is_file()
     if not entries and not file_install:
         return None
@@ -1899,6 +2057,31 @@ def check_opencode(report: Report, version: Optional[tuple]) -> Optional[list]:
             report.line("ok", "OpenCode plugin", f"{package} is named in {shown(config / 'opencode.json')}")
         else:
             report.line("FAIL", "OpenCode plugin", f"{shown(folder)} has no index.ts", "copy the opencode folder as in opencode/README.md")
+        # ledger.ts follows the saved settings only when setup opencode ran (its agent_mcp_urls entry).
+        import mezmo_agent_ledger
+
+        saved_config = codex_settings.read_config()
+        saved = ((folder / "mezmo-governance" / "ledger.ts").is_file() and not opencode_governance_options(options)
+                 and saved_config is not None and (bool(saved_config.get("unreadable"))
+                                                   or mezmo_agent_ledger.recorded_url(saved_config, "opencode")
+                                                   is not None))
+        if saved and saved_config_unreadable():
+            # ledger.ts savedGovernance: an unreadable config.json is governance on with a problem, every call blocked.
+            report.line("FAIL", "OpenCode options", f"none set, so the plugin follows {shown(codex_settings.config_path())},"
+                        " which can't be read: it blocks every call",
+                        "fix or delete it, then run ./mezmo-governance setup opencode again")
+            continue
+        if saved:
+            # setup opencode wrote no options: the plugin follows ~/.mezmo/config.json (ledger.ts savedGovernance),
+            # and sends the key the hooks resolve: with governance on and none to send, it blocks every call.
+            problem = saved_governance_problem("opencode")
+            if problem:
+                report.line("FAIL", "OpenCode options", f"none set, so the plugin follows the settings setup saved,"
+                            f" and {problem}: it blocks every call", "run ./mezmo-governance setup opencode again")
+                continue
+            report.line("ok", "OpenCode options", f"none set; the plugin follows the settings setup saved in"
+                        f" {shown(codex_settings.config_path())}")
+            continue
         for name in ("MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN"):
             opencode_option(report, options, name)
     if file_install:
