@@ -92,6 +92,7 @@ Rules:
   runtime's session, conversation, or thread id. Optional `investigation_id`
   is the Mezmo investigation the session holds; the Claude Code and Codex
   plugins send it while the session holds one and leave it out otherwise.
+  The Strands plugin sends the `investigation_id` it was set up with, if any.
   Mezmo answers HTTP 400 to any other `scope` field, and to an
   `investigation_id` that is not a 24-character hex id.
 - `origin.kind` names the plugin. `origin.reason` is the event name. Optional
