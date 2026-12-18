@@ -51,6 +51,7 @@ mezmo = MezmoStrands.from_env(
     mezmo_mcp=mezmo_mcp,
     record_arguments=True,
     keep_output_for=["kubectl_get_*", "query_metrics"],
+    record_steps=True,
 )
 agent = Agent(
     model=model,
@@ -63,8 +64,7 @@ agent = Agent(
 - **Linking.** Once the agent opens, joins or reopens an investigation, each later call is filed under it in Ledger, and Governance requests name it, until it is closed. Each agent holds its own. Only replies from `mezmo_mcp` count, so another server's tool of the same name changes nothing.
 - **Citations.** While the agent is in an investigation, each tool result it reads ends with a number, such as `Ledger call 14.` When it cites numbers in `add_investigation_finding`, the plugin sends copies of those calls in their place: what Ledger was sent for them, so a call's arguments and result are there only if they were recorded. A number it was never given refuses the finding. Citations need `ledger=True`.
 - **Prompt.** `INVESTIGATION_PROMPT` tells the agent when to open, read, record and close. It lets the agent create an investigation when none is open, without asking a person. Write your own if that does not fit.
-
-The numbers, their copies (the latest 500) and the investigation are kept in memory for the life of the `Agent` object. To continue an investigation in a new process, have the agent join it again, or pass its `investigation_id`.
+- **Restarts.** The plugin keeps the investigation, the numbers and the latest calls in the agent's state, under `mezmo_strands`. With a Strands session manager, a restarted agent goes on in the same investigation and can still cite those calls. The saved calls include the arguments and results you record, up to about 100,000 characters in all. If your app reloads only the messages, the agent has to join the investigation again and cannot cite its earlier calls; their numbers are never given to other calls.
 
 To choose the investigation yourself, pass `investigation_id` (24 lowercase hexadecimal characters). It then applies to every call made through that plugin instance, and nothing the agent opens or closes changes it. Use an incident-specific plugin instance when setting it.
 
@@ -76,6 +76,10 @@ To choose the investigation yourself, pass `investigation_id` (24 lowercase hexa
 | `mezmo_mcp`'s tools | The same | Yes | Yes |
 
 Arguments and results are cut at 4,096 characters and are not scanned for secrets. They can hold credentials or customer data, so name only tools whose output you are content to store in Mezmo. With arguments recorded, a call's `service` and `env` (or `environment`, or `namespace`) also say which service it touched. Reads of the record itself (`get_investigation`, `list_investigations`, `list_ledger_entries`) are governed but not recorded.
+
+With `record_steps=True`, Ledger also gets what the agent writes while it is in an investigation, up to 2,000 characters a message, so the record can say why it made a call. The model's reasoning and your users' messages are not sent.
+
+After the agent reads Mezmo Insights or a Memory brief, on any MCP server, its later calls carry references to the last 20 things it read: ids, versions and times, never what they said.
 
 Tools from `mezmo_mcp` use the `mezmo` namespace in Governance and Ledger, unless `tool_namespaces` maps them to another.
 

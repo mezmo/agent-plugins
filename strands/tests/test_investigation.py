@@ -2,7 +2,9 @@
 import importlib.util
 import json
 import sys
+import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
@@ -12,6 +14,7 @@ if importlib.util.find_spec("strands") is None:
 from mcp.types import Tool as MCPTool
 from strands import Agent, tool
 from strands.hooks import AfterToolCallEvent
+from strands.session import FileSessionManager
 from strands.tools.mcp import MCPAgentTool, MCPClient
 from test_plugin import OneCall, server
 
@@ -22,7 +25,7 @@ FIRST, SECOND = "a" * 24, "b" * 24
 
 
 class Calls(OneCall):
-    """A real Strands loop that makes the given (tool, input) calls, one a turn."""
+    """A real Strands loop that makes the given (tool, input) calls, one a turn, each after any text given with it."""
 
     def __init__(self, *calls):
         self.calls = list(calls)
@@ -33,6 +36,10 @@ class Calls(OneCall):
         call = self.calls.pop(0) if self.calls else None
         if call:
             self.made += 1
+            if len(call) > 2:
+                yield {"contentBlockStart": {"start": {}}}
+                yield {"contentBlockDelta": {"delta": {"text": call[2]}}}
+                yield {"contentBlockStop": {}}
             start = {"toolUse": {"name": call[0], "toolUseId": f"call-{self.made}"}}
             yield {"contentBlockStart": {"start": start}}
             yield {"contentBlockDelta": {"delta": {"toolUse": {"input": json.dumps(call[1])}}}}
@@ -72,6 +79,17 @@ def inspect(service: str = "", env: str = "", token: str = "") -> str:
 def explode() -> str:
     """Always fail."""
     raise RuntimeError("private failure")
+
+
+def claude_code_ledger():
+    """The Claude Code plugin's ledger module, which the same data must match."""
+    scripts = Path(__file__).resolve().parents[2] / "claude-code" / "scripts"
+    sys.path.insert(0, str(scripts))
+    try:
+        import ledger
+    finally:
+        sys.path.remove(str(scripts))
+    return ledger
 
 
 class InvestigationTest(unittest.TestCase):
@@ -255,12 +273,7 @@ class InvestigationTest(unittest.TestCase):
         self.assertNotIn("output", refused["extra"])
 
     def test_targets_and_access_match_the_claude_code_plugin(self):
-        scripts = Path(__file__).resolve().parents[2] / "claude-code" / "scripts"
-        sys.path.insert(0, str(scripts))
-        try:
-            import ledger
-        finally:
-            sys.path.remove(str(scripts))
+        ledger = claude_code_ledger()
         for name, arguments in (
             ("get_pods", {"service": "Web", "namespace": "staging"}), ("restart_service", {"service_name": "web"}),
             ("scaleDeployment", {"service": "web", "env": "a b"}), ("list_updates", {"service": 7}),
@@ -341,7 +354,7 @@ class InvestigationTest(unittest.TestCase):
     def test_only_the_latest_calls_are_kept(self):
         session = AgentSession()
         for _ in range(MAX_KEPT_CALLS + 1):
-            last = session.number({})
+            last = session.number({}, [])
         self.assertEqual(last, MAX_KEPT_CALLS + 1)
         self.assertEqual(len(session.cited({"cites": [2, last]})), 2)
         with self.assertRaises(UnknownCall):
@@ -357,6 +370,223 @@ class InvestigationTest(unittest.TestCase):
     def test_the_prompt_names_the_tools_it_relies_on(self):
         for name in ("open_investigation", "get_investigation", "add_investigation_finding", "close_investigation", "cites"):
             self.assertIn(name, INVESTIGATION_PROMPT)
+
+
+class SessionTest(unittest.TestCase):
+    """What outlives one Agent object, and what Ledger gets beside the calls."""
+
+    def run_agent(self, *calls, mezmo=None, others=(), agent_options=None, snapshot=None, **options):
+        """One process: a new plugin and a new Agent. Returns the agent, its Ledger events and its new results."""
+        mezmo = mezmo or self.mezmo()
+        with server() as (url, requests):
+            plugin = MezmoStrands(
+                mcp_url=url, ledger_token="ledger-key", mezmo_mcp=mezmo, **{"record_arguments": True, **options})
+            agent = Agent(
+                model=Calls(*calls), tools=[inspect, *mezmo.tools, *(t for other in others for t in other.tools)],
+                callback_handler=None, plugins=[plugin], **(agent_options or {}),
+            )
+            if snapshot is not None:
+                agent.load_snapshot(snapshot)
+            before = len(agent.messages)
+            agent("Work the incident.")
+        told = [
+            block["toolResult"]["content"][-1]["text"]
+            for message in agent.messages[before:] for block in message["content"] if "toolResult" in block
+        ]
+        return agent, [request[3][0] for request in requests], told
+
+    def mezmo(self):
+        return mcp_client(open_investigation=joined(FIRST), add_investigation_finding={"state": "open"})
+
+    # --- restarts
+
+    def test_a_restarted_agent_keeps_its_investigation_its_numbers_and_its_calls(self):
+        def stored(folder):
+            return {"agent_id": "a", "session_manager": FileSessionManager("s", storage_dir=folder)}
+
+        for kind in ("session manager", "snapshot"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as folder:
+                saved = kind == "session manager"
+                first, before, _ = self.run_agent(("open_investigation", {}), ("inspect", {"service": "old"}),
+                                                  agent_options=stored(folder) if saved else None)
+                mezmo = self.mezmo()
+                _, after, told = self.run_agent(
+                    ("inspect", {"service": "new"}), ("add_investigation_finding", {"cites": [1, 2]}), mezmo=mezmo,
+                    agent_options=stored(folder) if saved else None,
+                    snapshot=None if saved else first.take_snapshot(preset="session"),
+                )
+                self.assertEqual({event.get("investigation_id") for event in after}, {FIRST})
+                self.assertEqual({event["extra"]["session_id"] for event in after}, {before[0]["extra"]["session_id"]})
+                self.assertEqual(told[0], "Ledger call 2.")
+                cited = mezmo.call_tool_async.await_args.kwargs["arguments"]["calls"]
+                self.assertEqual([json.loads(call["arguments"])["service"] for call in cited], ["old", "new"])
+
+    def test_a_number_already_in_the_conversation_is_never_given_again(self):
+        # An application can reload the messages and not the agent's state.
+        first, _, _ = self.run_agent(("open_investigation", {}), ("inspect", {"service": "old"}))
+        mezmo = self.mezmo()
+        _, _, told = self.run_agent(
+            ("open_investigation", {}), ("inspect", {"service": "new"}), ("add_investigation_finding", {"cites": [1]}),
+            ("add_investigation_finding", {"cites": [2]}), mezmo=mezmo, agent_options={"messages": first.messages},
+        )
+        self.assertEqual(told[1], "Ledger call 2.")
+        self.assertIn("Ledger call 1 is not one of this session's numbered calls", told[2])
+        self.assertEqual([call.kwargs["name"] for call in mezmo.call_tool_async.await_args_list],
+                         ["open_investigation", "add_investigation_finding"])
+
+    def test_a_closed_investigation_stays_closed_after_a_restart(self):
+        mezmo = mcp_client(open_investigation=joined(FIRST),
+                           close_investigation={"investigation_id": FIRST, "state": "closed"})
+        first, _, _ = self.run_agent(("open_investigation", {}), ("close_investigation", {}), mezmo=mezmo)
+        _, after, _ = self.run_agent(("inspect", {}), snapshot=first.take_snapshot(preset="session"))
+        self.assertEqual({event.get("investigation_id") for event in after}, {None})
+
+    def test_an_investigation_given_at_setup_wins_over_a_saved_one(self):
+        first, _, _ = self.run_agent(("open_investigation", {}))
+        _, after, _ = self.run_agent(("inspect", {}), snapshot=first.take_snapshot(preset="session"),
+                                     investigation_id=SECOND)
+        self.assertEqual({event["investigation_id"] for event in after}, {SECOND})
+
+    def test_an_investigation_given_at_setup_is_not_saved(self):
+        # The application chose it for that run. A later run without it must not file calls there.
+        first, _, _ = self.run_agent(("inspect", {}), investigation_id=FIRST)
+        _, after, told = self.run_agent(("inspect", {}), snapshot=first.take_snapshot(preset="session"))
+        self.assertEqual({event.get("investigation_id") for event in after}, {None})
+
+    def test_saved_state_the_plugin_cannot_read_is_left_out(self):
+        session_id = "strands-" + "0" * 32
+        for saved in ("x", {}, {"session_id": 7}, {"session_id": "a b", "investigation_id": FIRST},
+                      {"session_id": session_id, "investigation_id": "nope", "last_number": "many", "calls": [1, {}],
+                       "references": 5}, {"session_id": session_id, "calls": 3, "references": [1]}):
+            with self.subTest(saved=saved):
+                agent, events, _ = self.run_agent(("inspect", {}), agent_options={"state": {"mezmo_strands": saved}})
+                self.assertEqual([event["event"] for event in events],
+                                 ["agent.tool_call.started", "agent.tool_call.ran"])
+                self.assertEqual({event.get("investigation_id") for event in events}, {None})
+
+    def test_an_agent_with_nothing_to_keep_saves_nothing(self):
+        agent, _, _ = self.run_agent(("inspect", {}))
+        self.assertEqual(agent.state.get(), {})
+
+    def test_the_saved_calls_stay_small_and_the_latest_are_kept(self):
+        from mezmo_strands.investigation import MAX_SAVED_CHARACTERS
+
+        agent = Agent(model=Calls(), callback_handler=None)
+        session = AgentSession()
+        for _ in range(60):
+            last = session.number({"arguments": "a" * 4096, "output": "b" * 4096}, [])
+        session.save(agent.state)
+        self.assertLess(len(json.dumps(agent.state.get())), MAX_SAVED_CHARACTERS * 1.1)
+        restored = AgentSession()
+        restored.restore(agent.state)
+        self.assertEqual(len(restored.cited({"cites": [last]})), 1)
+        with self.assertRaises(UnknownCall):
+            restored.cited({"cites": [1]})
+        self.assertEqual(restored.number({}, []), last + 1)
+
+    def test_calls_that_end_on_different_threads_never_share_a_number(self):
+        # Strands runs background tool calls on a thread of their own.
+        agent, session = Agent(model=Calls(), callback_handler=None), AgentSession()
+
+        def end_calls(_):
+            numbers = []
+            for _ in range(150):
+                numbers.append(session.number({"arguments": "a"}, []))
+                session.save(agent.state)
+            return numbers
+
+        interval = sys.getswitchinterval()
+        sys.setswitchinterval(1e-6)
+        try:
+            with ThreadPoolExecutor(4) as threads:
+                numbers = [number for given in threads.map(end_calls, range(4)) for number in given]
+        finally:
+            sys.setswitchinterval(interval)
+        self.assertEqual(sorted(numbers), list(range(1, 601)))
+
+    # --- the agent's words
+
+    def test_what_the_agent_writes_in_an_investigation_is_recorded_when_asked(self):
+        mezmo = mcp_client(open_investigation=joined(FIRST),
+                           close_investigation={"investigation_id": FIRST, "state": "closed"})
+        calls = (("inspect", {}, "Too early."), ("open_investigation", {}, "Opening."),
+                 ("inspect", {}, " Depth is high,\n so I check web. "), ("inspect", {}), ("inspect", {}, "x" * 5000),
+                 ("close_investigation", {}, "Closing."))
+        _, events, _ = self.run_agent(*calls, mezmo=mezmo, record_steps=True)
+        steps = [event for event in events if event["event"] == "agent.session.step"]
+        self.assertEqual([step["extra"]["text"] for step in steps],
+                         ["Depth is high,\n so I check web.", "x" * 2000, "Closing."])
+        step = steps[0]
+        session_id = step["extra"]["session_id"]
+        self.assertEqual((step["entity_type"], step["entity_id"], step["investigation_id"], step["message"]),
+                         ("agent_step", session_id, FIRST, "Depth is high, so I check web."))
+        self.assertEqual(set(step["extra"]), {"agent", "session_id", "step_id", "text"})
+        self.assertEqual(len({step["extra"]["step_id"] for step in steps}), 3)
+        self.assertEqual(len(steps[1]["message"]), 200)
+        # It comes before the call it led to.
+        following = events[events.index(step) + 1]
+        self.assertEqual((following["event"], following["extra"]["session_id"]), ("agent.tool_call.started", session_id))
+        _, events, _ = self.run_agent(*calls, mezmo=mezmo)
+        self.assertNotIn("agent.session.step", [event["event"] for event in events])
+
+    def test_the_last_words_of_a_turn_are_recorded_and_the_users_are_not(self):
+        _, events, _ = self.run_agent(investigation_id=FIRST, record_steps=True)
+        self.assertEqual([event["extra"]["text"] for event in events], ["Finished."])
+
+    # --- what the agent had read
+
+    def test_later_calls_carry_what_the_agent_read_in_insights_and_memory(self):
+        insights = mcp_client(find_log_patterns={"patterns": [{"trace_id": "late", "template_id": "t-1"}]})
+        memory = mcp_client(mezmo_memory_brief={"records": [
+            {"record_id": "m-1", "version": 3, "remediation": {"record_id": "m-2", "version": 1}}]})
+        first, events, _ = self.run_agent(("find_log_patterns", {}), ("mezmo_memory_brief", {}), ("inspect", {}),
+                                          others=[insights, memory])
+        seen = [event["extra"].get("references") for event in events]
+        pattern = {"id": "t-1", "read_at": events[1]["timestamp"], "tool": "find_log_patterns", "type": "insights"}
+        records = [{"record": "m-1", "type": "memory", "version": 3}, {"record": "m-2", "type": "memory", "version": 1}]
+        self.assertEqual(seen, [None, None, [pattern], [pattern], [pattern, *records], [pattern, *records]])
+        _, events, _ = self.run_agent(("inspect", {}), snapshot=first.take_snapshot(preset="session"))
+        self.assertEqual(events[0]["extra"]["references"], [pattern, *records])
+
+    def test_only_a_read_that_worked_on_an_mcp_server_is_a_reference(self):
+        @tool
+        def get_service_graph() -> str:
+            """A local tool that shares an Insights tool's name."""
+            return '{"edge_key": "e-1"}'
+
+        local = Mock(tools=[get_service_graph])
+        for name, other in (("find_log_patterns", mcp_client(find_log_patterns=RuntimeError('{"template_id": "t"}'))),
+                            ("get_current_time", mcp_client(get_current_time={"template_id": "t"})),
+                            ("get_service_graph", local)):
+            with self.subTest(name=name):
+                agent, events, _ = self.run_agent((name, {}), ("inspect", {}), others=[other])
+                self.assertNotIn("references", events[-1]["extra"])
+                self.assertEqual(agent.state.get(), {})
+
+    def test_references_match_the_claude_code_plugin(self):
+        from mezmo_strands.references import INSIGHTS_TOOLS, MEMORY_BRIEF_TOOL, merge_references, read_references
+
+        ledger, at = claude_code_ledger(), "2026-01-01T00:00:00+00:00"
+        self.assertEqual(INSIGHTS_TOOLS, ledger.INSIGHTS_TOOL_NAMES)
+        deep = {"a": [{"trace_id": "tr"}, {"edge_key": " e "}, {"template_id": ""}, {"template_id": "x" * 129}]}
+        memory = {"records": [{"record_id": " r ", "version": 1, "remediation": {"record_id": "q", "version": 2**53}},
+                              {"record_id": "s", "version": True}, 5, {"record_id": 5, "version": 1},
+                              *({"record_id": f"n{i}", "version": i} for i in range(30))]}
+        for name, reply in (("find_log_patterns", deep), ("get_service_graph", {}), ("get_service_graph", "not an object"),
+                            ("get_trace_spans", [{"template_id": "in a list"}]), (MEMORY_BRIEF_TOOL, memory),
+                            (MEMORY_BRIEF_TOOL, {"records": 3}), ("get_current_time", deep)):
+            with self.subTest(name=name, reply=str(reply)[:60]):
+                text, arguments = json.dumps(reply), {"b": 1, "a": ["\u00e9"]}
+                self.assertEqual(
+                    read_references(name, arguments, {"status": "success", "content": [{"text": text}]}, at),
+                    ledger.tool_references(read_at=at, hook_input={
+                        "tool_name": f"mcp__mezmo__{name}", "tool_input": arguments,
+                        "tool_response": [{"type": "text", "text": text}]}))
+        kept = [{"type": "memory", "record": f"r{i}", "version": 1, "extra": "dropped"} for i in range(19)]
+        insight = {"type": "insights", "id": "i", "tool": "t", "read_at": "1"}
+        for existing, new in (([], []), (None, [insight]), ([insight, *kept], [{**insight, "read_at": "2"}]),
+                              (kept, [insight, {"type": "other"}, 5, {**insight, "id": "j"}, {"type": "insights"}])):
+            self.assertEqual(merge_references(existing, new), ledger.merge_references(existing=existing, new=new))
 
 
 if __name__ == "__main__":

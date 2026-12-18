@@ -97,7 +97,9 @@ has the details and these exceptions:
 - Strands' ledger, when you enable it: tool identity, timestamps, the
   linked policy decision and outcomes. Arguments go only with
   `record_arguments`, and results only for the tools in `keep_output_for`.
-  Calls to Mezmo's own MCP server, when you pass its client, go with both. Its
+  Calls to Mezmo's own MCP server, when you pass its client, go with both.
+  What the agent writes in an investigation goes only with `record_steps`.
+  Later calls carry the ids of Mezmo Insights and Memory records it read. Its
   `sync_catalog` sends the names, descriptions and input schemas of your MCP
   tools to `/v3/governance/catalog`, not call arguments. Its governance
   check sends each call's arguments, as the other plugins do.
