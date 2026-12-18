@@ -9,11 +9,15 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
+from strands.agent.state import AgentState
+
 from .client import AGENT
+from .references import merge_references, reply_object
 
 LOG = logging.getLogger(__name__)
 
@@ -33,6 +37,12 @@ MAX_TEXT_CHARACTERS = 4096
 MAX_TOOL_CHARACTERS = 200
 # A long-running agent keeps only its latest calls to cite.
 MAX_KEPT_CALLS = 500
+# The key in the agent's state, which Strands saves and restores with the conversation.
+STATE_KEY = "mezmo_strands"
+# Session stores rewrite the state as it changes, so only the latest calls that fit are saved.
+MAX_SAVED_CHARACTERS = 100_000
+_SESSION_ID = re.compile(r"strands-[0-9a-f]{32}")
+_NUMBERED = re.compile(r"Ledger call ([0-9]{1,9})\.")
 
 INVESTIGATION_PROMPT = """\
 When you work on an incident, keep its Mezmo investigation up to date:
@@ -46,6 +56,10 @@ something, call add_investigation_finding and list in `cites` the numbers of the
 only numbers you were given.
 4. Call close_investigation only when the incident is over, not when only your part is done.
 """
+
+
+def _is_investigation_id(value: Any) -> bool:
+    return isinstance(value, str) and INVESTIGATION_ID.fullmatch(value) is not None
 
 
 class UnknownCall(ValueError):
@@ -108,22 +122,20 @@ def call_access(name: str) -> str:
     return "write" if _WRITE_WORDS.intersection(words) else "read"
 
 
-def _reply(result: Mapping[str, Any]) -> Mapping[str, Any]:
-    """The object an investigation tool replied with, or {} when it failed or gave none."""
-    if result.get("status") != "success":
-        return {}
-    reply = result.get("structuredContent")
-    if not isinstance(reply, dict):
-        text = next((block["text"] for block in result.get("content") or [] if "text" in block), None)
-        try:
-            reply = json.loads(text)
-        except (TypeError, ValueError):
-            return {}
-    return reply if isinstance(reply, dict) else {}
+def _highest_number(messages: Iterable[Mapping[str, Any]]) -> int:
+    """The highest call number a conversation already shows the model."""
+    last_texts = (
+        content[-1].get("text", "") for message in messages for block in message["content"]
+        if (content := block.get("toolResult", {}).get("content"))
+    )
+    return max((int(found[1]) for text in last_texts if (found := _NUMBERED.fullmatch(text))), default=0)
 
 
 class AgentSession:
-    """One agent's id in Mezmo, the investigation it holds and its numbered calls, in memory."""
+    """One agent's id in Mezmo, the investigation it holds, its numbered calls and what it has read.
+
+    It is kept in memory, and in the agent's state so that a restored conversation goes on with it.
+    """
 
     def __init__(self, investigation_id: str | None = None) -> None:
         self.id = "strands-" + uuid.uuid4().hex
@@ -132,44 +144,93 @@ class AgentSession:
         self._fixed = investigation_id is not None
         self._calls: dict[int, dict[str, Any]] = {}
         self._last_number = 0
+        self.references: list[dict[str, Any]] = []
+        # Strands runs background tool calls on a thread of their own.
+        self._lock = threading.Lock()
+
+    def restore(self, state: AgentState) -> None:
+        """Go on with the session saved in the agent's state, when that is another one than this."""
+        # Read at each call, since Strands restores the state after it sets up plugins.
+        saved = state.get(STATE_KEY)
+        session_id = saved.get("session_id") if isinstance(saved, dict) else None
+        if not isinstance(session_id, str) or not _SESSION_ID.fullmatch(session_id) or session_id == self.id:
+            return
+        with self._lock:
+            self.id = session_id
+            if not self._fixed:
+                held = saved.get("investigation_id")
+                self.investigation_id = held if _is_investigation_id(held) else None
+            calls, last = saved.get("calls"), saved.get("last_number")
+            self._calls = {
+                call["number"]: call["copy"] for call in (calls if isinstance(calls, list) else [])
+                if isinstance(call, dict) and type(call.get("number")) is int and isinstance(call.get("copy"), dict)
+            }
+            self._last_number = max([last if type(last) is int else 0, *self._calls])
+            self.references = merge_references(saved.get("references"), [])
+
+    def save(self, state: AgentState) -> None:
+        """Keep the session in the agent's state, with the latest calls that fit."""
+        with self._lock:
+            calls: list[dict[str, Any]] = []
+            size = 0
+            for number, copy in reversed(self._calls.items()):
+                size += sum(len(value) for value in copy.values() if isinstance(value, str))
+                if size > MAX_SAVED_CHARACTERS:
+                    break
+                calls.insert(0, {"number": number, "copy": copy})
+            state.set(STATE_KEY, {
+                "session_id": self.id, "investigation_id": None if self._fixed else self.investigation_id,
+                "last_number": self._last_number, "calls": calls, "references": self.references,
+            })
 
     def apply_reply(self, tool: str, result: Mapping[str, Any]) -> None:
         """Hold or let go of an investigation, as this Mezmo tool's reply says."""
         if self._fixed:
             return
-        reply = _reply(result)
+        reply = reply_object(result)
         investigation_id = reply.get("investigation_id")
         opened = (tool == "open_investigation" and reply.get("result") in ("created", "joined")) or (
             tool == "reopen_investigation" and reply.get("state") == "open"
         )
         if opened:
             # Governance refuses a request with an id of another shape.
-            if isinstance(investigation_id, str) and INVESTIGATION_ID.fullmatch(investigation_id):
+            if _is_investigation_id(investigation_id):
                 self.investigation_id = investigation_id
             else:
                 LOG.warning("Mezmo %s gave no investigation id the plugin can use", tool)
         elif tool in CLOSING_TOOLS and reply.get("state") == "closed" and investigation_id == self.investigation_id:
             self.investigation_id = None
 
-    def number(self, copy: Mapping[str, Any]) -> int:
-        """Keep a copy of a call that ended, and return the number a finding cites it by."""
-        self._last_number += 1
-        self._calls[self._last_number] = dict(copy)
-        self._calls.pop(self._last_number - MAX_KEPT_CALLS, None)
-        return self._last_number
+    def add_references(self, read: Sequence[dict[str, Any]]) -> None:
+        """Keep what the agent has read, for the calls after it."""
+        with self._lock:
+            self.references = merge_references(self.references, read)
+
+    def number(self, copy: Mapping[str, Any], messages: Iterable[Mapping[str, Any]]) -> int:
+        """Keep a copy of a call that ended, and return the number a finding cites it by.
+
+        A number the conversation already has is never given again, or a finding could cite the wrong call.
+        """
+        with self._lock:
+            self._last_number = max(self._last_number, _highest_number(messages)) + 1
+            self._calls[self._last_number] = dict(copy)
+            if len(self._calls) > MAX_KEPT_CALLS:
+                del self._calls[min(self._calls)]
+            return self._last_number
 
     def cited(self, arguments: Any) -> list[dict[str, Any]]:
         """Copies of the calls a finding cites, in its order. Raises UnknownCall for any other number."""
         cites = arguments.get("cites") if isinstance(arguments, Mapping) else None
         numbers: list[int] = []
-        for number in cites if isinstance(cites, list) else [cites] if cites else []:
-            if type(number) is not int or number not in self._calls or number in numbers:
-                raise UnknownCall(
-                    f"Ledger call {recorded_text(number)[:20]} is not one of this session's numbered calls, or is "
-                    "cited twice. Cite only numbers given after a call, or leave them out."
-                )
-            numbers.append(number)
-        return [self._calls[number] for number in numbers]
+        with self._lock:
+            for number in cites if isinstance(cites, list) else [cites] if cites else []:
+                if type(number) is not int or number not in self._calls or number in numbers:
+                    raise UnknownCall(
+                        f"Ledger call {recorded_text(number)[:20]} is not one of this session's numbered calls, or is "
+                        "cited twice. Cite only numbers given after a call, or leave them out."
+                    )
+                numbers.append(number)
+            return [self._calls[number] for number in numbers]
 
     def write_input(
         self, tool: str, arguments: Mapping[str, Any], call_id: str, calls: list[dict[str, Any]]

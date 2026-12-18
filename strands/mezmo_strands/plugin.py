@@ -17,6 +17,7 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
+from strands.hooks import MessageAddedEvent
 from strands.middleware import ExecuteToolStage
 from strands.plugins import Plugin
 from strands.tools.mcp import MCPAgentTool, MCPClient
@@ -36,6 +37,7 @@ from .investigation import (
     recorded_text,
     result_text,
 )
+from .references import read_references
 
 LOG = logging.getLogger(__name__)
 VERSION = "0.2.0"
@@ -43,6 +45,8 @@ VERSION = "0.2.0"
 LEDGER_APPLICATION = "mezmo-strands-plugin"
 DEFAULT_MCP_URL = "https://mcp.mezmo.com/mcp"
 AUDIT_TIMEOUT = 3.0
+MAX_MESSAGE_CHARACTERS = 200
+MAX_STEP_CHARACTERS = 2000
 
 
 def _api_base(url: str) -> str:
@@ -86,6 +90,8 @@ class _Call:
     target: str
     # The arguments as text, or None when they are not to be recorded.
     arguments: str | None
+    # The Insights and Memory records the agent had read when it made the call.
+    references: list[dict[str, Any]]
 
 
 class MezmoStrands(Plugin):
@@ -104,10 +110,12 @@ class MezmoStrands(Plugin):
         mezmo_mcp: MCPClient | None = None,
         record_arguments: bool = False,
         keep_output_for: Iterable[str] = (),
+        record_steps: bool = False,
     ) -> None:
         """``mezmo_mcp`` is the agent's own client for the Mezmo MCP server: the plugin follows the
         investigation its tools open. ``record_arguments`` sends every tool's arguments to Ledger, and
-        ``keep_output_for`` the results of the tools it names, as names or patterns such as ``get_*``."""
+        ``keep_output_for`` the results of the tools it names, as names or patterns such as ``get_*``.
+        ``record_steps`` sends what the agent writes while it holds an investigation."""
         if governance_token is None and ledger_token is None:
             raise ValueError("Configure a Mezmo Governance token, a Ledger token, or both")
         # Validate explicitly supplied tokens so an empty token never falls back to ambient settings.
@@ -129,6 +137,7 @@ class MezmoStrands(Plugin):
         self._mezmo_mcp = mezmo_mcp
         self._record_arguments = record_arguments
         self._keep_output_for = tuple(keep_output_for)
+        self._record_steps = record_steps
         super().__init__()
 
     @classmethod
@@ -154,6 +163,12 @@ class MezmoStrands(Plugin):
         # and its inputs, including any changes by hooks or wrapping middleware.
         agent.add_middleware(ExecuteToolStage, wrap)
 
+        if self._record_steps and self._ledger_token is not None:
+            async def said(event: MessageAddedEvent) -> None:
+                await self._audit_step(session, event.agent.state, event.message)
+
+            agent.add_hook(said, MessageAddedEvent)
+
     def _mezmo_tool(self, tool) -> str | None:
         """The Mezmo MCP server's own name for this tool, or None for any other tool."""
         if self._mezmo_mcp is not None and isinstance(tool, MCPAgentTool) and tool.mcp_client is self._mezmo_mcp:
@@ -173,6 +188,7 @@ class MezmoStrands(Plugin):
         )
 
     async def _execute(self, session: AgentSession, context, next_fn):
+        session.restore(context.agent.state)
         use = context.tool_use
         requested = use["name"]
         name = context.tool.tool_name if context.tool is not None else requested
@@ -229,7 +245,7 @@ class MezmoStrands(Plugin):
         call = _Call(
             session_id=session.id, call_id=call_id, decision_id=decision_id, namespace=namespace, name=name,
             investigation_id=investigation_id, target=call_target(arguments),
-            arguments=None if arguments is None else recorded_text(arguments),
+            arguments=None if arguments is None else recorded_text(arguments), references=session.references,
         )
         recorded = self._ledger_token is not None and mezmo_tool not in UNRECORDED_TOOLS
 
@@ -272,6 +288,12 @@ class MezmoStrands(Plugin):
                     "ran" if succeeded else "failed", duration=duration, investigation_id=filed_under,
                     output=output, timestamp=ended_at,
                 )
+                # The read itself does not carry what it read; the calls after it do.
+                read = read_references(
+                    context.tool.mcp_tool.name, use["input"], event.tool_result, ended_at
+                ) if recorded and isinstance(context.tool, MCPAgentTool) else []
+                session.add_references(read)
+                changed = bool(read) or session.investigation_id != investigation_id
                 # Only findings sent through mezmo_mcp can cite a call, and only one Ledger records.
                 if (
                     self._mezmo_mcp is not None and recorded and investigation_id is not None
@@ -280,9 +302,12 @@ class MezmoStrands(Plugin):
                     number = session.number({
                         "call_id": call_id, "tool": f"{namespace}.{name}"[:MAX_TOOL_CHARACTERS],
                         "arguments": call.arguments or "", "output": output, "time": ended_at,
-                    })
+                    }, context.agent.messages)
+                    changed = True
                     content = [*(event.tool_result.get("content") or []), {"text": f"Ledger call {number}."}]
                     event = ToolResultEvent({**event.tool_result, "content": content}, event.exception)
+                if changed:
+                    session.save(context.agent.state)
             yield event
         # If interrupted before a result, leave the start unconfirmed, not falsely completed.
 
@@ -303,27 +328,53 @@ class MezmoStrands(Plugin):
             extra["arguments"] = call.arguments
         if outcome in ("ran", "failed"):
             extra["exit_status"] = 0 if outcome == "ran" else 1
+        if call.references:
+            extra["references"] = call.references
         if output is not None:
             extra["output"] = output
         if duration is not None:
             extra["duration_ms"] = round(duration * 1000, 2)
-        event = {
-            "actor": {"type": "agent", "pk": f"{client.AGENT}:{call.session_id}"},
-            "application": {"name": LEDGER_APPLICATION, "version": VERSION},
+        await self._send(
+            session_id=call.session_id, event=f"agent.tool_call.{outcome}", entity_type="tool_call",
             # Mezmo shows this as the service the call touched.
-            "entity_id": call.target, "entity_type": "tool_call",
-            "event": f"agent.tool_call.{outcome}", "message": f"{call.name}: {outcome}",
+            entity_id=call.target, message=f"{call.name}: {outcome}", extra=extra,
+            investigation_id=changed.get("investigation_id", call.investigation_id), timestamp=timestamp,
+        )
+
+    async def _audit_step(self, session: AgentSession, state, message) -> None:
+        """Record what the agent wrote, and not its reasoning, while it holds an investigation."""
+        session.restore(state)
+        texts = [block["text"].strip() for block in message["content"] if block.get("text", "").strip()]
+        if message["role"] != "assistant" or not texts or session.investigation_id is None:
+            return
+        text = recorded_text("\n\n".join(texts))[:MAX_STEP_CHARACTERS]
+        await self._send(
+            session_id=session.id, event="agent.session.step", entity_type="agent_step", entity_id=session.id,
+            message=" ".join(text.split())[:MAX_MESSAGE_CHARACTERS],
+            extra={"agent": client.AGENT, "session_id": session.id, "step_id": str(uuid.uuid4()), "text": text},
+            investigation_id=session.investigation_id,
+        )
+
+    async def _send(
+        self, *, session_id: str, event: str, entity_type: str, entity_id: str, message: str,
+        extra: dict[str, Any], investigation_id: str | None, timestamp: str | None = None,
+    ) -> None:
+        """Send one Ledger event. A failure is logged and never reaches the agent."""
+        record = {
+            "actor": {"type": "agent", "pk": f"{client.AGENT}:{session_id}"},
+            "application": {"name": LEDGER_APPLICATION, "version": VERSION},
+            "entity_id": entity_id, "entity_type": entity_type, "event": event, "message": message,
             "internal": False, "timestamp": timestamp or datetime.now(timezone.utc).isoformat(),
             "extra": extra,
         }
-        investigation_id = changed.get("investigation_id", call.investigation_id)
         if investigation_id is not None:
-            event["investigation_id"] = investigation_id
+            record["investigation_id"] = investigation_id
+        about = extra.get("call_id", session_id)
 
         async def send():
             async with httpx.AsyncClient(timeout=AUDIT_TIMEOUT, follow_redirects=False, trust_env=False) as http:
                 return await http.post(
-                    self._base + "/v1/audit/events", json=[event],
+                    self._base + "/v1/audit/events", json=[record],
                     headers={"Authorization": client.authorization_header(self._ledger_token)},
                 )
 
@@ -338,6 +389,6 @@ class MezmoStrands(Plugin):
             else:
                 confirmed = 200 <= response.status_code < 300
             if not confirmed:
-                LOG.warning("Mezmo Ledger did not accept %s for %s (HTTP %s)", outcome, call.call_id, response.status_code)
+                LOG.warning("Mezmo Ledger did not accept %s for %s (HTTP %s)", event, about, response.status_code)
         except Exception:
-            LOG.warning("Mezmo Ledger did not confirm %s for %s", outcome, call.call_id)
+            LOG.warning("Mezmo Ledger did not confirm %s for %s", event, about)
