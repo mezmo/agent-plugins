@@ -47,6 +47,8 @@ DEFAULT_MCP_URL = "https://mcp.mezmo.com/mcp"
 AUDIT_TIMEOUT = 3.0
 MAX_MESSAGE_CHARACTERS = 200
 MAX_STEP_CHARACTERS = 2000
+# How a call's last message ends. Its first only names the call, which Mezmo shows as what it was for.
+ENDINGS = {"failed": ": failed", "not_run": ": not run", "ran": ": ok"}
 
 
 def _api_base(url: str) -> str:
@@ -337,7 +339,8 @@ class MezmoStrands(Plugin):
         await self._send(
             session_id=call.session_id, event=f"agent.tool_call.{outcome}", entity_type="tool_call",
             # Mezmo shows this as the service the call touched.
-            entity_id=call.target, message=f"{call.name}: {outcome}", extra=extra,
+            entity_id=call.target, extra=extra,
+            message=f"{call.namespace}.{call.name}"[:MAX_MESSAGE_CHARACTERS] + ENDINGS.get(outcome, ""),
             investigation_id=changed.get("investigation_id", call.investigation_id), timestamp=timestamp,
         )
 

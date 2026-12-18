@@ -272,6 +272,17 @@ class InvestigationTest(unittest.TestCase):
         self.assertEqual(json.loads(refused["extra"]["arguments"]), {"service": "a"})
         self.assertNotIn("output", refused["extra"])
 
+    def test_messages_name_the_call_as_the_claude_code_plugin_does(self):
+        # Mezmo shows a start's message as what the call was for, so it carries no outcome.
+        endings = claude_code_ledger().LEDGER_ENDINGS
+        self.run_calls(("inspect", {}), ("explode", {}))
+        self.assertEqual([e["message"] for e in self.events], [
+            "strands.inspect", f"strands.inspect: {endings['ran']}",
+            "strands.explode", f"strands.explode: {endings['failed']}",
+        ])
+        self.run_calls(("inspect", {}), verdict="deny", governance=True)
+        self.assertEqual([e["message"] for e in self.events], [f"strands.inspect: {endings['not_run']}"])
+
     def test_targets_and_access_match_the_claude_code_plugin(self):
         ledger = claude_code_ledger()
         for name, arguments in (
