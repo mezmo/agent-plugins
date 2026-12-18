@@ -59,7 +59,7 @@ To connect Insights or Memory, use a separate [Strands MCP client](https://stran
 ## What the plugin covers
 
 - It wraps Strands' `ExecuteToolStage` after input transforms. Register it as the **last execution wrapper** so downstream middleware cannot replace the authorized tool or change its inputs. Each retry that enters this stage gets a new decision. Calls outside Strands, tools blocked by an earlier Strands hook, and side effects an allowed tool performs internally are not plugin enforcement or audit boundaries. Keep runtime permissions scoped independently.
-- Governed inputs must be JSON objects. The exact input goes to the configured Governance endpoint. Ledger sends tool identity, timestamps, linked policy decision where present, and outcomes, not raw inputs, output, or policy response bodies.
+- Governed inputs must be JSON objects. The exact input goes to the configured Governance endpoint. Ledger events carry the application name `mezmo-strands-plugin` and send tool identity, timestamps, linked policy decision where present, and outcomes, not raw inputs, output, or policy response bodies.
 - Ledger logs delivery warnings without changing the agent's result. It does not buffer or retry rejected writes. An interrupted call can have a start with no confirmed result. Treat missing records as unverified rather than as successful execution.
 
 The tests run a real Strands agent and a local Mezmo protocol fixture without AWS or Mezmo credentials. A live Mezmo tenant has not been verified by these tests. Run `make test-strands` with the package installed, or run `python -m unittest discover -s strands/tests -v` in that environment.
