@@ -116,9 +116,16 @@ def ledger_record(event: Mapping[str, Any], kind: str, **details: Any) -> None:
         return
 
 
+# The authorize URL this run resolved from saved settings. Setup can save another MCP URL during an approval wait,
+# so the POST, every poll and the key each sends keep to the environment the run started with.
+_RESOLVED_URL: list = []
+
+
 def authorize_url() -> str:
     if saved_settings():
-        return mezmo_agent_ledger.governance_url()
+        if not _RESOLVED_URL:
+            _RESOLVED_URL.append(mezmo_agent_ledger.governance_url())
+        return _RESOLVED_URL[0]
     return required_string(
         os.environ.get("MEZMO_GOVERNANCE_URL"),
         "MEZMO_GOVERNANCE_URL",
@@ -149,7 +156,8 @@ def status_url(decision_id: str, base: str | None = None) -> str:
 
 def authorization_header() -> str:
     if saved_settings():
-        return mezmo_agent_ledger.governance_authorization()
+        # The key saved for the host the request goes to.
+        return mezmo_agent_ledger.governance_authorization(url=authorize_url())
     key = required_string(
         os.environ.get("MEZMO_GOVERNANCE_TOKEN"),
         "MEZMO_GOVERNANCE_TOKEN",
@@ -1150,6 +1158,8 @@ def handle_event(
     clock: Clock = time.monotonic,
     sleep: Sleeper = time.sleep,
 ) -> dict[str, Any] | None:
+    # One event, one environment: its own authorize URL, resolved on first use.
+    _RESOLVED_URL.clear()
     if snake_case(event):
         # The payload's own name wins: VS Code Local runs the camelCase entries.
         named = event.get("hook_event_name")

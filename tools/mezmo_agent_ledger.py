@@ -53,7 +53,7 @@ ENV_NAMES = ("MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN")
 # The socket timeout of the Ledger send; record() waits LEDGER_MARGIN_SECONDS longer at most.
 LEDGER_SECONDS = 2.0
 LEDGER_MARGIN_SECONDS = 0.5
-# What tells record() a response was given: None is a response too.
+# Marks that the hook gave no response. None means the same: the agent sent no result.
 NO_RESPONSE = object()
 # A started call's identity waits this long for its ending, then is deleted.
 PAIR_SECONDS = 24 * 3600
@@ -113,16 +113,22 @@ def host_key(url: str) -> str:
     """The API host keys and switches are saved under for an MCP URL: lowercase, no user, and no port where it is
     the scheme's default, as a URL parser gives it, so ledger.ts (new URL().host) reads the same key:
     https://mcp.mezmo.com:443/mcp is api.mezmo.com. Raises SettingsError for a bad MCP URL (api_base)."""
-    base = urlsplit(mezmo_settings.api_base(url))
+    return api_host_key(mezmo_settings.api_base(url))
+
+
+def api_host_key(url: str) -> str:
+    """host_key for a URL already on the API host, such as the governance URL a hook resolved."""
+    base = urlsplit(url)
     netloc = base.netloc.rpartition("@")[2].lower()
     if base.port is not None and base.port == DEFAULT_PORTS.get(base.scheme):
         netloc = netloc.rpartition(":")[0]
     return netloc
 
 
-def scope(agent: Optional[str] = None) -> str:
-    """The key scope of this hook's environment. Raises SettingsError as mcp_url does, or for a bad MCP URL."""
-    return mezmo_settings.key_scope(host_key(mcp_url(agent)))
+def scope(agent: Optional[str] = None, url: Optional[str] = None) -> str:
+    """The key scope of this hook's environment, or of the API URL `url` when given: the key goes with the host
+    it is sent to. Raises SettingsError as mcp_url does, or for a bad MCP URL."""
+    return mezmo_settings.key_scope(api_host_key(url) if url else host_key(mcp_url(agent)))
 
 
 def governance_on(agent: Optional[str] = None) -> bool:
@@ -145,10 +151,11 @@ def governance_url() -> str:
     return mezmo_settings.api_base(mcp_url()) + mezmo_settings.GOVERNANCE_PATH
 
 
-def governance_authorization(agent: Optional[str] = None) -> str:
-    """The Authorization value of the key setup recorded for governance. Raises SettingsError, naming the cause and
-    never the key, when it is not saved or can't be read: the hook then blocks the call."""
-    found = mezmo_settings.governance_key(scope(agent))
+def governance_authorization(agent: Optional[str] = None, url: Optional[str] = None) -> str:
+    """The Authorization value of the key setup recorded for governance: for `url`, the authorize URL the hook
+    sends it to, when given. Raises SettingsError, naming the cause and never the key, when it is not saved or
+    can't be read: the hook then blocks the call."""
+    found = mezmo_settings.governance_key(scope(agent, url))
     if found.problem or not found.key.value:
         raise mezmo_settings.SettingsError(found.problem or "no key is saved for Mezmo Governance; run setup again")
     return mezmo_settings.authorization(found.key.value)
@@ -173,8 +180,9 @@ def ledger_config() -> Optional[Any]:
     if not mezmo_settings.ledger_enabled():
         return None
     try:
+        # One read of the MCP URL for both: the key goes with the host it is sent to.
         url = mezmo_settings.api_base(mcp_url()) + mezmo_settings.LEDGER_PATH
-        key = mezmo_settings.api_key(scope()).value
+        key = mezmo_settings.api_key(scope(url=url)).value
     except mezmo_settings.SettingsError:
         return None
     if not key or not (key.isascii() and key.isprintable()):
@@ -295,13 +303,14 @@ def as_shell(module: Any) -> tuple:
 
 def ledger_event(hook_input: Mapping[str, Any], kind: str, *, response: Any = NO_RESPONSE,
                  reason: Optional[str] = None, outcome: Optional[str] = None,
-                 decided: Optional[bool] = None, identity: Optional[Mapping[str, Any]] = None) -> Optional[dict]:
+                 decided: Optional[bool] = None, identity: Optional[Mapping[str, Any]] = None,
+                 config: Optional[Any] = None) -> Optional[dict]:
     """The event Codex's hook would send for this call, named for the hook's own agent. None when the Ledger is
     off or the call has no identity. `response` is the tool's result as the agent sent it; `identity`, the gate's
     governance payload, gives the event its decision's id."""
     import mezmo_ledger_hook
 
-    config = ledger_config()
+    config = config or ledger_config()
     if config is None:
         return None
     governed = governing() if decided is None else decided
@@ -311,7 +320,8 @@ def ledger_event(hook_input: Mapping[str, Any], kind: str, *, response: Any = NO
     mezmo_ledger_hook.governance_configured = lambda: governed
     event_input = dict(hook_input)
     event_input.pop("tool_response", None)
-    if response is not NO_RESPONSE:
+    # None is no result: the agent sent none, and the Ledger would keep it as the output "null".
+    if response is not NO_RESPONSE and response is not None:
         event_input["tool_response"] = response
     made = mezmo_ledger_hook.call_identity
     resolve, intent = mezmo_ledger_hook.resolve_target, mezmo_ledger_hook.call_intent
@@ -326,11 +336,12 @@ def ledger_event(hook_input: Mapping[str, Any], kind: str, *, response: Any = NO
         mezmo_ledger_hook.resolve_target, mezmo_ledger_hook.call_intent = resolve, intent
 
 
-def send(event: Mapping[str, Any]) -> None:
-    """Send one event, waiting LEDGER_SECONDS plus the margin at most. Never raises."""
+def send(event: Mapping[str, Any], config: Optional[Any] = None) -> None:
+    """Send one event to `config`, the one it was built with, waiting LEDGER_SECONDS plus the margin at most.
+    Never raises."""
     import mezmo_ledger_hook
 
-    config = ledger_config()
+    config = config or ledger_config()
     if config is None:
         return
 
@@ -351,8 +362,12 @@ def send(event: Mapping[str, Any]) -> None:
 def record(hook_input: Mapping[str, Any], kind: str, **details: Any) -> None:
     """Record one tool call event in the Mezmo Ledger. Never raises: the Ledger never blocks a tool call."""
     try:
-        event = ledger_event(hook_input, kind, **details)
+        # One read of the settings for the event and its send.
+        config = ledger_config()
+        if config is None:
+            return
+        event = ledger_event(hook_input, kind, config=config, **details)
         if event is not None:
-            send(event)
+            send(event, config)
     except Exception:  # noqa: BLE001 - a Ledger failure never blocks the call
         return

@@ -18,6 +18,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, List, Optional
+from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
 FAKE_KEY = "sts_fake-ledger-key-0001"
@@ -81,6 +82,8 @@ class StandIn(ThreadingHTTPServer):
         self.poll_answer: Optional[dict] = {"status": "pending"}
         # Keys Mezmo refuses, 401, as a revoked token is.
         self.refused_keys: set = set()
+        # Called on each poll, when set: its return is the poll's answer.
+        self.on_poll: Optional[Any] = None
         self.requests: List[dict] = []
 
 
@@ -90,8 +93,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length) or b"null")
-        self.server.requests.append(
-            {"path": self.path, "authorization": self.headers.get("Authorization"), "body": body})
+        self.server.requests.append({"path": self.path, "authorization": self.headers.get("Authorization"),
+                                     "host": self.headers.get("Host"), "body": body})
         if self.refused():
             status, answer = 401, {"error": "unauthorized"}
         elif self.path.startswith("/v1/audit/events"):
@@ -105,9 +108,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         self.server.requests.append({"path": self.path, "authorization": self.headers.get("Authorization"),
-                                     "body": None})
+                                     "host": self.headers.get("Host"), "body": None})
         if self.refused():
             self.answer(401, {"error": "unauthorized"})
+        elif self.server.on_poll is not None:
+            self.answer(200, self.server.on_poll())
         elif self.server.poll_answer is None:
             self.answer(404, {"error": "not found"})
         else:
@@ -278,6 +283,80 @@ class AgentLedgerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), ["write", "checkout/prod", "run_shell_command",
                                                      f"gemini_cli.run_shell_command: {KUBECTL_WRITE}"])
+
+    def test_a_moved_mcp_url_never_pairs_one_hosts_key_with_another(self) -> None:
+        # Setup can save another MCP URL while a call waits for a person. Every request must carry the key saved
+        # for the host it goes to: the polls went to the first host with the second host's key (review round 2).
+        gemini = ([], {"hook_event_name": "BeforeTool", "session_id": "s1", "tool_name": "read_file",
+                       "tool_input": {"path": "a.txt"}})
+        for agent, (pre_argv, pre) in {**{name: call[:2] for name, call in CALLS.items()}, "gemini-cli": gemini}.items():
+            with self.subTest(agent=agent):
+                self.setUp()
+                self.settings(governance=True)
+                other = f"localhost:{self.server.server_address[1]}"
+                keys = {self.host: FAKE_KEY, other: "sts_fake-key-for-the-other-host"}
+                path = self.home / ".mezmo" / "config.json"
+                config = json.loads(path.read_text())
+                config["governance"][other] = True
+                path.write_text(json.dumps(config))
+                key = self.home / ".mezmo" / "keys" / f"{other.replace(':', '_')}.pat"
+                key.write_text(keys[other] + "\n")
+                key.chmod(0o600)
+                moved = {**config, "agent_mcp_urls": {name: f"http://{other}/mcp" for name in config["agent_mcp_urls"]}}
+                polls: list = []
+
+                def poll(polls: list = polls, path: Path = path, moved: dict = moved) -> dict:
+                    polls.append(1)
+                    if len(polls) == 1:
+                        path.write_text(json.dumps(moved))
+                        return {"status": "pending"}
+                    return {"approved": True}
+
+                self.server.on_poll = poll
+                self.server.governance_status = 207
+                result = self.run_hook(self.install(agent), pre_argv, pre, {
+                    "MEZMO_MCP_URL": None, "MEZMO_GOVERNANCE_POLL_INTERVAL_SECONDS": "1"})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("deny", result.stdout)
+                self.assertGreaterEqual(len(polls), 2)
+                self.assertEqual({r["host"] for r in self.governance_requests()}, {self.host})
+                for request in self.server.requests:
+                    self.assertEqual((request["host"], request["authorization"]),
+                                     (request["host"], f"Token {keys[request['host']]}"))
+
+    def test_a_call_with_no_result_records_no_output(self) -> None:
+        # A post event that carries no result: the hooks passed None, and a kept tool's output read "null".
+        post = {
+            "cursor postToolUse": ("cursor", [], {"hook_event_name": "postToolUse", "conversation_id": "s1",
+                                                  "tool_use_id": "t1", "tool_name": "Read",
+                                                  "tool_input": {"path": "a.txt"}}),
+            "cursor postToolUseFailure": ("cursor", [], {"hook_event_name": "postToolUseFailure",
+                                                         "conversation_id": "s1", "tool_use_id": "t1",
+                                                         "tool_name": "Read", "tool_input": {"path": "a.txt"}}),
+            "cursor afterShellExecution": ("cursor", [], {"hook_event_name": "afterShellExecution",
+                                                          "conversation_id": "s1", "command": "ls"}),
+            "copilot": ("copilot", ["postToolUse"], {"sessionId": "s1", "toolName": "view",
+                                                     "toolArgs": "{\"path\": \"a.txt\"}"}),
+            "goose": ("goose", [], {"event": "PostToolUse", "session_id": "s1", "tool_call_id": "t1",
+                                    "tool_name": "read", "tool_input": {"path": "a.txt"}}),
+            "droid": ("droid", [], {"hook_event_name": "PostToolUse", "session_id": "s1", "tool_name": "Read",
+                                    "tool_input": {"file_path": "a.txt"}}),
+            "windsurf mcp_result null": ("windsurf", [], {
+                "agent_action_name": "post_mcp_tool_use", "trajectory_id": "s1", "tool_info": {
+                    "mcp_server_name": "github", "mcp_tool_name": "get_issue", "mcp_tool_arguments": {},
+                    "mcp_result": None}}),
+            "windsurf": ("windsurf", *CALLS["windsurf"][2:]),
+            "antigravity": ("antigravity", *CALLS["antigravity"][2:]),
+        }
+        for name, (agent, argv, event) in post.items():
+            with self.subTest(call=name):
+                self.setUp()
+                self.settings(governance=False, keep_output_for=["*"])
+                result = self.run_hook(self.install(agent), argv, event)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                (recorded,) = self.ledger_events()
+                self.assertIn(recorded["event"], ("agent.tool_call.ran", "agent.tool_call.failed"))
+                self.assertNotIn("output", recorded["extra"])
 
     def test_gemini_cli_follows_saved_governance_off(self) -> None:
         # Gemini CLI has no setup and no Ledger, but its hook reads saved settings when the adapter is beside it:
@@ -623,6 +702,54 @@ class HookHelperDriftTests(unittest.TestCase):
         for agent in [*CALLS, "gemini-cli"]:
             with self.subTest(agent=agent):
                 self.assertEqual(definitions(REPO / agent / HOOK_FILE), reference)
+
+
+class LedgerPairTests(unittest.TestCase):
+    """One Ledger send reads its URL and the key for it together: setup can save another MCP URL between two
+    reads, and the key of one environment must never go to another's host (review round 2)."""
+
+    def setUp(self) -> None:
+        sys.path.insert(0, str(REPO / "codex"))
+        sys.path.insert(0, str(REPO / "tools"))
+        import mezmo_settings
+
+        home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home, True)
+        keys = home / ".mezmo" / "keys"
+        keys.mkdir(parents=True, mode=0o700)
+        (home / ".mezmo" / "config.json").write_text(json.dumps({"ledger": True, "key_store": "file"}))
+        for host, key in (("api.a.test", "KEY-A"), ("api.b.test", "KEY-B")):
+            (keys / f"{host}.pat").write_text(key + "\n")
+            (keys / f"{host}.pat").chmod(0o600)
+        patcher = mock.patch.dict(os.environ, {"HOME": str(home)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        mezmo_settings._cached_key.cache_clear()
+        self.addCleanup(mezmo_settings._cached_key.cache_clear)
+
+    def test_the_ledger_url_and_key_come_from_one_read(self) -> None:
+        import mezmo_agent_ledger
+
+        urls = iter(["https://mcp.a.test/mcp", "https://mcp.b.test/mcp"])
+        with mock.patch.object(mezmo_agent_ledger, "mcp_url", lambda agent=None: next(urls)):
+            config = mezmo_agent_ledger.ledger_config()
+        self.assertEqual((config.key, config.url), ("KEY-A", "https://api.a.test/v1/audit/events"))
+
+    def test_one_record_builds_and_sends_with_one_config(self) -> None:
+        import mezmo_agent_ledger
+        import mezmo_ledger_hook
+
+        configs = iter([mezmo_ledger_hook.LedgerConfig("KEY-A", "https://api.a.test/v1/audit/events"),
+                        mezmo_ledger_hook.LedgerConfig("KEY-B", "https://api.b.test/v1/audit/events")])
+        sent: list = []
+        event = {"hook_event_name": "PreToolUse", "session_id": "s1", "tool_use_id": "t1", "tool_name": "Read",
+                 "tool_input": {"path": "a.txt"}}
+        with mock.patch.object(mezmo_agent_ledger, "ledger_config", lambda: next(configs)), \
+                mock.patch.object(mezmo_ledger_hook, "send_ledger_events",
+                                  lambda **details: sent.append(details["config"])):
+            mezmo_agent_ledger.record(event, "started", decided=False)
+        self.assertEqual([(config.key, config.url) for config in sent],
+                         [("KEY-A", "https://api.a.test/v1/audit/events")])
 
 
 class SessionHelperFallbackTests(unittest.TestCase):
