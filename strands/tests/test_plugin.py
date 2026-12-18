@@ -186,13 +186,13 @@ class PluginTest(unittest.TestCase):
         self.assertTrue(all(q[2] == "Token ledger-key" for q in requests[1:]))
 
     def test_governance_scope_names_the_investigation_only_when_one_is_set(self):
-        for options, expected in (({"investigation_id": "a" * 24}, "a" * 24), ({}, None)):
+        for options in ({"investigation_id": "a" * 24}, {}):
             with self.subTest(options=options):
                 runs, requests = self.run_agent(**options)
                 self.assertEqual(runs, ["sandbox"])
                 scope = requests[0][3]["scope"]
-                self.assertEqual(scope.pop("investigation_id", None), expected)
-                self.assertEqual(set(scope), {"kind", "session_id"})
+                # The whole scope: a null investigation_id is not the same as none.
+                self.assertEqual(scope, {"kind": "single", "session_id": scope["session_id"], **options})
 
     def test_prior_wrapper_replacement_is_the_call_governed_and_recorded(self):
         for verdict, expected_runs, expected_outcomes in (
