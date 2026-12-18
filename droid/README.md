@@ -61,7 +61,7 @@ at startup.
 
 ## Install
 
-`./mezmo-governance install droid` from the repository root does this for you,
+`./mezmo install droid` from the repository root does this for you,
 and `uninstall` undoes it. The steps below are the manual way. Run them from
 the repository root.
 
@@ -134,8 +134,8 @@ repository's old name it was added under).
 From the repository root, with the two variables exported:
 
 ```bash
-./mezmo-governance doctor droid
-./mezmo-governance smoke droid
+./mezmo doctor droid
+./mezmo smoke droid
 ```
 
 `doctor` checks the install, the settings and the key. `smoke` runs the
@@ -143,7 +143,7 @@ installed hook against its own mock: one shell call must be denied and one
 read approved. Neither starts the agent.
 
 To check that the agent calls the hook, run
-`./mezmo-governance mock --deny Execute` in a second terminal. In the agent's
+`./mezmo mock --deny Execute` in a second terminal. In the agent's
 terminal, export the two lines it prints, start the agent, and ask it to run
 `ls`. The
 mock prints a `denied` line for `droid:Execute`. No line means the hook did not
@@ -241,7 +241,7 @@ Droid treats exit 2 as a block.
 
 ## Troubleshooting
 
-Run `./mezmo-governance doctor --probe droid` from the repository root.
+Run `./mezmo doctor --probe droid` from the repository root.
 [Troubleshooting](../README.md#troubleshooting) in the root README lists each
 error and its fix. For Droid, check the **Effective** tab of `/hooks`, and that `hooksDisabled` is not set.
 

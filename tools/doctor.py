@@ -44,7 +44,7 @@ from urllib.request import Request, build_opener
 
 REPO = Path(__file__).resolve().parent.parent
 # The launcher as every printed step names it: absolute and quoted, so the step runs from any folder.
-LAUNCHER = shlex.quote(str(REPO / "mezmo-governance"))
+LAUNCHER = shlex.quote(str(REPO / "mezmo"))
 HOOK_FILE = "mezmo_governance_hook.py"
 # The Claude Code plugin runs scripts/governance_hook.py; this also matches an older
 # mezmo-governance plugin, which ran mezmo_governance_hook.py.
@@ -2256,7 +2256,7 @@ def denied(result: subprocess.CompletedProcess) -> bool:
 
 
 def install_copies() -> dict:
-    """Each hook copy ./mezmo-governance install writes, and refreshes when it differs, with its adapter folder."""
+    """Each hook copy ./mezmo install writes, and refreshes when it differs, with its adapter folder."""
     return {
         codex_dir() / "hooks" / HOOK_FILE: "codex",
         cursor_dir() / "hooks" / HOOK_FILE: "cursor",

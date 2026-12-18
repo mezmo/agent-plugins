@@ -1,5 +1,5 @@
 // Run one tool call through an installed OpenCode 2.x or Pi plugin, the way
-// the agent calls it. `./mezmo-governance smoke` runs this with node.
+// the agent calls it. `./mezmo smoke` runs this with node.
 //
 //   node tools/smoke_plugin.ts <opencode|pi> <plugin .ts file> <tool name> < options.json
 //

@@ -612,7 +612,7 @@ class GetStartedTests(unittest.TestCase):
 
     def test_the_guide_keeps_policy_apply_with_the_person_and_names_the_mcp_skills(self) -> None:
         rules = self.guide[self.guide.index("## Rules after setup"):self.guide.index("## Skills without the plugin")]
-        for words in ("`./mezmo-governance policy apply`", "`MEZMO_GOVERNANCE_ADMIN_KEY`",
+        for words in ("`./mezmo policy apply`", "`MEZMO_GOVERNANCE_ADMIN_KEY`",
                       "By itself it prints a plan and changes nothing",
                       "With `--yes` it opens a draft in Mezmo, writes the rules into it and stops",
                       "It never publishes, creates or assigns a policy",

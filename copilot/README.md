@@ -38,7 +38,7 @@ blocks on any non-zero exit, so the guard changes nothing there.
 
 ## Install
 
-`./mezmo-governance install copilot` from the repository root does this for you, and `uninstall` undoes it. The steps below are the manual way.
+`./mezmo install copilot` from the repository root does this for you, and `uninstall` undoes it. The steps below are the manual way.
 
 Install the hook at user level, in `~/.copilot/hooks/` or
 `$COPILOT_HOME/hooks/`. Copilot CLI 1.0.95 skipped a repository
@@ -95,8 +95,8 @@ from that checkout, so editing it or switching its branch changes the hook.
 From the repository root, with the two variables exported:
 
 ```bash
-./mezmo-governance doctor copilot
-./mezmo-governance smoke copilot
+./mezmo doctor copilot
+./mezmo smoke copilot
 ```
 
 `doctor` checks the install, the settings and the key. `smoke` runs the
@@ -104,7 +104,7 @@ installed hook against its own mock: one shell call must be denied and one
 read approved. Neither starts the agent.
 
 To check that the agent calls the hook, run
-`./mezmo-governance mock --deny bash` in a second terminal. In the agent's
+`./mezmo mock --deny bash` in a second terminal. In the agent's
 terminal, export the two lines it prints, start the agent, and ask it to run
 `ls`. The
 mock prints a `denied` line for `copilot:bash`. No line means the hook did not
@@ -291,7 +291,7 @@ secrets; the hook creates it readable by you alone (file 0600, folder 0700).
 
 ## Troubleshooting
 
-Run `./mezmo-governance doctor --probe copilot` from the repository root.
+Run `./mezmo doctor --probe copilot` from the repository root.
 [Troubleshooting](../README.md#troubleshooting) in the root README lists each
 error and its fix. For Copilot, install in `~/.copilot/hooks/`: Copilot CLI skips `.github/hooks/` in an untrusted folder without a warning.
 

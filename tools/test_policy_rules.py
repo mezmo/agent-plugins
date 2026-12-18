@@ -1,4 +1,4 @@
-"""./mezmo-governance policy apply --rules FILE against the mock's agents, policies, revisions and channels.
+"""./mezmo policy apply --rules FILE against the mock's agents, policies, revisions and channels.
 
 One test or subtest per row of the failure table in the pull request: each write the command makes, what a
 failure there leaves, and what the next run does.

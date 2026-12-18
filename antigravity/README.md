@@ -55,7 +55,7 @@ Run the [smoke test](#smoke-test) after each install, and run
 
 ## Install
 
-`./mezmo-governance install antigravity` from the repository root does this
+`./mezmo install antigravity` from the repository root does this
 for you, and `uninstall` undoes it. It refuses, and changes nothing, when
 `hooks.json` already has a `mezmo-governance` hook that runs no Mezmo script,
 or holds an entry that would make Antigravity drop the file. The steps below
@@ -106,8 +106,8 @@ To gate only some tools, set `matcher`, a regex on the tool name such as
 From the repository root, with the two variables exported:
 
 ```bash
-./mezmo-governance doctor antigravity
-./mezmo-governance smoke antigravity
+./mezmo doctor antigravity
+./mezmo smoke antigravity
 ```
 
 `doctor` checks the install, the settings and the key. `smoke` runs the
@@ -115,7 +115,7 @@ installed hook against its own mock: one shell call must be denied and one
 read approved. Neither starts the agent.
 
 To check that the agent calls the hook, run
-`./mezmo-governance mock --deny run_command` in a second terminal. In the agent's
+`./mezmo mock --deny run_command` in a second terminal. In the agent's
 terminal, export the two lines it prints, start the agent, and ask it to run
 `ls`. The
 mock prints a `denied` line for `antigravity:run_command`. No line means the hook did not
@@ -214,7 +214,7 @@ tool failed. The record is `failed` with that text as its preview, else
 
 ## Troubleshooting
 
-Run `./mezmo-governance doctor --probe antigravity` from the repository root.
+Run `./mezmo doctor --probe antigravity` from the repository root.
 [Troubleshooting](../README.md#troubleshooting) in the root README lists each
 error and its fix. For Antigravity CLI, run `agy -p /hooks` and check that the hook is not `"enabled": false`.
 

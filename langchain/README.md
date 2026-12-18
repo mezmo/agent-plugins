@@ -97,7 +97,7 @@ print(asyncio.run(authorize(payload)))'
 ```
 
 To see a deny and an allow without Mezmo, run
-`./mezmo-governance mock --deny 'delete_*'` from the repository root in a
+`./mezmo mock --deny 'delete_*'` from the repository root in a
 second terminal, and export the two lines it prints. The command above then
 prints:
 

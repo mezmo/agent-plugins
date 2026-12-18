@@ -54,7 +54,7 @@ class NextStepTests(unittest.TestCase):
         return so.stop_json(stop, "c")["nextStep"], nexts
 
     def test_a_long_command_is_never_cut(self) -> None:
-        step = "./mezmo-governance signup && rm /tmp/" + "d" * 2100 + "/key"
+        step = "./mezmo signup && rm /tmp/" + "d" * 2100 + "/key"
         self.assertEqual(self.outputs(step), (step, [step]))
 
     def test_a_command_holding_a_kept_secret_is_not_printed_rather_than_changed(self) -> None:
@@ -128,12 +128,12 @@ def command_problem(text: str, anywhere: bool = False):
             if not words:
                 return "an empty command"
             first = Path(words[0]).name
-            if first not in ("mezmo-governance", "rm", "rmdir", "read", "export") and not first.startswith("python"):
+            if first not in ("mezmo", "rm", "rmdir", "read", "export") and not first.startswith("python"):
                 return f"{words[0]!r} is not a command"
-            if anywhere and (first == "mezmo-governance" or first.startswith("python")):
+            if anywhere and (first == "mezmo" or first.startswith("python")):
                 if not os.path.isabs(words[0]):
                     return f"{words[0]!r} is not found from another folder"
-                if first == "mezmo-governance" and not os.access(words[0], os.X_OK):
+                if first == "mezmo" and not os.access(words[0], os.X_OK):
                     return f"{words[0]!r} is no launcher"
             prose = [w for w in words if w.endswith((",", ":", ";"))]
             if prose:
@@ -143,18 +143,18 @@ def command_problem(text: str, anywhere: bool = False):
 
 class CommandLineTests(unittest.TestCase):
     def test_the_checker_takes_commands_and_refuses_prose(self) -> None:
-        for good in ("./mezmo-governance signup", "./mezmo-governance install claude-code && /usr/bin/python3 x.py",
-                     "read -rs K && export K && ./mezmo-governance policy show"):
+        for good in ("./mezmo signup", "./mezmo install claude-code && /usr/bin/python3 x.py",
+                     "read -rs K && export K && ./mezmo policy show"):
             self.assertIsNone(command_problem(good), good)
-        for bad in ("./mezmo-governance install claude-code; then ./mezmo-governance signup",
-                    "fix X, then run signup again", "./mezmo-governance signup --email <address>",
-                    "the same command again", "./mezmo-governance policy show, once it is fixed"):
+        for bad in ("./mezmo install claude-code; then ./mezmo signup",
+                    "fix X, then run signup again", "./mezmo signup --email <address>",
+                    "the same command again", "./mezmo policy show, once it is fixed"):
             self.assertIsNotNone(command_problem(bad), bad)
 
     def test_anywhere_takes_only_a_launcher_and_python_by_absolute_path(self) -> None:
-        launcher = shlex.quote(str(README.parent / "mezmo-governance"))
+        launcher = shlex.quote(str(README.parent / "mezmo"))
         self.assertIsNone(command_problem(f"{launcher} signup && {shlex.quote(sys.executable)} x.py", anywhere=True))
-        for bad in ("./mezmo-governance signup", "mezmo-governance signup", "/nowhere/mezmo-governance signup",
+        for bad in ("./mezmo signup", "mezmo signup", "/nowhere/mezmo signup",
                     f"{launcher} signup && python3 x.py"):
             self.assertIsNotNone(command_problem(bad, anywhere=True), bad)
 
