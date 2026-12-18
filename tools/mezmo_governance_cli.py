@@ -105,8 +105,8 @@ Commands:
                            (keys in the OS key store); --status, --remove, --no-ledger, --mcp-url URL,
                            --governance on|off and the key-file options go to it as they are
   setup <agent> [option...]
-                           set up Mezmo for cursor, copilot, antigravity, opencode, windsurf, goose,
-                           droid or pi: ask for the personal access token at a hidden prompt, check it,
+                           set up Mezmo for cursor, copilot, antigravity, windsurf, goose or droid:
+                           ask for the personal access token at a hidden prompt, check it,
                            register the agent if you turn governance on, then save the token in the OS
                            key store, turn the Ledger on, install the hook and write the Mezmo MCP entry,
                            which names MEZMO_MCP_TOKEN, never the token; --preview lists each write
@@ -2285,7 +2285,7 @@ FLAGS = {
 def setup_args(args: list) -> list:
     """The options after `setup codex`, checked against SETUP_OPTIONS. Raises Usage."""
     if not args or args[0] != "codex":
-        raise Usage(f"setup: codex, {', '.join(agent_setup.AGENTS)} have a setup command:"
+        raise Usage(f"setup: codex, {', '.join(agent_setup.ready_agents())} have a setup command:"
                     f" {command_line('setup', 'codex')}")
     options = args[1:]
     i = 0
@@ -2369,6 +2369,10 @@ def main(argv: Optional[list] = None) -> int:
             args, checks = doctor_checks(args)
         if verb == "setup" and args[:1] and args[0] in agent_setup.AGENTS:
             # setup <agent> for the agents other than Codex and Claude Code: tools/agent_setup.py.
+            if args[0] in agent_setup.LATER:
+                raise Usage(f"setup {args[0]} is not available yet: {agent_setup.LATER[args[0]]}, so every call"
+                            " would block; it comes in a following change. Until then set it up as its README"
+                            " says; nothing was changed")
             flags, chosen = args[1:], args[:1]
             try:
                 parsed_setup = agent_setup.parse(flags)

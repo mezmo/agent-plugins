@@ -52,6 +52,21 @@ LEDGER_SOURCES = (
     REPO / "codex" / "mezmo_ledger_hook.py",
     REPO / "codex" / "mezmo_settings.py",
 )
+# setup pi and setup opencode wait for the plugins that read the settings setup saves (PR2, sd:14733): on this
+# version they would read none, and setup opencode drops the entry's options, so every call would block with
+# "MEZMO_GOVERNANCE_URL is required". The launcher refuses them, writes nothing, and its help leaves them out.
+LATER_REASONS = {
+    "pi": "the Pi extension in this version can't read the settings setup saves",
+    "opencode": "the OpenCode plugin in this version can't read the settings setup saves",
+}
+LATER = dict(LATER_REASONS)
+
+
+def ready_agents() -> List[str]:
+    """The agents setup <agent> sets up now: AGENTS but those it refuses for now (LATER)."""
+    return [agent for agent in AGENTS if agent not in LATER]
+
+
 # These two record in the Ledger and read the saved governance setting through their own ledger.ts.
 TS_PLUGINS = {"opencode": "the OpenCode plugin", "pi": "the Pi extension"}
 # The files of the Pi extension a copy made by hand (pi/README.md) needs from this release.
