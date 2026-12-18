@@ -145,18 +145,27 @@ class AgentSession:
         self._calls: dict[int, dict[str, Any]] = {}
         self._last_number = 0
         self.references: list[dict[str, Any]] = []
+        # The agent's state as last seen.
+        self._state: AgentState | None = None
         # Strands runs background tool calls on a thread of their own.
         self._lock = threading.Lock()
 
     def restore(self, state: AgentState) -> None:
-        """Go on with the session saved in the agent's state, when that is another one than this."""
-        # Read at each call, since Strands restores the state after it sets up plugins.
-        saved = state.get(STATE_KEY)
-        session_id = saved.get("session_id") if isinstance(saved, dict) else None
-        if not isinstance(session_id, str) or not _SESSION_ID.fullmatch(session_id) or session_id == self.id:
-            return
+        """Hold what is saved in the agent's state, and nothing else, whenever the agent got another state.
+
+        Called before each use: a session manager, a loaded snapshot and an agent used as a tool all replace the
+        state after the plugin is set up, the last two also between calls.
+        """
         with self._lock:
-            self.id = session_id
+            if state is self._state:
+                return
+            self._state = state
+            saved = state.get(STATE_KEY)
+            session_id = saved.get("session_id") if isinstance(saved, dict) else None
+            if isinstance(session_id, str) and _SESSION_ID.fullmatch(session_id):
+                self.id = session_id
+            else:
+                saved = {}
             if not self._fixed:
                 held = saved.get("investigation_id")
                 self.investigation_id = held if _is_investigation_id(held) else None
