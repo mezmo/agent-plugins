@@ -178,6 +178,8 @@ class PluginTest(unittest.TestCase):
         records = self.audit(requests)
         self.assertEqual([r["event"] for r in records], ["agent.tool_call.started", "agent.tool_call.ran"])
         self.assertEqual([r["investigation_id"] for r in records], ["a" * 24] * 2)
+        # Mezmo refuses Ledger events from an application name it does not know.
+        self.assertEqual({r["application"]["name"] for r in records}, {"mezmo-strands-plugin"})
         self.assertFalse(any("incident_key" in r["extra"] for r in records))
         self.assertEqual({r["extra"]["call_id"] for r in records}, {payload["decision_id"]})
         self.assertEqual({r["extra"]["decision_id"] for r in records}, {payload["decision_id"]})

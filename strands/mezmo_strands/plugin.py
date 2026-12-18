@@ -24,6 +24,8 @@ from .catalog import CatalogSyncReceipt, publish_catalog
 
 LOG = logging.getLogger(__name__)
 VERSION = "0.1.0"
+# The application name on Ledger events, mezmo-<agent>-plugin as in the other plugins.
+LEDGER_APPLICATION = "mezmo-strands-plugin"
 DEFAULT_MCP_URL = "https://mcp.mezmo.com/mcp"
 AUDIT_TIMEOUT = 3.0
 
@@ -205,7 +207,7 @@ class MezmoStrands(Plugin):
             extra["duration_ms"] = round(duration * 1000, 2)
         event = {
             "actor": {"type": "agent", "pk": f"strands:{session}"},
-            "application": {"name": self.name, "version": VERSION},
+            "application": {"name": LEDGER_APPLICATION, "version": VERSION},
             "entity_id": name, "entity_type": "tool_call",
             "event": f"agent.tool_call.{outcome}", "message": f"{name}: {outcome}",
             "internal": False, "timestamp": datetime.now(timezone.utc).isoformat(),
