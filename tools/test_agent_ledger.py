@@ -870,5 +870,62 @@ class LedgerFixtureTests(unittest.TestCase):
                 self.assertEqual(python_event(case["input"]), case["event"])
 
 
+KEYS_FIXTURE = REPO / "tools" / "fixtures" / "agent-ledger-keys.json"
+
+
+class LedgerKeyFixtureTests(unittest.TestCase):
+    """tools/fixtures/agent-ledger-keys.json: which saved key the Ledger and governance send. A key that can't be
+    read is never passed over for the other one; ledger.ts must choose the same (pi/test/ledger.test.ts)."""
+
+    def test_the_host_keys_are_what_python_reads(self) -> None:
+        # One rule for the host a key is saved under: setup and setup <agent> save it under
+        # mezmo_settings.api_host, and the hooks read it there. A URL that spells out its default port keeps it on both sides: stripping it here alone
+        # read no key and no governance switch for https://mcp.mezmo.com:443/mcp (sd:14928).
+        sys.path.insert(0, str(REPO / "codex"))
+        sys.path.insert(0, str(REPO / "tools"))
+        import agent_setup
+        import mezmo_settings
+
+        fixture = json.loads(KEYS_FIXTURE.read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(fixture["hosts"]), 8)
+        for case in fixture["hosts"]:
+            with self.subTest(url=case["mcpUrl"]):
+                options = agent_setup.Options(False, None, case["mcpUrl"])
+                self.assertEqual(agent_setup.target(options)[2], case["host"])
+                self.assertEqual(mezmo_settings.api_host(case["mcpUrl"]), case["host"])
+
+    def test_the_fixture_is_what_python_chooses(self) -> None:
+        from unittest import mock
+
+        sys.path.insert(0, str(REPO / "codex"))
+        import mezmo_settings
+
+        fixture = json.loads(KEYS_FIXTURE.read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(fixture["cases"]), 10)
+        kinds = {value: kind for kind, value in fixture["values"].items()}
+        for case in fixture["cases"]:
+            with self.subTest(case=case["name"]):
+                home = Path(tempfile.mkdtemp())
+                self.addCleanup(shutil.rmtree, home, True)
+                keys = home / ".mezmo" / "keys"
+                keys.mkdir(parents=True, mode=0o700)
+                (home / ".mezmo" / "config.json").write_text(json.dumps(case["config"]))
+                for kind, mode in case["keys"].items():
+                    if mode is not None:
+                        path = keys / f"{fixture['host'].replace(':', '_')}.{kind}"
+                        path.write_text(fixture["values"][kind] + "\n")
+                        path.chmod(int(mode, 8))
+                env = {"HOME": str(home), "MEZMO_MCP_URL": fixture["mcpUrl"]}
+                with mock.patch.dict(os.environ, env), mock.patch.object(mezmo_settings, "warn", lambda *_: None):
+                    mezmo_settings._cached_key.cache_clear()
+                    host = mezmo_settings.api_host(fixture["mcpUrl"])
+                    self.assertEqual(host, fixture["host"])
+                    ledger = mezmo_settings.api_key(host).value
+                    found = mezmo_settings.governance_key(host)
+                    mezmo_settings._cached_key.cache_clear()
+                self.assertEqual(kinds.get(ledger) if ledger else None, case["ledger"])
+                self.assertEqual("blocked" if found.problem else kinds[found.key.value], case["governance"])
+
+
 if __name__ == "__main__":
     unittest.main()
