@@ -352,20 +352,8 @@ def ledger_event(hook_input: Mapping[str, Any], kind: str, *, response: Any = NO
         event_input["tool_response"] = response
     made = mezmo_ledger_hook.call_identity
     resolve, intent = mezmo_ledger_hook.resolve_target, mezmo_ledger_hook.call_intent
-    keeps = mezmo_ledger_hook.mezmo_settings.keeps_output
-
-    def started_here(*args: Any, **kwargs: Any) -> bool:
-        # Output leaves only with a start recorded on this host: a start found without the agent's own call id is
-        # a guess, and the host may have moved since; the ending then goes without its output.
-        try:
-            here = _STARTED_URL == [run_mcp_url()]
-        except mezmo_settings.SettingsError:
-            here = False
-        return (here or kind not in ENDINGS) and keeps(*args, **kwargs)
-
     mezmo_ledger_hook.call_identity = one_identity(mezmo_ledger_hook, kind, identity)
     mezmo_ledger_hook.resolve_target, mezmo_ledger_hook.call_intent = as_shell(mezmo_ledger_hook)
-    mezmo_ledger_hook.mezmo_settings.keeps_output = started_here
     try:
         return mezmo_ledger_hook.ledger_event(
             config=config, decided=governed, hook_input=event_input, kind=kind, outcome=outcome, reason=reason,
@@ -373,7 +361,6 @@ def ledger_event(hook_input: Mapping[str, Any], kind: str, *, response: Any = NO
     finally:
         mezmo_ledger_hook.call_identity = made
         mezmo_ledger_hook.resolve_target, mezmo_ledger_hook.call_intent = resolve, intent
-        mezmo_ledger_hook.mezmo_settings.keeps_output = keeps
 
 
 def send(event: Mapping[str, Any], config: Optional[Any] = None) -> None:
@@ -399,15 +386,30 @@ def send(event: Mapping[str, Any], config: Optional[Any] = None) -> None:
     thread.join(LEDGER_SECONDS + LEDGER_MARGIN_SECONDS)
 
 
+def started_here() -> bool:
+    """Whether this run's ending took a start recorded on this host. A start found without the agent's own call id
+    is a guess and the host may have moved since, so nothing of such an ending leaves: not its output, not its
+    command."""
+    try:
+        return _STARTED_URL == [run_mcp_url()]
+    except mezmo_settings.SettingsError:
+        return False
+
+
 def record(hook_input: Mapping[str, Any], kind: str, **details: Any) -> None:
     """Record one tool call event in the Mezmo Ledger. Never raises: the Ledger never blocks a tool call."""
     try:
         # One read of the settings for the event and its send.
         config = ledger_config()
         if config is None:
+            if kind in ENDINGS:
+                # Sent nowhere, but it still takes its start, so no later call takes a stale one.
+                import mezmo_ledger_hook
+
+                ledger_event(hook_input, kind, config=mezmo_ledger_hook.LedgerConfig("unsent", "unsent"), **details)
             return
         event = ledger_event(hook_input, kind, config=config, **details)
-        if event is not None:
+        if event is not None and (kind not in ENDINGS or started_here()):
             send(event, config)
     except Exception:  # noqa: BLE001 - a Ledger failure never blocks the call
         return

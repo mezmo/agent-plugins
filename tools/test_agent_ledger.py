@@ -193,7 +193,7 @@ class AgentLedgerTests(unittest.TestCase):
     def start(self, hook: Path, agent: str, post: dict) -> None:
         """Run the start of the call `post` ends: an ending's output leaves only with a start on its host."""
         names = {"postToolUse": "preToolUse", "postToolUseFailure": "preToolUse", "PostToolUse": "PreToolUse",
-                 "afterMCPExecution": "beforeMCPExecution"}
+                 "afterMCPExecution": "beforeMCPExecution", "afterShellExecution": "beforeShellExecution"}
         outputs = ("tool_output", "tool_response", "result_json", "error_message", "toolResult", "error")
         pre = {k: names.get(v, v) if k in ("hook_event_name", "event") else v
                for k, v in post.items() if k not in outputs}
@@ -340,7 +340,7 @@ class AgentLedgerTests(unittest.TestCase):
 
     def test_a_calls_ending_goes_where_its_start_went_after_the_url_moves(self) -> None:
         # The post hook is its own process: it read the URL setup saved meanwhile and sent the call's output to
-        # that other host (lane review of 0456d58). Its ending reaches the other host without the output.
+        # that other host (lane review of 0456d58). An ending whose start went elsewhere is not sent.
         for agent, (pre_argv, pre, post_argv, post) in CALLS.items():
             with self.subTest(agent=agent):
                 self.setUp()
@@ -359,11 +359,9 @@ class AgentLedgerTests(unittest.TestCase):
                     name: f"http://{other}/mcp" for name in config["agent_mcp_urls"]}}))
                 second = self.run_hook(hook, post_argv, post, env)
                 self.assertEqual((first.returncode, second.returncode), (0, 0), first.stderr + second.stderr)
-                self.assertEqual([e["event"] for e in self.ledger_events()],
-                                 ["agent.tool_call.started", "agent.tool_call.ran"])
+                self.assertEqual([e["event"] for e in self.ledger_events()], ["agent.tool_call.started"])
                 ledger = [r for r in self.server.requests if r["path"].startswith("/v1/audit/events")]
-                self.assertEqual([r["host"] for r in ledger], [self.host, other])
-                self.assertNotIn("secret text", json.dumps(ledger[1]["body"]))
+                self.assertEqual([r["host"] for r in ledger], [self.host])
 
     def move_url(self) -> str:
         """Save a second host with its own key, and point every agent's MCP URL at it. Returns that host."""
@@ -463,6 +461,39 @@ class AgentLedgerTests(unittest.TestCase):
                                  [(self.host, "agent.tool_call.started"), (other, "agent.tool_call.started"),
                                   (other, "agent.tool_call.ran")])
 
+    def test_nothing_from_a_guessed_ending_reaches_another_host(self) -> None:
+        # Lane review of 35a889d: a guessed ending sent without output still named the shell command, token and
+        # all, to the new host; and an ending the Ledger was off for left its start for a later call to take.
+        env = {"MEZMO_MCP_URL": None}
+        pre = {"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Execute",
+               "tool_input": {"command": "curl -H Authorization:FAKE_PRIVATE_VALUE https://service"}}
+        post = {**pre, "hook_event_name": "PostToolUse", "tool_response": "secret text"}
+        with self.subTest(case="the command"):
+            self.setUp()
+            self.settings(governance=False, keep_output_for=["*"])
+            hook = self.install("droid")
+            self.run_hook(hook, [], pre, env)
+            other = self.move_url()
+            self.run_hook(hook, [], post, env)
+            sent = [r["body"] for r in self.server.requests if r["path"].startswith("/v1/audit/events")
+                    and r["host"] == other]
+            self.assertNotIn("FAKE_PRIVATE_VALUE", json.dumps(sent))
+        with self.subTest(case="a stale start"):
+            self.setUp()
+            self.settings(governance=False, keep_output_for=["*"])
+            hook = self.install("droid")
+            path = self.home / ".mezmo" / "config.json"
+            first = json.loads(path.read_text())["agent_mcp_urls"]
+            self.run_hook(hook, [], pre, env)
+            path.write_text(json.dumps({**json.loads(path.read_text()), "ledger": False}))
+            self.run_hook(hook, [], post, env)
+            path.write_text(json.dumps({**json.loads(path.read_text()), "ledger": True}))
+            self.move_url()
+            self.run_hook(hook, [], pre, env)
+            path.write_text(json.dumps({**json.loads(path.read_text()), "agent_mcp_urls": first}))
+            self.run_hook(hook, [], post, env)
+            self.assertNotIn("secret text", json.dumps(self.ledger_events()))
+
     def test_a_call_with_no_result_records_no_output(self) -> None:
         # A post event that carries no result: the hooks passed None, and a kept tool's output read "null".
         post = {
@@ -491,9 +522,11 @@ class AgentLedgerTests(unittest.TestCase):
             with self.subTest(call=name):
                 self.setUp()
                 self.settings(governance=False, keep_output_for=["*"])
-                result = self.run_hook(self.install(agent), argv, event)
+                hook = self.install(agent)
+                self.start(hook, agent, event)
+                result = self.run_hook(hook, argv, event)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                (recorded,) = self.ledger_events()
+                (recorded,) = [e for e in self.ledger_events() if e["event"] != "agent.tool_call.started"]
                 self.assertIn(recorded["event"], ("agent.tool_call.ran", "agent.tool_call.failed"))
                 self.assertNotIn("output", recorded["extra"])
 
@@ -530,8 +563,10 @@ class AgentLedgerTests(unittest.TestCase):
             with self.subTest(agent=agent, kept=False):
                 self.setUp()
                 self.settings(governance=False)
-                self.run_hook(self.install(agent), post_argv, post)
-                (event,) = self.ledger_events()
+                hook = self.install(agent)
+                self.start(hook, agent, post)
+                self.run_hook(hook, post_argv, post)
+                (event,) = [e for e in self.ledger_events() if e["event"] != "agent.tool_call.started"]
                 self.assertNotIn("output", event["extra"])
                 self.assertNotIn("secret text", json.dumps(event))
             with self.subTest(agent=agent, kept=True):
@@ -551,8 +586,10 @@ class AgentLedgerTests(unittest.TestCase):
                 self.setUp()
                 self.settings(governance=False, keep_output_for=["*"])
                 _, _, post_argv, post = CALLS[agent]
-                self.run_hook(self.install(agent), post_argv, post)
-                (event,) = self.ledger_events()
+                hook = self.install(agent)
+                self.start(hook, agent, post)
+                self.run_hook(hook, post_argv, post)
+                (event,) = [e for e in self.ledger_events() if e["event"] != "agent.tool_call.started"]
                 self.assertEqual(event["event"], "agent.tool_call.ran")
                 self.assertNotIn("output", event["extra"])
 
