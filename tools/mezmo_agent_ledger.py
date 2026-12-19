@@ -97,23 +97,15 @@ def mcp_url(agent: Optional[str] = None) -> str:
     return given or recorded
 
 
-DEFAULT_PORTS = {"https": 443, "http": 80}
-
-
 def host_key(url: str) -> str:
-    """The API host keys and switches are saved under for an MCP URL: lowercase, no user, and no port where it is
-    the scheme's default, as a URL parser gives it, so ledger.ts (new URL().host) reads the same key:
-    https://mcp.mezmo.com:443/mcp is api.mezmo.com. Raises SettingsError for a bad MCP URL (api_base)."""
-    return api_host_key(mezmo_settings.api_base(url))
+    """The API host keys and switches are saved under for an MCP URL, as setup saves them
+    (mezmo_settings.api_host): a port the URL spells out is kept. Raises SettingsError for a bad MCP URL."""
+    return mezmo_settings.api_host(url)
 
 
 def api_host_key(url: str) -> str:
     """host_key for a URL already on the API host, such as the governance URL a hook resolved."""
-    base = urlsplit(url)
-    netloc = base.netloc.rpartition("@")[2].lower()
-    if base.port is not None and base.port == DEFAULT_PORTS.get(base.scheme):
-        netloc = netloc.rpartition(":")[0]
-    return netloc
+    return urlsplit(url).netloc.rpartition("@")[2].lower()
 
 
 def scope(agent: Optional[str] = None, url: Optional[str] = None) -> str:

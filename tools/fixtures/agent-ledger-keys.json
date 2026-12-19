@@ -191,7 +191,7 @@
     },
     {
       "mcpUrl": "https://mcp.mezmo.com:443/mcp",
-      "host": "api.mezmo.com"
+      "host": "api.mezmo.com:443"
     },
     {
       "mcpUrl": "https://MCP.Mezmo.COM/mcp",
@@ -207,7 +207,7 @@
     },
     {
       "mcpUrl": "http://127.0.0.1:80/mcp",
-      "host": "127.0.0.1"
+      "host": "127.0.0.1:80"
     },
     {
       "mcpUrl": "http://127.0.0.1:9/mcp",
@@ -219,7 +219,7 @@
     },
     {
       "mcpUrl": "https://[::1]:443/mcp",
-      "host": "[::1]"
+      "host": "[::1]:443"
     }
   ]
 }
