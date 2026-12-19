@@ -164,12 +164,12 @@ claude plugin install mezmo@mezmo
 
 Then run `/mezmo:setup` in Claude Code.
 
-Or, from a clone of this repository, run `./mezmo-governance install claude-code`
+Or, from a clone of this repository, run `./mezmo install claude-code`
 (add `--dry-run` to see the change first). It removes the older
 `mezmo-governance` plugin, which would check every call twice. It then
 installs `mezmo` from the clone, unless a `mezmo` marketplace is already set
 up. Keep the clone where it is: Claude Code loads the plugin from it.
-`./mezmo-governance uninstall claude-code` undoes it. After you update the clone, run `uninstall`,
+`./mezmo uninstall claude-code` undoes it. After you update the clone, run `uninstall`,
 then `install`: Claude Code keeps its own copy, and `install` leaves an existing one alone.
 
 Uninstalling the plugin leaves `~/.mezmo` and the saved tokens in place; `/mezmo:remove` deletes
@@ -211,8 +211,8 @@ Bash/MCP arguments for authorization, independently of telemetry content capture
 Choose your account and have your administrator prepare the token, policy and pipeline
 before testing. The checker does not set them up for you.
 
-To check the setup from the repository root, run `./mezmo-governance doctor claude-code` and
-`./mezmo-governance smoke claude-code`. `smoke` uses its own mock. `/mezmo:test` checks the saved
+To check the setup from the repository root, run `./mezmo doctor claude-code` and
+`./mezmo smoke claude-code`. `smoke` uses its own mock. `/mezmo:test` checks the saved
 tokens from inside Claude Code.
 
 ## Passing a token safely

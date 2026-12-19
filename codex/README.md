@@ -367,7 +367,7 @@ config change.
 
 ## Install
 
-`./mezmo-governance install codex` from the repository root does this for you, and `uninstall` undoes it. The steps below are the manual way.
+`./mezmo install codex` from the repository root does this for you, and `uninstall` undoes it. The steps below are the manual way.
 Run them from the repository root. With `CODEX_HOME` set, use `$CODEX_HOME`
 for `~/.codex`.
 
@@ -403,7 +403,7 @@ cp codex/mezmo_governance_hook.py codex/mezmo_ledger_hook.py \
    a compaction. Until you trust them, Codex skips them and every tool runs
    ungoverned. Do not wait for a warning: Codex 0.163.0 gave none for the
    native plugin. Trust them again after each edit to the entries. Then run
-   `./mezmo-governance doctor codex`: it fails while the governance
+   `./mezmo doctor codex`: it fails while the governance
    PreToolUse hook is untrusted. It also shows the MCP URL in use, which
    tokens are saved for it, sends the ledger an empty batch, and warns when
    Codex skips a ledger entry.
@@ -430,7 +430,7 @@ codex plugin add mezmo@mezmo
 ```
 
 Then start Codex and ask it to "set up Mezmo", or run
-`./mezmo-governance setup codex` from a clone; both save the same settings.
+`./mezmo setup codex` from a clone; both save the same settings.
 Then trust all six hooks in `/hooks`. Until you do, Codex skips them without
 a warning and every tool runs ungoverned (0.163.0). After each plugin update,
 run `/hooks` again and trust the Mezmo hooks: Codex skips a plugin hook whose
@@ -455,13 +455,13 @@ governance hook runs the whole time:
    tokens and settings stay; setup rewrites `~/.mezmo/bin/mezmo-setup`, which
    still looks for the old plugin.
 
-`./mezmo-governance doctor codex` warns while the old plugin is installed.
+`./mezmo doctor codex` warns while the old plugin is installed.
 
 A version without the ledger hook registered two hook entries; this one
 registers six. What follows about trust was read from the Codex 0.167.0
 source.
 
-- File install: run `./mezmo-governance install codex` again, then trust the
+- File install: run `./mezmo install codex` again, then trust the
   new ledger entries in `/hooks`. The two governance entries stay trusted,
   so governance is not interrupted. If you installed by hand, copy both
   scripts again and add the ledger handler as the last handler of each Mezmo
@@ -473,24 +473,24 @@ source.
   plugin as changed, the governance hooks included. Each hook then fails with
   `plugin contents changed; hook approval required` and Codex runs the tool
   ungoverned, until you approve all six again in `/hooks`. Approve them
-  right after each update, then run `./mezmo-governance doctor codex`.
+  right after each update, then run `./mezmo doctor codex`.
 - Setup from an earlier version turned on only the ledger reads on the
   `mezmo` MCP server. Run setup again, with `--keep-key` to keep the saved
-  token, to turn on the investigation tools; `./mezmo-governance doctor codex`
+  token, to turn on the investigation tools; `./mezmo doctor codex`
   warns until you do.
 - Changing a hook entry also makes Codex ask to trust it again. This version
   names the two ledger entries, "Recording the call in the Mezmo Ledger" and
   "Recording the result in the Mezmo Ledger", which `/hooks` showed as
   "Unnamed hook" before, so trust them again after the update, and after
-  `./mezmo-governance install codex` for the file install.
+  `./mezmo install codex` for the file install.
 
 ## Verify
 
 From the repository root, after setup:
 
 ```bash
-./mezmo-governance doctor codex
-./mezmo-governance smoke codex
+./mezmo doctor codex
+./mezmo smoke codex
 ```
 
 `doctor` checks the install, the settings and the key. `smoke` runs the
@@ -498,7 +498,7 @@ installed hook against its own mock: one shell call must be denied and one
 read approved. Neither starts the agent.
 
 To check that the agent calls the hook, run
-`./mezmo-governance mock --deny Bash` in a second terminal. Point setup at it
+`./mezmo mock --deny Bash` in a second terminal. Point setup at it
 (`--mcp-url http://127.0.0.1:8787/mcp --governance on`, with `local-test` as
 the personal access token): setup registers its agent with the mock, which
 prints an `approved` line for setup's test call. Start the agent and ask it to
@@ -920,7 +920,7 @@ hook also deletes any file there older than 7 days.
 
 ## Troubleshooting
 
-Run `./mezmo-governance doctor --probe codex` from the repository root.
+Run `./mezmo doctor --probe codex` from the repository root.
 [Troubleshooting](../README.md#troubleshooting) in the root README lists each
 error and its fix. The top cause for Codex: a hook not trusted in `/hooks`.
 `doctor` also checks the Mezmo MCP: the server's URL, how it authenticates,
@@ -938,7 +938,7 @@ and an MCP `initialize` call with the key.
   session starts. Start a new session after setup adds or changes the MCP.
 - **Setting up without Codex**: `~/.mezmo/bin/mezmo-setup` runs the plugin's
   `mezmo_setup.py` in your terminal, and so does
-  `./mezmo-governance setup codex` from a clone of this repository.
+  `./mezmo setup codex` from a clone of this repository.
 
 ## Tests
 

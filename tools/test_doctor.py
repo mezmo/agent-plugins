@@ -1590,7 +1590,7 @@ class CodexTests(DoctorTestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         line = self.assertStatus(result, "Codex guard", "warn")
         self.assertIn('also prints "hook failed"', line)
-        self.assertIn(f"{shlex.quote(str(REPO / 'mezmo-governance'))} uninstall codex", line)
+        self.assertIn(f"{shlex.quote(str(REPO / 'mezmo'))} uninstall codex", line)
         self.assertIn("/hooks", line)
         self.assertIn("fails closed", self.lines(result, "Codex hook")[1])
         self.install()
@@ -2366,7 +2366,7 @@ class OtherHookAgentTests(DoctorTestCase):
         self.assertStatus(result, "Goose smoke", "ok")
         line = self.assertStatus(result, "Goose hook copy", "warn")
         self.assertIn("differs from this repo", line)
-        self.assertIn(f"{shlex.quote(str(REPO / 'mezmo-governance'))} install goose", line)
+        self.assertIn(f"{shlex.quote(str(REPO / 'mezmo'))} install goose", line)
 
     def test_goose_without_on_failure_or_with_a_star_matcher_fails(self) -> None:
         self.agent("goose", " 1.54.0")

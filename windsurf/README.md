@@ -77,7 +77,7 @@ after each install.
 
 ## Install
 
-`./mezmo-governance install windsurf` from the repository root does this for
+`./mezmo install windsurf` from the repository root does this for
 you, and `uninstall` undoes it. The steps below are the manual way. Run them
 from the repository root. Windsurf has no override for the `~/.codeium`
 folder.
@@ -136,8 +136,8 @@ every call and names the missing variable.
 From the repository root, with the two variables exported:
 
 ```bash
-./mezmo-governance doctor windsurf
-./mezmo-governance smoke windsurf
+./mezmo doctor windsurf
+./mezmo smoke windsurf
 ```
 
 `doctor` checks the install, the settings and the key. `smoke` runs the
@@ -145,7 +145,7 @@ installed hook against its own mock: one shell call must be denied and one
 read approved. Neither starts the agent.
 
 To check that the agent calls the hook, run
-`./mezmo-governance mock --deny run_command` in a second terminal. In the agent's
+`./mezmo mock --deny run_command` in a second terminal. In the agent's
 terminal, export the two lines it prints, start the agent, and ask it to run
 `ls`. The
 mock prints a `denied` line for `windsurf:run_command`. No line means the hook did not
@@ -230,7 +230,7 @@ still run tools in such a workspace is not verified.
 
 Windows is not supported. On Windows, Windsurf runs `command` with
 `powershell -Command`. PowerShell cannot parse the bash `|| exit 2` guard and
-exits 1, so the action runs: the hook would fail open. `./mezmo-governance install windsurf` refuses on
+exits 1, so the action runs: the hook would fail open. `./mezmo install windsurf` refuses on
 Windows, and changes nothing.
 
 ## What the hook sends
@@ -252,7 +252,7 @@ or an unsupported event.
 
 ## Troubleshooting
 
-Run `./mezmo-governance doctor --probe windsurf` from the repository root.
+Run `./mezmo doctor --probe windsurf` from the repository root.
 [Troubleshooting](../README.md#troubleshooting) in the root README lists each
 error and its fix. For Windsurf, trust the workspace: Restricted Mode loads no hook. A Dock launch passes no variables: start Windsurf from a shell that exports them.
 

@@ -37,7 +37,7 @@ not to files it finds in `plugins/`.
 
 ## Install on 2.x
 
-`./mezmo-governance install opencode` from the repository root does this for you, and `uninstall` undoes it. The steps below are the manual way.
+`./mezmo install opencode` from the repository root does this for you, and `uninstall` undoes it. The steps below are the manual way.
 
 1. Copy this folder to a place outside any `plugins/` folder, and put the key
    in a file only you can read. Run these from the repository root:
@@ -117,7 +117,7 @@ folder.
    ```
 
    To see a deny and an allow without Mezmo, run
-   `./mezmo-governance mock --deny shell` from the repository root in a second
+   `./mezmo mock --deny shell` from the repository root in a second
    terminal, and export the two lines it prints. The command above then
    prints:
 

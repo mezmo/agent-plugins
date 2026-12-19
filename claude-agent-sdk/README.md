@@ -125,7 +125,7 @@ set, the same command prints `{}` when Mezmo allows the call. Use a new
 seen.
 
 To see a deny and an allow without Mezmo, run
-`./mezmo-governance mock --deny Bash` from the repository root in a second
+`./mezmo mock --deny Bash` from the repository root in a second
 terminal, and run the command with the two lines it prints in place of the
 inline variables. It prints:
 

@@ -70,7 +70,7 @@ LOCAL_REFUSAL = ("the rules file edited, or --drop, --channel or --no-channel ch
 LOCAL_UNSHOWN = "the rules file renamed or the flag value changed, as the FAIL line says; then the plan previewed again"
 LOCAL_STALE = "the plan previewed again, without --yes, and reviewed: the policy or the plan changed since the preview"
 # Every printed command names the launcher and the rules file by absolute path: a person may paste it anywhere.
-LAUNCHER = shlex.quote(str(Path(__file__).resolve().parent.parent / "mezmo-governance"))
+LAUNCHER = shlex.quote(str(Path(__file__).resolve().parent.parent / "mezmo"))
 # The field names a path may show; any other name in the file is shown as <unknown field>, never as typed.
 KNOWN_NAMES = FILE_FIELDS | RULE_FIELDS | DEFAULT_FIELDS | {"op", "value", "field", "type", "hook_id", "team_id", "channel_id"}
 

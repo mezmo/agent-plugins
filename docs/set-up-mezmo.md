@@ -255,7 +255,7 @@ says. Don't ask for it.
 
 Setup registers the agent with no policy, so the account's default
 policy decides its calls. To draft starter rules, the person runs
-`./mezmo-governance policy apply` from a clone of this repository, with
+`./mezmo policy apply` from a clone of this repository, with
 their own personal access token in `MEZMO_GOVERNANCE_ADMIN_KEY`. By
 itself it prints a plan and changes nothing. With `--yes` it opens a
 draft in Mezmo, writes the rules into it and stops. It never publishes,

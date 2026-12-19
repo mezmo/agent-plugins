@@ -31,7 +31,7 @@ per agent or SDK; `README.md` lists them, `docs/protocol.md` the wire format.
   local gate runs it. Shrink `ruff.toml`'s per-file list; never add to it.
 - `.ts` tests need Node 22.18+. The SDK suites skip unless the folder has a
   `.venv` with its `requirements.txt` installed.
-- `./mezmo-governance mock --deny Bash` starts a local stand-in for Mezmo.
+- `./mezmo mock --deny Bash` starts a local stand-in for Mezmo.
 
 ## Commits
 

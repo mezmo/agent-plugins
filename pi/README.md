@@ -16,7 +16,7 @@ Official docs: https://pi.dev/docs/latest/extensions
 
 ## Install
 
-`./mezmo-governance install pi` from the repository root runs `pi install` on this folder, and `uninstall` runs `pi remove`. Pi then loads the extension from the checkout. The steps below copy it instead.
+`./mezmo install pi` from the repository root runs `pi install` on this folder, and `uninstall` runs `pi remove`. Pi then loads the extension from the checkout. The steps below copy it instead.
 
 By hand, from the repository root: `pi install ./pi`. Or copy the extension
 into its own folder under a trusted extension path:
@@ -59,7 +59,7 @@ a 0700 folder.
    ```
 
    To see a deny and an allow without Mezmo, run
-   `./mezmo-governance mock --deny bash` from the repository root in a second
+   `./mezmo mock --deny bash` from the repository root in a second
    terminal, and export the two lines it prints. The command above then
    prints:
 

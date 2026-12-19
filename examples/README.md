@@ -54,4 +54,4 @@ fail.
 
 Adapter docs: [mastra/](../mastra/), [langchain/](../langchain/),
 [openai-agents/](../openai-agents/) and [claude-agent-sdk/](../claude-agent-sdk/).
-Pi and OpenCode have no example here: use `./mezmo-governance smoke`.
+Pi and OpenCode have no example here: use `./mezmo smoke`.
