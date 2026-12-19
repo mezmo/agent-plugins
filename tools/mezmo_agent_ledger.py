@@ -142,7 +142,6 @@ def governing() -> bool:
 _RUN_URL: list = []
 
 
-
 def run_mcp_url() -> str:
     """mcp_url(), read once per hook run. Raises SettingsError as mcp_url does, and reads again next time."""
     if not _RUN_URL:
@@ -280,14 +279,10 @@ def ledger_event(hook_input: Mapping[str, Any], kind: str, *, response: Any = NO
         mezmo_ledger_hook.resolve_target, mezmo_ledger_hook.call_intent = resolve, intent
 
 
-def send(event: Mapping[str, Any], config: Optional[Any] = None) -> None:
+def send(event: Mapping[str, Any], config: Any) -> None:
     """Send one event to `config`, the one it was built with, waiting LEDGER_SECONDS plus the margin at most.
     Never raises."""
     import mezmo_ledger_hook
-
-    config = config or ledger_config()
-    if config is None:
-        return
 
     def work() -> None:
         try:
