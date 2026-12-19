@@ -205,8 +205,8 @@ each plugin update, Codex asks to trust them again.
 
 ## 7. Check it
 
-If the workspace is a clone of the plugin's repository (it has a `mezmo-governance` script at its
-root), run `./mezmo doctor codex` there (`./mezmo-governance doctor codex` in an older clone): it
+If the workspace is a clone of the plugin's repository (it has a `mezmo` or `mezmo-governance`
+script at its root), run `./mezmo doctor codex` there (`./mezmo-governance doctor codex` in an older clone): it
 checks the hooks' trust, the tokens, the ledger and the MCP connection.
 
 With governance on, make the first governed call. Make up a check word for this run: 12 random
