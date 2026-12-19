@@ -146,9 +146,21 @@ def governing() -> bool:
     return not saved_settings() or governance_on()
 
 
+# The MCP URL this hook run's governance and Ledger requests use, read once: setup can save another URL during an
+# approval wait, and the call's events must go where its approval went.
+_RUN_URL: list = []
+
+
+def run_mcp_url() -> str:
+    """mcp_url(), read once per hook run. Raises SettingsError as mcp_url does, and reads again next time."""
+    if not _RUN_URL:
+        _RUN_URL.append(mcp_url())
+    return _RUN_URL[0]
+
+
 def governance_url() -> str:
     """The authorize URL for the saved settings' environment. Raises SettingsError for a bad MCP URL."""
-    return mezmo_settings.api_base(mcp_url()) + mezmo_settings.GOVERNANCE_PATH
+    return mezmo_settings.api_base(run_mcp_url()) + mezmo_settings.GOVERNANCE_PATH
 
 
 def governance_authorization(agent: Optional[str] = None, url: Optional[str] = None) -> str:
@@ -181,7 +193,7 @@ def ledger_config() -> Optional[Any]:
         return None
     try:
         # One read of the MCP URL for both: the key goes with the host it is sent to.
-        url = mezmo_settings.api_base(mcp_url()) + mezmo_settings.LEDGER_PATH
+        url = mezmo_settings.api_base(run_mcp_url()) + mezmo_settings.LEDGER_PATH
         key = mezmo_settings.api_key(scope(url=url)).value
     except mezmo_settings.SettingsError:
         return None

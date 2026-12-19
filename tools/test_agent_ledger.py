@@ -320,6 +320,8 @@ class AgentLedgerTests(unittest.TestCase):
                 self.assertNotIn("deny", result.stdout)
                 self.assertGreaterEqual(len(polls), 2)
                 self.assertEqual({r["host"] for r in self.governance_requests()}, {self.host})
+                # The call's Ledger event goes where its approval went, never to the host saved meanwhile.
+                self.assertEqual({r["host"] for r in self.server.requests}, {self.host})
                 for request in self.server.requests:
                     self.assertEqual((request["host"], request["authorization"]),
                                      (request["host"], f"Token {keys[request['host']]}"))
