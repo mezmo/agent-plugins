@@ -302,7 +302,8 @@ test("a config.json naming a key twice reads as unreadable, as Python reads it (
 
 test("keys are read under the host setup saves them under (shared fixture, as Python saves)", async () => {
   // tools/fixtures/agent-ledger-keys.json "hosts"; tools/test_agent_ledger.py checks setup and the hooks against
-  // the same table. https://mcp.mezmo.com:443/mcp is api.mezmo.com on both sides (sd:13342 round 10).
+  // the same table. A port the URL writes stays in the host on both sides: https://mcp.mezmo.com:443/mcp is
+  // api.mezmo.com:443, as mezmo_settings.api_host reads it.
   const fixture = JSON.parse(readFileSync(join(REPO, "tools", "fixtures", "agent-ledger-keys.json"), "utf8"));
   assert.ok(fixture.hosts.length >= 8);
   for (const item of fixture.hosts as { mcpUrl: string; host: string }[]) {
@@ -312,7 +313,7 @@ test("keys are read under the host setup saves them under (shared fixture, as Py
   }
   const url = "https://MCP.Mezmo.com:443/mcp";
   const home = await savedSettings(9, { ledger: true, key_store: "file", agent_mcp_urls: { pi: url } }, null);
-  const path = join(home, ".mezmo", "keys", "api.mezmo.com.pat");
+  const path = join(home, ".mezmo", "keys", "api.mezmo.com_443.pat");
   await writeFile(path, `${FAKE_KEY}\n`);
   await chmod(path, 0o600);
   const target = await withHome(home, 9, () => {
@@ -320,7 +321,7 @@ test("keys are read under the host setup saves them under (shared fixture, as Py
     return ledgerTarget("pi");
   });
   assert.equal(target?.key, FAKE_KEY);
-  assert.equal(target?.url, "https://api.mezmo.com/v1/audit/events");
+  assert.equal(target?.url, "https://api.mezmo.com:443/v1/audit/events");
 });
 
 test("a key that can't be read is never passed over for the other (shared fixture, as Python chooses)", async (t) => {

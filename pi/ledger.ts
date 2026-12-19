@@ -326,6 +326,14 @@ function isLoopback(hostname: string): boolean {
   return hostname === "localhost" || hostname === "[::1]" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname);
 }
 
+// ":N" for the port the URL spells out, even its scheme's default, which URL.port drops: urlsplit(...).port in
+// mezmo_settings.api_base keeps it, so https://mcp.mezmo.com:443/mcp keys under api.mezmo.com:443 on both sides.
+function writtenPort(mcpUrl: string): string {
+  const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(mcpUrl.trim())?.[1] ?? "";
+  const digits = /:(\d+)$/.exec(authority.slice(authority.lastIndexOf("@") + 1))?.[1];
+  return digits === undefined ? "" : `:${Number(digits)}`;
+}
+
 // The API base for the MCP URL (MEZMO_MCP_URL, else production): mcp.<rest> becomes api.<rest>, and a
 // server on this machine is its own. null for a URL setup would refuse.
 export function apiBase(mcpUrl: string): string | null {
@@ -338,7 +346,7 @@ export function apiBase(mcpUrl: string): string | null {
   if (url.username || url.password || !url.hostname || url.port === "0") {
     return null;
   }
-  const port = url.port ? `:${url.port}` : "";
+  const port = writtenPort(mcpUrl);
   if (isLoopback(url.hostname)) {
     return url.protocol === "http:" || url.protocol === "https:" ? `${url.protocol}//${url.hostname}${port}` : null;
   }
@@ -349,10 +357,10 @@ export function apiBase(mcpUrl: string): string | null {
   return `https://${["api", ...labels.slice(1)].join(".")}${port}`;
 }
 
-// The API host keys and switches are saved under for an API base: lowercase, no user, no port where it is the
-// scheme's default (URL drops it). mezmo_agent_ledger.host_key gives the same; the shared fixture checks both.
+// The API host keys and switches are saved under for an API base: lowercase, no user, the port as written
+// (mezmo_settings.api_host); the shared fixture checks both.
 export function hostKey(base: string): string {
-  return new URL(base).host;
+  return base.slice(base.indexOf("//") + 2); // not URL.host: it drops the port a URL spells out as its default
 }
 
 // A saved key as one read found it: the key, or none, with the reason when the read failed. A failed read is

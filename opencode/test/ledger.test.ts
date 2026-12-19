@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 
 import plugin, { MezmoGovernance } from "../mezmo-governance.ts";
-import { ledgerTarget, savedGovernance } from "../mezmo-governance/ledger.ts";
+import { apiBase, hostKey, ledgerTarget, savedGovernance } from "../mezmo-governance/ledger.ts";
 import { type FakeFetch, withFakeMezmo } from "./runtime.ts";
 
 // The Mezmo Ledger once ./mezmo-governance setup opencode saved a key. runtime.ts points HOME at a
@@ -238,4 +239,16 @@ test("a plugin option given but empty or unusable blocks, even with governance o
     const v1 = await MezmoGovernance(undefined, {});
     await v1["tool.execute.before"]({ tool: "bash", sessionID: "s", callID: "c" }, { args: { command: "ls" } });
   });
+});
+
+test("the key host keeps the port the MCP URL writes, as Python reads it (shared fixture)", () => {
+  // tools/fixtures/agent-ledger-keys.json "hosts"; tools/test_agent_ledger.py checks Python against the same rows.
+  const root = join(dirname(new URL(import.meta.url).pathname), "..", "..");
+  const fixture = JSON.parse(readFileSync(join(root, "tools", "fixtures", "agent-ledger-keys.json"), "utf8"));
+  assert.ok(fixture.hosts.length >= 8);
+  for (const item of fixture.hosts as { mcpUrl: string; host: string }[]) {
+    const base = apiBase(item.mcpUrl);
+    assert.ok(base, item.mcpUrl);
+    assert.equal(hostKey(base), item.host, item.mcpUrl);
+  }
 });
