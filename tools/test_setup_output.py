@@ -19,6 +19,17 @@ import setup_output as so  # noqa: E402
 README = Path(__file__).resolve().parent.parent / "README.md"
 
 
+# Each key the hooks send the Ledger, by the setup_output.LEDGER_SENDS description that covers it.
+LEDGER_FIELDS = {
+    "arguments": "arguments", "output": "output", "message": "message",
+    "actor": "ids", "call_id": "ids", "decision_id": "ids", "entry_key": "ids", "request_id": "ids",
+    "session_id": "ids", "incident_key": "ids", "references": "ids",
+    "access": "tool", "entity_id": "tool", "entity_type": "tool", "event": "tool", "target": "tool",
+    "tool_name": "tool", "tool_namespace": "tool", "duration_ms": "tool", "exit_status": "tool",
+    "agent": "agent", "application": "agent", "internal": "agent", "intent_source": "agent", "extra": "agent",
+}
+
+
 class StopTests(unittest.TestCase):
     def test_text_names_what_failed_what_is_needed_who_and_next(self) -> None:
         out = io.StringIO()
@@ -99,9 +110,9 @@ class NoticeTests(unittest.TestCase):
                     event = test_agent_ledger.python_event({**case["input"], "agent": agent})
                     sent |= set(event) | set(event["extra"])
                 self.assertTrue({"arguments", "output", "message", "session_id"} <= sent, sent)
-                self.assertEqual(sent - set(so.LEDGER_FIELDS), set())
+                self.assertEqual(sent - set(LEDGER_FIELDS), set())
                 for key in sent:
-                    self.assertIn(so.LEDGER_SENDS[so.LEDGER_FIELDS[key]], text, key)
+                    self.assertIn(so.LEDGER_SENDS[LEDGER_FIELDS[key]], text, key)
 
     def test_setup_agent_prints_its_own_notice(self) -> None:
         out = io.StringIO()

@@ -46,8 +46,8 @@ Keep secrets out of tool arguments: Mezmo sees every argument."""
 
 
 # What setup <agent>'s hook sends the Ledger, by the event's keys (codex/mezmo_ledger_hook.ledger_event, which the
-# Python hooks reuse and pi/ledger.ts matches): each key, and what the notice calls it. test_setup_output checks
-# every key the hooks send is here, and each description is in the notice.
+# Python hooks reuse and pi/ledger.ts matches), and what the notice calls each. test_setup_output checks every
+# key the hooks send maps to one of these, and each description is in the notice.
 LEDGER_SENDS = {
     "arguments": "the full arguments of every tool call, not only Bash and MCP, when it starts",
     "output": "its output only for the tools setup lists (the Mezmo MCP by default), and why a call did not run",
@@ -55,14 +55,6 @@ LEDGER_SENDS = {
     "ids": "the session and call ids",
     "tool": "the tool, what it reads or writes, and whether and how it ended",
     "agent": "the agent and plugin names",
-}
-LEDGER_FIELDS = {
-    "arguments": "arguments", "output": "output", "message": "message",
-    "actor": "ids", "call_id": "ids", "decision_id": "ids", "entry_key": "ids", "request_id": "ids",
-    "session_id": "ids", "incident_key": "ids", "references": "ids",
-    "access": "tool", "entity_id": "tool", "entity_type": "tool", "event": "tool", "target": "tool",
-    "tool_name": "tool", "tool_namespace": "tool", "duration_ms": "tool", "exit_status": "tool",
-    "agent": "agent", "application": "agent", "internal": "agent", "intent_source": "agent", "extra": "agent",
 }
 
 
