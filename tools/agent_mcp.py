@@ -157,18 +157,14 @@ def setup_names(url: object) -> Tuple[str, ...]:
 
 
 def setup_key_files(url: object) -> Tuple[Path, ...]:
-    """The key files an OpenCode entry for url names when setup wrote it: the personal access token's file for its
-    API host, and for a URL that writes its default port also the file without it, the form of an earlier build."""
+    """The key file an OpenCode entry for url names when setup wrote it: the personal access token's file for its
+    API host."""
     if not isinstance(url, str) or not url.strip():
         return ()
     try:
-        base = urlsplit(mezmo_settings.api_base(url))
+        return (mezmo_settings.key_path(mezmo_settings.PAT, mezmo_settings.api_host(url)),)
     except (SettingsError, ValueError):
         return ()
-    hosts = [base.netloc]
-    if base.port == {"https": 443, "http": 80}.get(base.scheme):
-        hosts.append(base.netloc.rsplit(":", 1)[0])
-    return tuple(mezmo_settings.key_path(mezmo_settings.PAT, host) for host in hosts)
 
 
 def file_auth(host: str) -> str:

@@ -1735,12 +1735,10 @@ class McpEntryTests(unittest.TestCase):
                     path.unlink()
         ported = "https://mcp.dev.example.test:443/mcp"
         path = self.home / MCP_FILES["opencode"]
-        # An earlier build saved the key without the default port the URL writes; api_host keeps it.
-        for host in ("api.dev.example.test", mezmo_settings.api_host(ported)):
-            with self.subTest(key_file=host):
-                mcp.set_agent_mcp("opencode", ported, f"Token {{file:{mezmo_settings.key_path('pat', host)}}}")
-                self.assertEqual(mcp.set_agent_mcp("opencode", dev, mcp.file_auth("api.dev.example.test")), path)
-                path.unlink()
+        host = mezmo_settings.api_host(ported)  # keeps the default port the URL writes
+        mcp.set_agent_mcp("opencode", ported, f"Token {{file:{mezmo_settings.key_path('pat', host)}}}")
+        self.assertEqual(mcp.set_agent_mcp("opencode", dev, mcp.file_auth("api.dev.example.test")), path)
+        path.unlink()
         # A name for another host, or a file under the keys folder setup never names, is the person's.
         for auth in ("Token ${env:MEZMO_MCP_TOKEN_MCP_OTHER_EXAMPLE_TEST}", "Token ${env:MEZMO_MCP_TOKEN_BACKUP}"):
             with self.subTest(auth=auth):
