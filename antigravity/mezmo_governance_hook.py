@@ -270,9 +270,13 @@ def call_identity(
     event: Mapping[str, Any], tool_call: NormalizedToolCall
 ) -> CallIdentity:
     session_id = required_string(event.get("conversationId"), "conversationId")
-    # Antigravity CLI sends no tool call id. A fresh id per run keeps a repeated
+    # toolCall.id is the same in a call's PreToolUse and PostToolUse; Antigravity
+    # CLI 1.4.0 sent none. Without one, a fresh id per run keeps a repeated
     # identical call from reusing an earlier decision through HTTP 409.
-    request_id = f"{AGENT}:{session_id}:run-{uuid.uuid4()}"
+    call_id = event["toolCall"].get("id")
+    if not isinstance(call_id, str) or not call_id.strip():
+        call_id = f"run-{uuid.uuid4()}"
+    request_id = f"{AGENT}:{session_id}:{call_id.strip()}"
     request_id += "#" + call_digest(*tool_call)
     decision_id = str(uuid.uuid5(uuid.NAMESPACE_URL, request_id))
     return CallIdentity(decision_id, bounded_request_id(request_id), session_id)

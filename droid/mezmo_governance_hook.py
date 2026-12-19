@@ -1055,7 +1055,6 @@ def handle_pre_tool_use(
 def handle_post_tool_use(event: Mapping[str, Any]) -> None:
     tool_call = normalize_tool_call(event)
     response = event.get("tool_response")
-    ledger_record(event, "failed" if result_has_known_error(response) else "ran", response=response)
     append_audit(
         {
             "ts": datetime.now(timezone.utc).isoformat(),

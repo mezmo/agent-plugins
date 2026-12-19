@@ -15,23 +15,17 @@ no Ledger, and MEZMO_GOVERNANCE_URL and MEZMO_GOVERNANCE_TOKEN decide governance
   LEDGER_SECONDS plus a margin. An event that is not sent is dropped, never saved for retry: until audit-service
   takes these application names it refuses them, and Codex's retry file would fill with refusals.
 - One id per call: the gate passes the identity its governance request used, so `started` or `not_run` carries
-  the decision's id. Most of these agents give a call no id that the pre and post hooks share, and their hooks then
-  make a fresh one per run, so a repeated identical call never reuses an earlier decision. For those, `started`
-  leaves its identity in ~/.mezmo/ledger-calls/<agent>/, keyed by the session and the call's digest, and the
-  `ran` or `failed` of the same call takes the oldest one (os.unlink decides between two takers). One left by a
-  call that never ended is deleted after a day. A missing or unreadable one gives the ending a fresh id.
+  the decision's id. A call's ending pairs with its start only on the call id the agent gives both hooks, as the
+  Claude Code and Codex plugins do (Cursor and Copilot tool_use_id, Goose tool_call_id, Antigravity toolCall.id).
+  A call without one (Windsurf, Droid, Copilot CLI, Cursor's before/after shell and MCP hooks) has its start
+  recorded and sends nothing of its ending: telling it from another identical call would be a guess.
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
 import os
-import re
-import stat
 import sys
 import threading
-import time
 from pathlib import Path
 from typing import Any, Mapping, Optional
 from urllib.parse import urlsplit
@@ -55,9 +49,6 @@ LEDGER_SECONDS = 2.0
 LEDGER_MARGIN_SECONDS = 0.5
 # Marks that the hook gave no response. None means the same: the agent sent no result.
 NO_RESPONSE = object()
-# A started call's identity waits this long for its ending, then is deleted.
-PAIR_SECONDS = 24 * 3600
-STARTS = ("started",)
 ENDINGS = ("ran", "failed")
 
 
@@ -151,9 +142,6 @@ def governing() -> bool:
 _RUN_URL: list = []
 
 
-# The MCP URL a call's start was sent to, as its ending's hook run took it from the pair file.
-_STARTED_URL: list = []
-
 
 def run_mcp_url() -> str:
     """mcp_url(), read once per hook run. Raises SettingsError as mcp_url does, and reads again next time."""
@@ -189,16 +177,16 @@ def governance_problem(agent: str) -> Optional[str]:
     return None
 
 
-def ledger_config(mcp: Optional[str] = None) -> Optional[Any]:
-    """Codex's LedgerConfig for the saved settings' environment, or for the MCP URL `mcp` when given; None when the
-    Ledger is off or has no usable key."""
+def ledger_config() -> Optional[Any]:
+    """Codex's LedgerConfig for the saved settings' environment; None when the Ledger is off or has no usable
+    key."""
     import mezmo_ledger_hook
 
     if not mezmo_settings.ledger_enabled():
         return None
     try:
         # One read of the MCP URL for both: the key goes with the host it is sent to.
-        url = mezmo_settings.api_base(mcp or run_mcp_url()) + mezmo_settings.LEDGER_PATH
+        url = mezmo_settings.api_base(run_mcp_url()) + mezmo_settings.LEDGER_PATH
         key = mezmo_settings.api_key(scope(url=url)).value
     except mezmo_settings.SettingsError:
         return None
@@ -207,89 +195,18 @@ def ledger_config(mcp: Optional[str] = None) -> Optional[Any]:
     return mezmo_ledger_hook.LedgerConfig(key, url)
 
 
-def pairs_dir(agent: str) -> Path:
-    return mezmo_settings.settings_dir() / "ledger-calls" / agent
-
-
-# The name leave_identity gives a started call's identity: its pair_key, the time in nanoseconds and the pid.
-# The cleanup and take_identity touch only names of this form.
-PAIR_FILE = re.compile(r"[0-9a-f]{32}\.[0-9]{20}\.[0-9]+")
-
-
-def pair_key(identity: Any) -> str:
-    """The session and the call's digest (the request id's tail): what a call's pre and post hooks both see."""
-    digest = identity.request_id.rsplit("#", 1)[-1]
-    return hashlib.sha256(f"{identity.session_id}\0{digest}".encode()).hexdigest()[:32]
-
-
-def leave_identity(agent: str, identity: Any, key: Optional[str] = None) -> None:
-    """Keep a started call's identity for its ending, and delete ones no ending took within PAIR_SECONDS."""
-    folder = pairs_dir(agent)
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    now = time.time()
-    for old in folder.iterdir():
-        try:
-            # Only a file of the name below: anything else there, a person's note or folder, stays.
-            found = old.lstat()
-            if PAIR_FILE.fullmatch(old.name) and stat.S_ISREG(found.st_mode) and now - found.st_mtime > PAIR_SECONDS:
-                old.unlink()
-        except OSError:
-            continue
-    name = f"{key or pair_key(identity)}.{time.time_ns():020d}.{os.getpid()}"
-    try:
-        url: Optional[str] = run_mcp_url()
-    except mezmo_settings.SettingsError:
-        url = None
-    text = json.dumps({"decision_id": identity.decision_id, "request_id": identity.request_id, "mcp_url": url})
-    descriptor = os.open(folder / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-        handle.write(text)
-
-
-def take_identity(agent: str, identity: Any, key: Optional[str] = None) -> Optional[Any]:
-    """The identity the oldest started run of this call left, removed so no other ending takes it, else None."""
-    folder = pairs_dir(agent)
-    key = key or pair_key(identity)
-    try:
-        names = sorted(name for name in os.listdir(folder) if name.startswith(key + ".") and PAIR_FILE.fullmatch(name))
-    except OSError:
-        return None
-    for name in names:
-        try:
-            found = json.loads((folder / name).read_text(encoding="utf-8"))
-            (folder / name).unlink()
-        except (OSError, ValueError):
-            continue
-        if isinstance(found, dict) and all(isinstance(found.get(k), str) for k in ("decision_id", "request_id")):
-            if isinstance(found.get("mcp_url"), str):
-                _STARTED_URL[:] = [found["mcp_url"]]
-            return identity._replace(decision_id=found["decision_id"], request_id=found["request_id"])
-    return None
-
-
 def one_identity(module: Any, kind: str, given: Optional[Mapping[str, Any]]) -> Any:
-    """The call_identity the event uses: the gate's own (`given`, its governance payload), the one a started run
-    left for an ending, else the hook's. Records a started one when the hook would make another next run."""
+    """The call_identity the event uses: the gate's own (`given`, its governance payload), else the hook's. An
+    ending gets none, so Codex's ledger_event builds no event, when the agent gave the call no id: the hook then
+    makes a fresh one each run, and the ending's start can't be told from another identical call's."""
     made = module.call_identity
 
     def identity(hook_input: Mapping[str, Any], tool: Any) -> Any:
         found = made(hook_input, tool)
+        if kind in ENDINGS and found.request_id != made(hook_input, tool).request_id:
+            raise LookupError("the agent gave this call no id its start shares")
         if given:
             found = found._replace(decision_id=str(given["decision_id"]), request_id=str(given["request_id"]))
-        # Paired even when the agent gives the call its own id, so the ending also takes the start's
-        # destination; then by that id, so two identical calls never take each other's.
-        own = made(hook_input, tool)
-        key = None
-        if own.request_id == made(hook_input, tool).request_id:
-            key = hashlib.sha256(f"{own.session_id}\0{own.request_id}".encode()).hexdigest()[:32]
-        try:
-            if kind in STARTS:
-                leave_identity(module.AGENT, found, key)
-            elif kind in ENDINGS:
-                _STARTED_URL.clear()
-                return take_identity(module.AGENT, found, key) or found
-        except OSError:
-            pass
         return found
 
     return identity
@@ -386,30 +303,15 @@ def send(event: Mapping[str, Any], config: Optional[Any] = None) -> None:
     thread.join(LEDGER_SECONDS + LEDGER_MARGIN_SECONDS)
 
 
-def started_here() -> bool:
-    """Whether this run's ending took a start recorded on this host. A start found without the agent's own call id
-    is a guess and the host may have moved since, so nothing of such an ending leaves: not its output, not its
-    command."""
-    try:
-        return _STARTED_URL == [run_mcp_url()]
-    except mezmo_settings.SettingsError:
-        return False
-
-
 def record(hook_input: Mapping[str, Any], kind: str, **details: Any) -> None:
     """Record one tool call event in the Mezmo Ledger. Never raises: the Ledger never blocks a tool call."""
     try:
         # One read of the settings for the event and its send.
         config = ledger_config()
         if config is None:
-            if kind in ENDINGS:
-                # Sent nowhere, but it still takes its start, so no later call takes a stale one.
-                import mezmo_ledger_hook
-
-                ledger_event(hook_input, kind, config=mezmo_ledger_hook.LedgerConfig("unsent", "unsent"), **details)
             return
         event = ledger_event(hook_input, kind, config=config, **details)
-        if event is not None and (kind not in ENDINGS or started_here()):
+        if event is not None:
             send(event, config)
     except Exception:  # noqa: BLE001 - a Ledger failure never blocks the call
         return

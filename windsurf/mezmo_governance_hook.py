@@ -1069,9 +1069,6 @@ def handle_post_tool_use(event: Mapping[str, Any]) -> None:
     tool_call = normalize_tool_call(event)
     # Only post_mcp_tool_use carries a result; the other post events repeat the call.
     response = event["tool_info"].get("mcp_result")
-    # No response at all without one: None would be kept as the output "null".
-    sent = {"response": response} if "mcp_result" in event["tool_info"] else {}
-    ledger_record(event, "failed" if result_has_known_error(response) else "ran", **sent)
     append_audit(
         {
             "ts": datetime.now(timezone.utc).isoformat(),
