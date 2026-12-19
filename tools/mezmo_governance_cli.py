@@ -659,14 +659,15 @@ def opencode() -> Installer:
         entries = [item for item in as_list(load_object(config).get("plugins")) if ours(item)]
         return shown(config) if entries and (folder / "index.ts").is_file() else None
 
-    def own_options(config: Path) -> dict:
-        mine = next((as_dict(item) for item in as_list(load_object(config).get("plugins")) if ours(item)), {})
-        return as_dict(mine.get("options"))
+    def own_options(config: Path) -> list:
+        """The options of each of this plugin's entries."""
+        return [as_dict(as_dict(item).get("options")) for item in as_list(load_object(config).get("plugins"))
+                if ours(item)]
 
     def settings_steps(config: Path, key_file: Path) -> list:
         """setup opencode: drop the options install wrote for a key file that is not there (install_options)."""
         before = own_options(config)
-        after = install_options(before, key_file, config)
+        after = [install_options(options, key_file, config) for options in before]
         if after == before:
             return []
 

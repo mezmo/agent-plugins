@@ -892,6 +892,23 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual(code, 0, out + err)
                 self.assertNotIn("options", json.loads(config.read_text())["plugins"][0])
 
+    def test_install_options_go_from_every_entry_of_the_plugin(self) -> None:
+        # setup read only the first mezmo-governance entry's options (sd:14734 advisory): with the stale ones on a
+        # later entry it saw nothing to drop, and that entry's plugin read an install key file that is not there.
+        self.patch(cli.doctor, "binary_version", lambda path: (2, 5, 1))
+        config = self.home / ".config" / "opencode" / "opencode.json"
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli.main(["install", "opencode"]), 0, out.getvalue())
+        data = json.loads(config.read_text())
+        stale = data["plugins"][0]
+        self.assertEqual(set(stale["options"]), {"MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN"})
+        data["plugins"] = [{key: value for key, value in stale.items() if key != "options"}, stale]
+        config.write_text(json.dumps(data, indent=2))
+        self.typed.append(FAKE_TOKEN)
+        code, out, err = self.setup("opencode", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(["options" in item for item in json.loads(config.read_text())["plugins"]], [False, False])
+
     def test_an_opencode_entry_naming_setups_key_file_another_way_moves_with_the_environment(self) -> None:
         # Round 18: an entry whose header names setup's key file as OpenCode reads it, with ~/ or {env:HOME},
         # read as the person's own file, so setup refused to move it with the environment.
