@@ -28,7 +28,6 @@ import sys
 import threading
 from pathlib import Path
 from typing import Any, Mapping, Optional
-from urllib.parse import urlsplit
 
 # The files beside this one: Python puts a script's own folder first only without PYTHONSAFEPATH.
 if str(Path(__file__).resolve().parent) not in sys.path:
@@ -97,26 +96,15 @@ def mcp_url(agent: Optional[str] = None) -> str:
     return given or recorded
 
 
-def host_key(url: str) -> str:
-    """The API host keys and switches are saved under for an MCP URL, as setup saves them
-    (mezmo_settings.api_host): a port the URL spells out is kept. Raises SettingsError for a bad MCP URL."""
-    return mezmo_settings.api_host(url)
-
-
-def api_host_key(url: str) -> str:
-    """host_key for a URL already on the API host, such as the governance URL a hook resolved."""
-    return urlsplit(url).netloc.rpartition("@")[2].lower()
-
-
-def scope(agent: Optional[str] = None, url: Optional[str] = None) -> str:
-    """The key scope of this hook's environment, or of the API URL `url` when given: the key goes with the host
-    it is sent to. Raises SettingsError as mcp_url does, or for a bad MCP URL."""
-    return mezmo_settings.key_scope(api_host_key(url) if url else host_key(mcp_url(agent)))
+def scope(agent: Optional[str] = None) -> str:
+    """The key scope of this hook run's environment (run_mcp_url), or of AGENT's when given (the doctor): the
+    key goes with the host it is sent to. Raises SettingsError as mcp_url does, or for a bad MCP URL."""
+    return mezmo_settings.key_scope(mezmo_settings.api_host(mcp_url(agent) if agent else run_mcp_url()))
 
 
 def governance_on(agent: Optional[str] = None) -> bool:
-    """Whether setup turned governance on for this environment. An unreadable config.json is on: it fails closed
-    (governance_on_for(None))."""
+    """Whether setup turned governance on for this environment, read as scope reads it: the switch and the
+    destination come from one read. An unreadable config.json is on: it fails closed (governance_on_for(None))."""
     try:
         host: Optional[str] = scope(agent)
     except mezmo_settings.SettingsError:
@@ -146,11 +134,11 @@ def governance_url() -> str:
     return mezmo_settings.api_base(run_mcp_url()) + mezmo_settings.GOVERNANCE_PATH
 
 
-def governance_authorization(agent: Optional[str] = None, url: Optional[str] = None) -> str:
-    """The Authorization value of the key setup recorded for governance: for `url`, the authorize URL the hook
-    sends it to, when given. Raises SettingsError, naming the cause and never the key, when it is not saved or
-    can't be read: the hook then blocks the call."""
-    found = mezmo_settings.governance_key(scope(agent, url))
+def governance_authorization(agent: Optional[str] = None) -> str:
+    """The Authorization value of the key setup recorded for governance, for the host governance_url sends it
+    to. Raises SettingsError, naming the cause and never the key, when it is not saved or can't be read: the
+    hook then blocks the call."""
+    found = mezmo_settings.governance_key(scope(agent))
     if found.problem or not found.key.value:
         raise mezmo_settings.SettingsError(found.problem or "no key is saved for Mezmo Governance; run setup again")
     return mezmo_settings.authorization(found.key.value)
@@ -176,9 +164,9 @@ def ledger_config() -> Optional[Any]:
     if not mezmo_settings.ledger_enabled():
         return None
     try:
-        # One read of the MCP URL for both: the key goes with the host it is sent to.
+        # run_mcp_url reads once, so the key goes with the host it is sent to.
         url = mezmo_settings.api_base(run_mcp_url()) + mezmo_settings.LEDGER_PATH
-        key = mezmo_settings.api_key(scope(url=url)).value
+        key = mezmo_settings.api_key(scope()).value
     except mezmo_settings.SettingsError:
         return None
     if not key or not (key.isascii() and key.isprintable()):

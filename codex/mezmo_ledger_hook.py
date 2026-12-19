@@ -74,40 +74,7 @@ from mezmo_governance_hook import (  # noqa: E402
 )
 import mezmo_settings  # noqa: E402
 
-try:
-    from mezmo_governance_hook import _session_state, held_investigation, session_state_path, state_dir
-except ImportError:
-    # Another agent's hook, which setup <agent> puts this file beside (tools/mezmo_agent_ledger.py), has no
-    # session helpers: without these, the import failed and that agent's Ledger recorded nothing. They are
-    # Codex's own (tools/test_agent_ledger.py checks they match), reading the agent's own folder by default,
-    # so one agent's session never reads another agent's investigation.
-    DEFAULT_STATE_DIR = Path.home() / ".mezmo" / "governance" / f"{AGENT}-sessions"
-
-    def state_dir() -> Path:
-        configured = os.environ.get("MEZMO_GOVERNANCE_STATE_DIR")
-        return Path(configured).expanduser() if configured else DEFAULT_STATE_DIR
-
-    def session_state_path(session_id: str) -> Path:
-        return state_dir() / (re.sub(r"[^A-Za-z0-9_.-]", "_", session_id)[:128] + ".json")
-
-    def _session_state(*, hook_input: Mapping[str, Any]) -> Dict[str, Any]:
-        """This session's state, or {} when there is none or it can't be read. Never raises."""
-        state: Any = {}
-        session_id = hook_input.get("session_id")
-        if isinstance(session_id, str) and session_id.strip():
-            try:
-                state = json.loads(session_state_path(session_id.strip()).read_text(encoding="utf-8"))
-            except Exception:
-                state = {}
-        return state if isinstance(state, dict) else {}
-
-    def held_investigation(state: Mapping[str, Any]) -> Optional[str]:
-        """The id of the investigation the session state holds, or None."""
-        investigation = state.get("investigation")
-        investigation_id = investigation.get("investigation_id") if isinstance(investigation, dict) else None
-        if isinstance(investigation_id, str) and investigation_id.strip():
-            return investigation_id.strip()
-        return None
+from mezmo_settings import _session_state, held_investigation, session_state_path, state_dir  # noqa: E402
 
 LEDGER_SPOOL_ENV = "MEZMO_LEDGER_SPOOL"
 DEFAULT_LEDGER_SPOOL = Path.home() / ".mezmo" / "ledger-spool.jsonl"

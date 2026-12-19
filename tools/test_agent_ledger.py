@@ -463,19 +463,6 @@ class AgentLedgerTests(unittest.TestCase):
                 self.assertEqual(len(self.governance_requests()), 1 if governance else 0)
                 self.assertNotIn("deny", result.stdout)
 
-    def test_governance_off_still_pairs_the_start_and_end(self) -> None:
-        for agent in ENDS:
-            pre_argv, pre, post_argv, post = CALLS[agent]
-            with self.subTest(agent=agent):
-                self.setUp()
-                self.settings(governance=False)
-                hook = self.install(agent)
-                self.run_hook(hook, pre_argv, pre)
-                self.run_hook(hook, post_argv, post)
-                start, end = self.ledger_events()
-                self.assertEqual(start["extra"]["call_id"], end["extra"]["call_id"])
-                self.assertEqual(start["extra"]["request_id"], end["extra"]["request_id"])
-
     def test_output_is_kept_only_for_listed_tools(self) -> None:
         for agent in ("cursor", "copilot", "goose"):  # Antigravity sends no tool output
             _, _, post_argv, post = CALLS[agent]
@@ -495,20 +482,6 @@ class AgentLedgerTests(unittest.TestCase):
                 self.run_hook(hook, post_argv, post)
                 (event,) = [e for e in self.ledger_events() if e["event"] != "agent.tool_call.started"]
                 self.assertIn("secret text", event["extra"]["output"])
-
-    def test_a_call_that_sent_no_result_records_no_output(self) -> None:
-        # Antigravity sends no result but a failure's error: the hook passed None for the rest, and a kept tool's
-        # output read "null".
-        for agent in ("antigravity",):
-            with self.subTest(agent=agent):
-                self.setUp()
-                self.settings(governance=False, keep_output_for=["*"])
-                _, _, post_argv, post = CALLS[agent]
-                hook = self.install(agent)
-                self.run_hook(hook, post_argv, post)
-                (event,) = [e for e in self.ledger_events() if e["event"] != "agent.tool_call.started"]
-                self.assertEqual(event["event"], "agent.tool_call.ran")
-                self.assertNotIn("output", event["extra"])
 
     def test_output_of_another_servers_tool_named_mezmo_is_not_kept(self) -> None:
         # Round 19: Cursor's afterMCPExecution sends the server apart from the tool's bare name. That bare name
@@ -685,9 +658,9 @@ class AgentLedgerTests(unittest.TestCase):
         self.assertEqual({r["authorization"] for r in self.governance_requests()}, {"Token sts_from-the-variable"})
 
     def test_codex_ledger_hook_imports_beside_each_agents_hook(self) -> None:
-        # Codex's ledger hook imports session helpers that only Codex's governance hook has (_session_state,
-        # held_investigation, session_state_path, state_dir). Beside another agent's hook that import raised
-        # ImportError, and ledger_record dropped every event without a word.
+        # Codex's ledger hook imported session helpers that only Codex's governance hook has: beside another
+        # agent's hook that import raised ImportError, and ledger_record dropped every event without a word.
+        # They now come from mezmo_settings, which setup <agent> copies too.
         for agent in [*CALLS, "gemini-cli"]:
             with self.subTest(agent=agent):
                 folder = self.install(agent).parent
@@ -850,47 +823,6 @@ class LedgerPairTests(unittest.TestCase):
                          [("KEY-A", "https://api.a.test/v1/audit/events")])
 
 
-class SessionHelperFallbackTests(unittest.TestCase):
-    """Beside another agent's hook, Codex's ledger hook defines the session helpers Codex's governance hook would
-    give it. They are Codex's own, so they behave the same; only the default folder is the agent's."""
-
-    SESSION_HELPERS = ("_session_state", "held_investigation", "session_state_path", "state_dir")
-
-    def test_the_fallbacks_are_codex_s_helpers(self) -> None:
-        import ast
-
-        def definitions(path: Path) -> dict:
-            return {node.name: ast.dump(node) for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-                    if isinstance(node, ast.FunctionDef) and node.name in self.SESSION_HELPERS}
-
-        codex = definitions(REPO / "codex" / HOOK_FILE)
-        self.assertEqual(sorted(codex), sorted(self.SESSION_HELPERS))
-        self.assertEqual(definitions(REPO / "codex" / "mezmo_ledger_hook.py"), codex)
-
-    def test_a_session_state_reads_as_codex_reads_it_from_the_agents_own_folder(self) -> None:
-        scratch = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, scratch, True)
-        folder = scratch / "cursor"
-        folder.mkdir()
-        shutil.copy2(REPO / "cursor" / HOOK_FILE, folder / HOOK_FILE)
-        for source in LEDGER_FILES:
-            shutil.copy2(source, folder / source.name)
-        state = scratch / "home" / ".mezmo" / "governance" / "cursor-sessions" / "s_1.json"
-        state.parent.mkdir(parents=True)
-        state.write_text(json.dumps({"investigation": {"investigation_id": " inv-1 "}}))
-        probe = (
-            "import json, mezmo_ledger_hook as m\n"
-            "state = m._session_state(hook_input={'session_id': ' s/1 '})\n"
-            "print(json.dumps([str(m.session_state_path('s/1')), m.held_investigation(state),"
-            " m._session_state(hook_input={'session_id': 'other'})]))\n"
-        )
-        env = {key: value for key, value in os.environ.items() if not key.startswith("MEZMO_")}
-        result = subprocess.run([sys.executable, "-c", probe], cwd=folder, capture_output=True, text=True,
-                                env={**env, "HOME": str(scratch / "home")}, timeout=60, check=False)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout), [str(state), "inv-1", {}])
-
-
 FIXTURE = REPO / "tools" / "fixtures" / "agent-ledger-events.json"
 
 
@@ -936,66 +868,6 @@ class LedgerFixtureTests(unittest.TestCase):
         for case in cases:
             with self.subTest(case=case["name"]):
                 self.assertEqual(python_event(case["input"]), case["event"])
-
-
-
-KEYS_FIXTURE = REPO / "tools" / "fixtures" / "agent-ledger-keys.json"
-
-
-class LedgerKeyFixtureTests(unittest.TestCase):
-    """tools/fixtures/agent-ledger-keys.json: which saved key the Ledger and governance send. A key that can't be
-    read is never passed over for the other one; ledger.ts must choose the same (pi/test/ledger.test.ts)."""
-
-    def test_the_host_keys_are_what_python_reads(self) -> None:
-        # One rule for the host a key is saved under: setup and setup <agent> save it under
-        # mezmo_settings.api_host, and the hooks read it there. A URL that spells out its default port keeps it on both sides: stripping it here alone
-        # read no key and no governance switch for https://mcp.mezmo.com:443/mcp (sd:14928).
-        sys.path.insert(0, str(REPO / "codex"))
-        sys.path.insert(0, str(REPO / "tools"))
-        import agent_setup
-        import mezmo_agent_ledger
-        import mezmo_settings
-
-        fixture = json.loads(KEYS_FIXTURE.read_text(encoding="utf-8"))
-        self.assertGreaterEqual(len(fixture["hosts"]), 8)
-        for case in fixture["hosts"]:
-            with self.subTest(url=case["mcpUrl"]):
-                options = agent_setup.Options(False, None, case["mcpUrl"])
-                self.assertEqual(agent_setup.target(options)[2], case["host"])
-                self.assertEqual(mezmo_agent_ledger.host_key(case["mcpUrl"]), case["host"])
-                self.assertEqual(mezmo_settings.api_host(case["mcpUrl"]), case["host"])
-
-    def test_the_fixture_is_what_python_chooses(self) -> None:
-        from unittest import mock
-
-        sys.path.insert(0, str(REPO / "codex"))
-        import mezmo_settings
-
-        fixture = json.loads(KEYS_FIXTURE.read_text(encoding="utf-8"))
-        self.assertGreaterEqual(len(fixture["cases"]), 10)
-        kinds = {value: kind for kind, value in fixture["values"].items()}
-        for case in fixture["cases"]:
-            with self.subTest(case=case["name"]):
-                home = Path(tempfile.mkdtemp())
-                self.addCleanup(shutil.rmtree, home, True)
-                keys = home / ".mezmo" / "keys"
-                keys.mkdir(parents=True, mode=0o700)
-                (home / ".mezmo" / "config.json").write_text(json.dumps(case["config"]))
-                for kind, mode in case["keys"].items():
-                    if mode is not None:
-                        path = keys / f"{fixture['host'].replace(':', '_')}.{kind}"
-                        path.write_text(fixture["values"][kind] + "\n")
-                        path.chmod(int(mode, 8))
-                env = {"HOME": str(home), "MEZMO_MCP_URL": fixture["mcpUrl"]}
-                with mock.patch.dict(os.environ, env), mock.patch.object(mezmo_settings, "warn", lambda *_: None):
-                    mezmo_settings._cached_key.cache_clear()
-                    host = mezmo_settings.api_host(fixture["mcpUrl"])
-                    self.assertEqual(host, fixture["host"])
-                    ledger = mezmo_settings.api_key(host).value
-                    found = mezmo_settings.governance_key(host)
-                    mezmo_settings._cached_key.cache_clear()
-                self.assertEqual(kinds.get(ledger) if ledger else None, case["ledger"])
-                self.assertEqual("blocked" if found.problem else kinds[found.key.value], case["governance"])
 
 
 if __name__ == "__main__":

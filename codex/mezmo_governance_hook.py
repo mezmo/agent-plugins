@@ -36,6 +36,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mezmo_settings  # noqa: E402
+from mezmo_settings import _session_state, held_investigation, session_state_path, state_dir  # noqa: E402,F401
 
 AGENT = "codex"
 DEFAULT_TIMEOUT_SECONDS = 590.0
@@ -191,36 +192,6 @@ def audit_log_path() -> Path:
     if configured:
         return Path(configured).expanduser()
     return DEFAULT_AUDIT_LOG
-
-
-def state_dir() -> Path:
-    configured = os.environ.get("MEZMO_GOVERNANCE_STATE_DIR")
-    return Path(configured).expanduser() if configured else DEFAULT_STATE_DIR
-
-
-def session_state_path(session_id: str) -> Path:
-    return state_dir() / (re.sub(r"[^A-Za-z0-9_.-]", "_", session_id)[:128] + ".json")
-
-
-def _session_state(*, hook_input: Mapping[str, Any]) -> Dict[str, Any]:
-    """This session's state, or {} when there is none or it can't be read. Never raises."""
-    state: Any = {}
-    session_id = hook_input.get("session_id")
-    if isinstance(session_id, str) and session_id.strip():
-        try:
-            state = json.loads(session_state_path(session_id.strip()).read_text(encoding="utf-8"))
-        except Exception:
-            state = {}
-    return state if isinstance(state, dict) else {}
-
-
-def held_investigation(state: Mapping[str, Any]) -> Optional[str]:
-    """The id of the investigation the session state holds, or None."""
-    investigation = state.get("investigation")
-    investigation_id = investigation.get("investigation_id") if isinstance(investigation, dict) else None
-    if isinstance(investigation_id, str) and investigation_id.strip():
-        return investigation_id.strip()
-    return None
 
 
 def server_namespace(name: str) -> str:

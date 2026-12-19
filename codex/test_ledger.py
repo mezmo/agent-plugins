@@ -2458,8 +2458,8 @@ class SafetyTests(LedgerTestCase):
 
     def test_only_these_names_come_from_the_governance_hook(self) -> None:
         tree = ast.parse(LEDGER_PATH.read_text(encoding="utf-8"))
-        # Two imports: the names every agent's hook has, and the session helpers only Codex's has, which
-        # the ledger hook defines itself beside another agent's hook (tools/test_agent_ledger.py).
+        # Only the names every agent's hook has: the session helpers come from mezmo_settings, which
+        # setup <agent> copies beside another agent's hook too.
         imports = [sorted(alias.name for alias in node.names) for node in ast.walk(tree)
                    if isinstance(node, ast.ImportFrom) and node.module == "mezmo_governance_hook"]
         # Nothing the plan leaves out: not the zero-argument authorization_header, and
@@ -2467,7 +2467,6 @@ class SafetyTests(LedgerTestCase):
         self.assertEqual(imports, [
             sorted(["AGENT", "HookContractError", "RefuseRedirect", "call_identity", "normalize_tool_call",
                     "refuse_exposed_token"]),
-            sorted(["_session_state", "held_investigation", "session_state_path", "state_dir"]),
         ])
 
 
@@ -3492,7 +3491,8 @@ CLAUDE_CODE_LEDGER_DEFINITIONS = (
 CLAUDE_CODE_HOOK_DEFINITIONS = ("_locked", "_setting", "authorization_header")
 # Both governance hooks read the investigation the session holds from the state their ledger
 # writes, for the authorize scope; both ledgers read it the same way for their events.
-CLAUDE_CODE_STATE_DEFINITIONS = ("_session_state", "held_investigation", "session_state_path", "state_dir")
+# state_dir differs on purpose: Codex's finds the folder of the hook beside it.
+CLAUDE_CODE_STATE_DEFINITIONS = ("_session_state", "held_investigation", "session_state_path")
 # Both plugins file a call under the same target and access, so the resolver must stay identical to
 # claude-code/scripts/ledger.py's. Its tests are in claude-code/tests/test_resolve_target.py.
 CLAUDE_CODE_RESOLVER_DEFINITIONS = (
@@ -3547,7 +3547,7 @@ class SharedLedgerDriftTests(unittest.TestCase):
         self.assert_identical(CLAUDE_CODE_HOOK_DEFINITIONS, CLAUDE_CODE_SCRIPTS / "governance_hook.py")
 
     def test_the_session_state_reads_match_the_claude_code_hook(self) -> None:
-        self.assert_identical(CLAUDE_CODE_STATE_DEFINITIONS, CLAUDE_CODE_SCRIPTS / "governance_hook.py", HOOK_PATH)
+        self.assert_identical(CLAUDE_CODE_STATE_DEFINITIONS, CLAUDE_CODE_SCRIPTS / "governance_hook.py", SETTINGS_PATH)
 
     def test_the_resolver_matches_the_claude_code_ledger(self) -> None:
         self.assert_identical(CLAUDE_CODE_RESOLVER_DEFINITIONS, CLAUDE_CODE_SCRIPTS / "ledger.py")

@@ -142,7 +142,7 @@ def target(options: Options, agent: Optional[str] = None) -> Tuple[str, str, str
         raise mezmo_settings.SettingsError(f"{mezmo_settings.MCP_URL_ENV} is set but empty; set it to the MCP URL,"
                                            " or unset it for production")
     url = options.mcp_url or (variable or "").strip() or recorded(agent) or mezmo_settings.PRODUCTION_MCP_URL
-    return url, mezmo_settings.api_base(url), mezmo_agent_ledger.host_key(url)
+    return url, mezmo_settings.api_base(url), mezmo_settings.api_host(url)
 
 
 def recorded(agent: Optional[str]) -> Optional[str]:

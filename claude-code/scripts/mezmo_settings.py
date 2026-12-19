@@ -44,7 +44,7 @@ import time
 import warnings
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
 from urllib.parse import parse_qs, quote, urlencode, urlsplit, urlunsplit
 
 try:
@@ -1674,6 +1674,46 @@ def delete_key(store: str, kind: str, host: str) -> bool:
         return True
     except (OSError, subprocess.SubprocessError) as error:
         raise SettingsError(str(error) or type(error).__name__) from error
+
+
+# --- a session's state (the Codex hooks, and the hooks setup <agent> installs) --------------------
+
+
+def state_dir() -> Path:
+    """MEZMO_GOVERNANCE_STATE_DIR, else the governance hook's DEFAULT_STATE_DIR, else the folder of
+    the hook's agent: one agent's session never reads another agent's investigation."""
+    configured = os.environ.get("MEZMO_GOVERNANCE_STATE_DIR")
+    if configured:
+        return Path(configured).expanduser()
+    import mezmo_governance_hook
+
+    found = getattr(mezmo_governance_hook, "DEFAULT_STATE_DIR", None)
+    return found or Path.home() / ".mezmo" / "governance" / f"{mezmo_governance_hook.AGENT}-sessions"
+
+
+def session_state_path(session_id: str) -> Path:
+    return state_dir() / (re.sub(r"[^A-Za-z0-9_.-]", "_", session_id)[:128] + ".json")
+
+
+def _session_state(*, hook_input: Mapping[str, Any]) -> Dict[str, Any]:
+    """This session's state, or {} when there is none or it can't be read. Never raises."""
+    state: Any = {}
+    session_id = hook_input.get("session_id")
+    if isinstance(session_id, str) and session_id.strip():
+        try:
+            state = json.loads(session_state_path(session_id.strip()).read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 - a state that cannot be read is no state
+            state = {}
+    return state if isinstance(state, dict) else {}
+
+
+def held_investigation(state: Mapping[str, Any]) -> Optional[str]:
+    """The id of the investigation the session state holds, or None."""
+    investigation = state.get("investigation")
+    investigation_id = investigation.get("investigation_id") if isinstance(investigation, dict) else None
+    if isinstance(investigation_id, str) and investigation_id.strip():
+        return investigation_id.strip()
+    return None
 
 
 # --- Codex's setup launcher ----------------------------------------------------------------------
