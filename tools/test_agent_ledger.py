@@ -190,6 +190,18 @@ class AgentLedgerTests(unittest.TestCase):
                 shutil.copy2(source, folder / source.name)
         return folder / HOOK_FILE
 
+    def start(self, hook: Path, agent: str, post: dict) -> None:
+        """Run the start of the call `post` ends: an ending's output leaves only with a start on its host."""
+        names = {"postToolUse": "preToolUse", "postToolUseFailure": "preToolUse", "PostToolUse": "PreToolUse",
+                 "afterMCPExecution": "beforeMCPExecution"}
+        outputs = ("tool_output", "tool_response", "result_json", "error_message", "toolResult", "error")
+        pre = {k: names.get(v, v) if k in ("hook_event_name", "event") else v
+               for k, v in post.items() if k not in outputs}
+        if str(pre.get("agent_action_name", "")).startswith("post_"):
+            pre["agent_action_name"] = "pre_" + pre["agent_action_name"][5:]
+            pre["tool_info"] = {k: v for k, v in pre["tool_info"].items() if k != "mcp_result"}
+        self.run_hook(hook, CALLS[agent][0], pre)
+
     def run_hook(self, hook: Path, argv: list, event: dict, env: Optional[dict] = None) -> subprocess.CompletedProcess:
         base = {key: value for key, value in os.environ.items() if not key.startswith("MEZMO_")}
         base.update({
@@ -328,11 +340,11 @@ class AgentLedgerTests(unittest.TestCase):
 
     def test_a_calls_ending_goes_where_its_start_went_after_the_url_moves(self) -> None:
         # The post hook is its own process: it read the URL setup saved meanwhile and sent the call's output to
-        # that other host (lane review of 0456d58). Its events go where the pre hook's went.
+        # that other host (lane review of 0456d58). Its ending reaches the other host without the output.
         for agent, (pre_argv, pre, post_argv, post) in CALLS.items():
             with self.subTest(agent=agent):
                 self.setUp()
-                self.settings(governance=True)
+                self.settings(governance=True, keep_output_for=["*"])
                 other = f"localhost:{self.server.server_address[1]}"
                 path = self.home / ".mezmo" / "config.json"
                 config = json.loads(path.read_text())
@@ -350,7 +362,8 @@ class AgentLedgerTests(unittest.TestCase):
                 self.assertEqual([e["event"] for e in self.ledger_events()],
                                  ["agent.tool_call.started", "agent.tool_call.ran"])
                 ledger = [r for r in self.server.requests if r["path"].startswith("/v1/audit/events")]
-                self.assertEqual({(r["host"], r["authorization"]) for r in ledger}, {(self.host, f"Token {FAKE_KEY}")})
+                self.assertEqual([r["host"] for r in ledger], [self.host, other])
+                self.assertNotIn("secret text", json.dumps(ledger[1]["body"]))
 
     def move_url(self) -> str:
         """Save a second host with its own key, and point every agent's MCP URL at it. Returns that host."""
@@ -398,7 +411,34 @@ class AgentLedgerTests(unittest.TestCase):
                 self.run_hook(hook, pre_argv, pre, env)
                 self.move_url()
                 self.run_hook(hook, post_argv, post, env)
-                self.assertEqual(self.ledger_events(), [])
+                self.assertNotIn("secret text", json.dumps(self.ledger_events()))
+
+    def test_no_output_reaches_a_host_the_call_did_not_start_on(self) -> None:
+        # Lane review of b355657: the Ledger turned on mid-call on another host, and a later identical call took
+        # an unfinished call's start; each sent output to a host the call did not start on.
+        env = {"MEZMO_MCP_URL": None}
+        for agent, (pre_argv, pre, post_argv, post) in CALLS.items():
+            with self.subTest(agent=agent, case="ledger turned on mid-call"):
+                self.setUp()
+                self.settings(governance=False, keep_output_for=["*"])
+                hook = self.install(agent)
+                path = self.home / ".mezmo" / "config.json"
+                path.write_text(json.dumps({**json.loads(path.read_text()), "ledger": False}))
+                self.run_hook(hook, pre_argv, pre, env)
+                self.move_url()
+                path.write_text(json.dumps({**json.loads(path.read_text()), "ledger": True}))
+                self.run_hook(hook, post_argv, post, env)
+                self.assertNotIn("secret text", json.dumps(self.ledger_events()))
+            with self.subTest(agent=agent, case="an unfinished call's start"):
+                self.setUp()
+                self.settings(governance=False, keep_output_for=["*"])
+                hook = self.install(agent)
+                self.run_hook(hook, pre_argv, pre, env)
+                other = self.move_url()
+                self.run_hook(hook, pre_argv, pre, env)
+                self.run_hook(hook, post_argv, post, env)
+                ledger = [r for r in self.server.requests if r["path"].startswith("/v1/audit/events")]
+                self.assertNotIn("secret text", json.dumps([r["body"] for r in ledger if r["host"] != other]))
 
     def test_an_ending_that_sent_nothing_leaves_no_start_for_the_next_call(self) -> None:
         # The Ledger was off when the first call ended, so its ending skipped the pair file; the same call made
@@ -497,8 +537,10 @@ class AgentLedgerTests(unittest.TestCase):
             with self.subTest(agent=agent, kept=True):
                 self.setUp()
                 self.settings(governance=False, keep_output_for=["*"])
-                self.run_hook(self.install(agent), post_argv, post)
-                (event,) = self.ledger_events()
+                hook = self.install(agent)
+                self.start(hook, agent, post)
+                self.run_hook(hook, post_argv, post)
+                (event,) = [e for e in self.ledger_events() if e["event"] != "agent.tool_call.started"]
                 self.assertIn("secret text", event["extra"]["output"])
 
     def test_a_call_that_sent_no_result_records_no_output(self) -> None:
@@ -540,8 +582,10 @@ class AgentLedgerTests(unittest.TestCase):
                 with self.subTest(call=name, server=server, tool=tool, keep=keep):
                     self.setUp()
                     self.settings(governance=False, keep_output_for=keep)
-                    self.run_hook(self.install(agent), CALLS[agent][2], event(server, tool))
-                    (recorded,) = self.ledger_events()
+                    hook = self.install(agent)
+                    self.start(hook, agent, event(server, tool))
+                    self.run_hook(hook, CALLS[agent][2], event(server, tool))
+                    (recorded,) = [e for e in self.ledger_events() if e["event"] != "agent.tool_call.started"]
                     self.assertEqual(recorded["extra"]["tool_namespace"], server)
                     if kept:
                         self.assertIn("secret text", recorded["extra"]["output"])
@@ -567,8 +611,10 @@ class AgentLedgerTests(unittest.TestCase):
                 with self.subTest(agent=agent, keep=keep):
                     self.setUp()
                     self.settings(governance=False, keep_output_for=keep)
-                    self.run_hook(self.install(agent), CALLS[agent][2], event)
-                    (recorded,) = self.ledger_events()
+                    hook = self.install(agent)
+                    self.start(hook, agent, event)
+                    self.run_hook(hook, CALLS[agent][2], event)
+                    (recorded,) = [e for e in self.ledger_events() if e["event"] != "agent.tool_call.started"]
                     self.assertEqual(recorded["extra"]["tool_namespace"], "github")
                     if kept:
                         self.assertIn("secret text", recorded["extra"]["output"])
@@ -585,8 +631,10 @@ class AgentLedgerTests(unittest.TestCase):
             with self.subTest(keep=keep):
                 self.setUp()
                 self.settings(governance=False, keep_output_for=keep)
-                self.run_hook(self.install("cursor"), post_argv, failure)
-                (event,) = self.ledger_events()
+                hook = self.install("cursor")
+                self.start(hook, "cursor", failure)
+                self.run_hook(hook, post_argv, failure)
+                (event,) = [e for e in self.ledger_events() if e["event"] != "agent.tool_call.started"]
                 self.assertEqual(event["event"], "agent.tool_call.failed")
                 if kept:
                     self.assertIn("secret failure text", event["extra"]["output"])
