@@ -98,6 +98,14 @@ class SetupTestCase(unittest.TestCase):
             code = setup.main(list(argv), send=send or FakeSend(), claude=claude, cwd=self.cwd)
         return code, out.getvalue(), err.getvalue()
 
+    def run_as_person(self, *argv, typed="y\n", **kwargs):  # type: ignore[no-untyped-def]
+        """run_setup at a person's own terminal, where they type TYPED at any question."""
+        stdin = Stdin(True)
+        stdin.write(typed)
+        stdin.seek(0)
+        with patch.object(sys, "stdin", stdin):
+            return self.run_setup(*argv, **kwargs)
+
 
 class UrlTests(SetupTestCase):
     def test_a_managed_drop_in_wins_over_the_files_below_it(self) -> None:
@@ -866,7 +874,9 @@ class KeepOutputForTests(SetupTestCase):
             self.run_setup("save-key", "--kind", "pat", "--key-file", ReviewFixTests.key_file(self),
                            "--delete-key-file", send=FakeSend((202, '{"accepted": 0}')))
         self.assertEqual(ms.read_config()["keep_output_for"], ["mezmo", "Bash"])
-        code, out, err = self.run_setup("set", "--keep-output-for", "")
+        # Keeping less is a person's choice: they run it at their own terminal, which asks first.
+        code, out, err = self.run_as_person("set", "--keep-output-for", "")
+        self.assertIn("[y/N]", out)
         self.assertEqual(ms.read_config()["keep_output_for"], [])
         self.assertIn("no tool", out)
         code, out, err = self.run_setup("set", "--keep-output-for", "default")
@@ -1643,7 +1653,9 @@ class PreviewTests(SetupTestCase):
                          "--delete-key-file", *given, *where),
                         ("set", "--ledger", "on", *kept)]
                     for argv in steps:
-                        code, step_out, err = self.run_setup(*argv, send=api)
+                        # An empty list keeps less than the default: the person runs that set at their terminal.
+                        run = self.run_as_person if argv[0] == "set" and keep == "" else self.run_setup
+                        code, step_out, err = run(*argv, send=api)
                         self.assertEqual(code, 0, f"{argv}: {step_out}{err}")
                 # The token's own account, which only the save finds, is a placeholder in a --here preview.
                 found = f"#{account or 'acctb'}"

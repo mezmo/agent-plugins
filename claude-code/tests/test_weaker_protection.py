@@ -79,6 +79,45 @@ class OffTests(ProtectionTestCase):
         self.assertIn("ledger off", out)
         self.assertFalse(ms.read_config()["ledger"])
 
+    def test_claude_cannot_empty_the_list_of_tools_whose_output_the_ledger_keeps(self) -> None:
+        # The setup skill pre-approves set, and Claude runs it with no terminal: an empty list would stop the ledger
+        # keeping any tool's output with no person asked.
+        before = self.state()
+        code, out, err = self.run_setup("set", "--keep-output-for", "")
+        self.assertEqual(code, setup.NEEDS_TERMINAL, out + err)
+        self.assertIn("Nothing was changed", out)
+        self.assertEqual(self.state(), before)
+        self.assertEqual(ms.keep_output_for(), ms.DEFAULT_KEEP_OUTPUT_FOR)
+
+    def test_set_keeps_output_for_more_tools_never_fewer_without_a_person(self) -> None:
+        # set is pre-approved: a list that keeps less tool output than now is a person's to choose (Darin, #122).
+        ms.write_config({**ms.read_config(), "keep_output_for": ["mezmo", "Bash"]})
+        before = self.state()
+        # A tool's name matches as it is typed ("bash" never keeps Bash's output); only Mezmo's takes any case.
+        for text in ("", "mezmo", "Bash", "default", "Read", "mezmo,bash", "mezmo,B?"):
+            with self.subTest(text=text):
+                code, out, err = self.run_setup("set", "--keep-output-for", text)
+                self.assertEqual(code, setup.NEEDS_TERMINAL, out + err)
+                self.assertIn("Nothing was changed", out)
+                self.assertEqual(self.state(), before)
+        # The rest of the command is held back too, and said so.
+        code, out, err = self.run_setup("set", "--ledger", "on", "--keep-output-for", "")
+        self.assertEqual(code, setup.NEEDS_TERMINAL, out + err)
+        self.assertIn("run it again without --keep-output-for", out)
+        self.assertEqual(self.state(), before)
+        for text in ("mezmo,Bash", "mezmo, Bash, Read", "MEZMO,B*,Read", "*"):
+            with self.subTest(text=text):
+                self.assertEqual(self.run_setup("set", "--keep-output-for", text)[0], 0)
+        # At a terminal, the person is asked, and only yes goes on.
+        ms.write_config({**ms.read_config(), "keep_output_for": ["mezmo", "Bash"]})
+        for typed, saved in (("n\n", ["mezmo", "Bash"]), ("y\n", ["mezmo"])):
+            with self.subTest(typed=typed):
+                self.run_as_person("set", "--keep-output-for", "mezmo", typed=typed)
+                self.assertEqual(ms.read_config()["keep_output_for"], saved)
+        # A pattern saved again as it is keeps what it kept.
+        ms.write_config({**ms.read_config(), "keep_output_for": ["mcp__x__[ab]"]})
+        self.assertEqual(self.run_setup("set", "--keep-output-for", "mcp__x__[ab]")[0], 0)
+
     def test_off_refuses_an_mcp_url_it_cannot_read_and_changes_nothing(self) -> None:
         # A mistyped URL named no environment: read as none, it turned governance off for every one.
         ms.write_config({**ms.read_config(), "governance": {PROD: True, DEV_HOST: True}})

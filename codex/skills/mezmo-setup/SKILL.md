@@ -63,7 +63,8 @@ Tell the user, briefly:
   data. They can add tools with `--keep-output-for "mezmo,Bash"` (a server's name, a tool or a
   pattern such as `mcp__github__*`). If they do, tell them that whatever those tools print is then
   stored in the ledger on their responsibility, and get a yes first. `--keep-output-for default`
-  goes back.
+  goes back. A list that keeps the output of fewer tools than now is the person's to run, like
+  `--no-ledger`: give them the command, and don't run it yourself.
 - The Mezmo MCP server is added as `mezmo` with only its ledger read, its six investigation
   tools, its read-only log tools and its Governance decision reads turned on, and those run without asking. Codex reads the token from where setup saved it each time it connects;
   `config.toml` never holds it.

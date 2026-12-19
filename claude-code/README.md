@@ -515,6 +515,10 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" set --keep-output-for def
 Adding a tool makes whatever it prints part of the ledger. That is the user's responsibility. The
 list is shared with the Codex plugin.
 
+A list that keeps the output of fewer tools than now (a tool taken out, an empty list, or `default`
+after a longer one) is the user's choice alone. Run without a terminal, as Claude runs it, `set`
+changes nothing, exits 3 and prints the command for the user's own terminal, which asks first.
+
 The ledger has its own hook script, `scripts/ledger_hook.py`, in a hook group of its own that
 matches every tool. For Bash and MCP calls Claude Code runs it beside the governance hook, in
 parallel with it. When governance refuses a call, Claude Code runs no other

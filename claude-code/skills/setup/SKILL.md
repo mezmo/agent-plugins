@@ -304,7 +304,9 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_setup.py" set --keep-output-for "me
 ```
 
 `--keep-output-for default` goes back to the default. The list is in `~/.mezmo/config.json`, which
-the Codex plugin shares.
+the Codex plugin shares. A list that keeps the output of fewer tools than now (a tool taken out, an
+empty list, or `default` after a longer one) is the user's choice alone: `set` changes nothing,
+exits 3 and prints a command for their own terminal, which asks first. Show it to them; don't run it.
 
 ## 5. Governance
 

@@ -45,6 +45,7 @@ import argparse
 import dataclasses
 import datetime
 import getpass
+import fnmatch
 import json
 import os
 import pathlib
@@ -666,6 +667,40 @@ def terminal_line(cwd: pathlib.Path, argv: Sequence[str]) -> str:
     script = pathlib.Path(__file__).resolve()
     return " ".join(shlex.quote(str(part)) for part in ("cd", cwd)) + " && " + " ".join(
         shlex.quote(str(part)) for part in (sys.executable, script, *argv))
+
+
+def guard_keep_output_for(cwd: pathlib.Path, args: argparse.Namespace) -> None:
+    """Stop set before it saves a --keep-output-for list that keeps the output of fewer tools than now: set is
+    pre-approved, and a ledger that records less is a person's choice. At a terminal they are asked; with none,
+    raises LeavesGovernance with the command for their own terminal."""
+    listed = ms.parse_keep_output_for(args.keep_output_for)
+    after = ms.DEFAULT_KEEP_OUTPUT_FOR if listed is None else listed
+
+    def covered(entry: str) -> bool:
+        # As keeps_output matches: names and patterns exactly, the Mezmo server's name in any case.
+        return any(entry == kept or fnmatch.fnmatchcase(entry, kept)
+                   or entry.lower() == kept.lower() == ms.DEFAULT_KEEP_OUTPUT_FOR[0] for kept in after)
+
+    dropped = [entry for entry in ms.keep_output_for() if not covered(entry)]
+    if not dropped:
+        return
+    why = ("The ledger would no longer record the output of " + ", ".join(dropped) + ". Recording less is a person's"
+           " choice.")
+    if interactive():
+        print(why)
+        try:
+            answer = input("Record less anyway? [y/N]: ")
+        except (EOFError, KeyboardInterrupt):
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            raise SetupError("not changed. Nothing was changed.")
+        return
+    lines = [f"{why} Nothing was changed.",
+             "The user runs this in a terminal window of their own, where it asks first:",
+             f"  {terminal_line(cwd, ['set', '--keep-output-for', args.keep_output_for])}"]
+    if args.ledger is not None or args.governance is not None:
+        lines.append("The rest of this set did not run either: run it again without --keep-output-for.")
+    raise LeavesGovernance("\n".join(lines))
 
 
 ACCOUNT_PLACEHOLDER = "<the account>"
@@ -1685,6 +1720,8 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
                                  " Nothing was changed.")
             args.governance, args.ledger = ("off", None) if args.what == "governance" else (None, "off")
             args.governance_credential = args.keep_output_for = None
+        if args.command == "set" and args.keep_output_for is not None:
+            guard_keep_output_for(cwd, args)
         if args.command in ("set", "off"):
             data = config()
             if args.ledger is not None:
