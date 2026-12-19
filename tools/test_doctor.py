@@ -2576,6 +2576,67 @@ class TypeScriptAgentTests(DoctorTestCase):
                                  result.stdout)
                 self.assertNotIn(CANARY, result.stdout + result.stderr)
 
+    def test_opencode_set_up_by_setup_follows_the_saved_settings(self) -> None:
+        # setup opencode names the plugin without governance options: it reads ~/.mezmo (ledger.ts).
+        self.agent("opencode", "opencode v2.5.1")
+        self.opencode_folder()
+        self.set_up_mezmo()
+        self.write(".config/opencode/opencode.json", {"plugins": [{"package": "./mezmo-governance"}]})
+        result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
+        line = self.assertStatus(result, "OpenCode options", "ok")
+        self.assertIn("follows the settings setup saved", line)
+        self.assertNotIn("OpenCode read it", result.stdout)
+        self.assertStatus(result, "MEZMO_GOVERNANCE_TOKEN", "info")
+
+    def test_opencode_on_saved_settings_ignores_shell_variables_set_for_other_agents(self) -> None:
+        # sd:14495: OpenCode's background service sees no shell variable, but the doctor read the shell's
+        # MEZMO_GOVERNANCE_URL, set for another agent, as OpenCode's: it then wanted MEZMO_GOVERNANCE_TOKEN too.
+        self.agent("opencode", "opencode v2.5.1")
+        self.opencode_folder()
+        self.set_up_mezmo()
+        self.write(".config/opencode/opencode.json", {"plugins": [{"package": "./mezmo-governance"}]})
+        result = self.doctor(MEZMO_GOVERNANCE_URL="https://api.example.test/governance/workflow/authorize",
+                             MEZMO_GOVERNANCE_TOKEN=None)
+        self.assertNotIn("OpenCode read it", result.stdout)
+        self.assertStatus(result, "MEZMO_GOVERNANCE_TOKEN", "info")
+        self.assertIn("follows the settings setup saved", self.assertStatus(result, "OpenCode options", "ok"))
+
+    def test_opencode_with_no_key_to_send_fails_as_the_plugin_blocks(self) -> None:
+        # Governance on and no personal access token saved: ledger.ts savedGovernance blocks every call. The
+        # doctor resolves the key as the hooks do and fails, never "follows the settings" (sd:13342 round 10).
+        self.agent("opencode", "opencode v2.5.1")
+        self.opencode_folder()
+        self.set_up_mezmo(governance=True, pat=None, governance_key=None)
+        self.write(".config/opencode/opencode.json", {"plugins": [{"package": "./mezmo-governance"}]})
+        result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
+        line = self.assertStatus(result, "OpenCode options", "FAIL")
+        self.assertIn("no personal access token is saved", line)
+        self.assertIn("blocks every call", line)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertNotIn(CANARY, result.stdout)
+
+    def test_opencode_is_checked_in_the_environment_its_service_reads(self) -> None:
+        # Round 16: governance on in production with no token saved there, and MEZMO_MCP_URL in this shell naming
+        # dev, where a token is saved: the doctor followed the shell to dev and passed, but OpenCode's background
+        # service gets no shell variables, follows the saved URL to production, and blocks every call.
+        self.agent("opencode", "opencode v2.5.1")
+        self.opencode_folder()
+        self.set_up_mezmo(governance=True, pat=None, governance_key=None)
+        config = self.home / ".mezmo" / "config.json"
+        dev = "api.dev.example.test"
+        config.write_text(json.dumps({**json.loads(config.read_text()),
+                                      "governance": {self.stub.api_host: True, dev: True}}))
+        support_settings.save_key(self.home / ".mezmo", "pat", PAT, dev)
+        self.write(".config/opencode/opencode.json", {"plugins": [{"package": "./mezmo-governance"}]})
+        result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None,
+                             MEZMO_MCP_URL="https://mcp.dev.example.test/mcp")
+        line = self.assertStatus(result, "OpenCode options", "FAIL")
+        # The environment the plugin blocks in (ledger.ts savedGovernance: no key for that host), not this shell's.
+        self.assertIn(f"no personal access token is saved for {self.stub.api_host}", line)
+        self.assertNotIn(dev, line)
+        self.assertIn("blocks every call", line)
+        self.assertEqual(result.returncode, 1, result.stdout)
+
     def test_a_malformed_agent_config_fails_that_agent_and_the_doctor_goes_on(self) -> None:
         # The settings check asks each agent which settings it reads; a config it can't parse is that agent's
         # FAIL, never a traceback that ends the report for every agent (sd:13342).
@@ -2595,6 +2656,20 @@ class TypeScriptAgentTests(DoctorTestCase):
                 self.assertEqual(result.returncode, 1, result.stdout)
                 # The report went on: the next agents were checked.
                 self.assertTrue(self.lines(result, "Cursor"), result.stdout)
+
+    def test_an_unreadable_saved_config_fails_where_the_plugin_follows_it(self) -> None:
+        # ledger.ts blocks every call when ~/.mezmo/config.json can't be read (savedGovernance): no ok line.
+        self.agent("opencode", "opencode v2.5.1")
+        self.opencode_folder()
+        self.write(".config/opencode/opencode.json", {"plugins": [{"package": "./mezmo-governance"}]})
+        folder = self.home / ".mezmo"
+        folder.mkdir(mode=0o700)
+        (folder / "config.json").write_text("{")
+        result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
+        self.assertIn("can't be read", self.assertStatus(result, "OpenCode options", "FAIL"))
+        line = self.assertStatus(result, "saved settings", "FAIL")
+        self.assertIn("OpenCode", line)
+        self.assertEqual(result.returncode, 1, result.stdout)
 
     def test_opencode_2_problems_fail(self) -> None:
         self.agent("opencode", "opencode v2.0.25")

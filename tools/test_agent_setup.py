@@ -26,7 +26,7 @@ from unittest import mock
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 import mezmo_governance_cli as cli  # noqa: E402
-from test_agent_ledger import StandIn  # noqa: E402
+from test_agent_ledger import CALLS, StandIn  # noqa: E402
 
 # Before SetupTests patch it away: setup pi and setup opencode refuse for now.
 REFUSED = dict(cli.agent_setup.LATER)
@@ -504,6 +504,30 @@ class SetupTests(unittest.TestCase):
                 if agent in ("opencode", "pi"):
                     self.assertIn("records in the Ledger with the saved token", out)
 
+    def test_a_manual_pi_copy_without_ledger_ts_is_named(self) -> None:
+        # Pi loads a copy under extensions/ as it is: setup says what to copy, not that it records.
+        stand_in = cli.Installer(lambda: "manual", list, list, "")
+        self.patch(cli, "INSTALLERS", {**cli.INSTALLERS, "pi": stand_in})
+        folder = self.home / ".pi" / "agent" / "extensions" / "mezmo-governance"
+        folder.mkdir(parents=True)
+        (folder / "mezmo-governance.ts").write_text("// a copy\n")
+        self.save({"key_store": "file"}, FAKE_TOKEN)
+        code, out, err = self.setup("pi", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(f"copy pi/mezmo-governance.ts, pi/client.ts, pi/ledger.ts into {folder} again", out)
+        self.assertNotIn("records in the Ledger with the saved token", out)
+        # A copy with this release's ledger.ts beside an older extension: that one never loads it.
+        for name in ("client.ts", "ledger.ts"):
+            shutil.copy(TOOLS.parent / "pi" / name, folder / name)
+        code, out, err = self.setup("pi", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(f"into {folder} again", out)
+        # This release's copy: nothing to do.
+        shutil.copy(TOOLS.parent / "pi" / "mezmo-governance.ts", folder / "mezmo-governance.ts")
+        code, out, err = self.setup("pi", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn("again", out)
+
     def test_preview_writes_nothing(self) -> None:
         before = tree(self.home)
         code, out, err = self.setup("cursor", "--preview")
@@ -635,6 +659,91 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout.strip().splitlines()[-1])["blocked"]
 
+    def test_each_typescript_plugin_runs_a_call_after_setup(self) -> None:
+        if not node_strips_types():
+            self.skipTest("needs node 22.18 or later")
+        stand_in = cli.Installer(lambda: None, list, list, "")
+        self.patch(cli, "INSTALLERS", {**cli.INSTALLERS, "pi": stand_in})
+        self.patch(cli.doctor, "binary_version", lambda path: (2, 5, 1))
+        # Registration is codex/mezmo_setup.py's, tested there: here only what the plugin does after it.
+        self.patch(mezmo_setup, "connect_agent", mock.Mock(return_value=None))
+        for agent in ("opencode", "pi"):
+            for governance in ("off", "on"):
+                with self.subTest(agent=agent, governance=governance):
+                    shutil.rmtree(self.home)
+                    self.home.mkdir()
+                    self.server.requests.clear()
+                    self.server.approved = True
+                    self.typed.append(FAKE_TOKEN)
+                    code, out, err = self.setup(agent, "--governance", governance)
+                    self.assertEqual(code, 0, out + err)
+                    self.server.requests.clear()
+                    self.assertIsNone(self.plugin_call(agent))
+                    asked = [r for r in self.server.requests if "/governance/workflow/authorize" in r["path"]]
+                    events = [event for r in self.server.requests if r["path"].startswith("/v1/audit/events")
+                              for event in r["body"]]
+                    self.assertEqual([e["event"] for e in events],
+                                     ["agent.tool_call.started", "agent.tool_call.ran"])
+                    self.assertEqual({e["application"]["name"] for e in events}, {f"mezmo-{agent}-plugin"})
+                    if governance == "off":
+                        self.assertEqual(asked, [])
+                        self.assertFalse(any("decision_id" in e["extra"] for e in events))
+                    else:
+                        self.assertEqual([r["authorization"] for r in asked], [f"Token {FAKE_TOKEN}"])
+                        self.assertTrue(all("decision_id" in e["extra"] for e in events))
+                        # A policy that denies: the call is blocked, as Mezmo decided.
+                        self.server.approved = False
+                        self.assertIn("denied", self.plugin_call(agent) or "")
+                        # A saved key that can't be read blocks, naming no key.
+                        self.key_file().chmod(0o644)
+                        self.server.approved = True
+                        blocked = self.plugin_call(agent) or ""
+                        self.assertIn("can't be read", blocked)
+                        self.assertIn("chmod 600", blocked)
+                        self.assertNotIn(FAKE_TOKEN, blocked)
+
+    def test_a_second_agent_set_up_for_another_environment_moves_no_other(self) -> None:
+        # setup cursor on one environment with governance on, then setup pi on another with it off: each reads
+        # the URL setup saved for it, with no MEZMO_MCP_URL, so Cursor stays governed (sd:13342 round 6).
+        if not node_strips_types():
+            self.skipTest("needs node 22.18 or later")
+        stand_in = cli.Installer(lambda: None, list, list, "")
+        self.patch(cli, "INSTALLERS", {**cli.INSTALLERS, "pi": stand_in})
+        self.patch(cli.doctor, "binary_version", lambda path: (2, 5, 1))
+        self.patch(mezmo_setup, "connect_agent", mock.Mock(return_value=None))
+        other = StandIn()
+        threading.Thread(target=other.serve_forever, daemon=True).start()
+        self.addCleanup(other.server_close)
+        self.addCleanup(other.shutdown)
+        self.server.approved = True
+        self.typed.append(FAKE_TOKEN)
+        code, out, err = self.setup("cursor", "--governance", "on")
+        self.assertEqual(code, 0, out + err)
+        self.typed.append(FAKE_TOKEN)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(["setup", "pi", "--mcp-url", f"http://127.0.0.1:{other.server_address[1]}/mcp",
+                             "--governance", "off"])
+        self.assertEqual(code, 0, out.getvalue() + err.getvalue())
+        self.server.requests.clear()
+        other.requests.clear()
+        pre_argv, pre, _, _ = CALLS["cursor"]
+        hook = cli.doctor.cursor_dir() / "hooks" / "mezmo_governance_hook.py"
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.home),
+               "MEZMO_GOVERNANCE_AUDIT_LOG": str(self.scratch / "audit.jsonl")}
+        result = REAL_RUN([sys.executable, str(hook), *pre_argv], input=json.dumps(pre), capture_output=True,
+                          text=True, env=env, timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        asked = [r for r in self.server.requests if "/governance/workflow/authorize" in r["path"]]
+        self.assertEqual(len(asked), 1, result.stdout + result.stderr)
+        self.assertEqual(other.requests, [])
+        # Pi follows its own: governance off there, its events go there, and Cursor's environment hears nothing.
+        self.server.requests.clear()
+        self.assertIsNone(self.plugin_call("pi"))
+        self.assertEqual(self.server.requests, [])
+        self.assertEqual([r for r in other.requests if "/governance/" in r["path"]], [])
+        self.assertTrue(any(r["path"].startswith("/v1/audit/events") for r in other.requests))
+
     def opencode_mcp_header(self) -> Optional[str]:
         """The Authorization OpenCode's background service sends for the mezmo MCP entry, resolved as OpenCode
         does with no shell variables: {file:} is the file's text, {env:} is empty. None with no entry."""
@@ -759,6 +868,38 @@ class SetupTests(unittest.TestCase):
                 # No variables, or an install's key file not there yet: blocked, as before setup.
                 self.assertIn("MEZMO_GOVERNANCE_", blocked)
                 self.assertEqual(self.server.requests, [])
+
+    def test_opencode_installed_with_another_governance_url_then_set_up_runs_a_call(self) -> None:
+        # install opencode with a dev, EU or mock MEZMO_GOVERNANCE_URL writes that URL and a {file:} token whose
+        # file is not there; setup then drops both, never the token alone: a URL with no token is the variables'
+        # path, and the plugin would block every call (sd:13342 round 3).
+        if not node_strips_types():
+            self.skipTest("needs node 22.18 or later")
+        self.patch(cli.doctor, "binary_version", lambda path: (2, 5, 1))
+        self.patch(mezmo_setup, "connect_agent", mock.Mock(return_value=None))
+        config = self.home / ".config" / "opencode" / "opencode.json"
+        for governance in ("off", "on"):
+            with self.subTest(governance=governance):
+                shutil.rmtree(self.home)
+                self.home.mkdir()
+                self.server.approved = True
+                os.environ["MEZMO_GOVERNANCE_URL"] = f"http://{self.host}/governance/workflow/authorize"
+                try:
+                    with contextlib.redirect_stdout(io.StringIO()) as out:
+                        self.assertEqual(cli.main(["install", "opencode"]), 0, out.getvalue())
+                finally:
+                    del os.environ["MEZMO_GOVERNANCE_URL"]
+                written = json.loads(config.read_text())["plugins"][0]["options"]
+                self.assertEqual(set(written), {"MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN"})
+                self.typed.append(FAKE_TOKEN)
+                code, out, err = self.setup("opencode", "--governance", governance)
+                self.assertEqual(code, 0, out + err)
+                self.assertNotIn("options", json.loads(config.read_text())["plugins"][0])
+                self.server.requests.clear()
+                self.assertIsNone(self.plugin_call("opencode"))
+                asked = [r for r in self.server.requests if "/governance/workflow/authorize" in r["path"]]
+                expected = [] if governance == "off" else [f"Token {FAKE_TOKEN}"]
+                self.assertEqual([r["authorization"] for r in asked], expected)
 
     def test_install_options_in_another_spelling_go_when_their_key_file_is_not_there(self) -> None:
         # Round 18: opencode/README.md names install's key file as {file:~/.config/mezmo/governance-key}; setup
@@ -1624,7 +1765,8 @@ class McpEntryTests(unittest.TestCase):
                     path.unlink()
         ported = "https://mcp.dev.example.test:443/mcp"
         path = self.home / MCP_FILES["opencode"]
-        for host in (cli.agent_setup.mezmo_agent_ledger.host_key(ported), mezmo_settings.api_host(ported)):
+        # An earlier build saved the key without the default port the URL writes; api_host keeps it.
+        for host in ("api.dev.example.test", mezmo_settings.api_host(ported)):
             with self.subTest(key_file=host):
                 mcp.set_agent_mcp("opencode", ported, f"Token {{file:{mezmo_settings.key_path('pat', host)}}}")
                 self.assertEqual(mcp.set_agent_mcp("opencode", dev, mcp.file_auth("api.dev.example.test")), path)
