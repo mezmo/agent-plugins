@@ -1602,7 +1602,7 @@ class CommandTests(CliTestCase):
         # older saved one.
         output = ("FAIL  the file store did not take the key (x). Only the personal access token was saved;"
                   " the settings are unchanged.\n")
-        given = ["--governance", "on", "--key-file", "/tmp/pat", "--governance-key-file", "/tmp/gov", "--delete-key-file"]
+        given = ["--governance", "on", "--key-file", "/no-such-dir/pat", "--governance-key-file", "/no-such-dir/gov", "--delete-key-file"]
         stop = cli.setup_stop(output, given)
         self.assertEqual(stop.next_step, f"{LAUNCHER} setup codex --governance on --governance-key-file FILE"
                                          " --delete-key-file --keep-key")
@@ -1611,7 +1611,7 @@ class CommandTests(CliTestCase):
         self.assertIn("--governance-key-file", stop.need)
         self.assertIsNone(command_problem(stop.next_step))
         # Typed at a prompt, the token has no file to name: the retry asks again at a terminal.
-        stop = cli.setup_stop(output, ["--governance", "on", "--key-file", "/tmp/pat", "--delete-key-file"])
+        stop = cli.setup_stop(output, ["--governance", "on", "--key-file", "/no-such-dir/pat", "--delete-key-file"])
         self.assertEqual(stop.next_step, f"{LAUNCHER} setup codex --governance on --keep-key")
         self.assertIn("--governance-key-file", stop.need)
         self.assertIsNone(command_problem(stop.next_step))
@@ -1620,13 +1620,13 @@ class CommandTests(CliTestCase):
         # --keep-key keeps only the personal access token: a retry that dropped --governance-key-file would
         # quietly reuse an older saved governance token, or have none. A failure that saved nothing, and Ctrl-C
         # (built the same way), keep the file, or name it FILE when setup deleted it.
-        gov = ["--governance", "on", "--governance-key-file", "/tmp/gov"]
+        gov = ["--governance", "on", "--governance-key-file", "/no-such-dir/gov"]
         refused = "FAIL  Mezmo Governance did not accept the service token (HTTP 401). Nothing was saved.\n"
         cases = (
             (cli.setup_stop(refused, ["--keep-key", *gov]).next_step,
-             "--governance on --governance-key-file /tmp/gov --keep-key"),
+             "--governance on --governance-key-file /no-such-dir/gov --keep-key"),
             (cli.json_default("setup", ["codex", "--keep-key", *gov]).next_step,
-             "--governance on --governance-key-file /tmp/gov --keep-key"),
+             "--governance on --governance-key-file /no-such-dir/gov --keep-key"),
             (cli.setup_line(["--keep-key", *gov, "--delete-key-file"], True),
              "--governance on --governance-key-file FILE --delete-key-file --keep-key"),
         )
@@ -1637,15 +1637,15 @@ class CommandTests(CliTestCase):
         # Once this run saved both keys, the retry still names the service token, the choice this run made.
         saved = "saved the keys for api.example.test in /h/.mezmo/config.json\nFAIL  the Mezmo MCP was not set up: x\n"
         self.assertEqual(cli.setup_stop(saved, ["--keep-key", *gov]).next_step,
-                         f"{LAUNCHER} setup codex --governance on --governance-key-file /tmp/gov --keep-key")
+                         f"{LAUNCHER} setup codex --governance on --governance-key-file /no-such-dir/gov --keep-key")
 
     def test_a_retry_after_the_mcp_step_keeps_the_governance_key_file(self) -> None:
         # The keys and settings were saved, then the MCP step failed. The retry names the service token, the choice
         # this run made.
         saved = "saved the keys for api.example.test in /h/.mezmo/config.json\nFAIL  the Mezmo MCP was not set up: x\n"
-        given = ["--governance", "on", "--key-file", "/tmp/pat", "--governance-key-file", "/tmp/gov"]
+        given = ["--governance", "on", "--key-file", "/no-such-dir/pat", "--governance-key-file", "/no-such-dir/gov"]
         stop = cli.setup_stop(saved, given)
-        self.assertEqual(stop.next_step, f"{LAUNCHER} setup codex --governance on --governance-key-file /tmp/gov"
+        self.assertEqual(stop.next_step, f"{LAUNCHER} setup codex --governance on --governance-key-file /no-such-dir/gov"
                                          " --keep-key")
         self.assertIsNone(command_problem(stop.next_step))
         # Deleted with --delete-key-file: the retry names FILE, and the need says to write it again.
@@ -1672,7 +1672,7 @@ class CommandTests(CliTestCase):
         # --delete-key-file deletes the files on failure too. Each retry keeps a saved key with --keep-key and
         # names the option of a key not saved with FILE, for the person to write again: never the deleted path,
         # and never a bare run, which off a terminal would take an older saved key.
-        pat, gov = ["--key-file", "/tmp/pat"], ["--governance-key-file", "/tmp/gov"]
+        pat, gov = ["--key-file", "/no-such-dir/pat"], ["--governance-key-file", "/no-such-dir/gov"]
         token_only = "FAIL  x. Only the personal access token was saved; the settings are unchanged.\n"
         no_key = "FAIL  no personal access token is saved for api.example.test, so there is none to keep\n"
         before_save = "FAIL  Mezmo did not accept the personal access token (HTTP 401). Nothing was saved.\n"
@@ -1684,12 +1684,12 @@ class CommandTests(CliTestCase):
              "--governance-key-file FILE --delete-key-file"),
             (cli.setup_stop(before_save, [*pat, *gov, "--delete-key-file"]),
              "--key-file FILE --governance-key-file FILE --delete-key-file"),
-            (cli.setup_stop(before_save, ["--key-file=/tmp/pat", "--delete-key-file"]), "--key-file FILE --delete-key-file"),
+            (cli.setup_stop(before_save, ["--key-file=/no-such-dir/pat", "--delete-key-file"]), "--key-file FILE --delete-key-file"),
             (cli.setup_stop("", [*pat, "--delete-key-file"]), "--key-file FILE --delete-key-file"),
             (cli.setup_stop(saved, [*pat, *gov, "--delete-key-file"]),
              "--governance-key-file FILE --delete-key-file --keep-key"),
             # Without --delete-key-file the files are still there: the retry names them.
-            (cli.setup_stop(before_save, [*pat, *gov]), "--key-file /tmp/pat --governance-key-file /tmp/gov"),
+            (cli.setup_stop(before_save, [*pat, *gov]), "--key-file /no-such-dir/pat --governance-key-file /no-such-dir/gov"),
         )
         for stop, tail in cases:
             with self.subTest(tail=tail):
@@ -1704,7 +1704,7 @@ class CommandTests(CliTestCase):
         # recorded, or an older one still is, so the retry makes it. A run that only turned a switch off
         # gave no key file: it runs as given.
         output = "FAIL  could not save /h/.mezmo/config.json: [Errno 28] No space left. The previous settings are unchanged.\n"
-        given = ["--governance", "on", "--key-file", "/tmp/pat", "--governance-key-file", "/tmp/gov", "--delete-key-file"]
+        given = ["--governance", "on", "--key-file", "/no-such-dir/pat", "--governance-key-file", "/no-such-dir/gov", "--delete-key-file"]
         stop = cli.setup_stop(output, given)
         self.assertEqual(stop.next_step, f"{LAUNCHER} setup codex --governance on --governance-key-file FILE"
                                          " --delete-key-file --keep-key")
@@ -1746,28 +1746,38 @@ class CommandTests(CliTestCase):
     def test_mock_ctrl_c_step_keeps_the_mock_options(self) -> None:
         with mock.patch.object(cli, "run_json", return_value=0) as run:
             self.assertEqual(cli.main(["mock", "--port", "0", "--deny", "Bash", "--json"]), 0)
-        self.assertEqual(run.call_args.args[3], f"{LAUNCHER} mock --port 0 --deny Bash")
+        self.assertEqual(run.call_args.args[3](), f"{LAUNCHER} mock --port 0 --deny Bash")
 
     def test_setup_ctrl_c_step_names_no_key_file_setup_deleted(self) -> None:
         # Ctrl-C ends the child too, whose finally block deletes the files: the retry names FILE, and the
         # need says to write the keys to new files. A run without --delete-key-file keeps its paths.
-        given = ["--governance", "on", "--key-file", "/tmp/pat", "--governance-key-file", "/tmp/gov", "--delete-key-file"]
+        given = ["--governance", "on", "--key-file", "/no-such-dir/pat", "--governance-key-file", "/no-such-dir/gov", "--delete-key-file"]
         with mock.patch.object(cli, "run_json", return_value=0) as run:
             self.assertEqual(cli.main(["setup", "codex", *given, "--json"]), 0)
-        again = run.call_args.args[3]
+        again = run.call_args.args[3]()
         self.assertEqual(again, f"{LAUNCHER} setup codex --governance on --key-file FILE --governance-key-file FILE"
                                 " --delete-key-file")
-        for path in ("/tmp/pat", "/tmp/gov"):
+        for path in ("/no-such-dir/pat", "/no-such-dir/gov"):
             self.assertNotIn(path, again)
         with mock.patch.object(cli, "run_json", return_value=0) as run:
-            cli.main(["setup", "codex", "--key-file", "/tmp/pat", "--no-ledger", "--json"])
-        self.assertEqual(run.call_args.args[3], f"{LAUNCHER} setup codex --key-file /tmp/pat --no-ledger")
+            cli.main(["setup", "codex", "--key-file", "/no-such-dir/pat", "--no-ledger", "--json"])
+        self.assertEqual(run.call_args.args[3](), f"{LAUNCHER} setup codex --key-file /no-such-dir/pat --no-ledger")
+        # Built once setup's child has stopped: a key file there at the start that its finally block deletes on
+        # Ctrl-C is named FILE, never by its old path.
+        with tempfile.TemporaryDirectory() as folder:
+            made = os.path.join(folder, "pat")
+            with open(made, "w", encoding="utf-8") as handle:
+                handle.write("x")
+            with mock.patch.object(cli, "run_json", return_value=0) as run:
+                cli.main(["setup", "codex", "--key-file", made, "--delete-key-file", "--json"])
+            os.remove(made)
+            self.assertEqual(run.call_args.args[3](), f"{LAUNCHER} setup codex --key-file FILE --delete-key-file")
 
         def interrupt() -> int:
             raise KeyboardInterrupt
 
         with mock.patch.object(cli.setup_output, "emit_stop") as emit:
-            self.assertEqual(cli.run_json("setup codex", interrupt, cli.json_default("setup"), again), 130)
+            self.assertEqual(cli.run_json("setup codex", interrupt, cli.json_default("setup"), lambda: again), 130)
         stop = emit.call_args.args[0]
         self.assertEqual(stop.next_step, again)
         self.assertIn("Ctrl-C", stop.failed)
