@@ -45,6 +45,7 @@ import argparse
 import dataclasses
 import datetime
 import getpass
+import fnmatch
 import json
 import os
 import pathlib
@@ -668,6 +669,36 @@ def terminal_line(cwd: pathlib.Path, argv: Sequence[str]) -> str:
         shlex.quote(str(part)) for part in (sys.executable, script, *argv))
 
 
+def guard_keep_output_for(cwd: pathlib.Path, text: str) -> None:
+    """Stop set before it saves a --keep-output-for list that keeps the output of fewer tools than now: set is
+    pre-approved, and a ledger that records less is a person's choice. At a terminal they are asked; with none,
+    raises LeavesGovernance with the command for their own terminal."""
+    listed = ms.parse_keep_output_for(text)
+    after = [entry.lower() for entry in (ms.DEFAULT_KEEP_OUTPUT_FOR if listed is None else listed)]
+    dropped = [entry for entry in ms.keep_output_for()
+               if not any(fnmatch.fnmatchcase(entry.lower(), kept) for kept in after)]
+    if not dropped:
+        return
+    why = ("The ledger would no longer record the output of " + ", ".join(dropped) + ". Recording less is a person's"
+           " choice.")
+    if interactive():
+        print(why)
+        try:
+            answer = input("Record less anyway? [y/N]: ")
+        except (EOFError, KeyboardInterrupt):
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            raise SetupError("not changed. Nothing was changed.")
+        return
+    raise LeavesGovernance("\n".join([
+        f"{why} Nothing was changed.",
+        "The user runs this in a terminal window of their own, where it asks first:",
+        f"  {terminal_line(cwd, ['set', '--keep-output-for', text])}"]))
+
+
+ACCOUNT_PLACEHOLDER = "<the account>"
+
+
 def guard_move(cwd: pathlib.Path, path: pathlib.Path, values: Mapping[str, Optional[str]], move: Sequence[str],
                terminal: Sequence[str], save: Optional[str] = None) -> None:
     """Stop before values are written to the settings file PATH when that moves this directory, or the user default,
@@ -692,8 +723,18 @@ def guard_move(cwd: pathlib.Path, path: pathlib.Path, values: Mapping[str, Optio
         if answer.strip().lower() not in ("y", "yes"):
             raise SetupError("not moved. Nothing was changed.")
         return
-    there = [*url_argument(after.url, cwd), "--account", after.account or ""]
-    steps = [["set", "--governance", "on", *there], list(move)]
+    account = after.account or ""
+    move = list(move)
+    if path == local_settings_path(cwd) and not account:
+        # This directory's own token and switch: one saved for the whole environment would be every other project's
+        # there too. The person names the account; save-key checks the token is for it.
+        account = ACCOUNT_PLACEHOLDER
+        move = [part for index, part in enumerate(move)
+                if part != "--account" and (index == 0 or move[index - 1] != "--account")]
+        move[-1:-1] = ["--account", account] if move[-1] == "--here" else []
+        move += [] if "--account" in move else ["--account", account]
+    there = [*url_argument(after.url, cwd), "--account", account]
+    steps = [["set", "--governance", "on", *there], move]
     if save or not any(ms.saved_key(kind, after.scope or "").value for kind in ms.KINDS):
         steps.insert(0, ["save-key", "--kind", save or ms.PAT, "--from-clipboard", *there])
     script = os.path.abspath(__file__)  # as this run named it, so a skill's allowed-tools still match
@@ -706,6 +747,9 @@ def guard_move(cwd: pathlib.Path, path: pathlib.Path, values: Mapping[str, Optio
                      " a new private file (--key-file <path> --delete-key-file) does too.")
     lines += ["2. Move without governance. The user runs this in a terminal window of their own, where it asks first:",
               f"  {terminal_line(cwd, terminal)}"]
+    if account == ACCOUNT_PLACEHOLDER:
+        lines.append(f"Put in the account this directory's token is for in place of {ACCOUNT_PLACEHOLDER}: ask the"
+                     " user. save-key checks the token is for it.")
     if any("<the same MCP URL>" in part for part in (*there, *terminal)):
         lines.append("The MCP URL holds a query or fragment, which is never shown here: put the same MCP URL in.")
     raise LeavesGovernance("\n".join(lines))
@@ -1673,6 +1717,8 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
                                  " Nothing was changed.")
             args.governance, args.ledger = ("off", None) if args.what == "governance" else (None, "off")
             args.governance_credential = args.keep_output_for = None
+        if args.command == "set" and args.keep_output_for is not None:
+            guard_keep_output_for(cwd, args.keep_output_for)
         if args.command in ("set", "off"):
             data = config()
             if args.ledger is not None:

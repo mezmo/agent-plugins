@@ -2222,12 +2222,14 @@ def interrupted(command: str, again: str) -> setup_output.Stop:
                              setup_output.WHO_YOU, again)
 
 
-def run_json(command: str, handler: Callable[[], int], default: setup_output.Stop, again: str, extra: Optional[dict] = None) -> int:
-    """setup_output.run_json, and one stop object when Ctrl-C ends the command."""
+def run_json(command: str, handler: Callable[[], int], default: setup_output.Stop, again: Callable[[], str],
+             extra: Optional[dict] = None) -> int:
+    """setup_output.run_json, and one stop object when Ctrl-C ends the command. again builds the retry then, once a
+    child has stopped: setup codex's deletes the key files create-key-file made as it ends."""
     try:
         return setup_output.run_json(command, handler, default, extra)
     except KeyboardInterrupt:
-        stop = interrupted(command, again)
+        stop = interrupted(command, again())
         # setup codex's retry may name FILE for a key file its child deleted: the need says what to give.
         setup_output.emit_stop(with_refill(stop) if command == "setup codex" else stop, command, True)
         return 130
@@ -2241,13 +2243,13 @@ def main(argv: Optional[list] = None) -> int:
     verb = args.pop(0) if args and args[0] != "--json" else "help"
     if verb in ("help", "-h", "--help"):
         if "--json" in args:
-            return run_json("help", lambda: print(HELP, end="") or 0, json_default("help"), command_line("help"))
+            return run_json("help", lambda: print(HELP, end="") or 0, json_default("help"), lambda: command_line("help"))
         print(HELP, end="")
         return 0
     if verb == "mock":
         if "--json" in args:
             rest = [arg for arg in args if arg != "--json"]
-            return run_json("mock", lambda: mock_main(rest), json_default("mock"), command_line("mock", *rest))
+            return run_json("mock", lambda: mock_main(rest), json_default("mock"), lambda: command_line("mock", *rest))
         return mock_governance.main(args)
     # Every command takes --json: a stop is then one JSON object on stdout, with nextStep and userMessage.
     as_json = "--json" in args
@@ -2257,11 +2259,12 @@ def main(argv: Optional[list] = None) -> int:
     args = [arg for arg in args if arg != "--json"]
     # The command as given, for a stop's next step: parsing below takes options out of args.
     given = list(args)
-    again = command_line(verb, *given)
-    if verb == "setup":
-        # Ctrl-C ends setup's child too, whose finally block deletes the key files: what is saved is unknown,
-        # so the retry is built as for a failure with no FAIL line, a deleted file named as FILE.
-        again = setup_line(given[1:], "--keep-key" in given)
+    def again() -> str:
+        if verb == "setup":
+            # Ctrl-C ends setup's child too, whose finally block deletes the key files create-key-file made: what is
+            # saved is unknown, so the retry is built as for a failure with no FAIL line, a deleted file as FILE.
+            return setup_line(given[1:], "--keep-key" in given)
+        return command_line(verb, *given)
     checks: list = []
     # Fields a command adds to its --json object, such as the doctor's checks.
     extra: dict = {}

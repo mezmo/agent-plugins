@@ -22,6 +22,7 @@ from test_mezmo_setup import DEV, FakeApi, ReviewFixTests, SetupTestCase, Stdin,
 
 PROD, DEV_HOST = "api.mezmo.com", "api.use.dev.mezmo.it"
 INT = "https://mcp.use.int.logdna.net/mcp"
+ACCOUNT = "a1"  # the account FakeApi gives a token
 
 
 class ProtectionTestCase(SetupTestCase):
@@ -77,6 +78,30 @@ class OffTests(ProtectionTestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("ledger off", out)
         self.assertFalse(ms.read_config()["ledger"])
+
+    def test_set_keeps_output_for_more_tools_never_fewer_without_a_person(self) -> None:
+        # set is pre-approved: a list that keeps less tool output than now is a person's to choose (Darin, #122).
+        ms.write_config({**ms.read_config(), "keep_output_for": ["mezmo", "Bash"]})
+        before = self.state()
+        for text in ("", "mezmo", "Bash", "default", "Read"):
+            with self.subTest(text=text):
+                code, out, err = self.run_setup("set", "--keep-output-for", text)
+                self.assertEqual(code, setup.NEEDS_TERMINAL, out + err)
+                self.assertIn("Nothing was changed", out)
+                self.assertEqual(self.state(), before)
+        for text in ("mezmo,Bash", "mezmo, Bash, Read", "*"):
+            with self.subTest(text=text):
+                self.assertEqual(self.run_setup("set", "--keep-output-for", text)[0], 0)
+        # At a terminal, the person is asked, and only yes goes on.
+        ms.write_config({**ms.read_config(), "keep_output_for": ["mezmo", "Bash"]})
+        for typed, saved in (("n\n", ["mezmo", "Bash"]), ("y\n", ["mezmo"])):
+            with self.subTest(typed=typed):
+                stdin = Stdin(True)
+                stdin.write(typed)
+                stdin.seek(0)
+                with patch.object(sys, "stdin", stdin):
+                    self.run_setup("set", "--keep-output-for", "mezmo")
+                self.assertEqual(ms.read_config()["keep_output_for"], saved)
 
     def test_off_refuses_an_mcp_url_it_cannot_read_and_changes_nothing(self) -> None:
         # A mistyped URL named no environment: read as none, it turned governance off for every one.
@@ -173,6 +198,12 @@ class MoveTests(ProtectionTestCase):
                 out = self.refused(*(start[1:] if start[0] == "save" else start), run=run)
                 steps = self.commands(out)
                 self.assertEqual([step[0] for step in steps], ["save-key", "set", "url"], out)
+                if start == ("url", "--mcp-url", DEV, "--here"):
+                    # This directory's own token: never one saved for the whole environment, which every other
+                    # project on it with no account of its own would then use.
+                    self.assertIn(setup.ACCOUNT_PLACEHOLDER, out)
+                    steps = [[ACCOUNT if part == setup.ACCOUNT_PLACEHOLDER else part for part in step]
+                             for step in steps]
                 governed = setup.used_scope(self.cwd, False).scope
                 for step in steps:
                     # Governance stays on for the directory after every step, so an interruption leaves it checked.
@@ -184,6 +215,9 @@ class MoveTests(ProtectionTestCase):
                 self.assertNotEqual(after, governed)
                 self.assertTrue(ms.governance_on_for(after))
                 self.assertTrue(ms.saved_key(ms.PAT, after).value)
+                if start == ("url", "--mcp-url", DEV, "--here"):
+                    self.assertEqual(after, ms.key_scope(DEV_HOST, ACCOUNT))
+                    self.assertFalse(ms.saved_key(ms.PAT, DEV_HOST).value)
 
     def test_a_key_already_saved_there_is_not_asked_for_again(self) -> None:
         mezmo_env.save_key(str(self.home), ms.PAT, token("dev"), DEV_HOST)
