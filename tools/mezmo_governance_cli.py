@@ -624,6 +624,24 @@ def goose() -> Installer:
     return Installer(installed, install, uninstall, "")
 
 
+# True while `setup <agent>` runs install: the OpenCode entry then gets no governance options, so the plugin
+# follows the settings setup saved (ledger.ts savedGovernance), as the Python hooks do.
+FOR_SETUP = False
+
+
+def install_options(options: dict, key_file: Path, config: Path) -> dict:
+    """The entry's options without the two install writes when its key file is not there: with them OpenCode
+    reads a token from a missing file and blocks every call; without them the plugin follows the saved settings.
+    Both go, whatever the URL (install writes MEZMO_GOVERNANCE_URL's dev, EU or mock value too): a URL left
+    alone is the variables' path with no token, and the plugin blocks every call (ledger.ts variablesSet). The
+    token names key_file in any spelling OpenCode reads as it, such as opencode/README.md's ~/ (doctor.opencode_file)."""
+    named = doctor.opencode_file(options.get("MEZMO_GOVERNANCE_TOKEN"), config)
+    if named is None or named != Path(os.path.abspath(key_file)) or key_file.is_file():
+        return options
+    return {name: value for name, value in options.items()
+            if name not in ("MEZMO_GOVERNANCE_TOKEN", "MEZMO_GOVERNANCE_URL")}
+
+
 def ours(item: Any) -> bool:
     """Whether an opencode.json plugins entry names this plugin."""
     package = item if isinstance(item, str) else as_dict(item).get("package")
@@ -641,6 +659,31 @@ def opencode() -> Installer:
         entries = [item for item in as_list(load_object(config).get("plugins")) if ours(item)]
         return shown(config) if entries and (folder / "index.ts").is_file() else None
 
+    def own_options(config: Path) -> dict:
+        mine = next((as_dict(item) for item in as_list(load_object(config).get("plugins")) if ours(item)), {})
+        return as_dict(mine.get("options"))
+
+    def settings_steps(config: Path, key_file: Path) -> list:
+        """setup opencode: drop the options install wrote for a key file that is not there (install_options)."""
+        before = own_options(config)
+        after = install_options(before, key_file, config)
+        if after == before:
+            return []
+
+        def drop() -> None:
+            data = load_object(config)
+            plugins = as_list(data.get("plugins"))
+            data["plugins"] = [{**as_dict(item), "options": install_options(as_dict(as_dict(item).get("options")),
+                                                                               key_file, config)}
+                               if ours(item) and not isinstance(item, str) else item for item in plugins]
+            for item in data["plugins"]:
+                if ours(item) and isinstance(item, dict) and not item.get("options"):
+                    del item["options"]
+            write_json(config, data)
+
+        return [Step(f"drop the governance options install wrote from {shown(config)}: {shown(key_file)} is not"
+                     " there, so the plugin follows the settings setup saved", (config,), drop)]
+
     def install() -> list:
         if installed():
             source, folder = REPO / "opencode", paths()[1]
@@ -649,6 +692,9 @@ def opencode() -> Installer:
                 target = folder / path.relative_to(source)
                 if path.is_file() and not {"test", "node_modules", "README.md"} & set(path.relative_to(source).parts):
                     steps += hook_refresh(path, target)
+            if FOR_SETUP:
+                config, _, key_file = paths()
+                steps += settings_steps(config, key_file)
             return steps
         version = doctor.binary_version(shutil.which("opencode") or "opencode")
         if version is not None and version[0] < 2:
@@ -661,14 +707,19 @@ def opencode() -> Installer:
             "MEZMO_GOVERNANCE_TOKEN": f"{{file:{key_file}}}",
             **as_dict(mine.get("options")),
         }
-        url = str(options["MEZMO_GOVERNANCE_URL"])
-        if doctor.local_url(url):
+        if FOR_SETUP:
+            # setup opencode: only the person's own options; the plugin follows the settings setup saved.
+            options = install_options(as_dict(mine.get("options")), key_file, config)
+        url = str(options.get("MEZMO_GOVERNANCE_URL") or "")
+        if url and doctor.local_url(url):
             print(
                 f"warn  opencode: MEZMO_GOVERNANCE_URL {doctor.shown_url(url)} is a local mock, and opencode.json keeps it"
                 " after the mock stops; set MEZMO_GOVERNANCE_URL in opencode.json to Mezmo's when you are done",
                 flush=True,
             )
         entry = {**mine, "package": "./mezmo-governance", "options": options}
+        if not options:
+            entry = {key: value for key, value in entry.items() if key != "options"}
 
         def add_entry() -> None:
             data = load_object(config)
@@ -682,9 +733,12 @@ def opencode() -> Installer:
             ignore = shutil.ignore_patterns("test", "node_modules", "README.md")
             shutil.copytree(REPO / "opencode", folder, ignore=ignore, dirs_exist_ok=True)
 
+        named = (f"name it in {shown(config)}, URL {doctor.shown_url(url)}, key from {shown(key_file)}"
+                 if "MEZMO_GOVERNANCE_TOKEN" in options else
+                 f"name it in {shown(config)}; it follows the settings setup saved")
         return [
             Step(f"copy opencode/ to {shown(folder)}", (), copy),
-            Step(f"name it in {shown(config)}, URL {doctor.shown_url(url)}, key from {shown(key_file)}", (config,), add_entry),
+            Step(named, (config,), add_entry),
         ]
 
     def uninstall() -> list:
@@ -2473,7 +2527,12 @@ def run_verb(verb: str, chosen: list, flags: list, checks: Sequence[str] = (), e
     if verb in ("agents", "status"):
         return agents(chosen, extra)
     if verb == "setup" and chosen != ["codex"]:
-        return agent_setup.run(chosen[0], flags, lambda dry_run: change("install", chosen, dry_run, hints=False))
+        global FOR_SETUP
+        FOR_SETUP = True
+        try:
+            return agent_setup.run(chosen[0], flags, lambda dry_run: change("install", chosen, dry_run, hints=False))
+        finally:
+            FOR_SETUP = False
     if verb == "setup":
         return setup_codex(flags, extra is not None)
     if verb == "doctor":

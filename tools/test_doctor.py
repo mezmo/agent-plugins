@@ -2576,6 +2576,26 @@ class TypeScriptAgentTests(DoctorTestCase):
                                  result.stdout)
                 self.assertNotIn(CANARY, result.stdout + result.stderr)
 
+    def test_a_malformed_agent_config_fails_that_agent_and_the_doctor_goes_on(self) -> None:
+        # The settings check asks each agent which settings it reads; a config it can't parse is that agent's
+        # FAIL, never a traceback that ends the report for every agent (sd:13342).
+        self.agent("opencode", "opencode v2.5.1")
+        self.agent("pi", "1.3.0")
+        self.agent("cursor-agent", "2026.10.14")
+        for relative in (".config/opencode/opencode.json", ".pi/agent/settings.json"):
+            with self.subTest(relative=relative):
+                for other in (".config/opencode/opencode.json", ".pi/agent/settings.json"):
+                    (self.home / other).unlink(missing_ok=True)
+                self.write(relative, "{")
+                result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
+                self.assertNotIn("Traceback", result.stderr)
+                name = "OpenCode" if "opencode" in relative else "Pi"
+                line = self.assertStatus(result, f"{name} settings", "FAIL")
+                self.assertIn("could not parse", line)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                # The report went on: the next agents were checked.
+                self.assertTrue(self.lines(result, "Cursor"), result.stdout)
+
     def test_opencode_2_problems_fail(self) -> None:
         self.agent("opencode", "opencode v2.0.25")
         self.opencode_folder()
@@ -2932,6 +2952,24 @@ class SmokeNameTests(unittest.TestCase):
             with self.subTest(call=call):
                 given = re.match(r'"([^"]+)"', call)
                 self.assertIn(given and given.group(1), names)
+
+
+class OpenCodeOptionTests(unittest.TestCase):
+    def test_a_governance_option_given_counts_whatever_its_value(self) -> None:
+        # PR2's ledger.ts variablesSet counts an option once it is given, even "" (OpenCode turns a {file:} or
+        # {env:} that does not resolve into ""): the plugin then reads the options and blocks. The doctor counted
+        # only a non-empty one, so it said the saved settings govern while every call was blocked (sd:14734).
+        sys.path.insert(0, str(DOCTOR.parent))
+        self.addCleanup(sys.path.remove, str(DOCTOR.parent))
+        import doctor
+
+        for name in ("MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN"):
+            for value in ("", "  ", None, "{env:MEZMO_UNSET_FOR_THIS_TEST}", False, 0, "https://api.example.test"):
+                with self.subTest(name=name, value=value):
+                    self.assertTrue(doctor.opencode_governance_options({name: value}))
+        for options in ({}, {"MEZMO_MCP_URL": "https://mcp.example.test/mcp"}, {"mezmo_governance_url": "x"}):
+            with self.subTest(options=options):
+                self.assertFalse(doctor.opencode_governance_options(options))
 
 
 class AntigravityProblemTests(unittest.TestCase):
