@@ -222,7 +222,7 @@ def pair_key(identity: Any) -> str:
     return hashlib.sha256(f"{identity.session_id}\0{digest}".encode()).hexdigest()[:32]
 
 
-def leave_identity(agent: str, identity: Any) -> None:
+def leave_identity(agent: str, identity: Any, key: Optional[str] = None) -> None:
     """Keep a started call's identity for its ending, and delete ones no ending took within PAIR_SECONDS."""
     folder = pairs_dir(agent)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -235,7 +235,7 @@ def leave_identity(agent: str, identity: Any) -> None:
                 old.unlink()
         except OSError:
             continue
-    name = f"{pair_key(identity)}.{time.time_ns():020d}.{os.getpid()}"
+    name = f"{key or pair_key(identity)}.{time.time_ns():020d}.{os.getpid()}"
     try:
         url: Optional[str] = run_mcp_url()
     except mezmo_settings.SettingsError:
@@ -246,10 +246,10 @@ def leave_identity(agent: str, identity: Any) -> None:
         handle.write(text)
 
 
-def take_identity(agent: str, identity: Any) -> Optional[Any]:
+def take_identity(agent: str, identity: Any, key: Optional[str] = None) -> Optional[Any]:
     """The identity the oldest started run of this call left, removed so no other ending takes it, else None."""
     folder = pairs_dir(agent)
-    key = pair_key(identity)
+    key = key or pair_key(identity)
     try:
         names = sorted(name for name in os.listdir(folder) if name.startswith(key + ".") and PAIR_FILE.fullmatch(name))
     except OSError:
@@ -276,12 +276,17 @@ def one_identity(module: Any, kind: str, given: Optional[Mapping[str, Any]]) -> 
         found = made(hook_input, tool)
         if given:
             found = found._replace(decision_id=str(given["decision_id"]), request_id=str(given["request_id"]))
-        # Paired even when the agent gives the call its own id: the ending also takes the start's destination.
+        # Paired even when the agent gives the call its own id, so the ending also takes the start's
+        # destination; then by that id, so two identical calls never take each other's.
+        own = made(hook_input, tool)
+        key = None
+        if own.request_id == made(hook_input, tool).request_id:
+            key = hashlib.sha256(f"{own.session_id}\0{own.request_id}".encode()).hexdigest()[:32]
         try:
             if kind in STARTS:
-                leave_identity(module.AGENT, found)
+                leave_identity(module.AGENT, found, key)
             elif kind in ENDINGS:
-                return take_identity(module.AGENT, found) or found
+                return take_identity(module.AGENT, found, key) or found
         except OSError:
             pass
         return found
@@ -386,6 +391,14 @@ def record(hook_input: Mapping[str, Any], kind: str, **details: Any) -> None:
         # One read of the settings for the event and its send.
         config = ledger_config()
         if config is None:
+            if kind in STARTS and mezmo_settings.ledger_enabled():
+                # Nothing is sent now, but the start still leaves its destination, so its ending never goes
+                # to a host setup saves meanwhile.
+                import mezmo_ledger_hook
+
+                unsent = mezmo_ledger_hook.LedgerConfig(
+                    "unsent", mezmo_settings.api_base(run_mcp_url()) + mezmo_settings.LEDGER_PATH)
+                ledger_event(hook_input, kind, config=unsent, **details)
             return
         event = ledger_event(hook_input, kind, config=config, **details)
         if event is not None and _STARTED_URL and _STARTED_URL[0] != run_mcp_url():

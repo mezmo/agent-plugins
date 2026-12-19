@@ -352,6 +352,54 @@ class AgentLedgerTests(unittest.TestCase):
                 ledger = [r for r in self.server.requests if r["path"].startswith("/v1/audit/events")]
                 self.assertEqual({(r["host"], r["authorization"]) for r in ledger}, {(self.host, f"Token {FAKE_KEY}")})
 
+    def move_url(self) -> str:
+        """Save a second host with its own key, and point every agent's MCP URL at it. Returns that host."""
+        other = f"localhost:{self.server.server_address[1]}"
+        path = self.home / ".mezmo" / "config.json"
+        config = json.loads(path.read_text())
+        config["governance"][other] = config["governance"][self.host]
+        config["agent_mcp_urls"] = {name: f"http://{other}/mcp" for name in config["agent_mcp_urls"]}
+        path.write_text(json.dumps(config))
+        key = self.home / ".mezmo" / "keys" / f"{other.replace(':', '_')}.pat"
+        key.write_text("sts_fake-key-for-the-other-host\n")
+        key.chmod(0o600)
+        return other
+
+    def test_a_call_the_agent_names_ends_where_its_own_start_went(self) -> None:
+        # Two identical calls the agent gives their own ids: t1 starts on the first host and stays open, t2
+        # starts and ends on the second. t2's ending paired with t1's start and went to the first host
+        # (lane review of d8dfaa7).
+        env = {"MEZMO_MCP_URL": None}
+        for agent, id_field in (("cursor", "tool_use_id"), ("goose", "tool_call_id")):
+            pre_argv, pre, post_argv, post = CALLS[agent]
+            with self.subTest(agent=agent):
+                self.setUp()
+                self.settings(governance=False, keep_output_for=["*"])
+                hook = self.install(agent)
+                self.run_hook(hook, pre_argv, pre, env)
+                other = self.move_url()
+                self.run_hook(hook, pre_argv, {**pre, id_field: "t2"}, env)
+                self.run_hook(hook, post_argv, {**post, id_field: "t2"}, env)
+                ledger = [r for r in self.server.requests if r["path"].startswith("/v1/audit/events")]
+                self.assertEqual([(r["host"], r["body"][0]["event"]) for r in ledger],
+                                 [(self.host, "agent.tool_call.started"), (other, "agent.tool_call.started"),
+                                  (other, "agent.tool_call.ran")])
+
+    def test_a_start_that_sent_nothing_still_keeps_its_ending_off_a_new_host(self) -> None:
+        # The first host had no usable key, so the start sent nothing and saved no destination; the ending then
+        # went to the host setup saved meanwhile with the call's output (lane review of d8dfaa7).
+        env = {"MEZMO_MCP_URL": None}
+        for agent, (pre_argv, pre, post_argv, post) in CALLS.items():
+            with self.subTest(agent=agent):
+                self.setUp()
+                self.settings(governance=False, keep_output_for=["*"])
+                (self.home / ".mezmo" / "keys" / f"{self.host.replace(':', '_')}.pat").unlink()
+                hook = self.install(agent)
+                self.run_hook(hook, pre_argv, pre, env)
+                self.move_url()
+                self.run_hook(hook, post_argv, post, env)
+                self.assertEqual(self.ledger_events(), [])
+
     def test_a_call_with_no_result_records_no_output(self) -> None:
         # A post event that carries no result: the hooks passed None, and a kept tool's output read "null".
         post = {
