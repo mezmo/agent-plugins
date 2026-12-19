@@ -673,7 +673,7 @@ def reads_saved_settings(agent: str) -> bool:
         # Their ledger.ts reads the saved setting (savedGovernance); OpenCode's options win over it.
         if not any((path / "ledger.ts").is_file() for path in ts_plugin_folders(agent)):
             return False
-        if agent == "opencode" and any(opencode_governance_options(options) for options in opencode_entries()):
+        if agent == "opencode" and any(opencode_governance_options(options) for _, options in opencode_plugin_entries()):
             return False
     elif folder is None or not (folder / "mezmo_agent_ledger.py").is_file():
         return False
@@ -2017,10 +2017,6 @@ def opencode_plugin_entries() -> list:
         if isinstance(package, str) and Path(package).name == "mezmo-governance":
             entries.append((package, as_dict(as_dict(item).get("options"))))
     return entries
-
-
-def opencode_entries() -> list:
-    return [options for _, options in opencode_plugin_entries()]
 
 
 def opencode_governance_options(options: dict) -> bool:

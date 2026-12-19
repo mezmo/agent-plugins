@@ -261,7 +261,7 @@ def load_object(path: Path) -> dict:
         raise doctor.Unknown(f"{shown(path)} is not a JSON object")
     # json.loads keeps the last of two equal keys, and the rewrite would drop the others: refuse such a file.
     try:
-        json.loads(doctor.read_text(path) or "{}", object_pairs_hook=agent_setup.agent_mcp.no_duplicates)
+        json.loads(doctor.read_text(path) or "{}", object_pairs_hook=doctor.codex_settings.no_duplicate_keys)
     except ValueError as error:
         raise doctor.Unknown(f"{shown(path)}: {error}; nothing was changed") from error
     return data
@@ -2355,9 +2355,7 @@ def main(argv: Optional[list] = None) -> int:
     # The command as given, for a stop's next step: parsing below takes options out of args.
     given = list(args)
     again = command_line(verb, *given)
-    if verb == "setup" and given[:1] and given[0] in agent_setup.AGENTS:
-        again = command_line(verb, *given)
-    elif verb == "setup":
+    if verb == "setup" and not (given[:1] and given[0] in agent_setup.AGENTS):
         # Ctrl-C ends setup's child too, whose finally block deletes the key files: what is saved is unknown,
         # so the retry is built as for a failure with no FAIL line, a deleted file named as FILE.
         again = setup_line(given[1:], "--keep-key" in given)

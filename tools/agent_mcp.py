@@ -30,7 +30,6 @@ from mezmo_settings import SettingsError, write_private  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import doctor  # noqa: E402
-import mezmo_agent_ledger  # noqa: E402
 
 MCP_TOKEN_ENV = "MEZMO_MCP_TOKEN"
 # The agents that get no MCP entry, and why, for setup's message and the READMEs.
@@ -158,15 +157,14 @@ def setup_names(url: object) -> Tuple[str, ...]:
 
 
 def setup_key_files(url: object) -> Tuple[Path, ...]:
-    """The key files an OpenCode entry for url names when setup wrote it: the personal access token's file for its
-    API host, and for the form before round 10, which kept a default port (api.mezmo.com:443)."""
+    """The key file an OpenCode entry for url names when setup wrote it: the personal access token's file for its
+    API host."""
     if not isinstance(url, str) or not url.strip():
         return ()
     try:
-        hosts = [mezmo_agent_ledger.host_key(url), mezmo_settings.api_host(url)]
+        return (mezmo_settings.key_path(mezmo_settings.PAT, mezmo_settings.api_host(url)),)
     except (SettingsError, ValueError):
         return ()
-    return tuple(dict.fromkeys(mezmo_settings.key_path(mezmo_settings.PAT, host) for host in hosts))
 
 
 def file_auth(host: str) -> str:
@@ -285,17 +283,6 @@ def config_path(agent: McpAgent) -> Path:
     return Path(os.path.realpath(agent.config()))
 
 
-def no_duplicates(pairs: List[Tuple[str, Any]]) -> dict:
-    """A JSON object, refused when it names a key twice: json.loads keeps only the last, and the rewrite would
-    drop the others."""
-    data: dict = {}
-    for key, value in pairs:
-        if key in data:
-            raise ValueError(f"the key {json.dumps(key)} appears twice")
-        data[key] = value
-    return data
-
-
 def read_json_config(path: Path, servers: Tuple[str, ...]) -> dict:
     """The JSON object in path ({} when there is none), with the map at the SERVERS keys checked. Raises
     SettingsError for one that is not plain JSON, such as one with comments: setup never rewrites what it
@@ -307,7 +294,7 @@ def read_json_config(path: Path, servers: Tuple[str, ...]) -> dict:
     except (OSError, UnicodeError) as error:
         raise SettingsError(f"{path} can't be read ({error}); nothing was changed") from error
     try:
-        data = json.loads(text, object_pairs_hook=no_duplicates) if text.strip() else {}
+        data = json.loads(text, object_pairs_hook=mezmo_settings.no_duplicate_keys) if text.strip() else {}
     except ValueError as error:
         raise SettingsError(f"{path} can't be read as JSON ({error}); nothing was changed") from error
     inner = data

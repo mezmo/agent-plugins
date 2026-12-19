@@ -28,6 +28,9 @@ sys.path.insert(0, str(TOOLS))
 import mezmo_governance_cli as cli  # noqa: E402
 from test_agent_ledger import StandIn  # noqa: E402
 
+# Before SetupTests patch it away: setup pi and setup opencode refuse for now.
+REFUSED = dict(cli.agent_setup.LATER)
+
 import mezmo_settings  # noqa: E402  (codex/, which the launcher put on sys.path)
 import mezmo_setup  # noqa: E402
 
@@ -195,7 +198,7 @@ class SetupTests(unittest.TestCase):
         # setup saves (their ledger.ts comes in PR2, sd:14733), and setup opencode drops the entry's options, so
         # setup reported success and every call then blocked with "MEZMO_GOVERNANCE_URL is required". Until then
         # each refuses, says why, and writes nothing; the help does not offer them.
-        self.patch(cli.agent_setup, "LATER", dict(cli.agent_setup.LATER_REASONS))
+        self.patch(cli.agent_setup, "LATER", REFUSED)
         self.save({"key_store": "file"}, FAKE_TOKEN)
         for agent in ("pi", "opencode"):
             for options in ((), ("--preview",), ("--governance", "off")):
@@ -224,25 +227,6 @@ class SetupTests(unittest.TestCase):
         self.assertIn("Ledger (Cursor)", text)
         self.assertIn("setup cursor --ledger off", text)
         self.assertNotIn("Ledger (Claude Code, Codex)", text)
-
-    def test_a_rerun_reads_the_token_an_earlier_setup_saved_under_the_default_port(self) -> None:
-        # Before round 10, setup <agent> --mcp-url https://mcp.mezmo.com:443/mcp saved the token under
-        # api.mezmo.com:443, where no plugin reads it. A rerun saves that token again under api.mezmo.com.
-        import agent_setup
-
-        self.assertEqual(agent_setup.target(agent_setup.Options(False, None, "https://mcp.mezmo.com:443/mcp"))[2],
-                         "api.mezmo.com")
-        self.save({"key_store": "file"})
-        older = self.home / ".mezmo" / "keys" / "api.mezmo.com_443.pat"
-        older.write_text(FAKE_TOKEN + "\n")
-        older.chmod(0o600)
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            token, kept = agent_setup.read_token("api.mezmo.com", input, None, True, "api.mezmo.com:443")
-        self.assertEqual((token, kept), (FAKE_TOKEN, False))
-        self.assertEqual(self.prompts, [])
-        self.assertIn("api.mezmo.com:443 again for api.mezmo.com", out.getvalue())
-        self.assertNotIn(FAKE_TOKEN, out.getvalue())
 
     def test_setup_goose_writes_the_mcp_entry_under_the_configured_goose_root(self) -> None:
         # Round 14 (sd:14418): with GOOSE_PATH_ROOT set, install goose put the plugin under that root and the doctor
