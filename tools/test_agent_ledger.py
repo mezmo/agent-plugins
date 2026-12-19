@@ -326,6 +326,32 @@ class AgentLedgerTests(unittest.TestCase):
                     self.assertEqual((request["host"], request["authorization"]),
                                      (request["host"], f"Token {keys[request['host']]}"))
 
+    def test_a_calls_ending_goes_where_its_start_went_after_the_url_moves(self) -> None:
+        # The post hook is its own process: it read the URL setup saved meanwhile and sent the call's output to
+        # that other host (lane review of 0456d58). Its events go where the pre hook's went.
+        for agent, (pre_argv, pre, post_argv, post) in CALLS.items():
+            with self.subTest(agent=agent):
+                self.setUp()
+                self.settings(governance=True)
+                other = f"localhost:{self.server.server_address[1]}"
+                path = self.home / ".mezmo" / "config.json"
+                config = json.loads(path.read_text())
+                config["governance"][other] = True
+                key = self.home / ".mezmo" / "keys" / f"{other.replace(':', '_')}.pat"
+                key.write_text("sts_fake-key-for-the-other-host\n")
+                key.chmod(0o600)
+                hook = self.install(agent)
+                env = {"MEZMO_MCP_URL": None}
+                first = self.run_hook(hook, pre_argv, pre, env)
+                path.write_text(json.dumps({**config, "agent_mcp_urls": {
+                    name: f"http://{other}/mcp" for name in config["agent_mcp_urls"]}}))
+                second = self.run_hook(hook, post_argv, post, env)
+                self.assertEqual((first.returncode, second.returncode), (0, 0), first.stderr + second.stderr)
+                self.assertEqual([e["event"] for e in self.ledger_events()],
+                                 ["agent.tool_call.started", "agent.tool_call.ran"])
+                ledger = [r for r in self.server.requests if r["path"].startswith("/v1/audit/events")]
+                self.assertEqual({(r["host"], r["authorization"]) for r in ledger}, {(self.host, f"Token {FAKE_KEY}")})
+
     def test_a_call_with_no_result_records_no_output(self) -> None:
         # A post event that carries no result: the hooks passed None, and a kept tool's output read "null".
         post = {

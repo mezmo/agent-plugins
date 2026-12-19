@@ -151,6 +151,10 @@ def governing() -> bool:
 _RUN_URL: list = []
 
 
+# The MCP URL a call's start was sent to, as its ending's hook run took it from the pair file.
+_STARTED_URL: list = []
+
+
 def run_mcp_url() -> str:
     """mcp_url(), read once per hook run. Raises SettingsError as mcp_url does, and reads again next time."""
     if not _RUN_URL:
@@ -185,15 +189,16 @@ def governance_problem(agent: str) -> Optional[str]:
     return None
 
 
-def ledger_config() -> Optional[Any]:
-    """Codex's LedgerConfig for the saved settings' environment, or None when the Ledger is off or has no usable key."""
+def ledger_config(mcp: Optional[str] = None) -> Optional[Any]:
+    """Codex's LedgerConfig for the saved settings' environment, or for the MCP URL `mcp` when given; None when the
+    Ledger is off or has no usable key."""
     import mezmo_ledger_hook
 
     if not mezmo_settings.ledger_enabled():
         return None
     try:
         # One read of the MCP URL for both: the key goes with the host it is sent to.
-        url = mezmo_settings.api_base(run_mcp_url()) + mezmo_settings.LEDGER_PATH
+        url = mezmo_settings.api_base(mcp or run_mcp_url()) + mezmo_settings.LEDGER_PATH
         key = mezmo_settings.api_key(scope(url=url)).value
     except mezmo_settings.SettingsError:
         return None
@@ -231,7 +236,11 @@ def leave_identity(agent: str, identity: Any) -> None:
         except OSError:
             continue
     name = f"{pair_key(identity)}.{time.time_ns():020d}.{os.getpid()}"
-    text = json.dumps({"decision_id": identity.decision_id, "request_id": identity.request_id})
+    try:
+        url: Optional[str] = run_mcp_url()
+    except mezmo_settings.SettingsError:
+        url = None
+    text = json.dumps({"decision_id": identity.decision_id, "request_id": identity.request_id, "mcp_url": url})
     descriptor = os.open(folder / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
         handle.write(text)
@@ -252,6 +261,8 @@ def take_identity(agent: str, identity: Any) -> Optional[Any]:
         except (OSError, ValueError):
             continue
         if isinstance(found, dict) and all(isinstance(found.get(k), str) for k in ("decision_id", "request_id")):
+            if isinstance(found.get("mcp_url"), str):
+                _STARTED_URL[:] = [found["mcp_url"]]
             return identity._replace(decision_id=found["decision_id"], request_id=found["request_id"])
     return None
 
@@ -265,9 +276,7 @@ def one_identity(module: Any, kind: str, given: Optional[Mapping[str, Any]]) -> 
         found = made(hook_input, tool)
         if given:
             found = found._replace(decision_id=str(given["decision_id"]), request_id=str(given["request_id"]))
-        # The hook's own id is the same each run when the agent gives the call one: nothing to pair.
-        if made(hook_input, tool).request_id == made(hook_input, tool).request_id:
-            return found
+        # Paired even when the agent gives the call its own id: the ending also takes the start's destination.
         try:
             if kind in STARTS:
                 leave_identity(module.AGENT, found)
@@ -379,7 +388,10 @@ def record(hook_input: Mapping[str, Any], kind: str, **details: Any) -> None:
         if config is None:
             return
         event = ledger_event(hook_input, kind, config=config, **details)
-        if event is not None:
+        if event is not None and _STARTED_URL and _STARTED_URL[0] != run_mcp_url():
+            # Setup saved another URL since the call started: its ending goes where its start went, or nowhere.
+            config = ledger_config(_STARTED_URL[0])
+        if event is not None and config is not None:
             send(event, config)
     except Exception:  # noqa: BLE001 - a Ledger failure never blocks the call
         return
