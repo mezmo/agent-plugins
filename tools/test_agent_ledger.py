@@ -400,6 +400,29 @@ class AgentLedgerTests(unittest.TestCase):
                 self.run_hook(hook, post_argv, post, env)
                 self.assertEqual(self.ledger_events(), [])
 
+    def test_an_ending_that_sent_nothing_leaves_no_start_for_the_next_call(self) -> None:
+        # The Ledger was off when the first call ended, so its ending skipped the pair file; the same call made
+        # next on another host took that stale start and sent its output to the first host (lane review of
+        # 0301f87).
+        env = {"MEZMO_MCP_URL": None}
+        for agent, (pre_argv, pre, post_argv, post) in CALLS.items():
+            with self.subTest(agent=agent):
+                self.setUp()
+                self.settings(governance=False, keep_output_for=["*"])
+                hook = self.install(agent)
+                path = self.home / ".mezmo" / "config.json"
+                self.run_hook(hook, pre_argv, pre, env)
+                path.write_text(json.dumps({**json.loads(path.read_text()), "ledger": False}))
+                self.run_hook(hook, post_argv, post, env)
+                other = self.move_url()
+                path.write_text(json.dumps({**json.loads(path.read_text()), "ledger": True}))
+                self.run_hook(hook, pre_argv, pre, env)
+                self.run_hook(hook, post_argv, post, env)
+                ledger = [r for r in self.server.requests if r["path"].startswith("/v1/audit/events")]
+                self.assertEqual([(r["host"], r["body"][0]["event"]) for r in ledger],
+                                 [(self.host, "agent.tool_call.started"), (other, "agent.tool_call.started"),
+                                  (other, "agent.tool_call.ran")])
+
     def test_a_call_with_no_result_records_no_output(self) -> None:
         # A post event that carries no result: the hooks passed None, and a kept tool's output read "null".
         post = {

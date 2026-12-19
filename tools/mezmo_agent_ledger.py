@@ -391,14 +391,17 @@ def record(hook_input: Mapping[str, Any], kind: str, **details: Any) -> None:
         # One read of the settings for the event and its send.
         config = ledger_config()
         if config is None:
-            if kind in STARTS and mezmo_settings.ledger_enabled():
-                # Nothing is sent now, but the start still leaves its destination, so its ending never goes
-                # to a host setup saves meanwhile.
-                import mezmo_ledger_hook
+            if kind in STARTS and not mezmo_settings.ledger_enabled():
+                return
+            # Nothing goes to this host, but a start still leaves its destination and an ending still takes its
+            # start's: its output never goes to a host saved meanwhile, and no later call takes a stale start.
+            import mezmo_ledger_hook
 
-                unsent = mezmo_ledger_hook.LedgerConfig(
-                    "unsent", mezmo_settings.api_base(run_mcp_url()) + mezmo_settings.LEDGER_PATH)
-                ledger_event(hook_input, kind, config=unsent, **details)
+            event = ledger_event(hook_input, kind, config=mezmo_ledger_hook.LedgerConfig("unsent", "unsent"),
+                                 **details)
+            config = ledger_config(_STARTED_URL[0]) if kind in ENDINGS and _STARTED_URL else None
+            if event is not None and config is not None:
+                send(event, config)
             return
         event = ledger_event(hook_input, kind, config=config, **details)
         if event is not None and _STARTED_URL and _STARTED_URL[0] != run_mcp_url():
