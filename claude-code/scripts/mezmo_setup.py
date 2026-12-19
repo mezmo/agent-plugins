@@ -738,8 +738,7 @@ def guard_move(cwd: pathlib.Path, path: pathlib.Path, values: Mapping[str, Optio
         account = ACCOUNT_PLACEHOLDER
         move = [part for index, part in enumerate(move)
                 if part != "--account" and (index == 0 or move[index - 1] != "--account")]
-        move[-1:-1] = ["--account", account] if move[-1] == "--here" else []
-        move += [] if "--account" in move else ["--account", account]
+        move += ["--account", account]
     there = [*url_argument(after.url, cwd), "--account", account]
     steps = [["set", "--governance", "on", *there], move]
     if save or not any(ms.saved_key(kind, after.scope or "").value for kind in ms.KINDS):
