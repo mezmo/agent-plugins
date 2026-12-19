@@ -28,9 +28,6 @@ sys.path.insert(0, str(TOOLS))
 import mezmo_governance_cli as cli  # noqa: E402
 from test_agent_ledger import CALLS, StandIn  # noqa: E402
 
-# Before SetupTests patch it away: setup pi and setup opencode refuse for now.
-REFUSED = dict(cli.agent_setup.LATER)
-
 import mezmo_settings  # noqa: E402  (codex/, which the launcher put on sys.path)
 import mezmo_setup  # noqa: E402
 
@@ -153,10 +150,6 @@ class SetupTests(unittest.TestCase):
         self.patch(subprocess, "run", mock.Mock(side_effect=AssertionError("setup ran a key store")))
         self.patch(mezmo_settings, "best_store", lambda platform=None: mezmo_settings.KEY_FILE)
         mezmo_settings._cached_key.cache_clear()
-        # setup pi and setup opencode refuse until their plugins read the saved settings (PR2, sd:14733): these
-        # tests check what setup does for them once that lands; test_setup_pi_and_opencode_refuse_for_now checks
-        # the refusal itself.
-        self.patch(cli.agent_setup, "LATER", {})
 
     def patch(self, target: object, name: str, value: object) -> None:
         patcher = mock.patch.object(target, name, value)
@@ -192,31 +185,6 @@ class SetupTests(unittest.TestCase):
 
     def key_file(self) -> Path:
         return self.home / ".mezmo" / "keys" / f"{self.host.replace(':', '_')}.pat"
-
-    def test_setup_pi_and_opencode_refuse_for_now(self) -> None:
-        # Lead review of sd:14734, finding 1: on this branch the Pi and OpenCode plugins can't read the settings
-        # setup saves (their ledger.ts comes in PR2, sd:14733), and setup opencode drops the entry's options, so
-        # setup reported success and every call then blocked with "MEZMO_GOVERNANCE_URL is required". Until then
-        # each refuses, says why, and writes nothing; the help does not offer them.
-        self.patch(cli.agent_setup, "LATER", REFUSED)
-        self.save({"key_store": "file"}, FAKE_TOKEN)
-        for agent in ("pi", "opencode"):
-            for options in ((), ("--preview",), ("--governance", "off")):
-                with self.subTest(agent=agent, options=options):
-                    before = tree(self.home)
-                    code, out, err = self.setup(agent, *options)
-                    self.assertEqual(code, 2, out + err)
-                    self.assertIn(f"setup {agent} is not available yet", err)
-                    self.assertIn("nothing was changed", err)
-                    self.assertEqual(tree(self.home), before)
-                    self.assertEqual(self.prompts, [])
-        usage = cli.HELP[cli.HELP.index("setup <agent>"):cli.HELP.index("doctor [agent...]")]
-        self.assertNotIn("opencode", usage)
-        self.assertNotIn(" pi", usage)
-        with self.assertRaises(cli.Usage) as raised:
-            cli.setup_args([])
-        self.assertNotIn("opencode", str(raised.exception))
-        self.assertNotIn("pi,", str(raised.exception))
 
     def test_setup_names_what_the_agent_sends_before_it_turns_the_ledger_on(self) -> None:
         # The notice said only Claude Code and Codex send to the Ledger (round 11); setup cursor turns it on.
@@ -677,6 +645,8 @@ class SetupTests(unittest.TestCase):
                     self.typed.append(FAKE_TOKEN)
                     code, out, err = self.setup(agent, "--governance", governance)
                     self.assertEqual(code, 0, out + err)
+                    # The URL the plugin's ledger.ts reads (agent_mcp_urls) is the one setup just saved.
+                    self.assertEqual(self.config()["agent_mcp_urls"][agent], self.url)
                     self.server.requests.clear()
                     self.assertIsNone(self.plugin_call(agent))
                     asked = [r for r in self.server.requests if "/governance/workflow/authorize" in r["path"]]
