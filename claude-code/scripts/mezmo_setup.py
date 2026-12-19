@@ -45,7 +45,6 @@ import argparse
 import dataclasses
 import datetime
 import getpass
-import fnmatch
 import json
 import os
 import pathlib
@@ -677,9 +676,9 @@ def guard_keep_output_for(cwd: pathlib.Path, args: argparse.Namespace) -> None:
     after = ms.DEFAULT_KEEP_OUTPUT_FOR if listed is None else listed
 
     def covered(entry: str) -> bool:
-        # As keeps_output matches: names and patterns exactly, the Mezmo server's name in any case.
-        return any(entry == kept or fnmatch.fnmatchcase(entry, kept)
-                   or entry.lower() == kept.lower() == ms.DEFAULT_KEEP_OUTPUT_FOR[0] for kept in after)
+        # Kept only if listed again as it is (Mezmo's name in any case): keeps_output matches a server's name
+        # exactly, so a pattern in its place ("mezm?") would drop it unasked; widening to a pattern asks.
+        return any(entry == kept or entry.lower() == kept.lower() == ms.DEFAULT_KEEP_OUTPUT_FOR[0] for kept in after)
 
     dropped = [entry for entry in ms.keep_output_for() if not covered(entry)]
     if not dropped:

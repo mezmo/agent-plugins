@@ -94,7 +94,10 @@ class OffTests(ProtectionTestCase):
         ms.write_config({**ms.read_config(), "keep_output_for": ["mezmo", "Bash"]})
         before = self.state()
         # A tool's name matches as it is typed ("bash" never keeps Bash's output); only Mezmo's takes any case.
-        for text in ("", "mezmo", "Bash", "default", "Read", "mezmo,bash", "mezmo,B?"):
+        # A pattern in place of a saved name is refused too: the ledger matches a server's name exactly, so
+        # "mezm?" passes no Mezmo call's output; a person may still widen to a pattern.
+        for text in ("", "mezmo", "Bash", "default", "Read", "mezmo,bash", "mezmo,B?", "mezm?,Bash",
+                     "[m]ezmo,Bash", "*mezmo,Bash", "MEZMO,B*,Read", "*"):
             with self.subTest(text=text):
                 code, out, err = self.run_setup("set", "--keep-output-for", text)
                 self.assertEqual(code, setup.NEEDS_TERMINAL, out + err)
@@ -105,7 +108,7 @@ class OffTests(ProtectionTestCase):
         self.assertEqual(code, setup.NEEDS_TERMINAL, out + err)
         self.assertIn("run it again without --keep-output-for", out)
         self.assertEqual(self.state(), before)
-        for text in ("mezmo,Bash", "mezmo, Bash, Read", "MEZMO,B*,Read", "*"):
+        for text in ("mezmo,Bash", "mezmo, Bash, Read", "MEZMO,Bash,Read,Grep*"):
             with self.subTest(text=text):
                 self.assertEqual(self.run_setup("set", "--keep-output-for", text)[0], 0)
         # At a terminal, the person is asked, and only yes goes on.
