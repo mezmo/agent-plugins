@@ -46,7 +46,8 @@ KEY = "synthetic-only-token-0123456789"
 
 class KeyFileTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        # Named as create-key-file names its folder: --delete-key-file deletes a file only there.
+        self.tmp = tempfile.TemporaryDirectory(prefix="mezmo-key-")
         self.addCleanup(self.tmp.cleanup)
         self.root = pathlib.Path(self.tmp.name)
         self.path = self.root / "key"

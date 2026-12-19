@@ -63,7 +63,8 @@ Tell the user, briefly:
   data. They can add tools with `--keep-output-for "mezmo,Bash"` (a server's name, a tool or a
   pattern such as `mcp__github__*`). If they do, tell them that whatever those tools print is then
   stored in the ledger on their responsibility, and get a yes first. `--keep-output-for default`
-  goes back.
+  goes back. A list that keeps the output of fewer tools than now is the person's to run, like
+  `--no-ledger`: give them the command, and don't run it yourself.
 - The Mezmo MCP server is added as `mezmo` with only its ledger read, its six investigation
   tools, its read-only log tools and its Governance decision reads turned on, and those run without asking. Codex reads the token from where setup saved it each time it connects;
   `config.toml` never holds it.
@@ -153,6 +154,12 @@ named that holds a service key. That file chooses the service token, so leave ou
 Once Codex setup has run, a run with only `--governance off` or `--ledger off` just saves that switch:
 it asks for no token, sends nothing to Mezmo and changes nothing else. To replace a token too, run
 setup without them first.
+
+Only the user may take protection away. `--governance off`, `--ledger off`, `--no-ledger`, `--remove`,
+and `--mcp-url` for an environment without governance while it is on for the one Codex uses now: give
+them the command for their own terminal, and never run it yourself, nor edit `~/.mezmo` or
+`config.toml` to the same effect. Before such a move, offer to bring governance along with
+`--governance on`. Without a terminal, setup refuses the move and saves nothing.
 
 Tell them what it asks, in order: the personal access token, which they paste at a prompt that shows
 nothing, then press Enter; and whether to turn on Mezmo Governance. On a rerun, Enter at a token

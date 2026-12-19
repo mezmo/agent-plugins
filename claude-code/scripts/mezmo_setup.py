@@ -9,9 +9,11 @@ governance go to the Mezmo API derived from it. Production unless MEZMO_MCP_URL 
   save-key   check a key against Mezmo, then save it for the API host: the personal access token
              (--kind pat), or the governance service token (--kind governance); either works for the
              ledger, MCP and governance
-  set        turn the ledger or governance on or off. Governance on, with no service token saved,
+  set        turn the ledger or governance on. Governance on, with no service token saved,
              registers an agent for the personal access token and turns on only once a test call
              passes (mezmo_settings.connect_agent); a new personal access token passes that first
+  off        turn governance (the default) or the ledger off. For a person: /mezmo:off runs it, and
+             no skill Claude can start does
   status     the MCP URL in effect and where it came from, what is on, which keys are saved, and the
              last governance result and ledger send
   check      ask Mezmo whether it accepts the saved keys; records nothing
@@ -31,6 +33,10 @@ Keys never appear in a command line, and they are never printed. save-key reads 
 clipboard (--from-clipboard), a private file (--key-file), or, without either, at a hidden getpass
 prompt. Claude Code gives its commands no terminal: there, the prompt reads nothing; save-key
 prints the command for the user to run in a terminal of their own, and exits 3.
+
+url and save-key --here never move a directory, or the user default, from an environment or account
+governance checks to one it doesn't, unless a person says yes at a terminal. Without one they write
+nothing, print how to bring governance along and the command for the user's own terminal, and exit 3.
 """
 
 from __future__ import annotations
@@ -48,7 +54,7 @@ import sys
 import subprocess
 import uuid
 import warnings
-from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 import mezmo_common as mc
 import mezmo_pipeline
@@ -73,6 +79,11 @@ class CheckResult:
 
 class SetupError(Exception):
     pass
+
+
+class LeavesGovernance(SetupError):
+    """A move away from governance, with no person at a terminal to allow it. Nothing was written; its text says
+    why and what to do instead."""
 
 
 # --- checks --------------------------------------------------------------------------------------
@@ -581,14 +592,183 @@ def current_url(override: Optional[str], cwd: Optional[pathlib.Path] = None) -> 
     return url.value or "", "the environment" if url.source != "default" else "default"
 
 
+class Used(NamedTuple):
+    """The MCP URL and account a new session uses, and the key scope they lead to: None when they lead to none."""
+
+    url: str
+    account: Optional[str]
+    scope: Optional[str]
+
+
+def settings_envs(cwd: pathlib.Path) -> list:
+    """(path, its env) for each settings file Claude Code reads in cwd, the one that decides first. One that can't
+    be read is left out."""
+    import setup_notice
+
+    envs = []
+    for path in map(pathlib.Path, setup_notice.settings_files(str(cwd), os.environ)):
+        try:
+            env = _read_settings(path).get("env")
+        except SetupError:
+            continue
+        envs.append((path, dict(env) if isinstance(env, dict) else {}))
+    return envs
+
+
+def shells(cwd: pathlib.Path) -> list:
+    """The MEZMO_MCP_URL and MEZMO_ACCOUNT a new session may start with, before any settings file: each with the
+    value this session holds and without it, the likelier first. Claude Code puts the settings files' values in this
+    session's environment, so one that a file names is likely that file's, yet the shell may export the same. One no
+    file names is likely the shell's, yet may be left over, from a file changed since or another directory's. A
+    shell's value that a file replaces with another one is never seen here."""
+    envs = [env for _, env in settings_envs(cwd)]
+    url, account = ((os.environ.get(name) or "").strip() for name in (ms.MCP_URL_ENV, ms.ACCOUNT_ENV))
+    urls = ["", url] if any(str(env.get(ms.MCP_URL_ENV) or "").strip() for env in envs) else [url, ""]
+    accounts = ["", account] if any(ms.ACCOUNT_ENV in env for env in envs) else [account, ""]
+    return [{ms.MCP_URL_ENV: one, ms.ACCOUNT_ENV: other} for one in urls for other in accounts]
+
+
+def used_scope(cwd: pathlib.Path, default: bool,
+               change: Optional[Tuple[pathlib.Path, Mapping[str, Optional[str]]]] = None,
+               shell: Optional[Mapping[str, str]] = None) -> Used:
+    """What a new session uses in cwd, or with default in a project with no Mezmo settings of its own. change: a
+    settings file and the env names about to be written to it. shell: one of shells(), by default the first."""
+    shell = shells(cwd)[0] if shell is None else shell
+    user, project = user_settings_path(), local_settings_path(cwd).parent
+    envs = []
+    for path, env in settings_envs(cwd):
+        if default and path.parent == project and path != user:
+            continue
+        if change is not None and path == change[0]:
+            env = {name: value for name, value in {**env, **change[1]}.items() if value is not None}
+        envs.append(env)
+    named = (str(env.get(ms.MCP_URL_ENV) or "").strip() for env in envs)
+    url = next((value for value in named if value), "") or shell[ms.MCP_URL_ENV] or ms.PRODUCTION_MCP_URL
+    account = next((str(env.get(ms.ACCOUNT_ENV) or "") for env in envs if ms.ACCOUNT_ENV in env),
+                   shell[ms.ACCOUNT_ENV])
+    try:
+        checked = ms.check_account(account)
+        return Used(url, checked, ms.key_scope(ms.api_host(url), checked))
+    except ms.SettingsError:
+        return Used(url, None, None)
+
+
+def url_argument(url: str, cwd: Optional[pathlib.Path] = None) -> list:
+    """--mcp-url for a command setup prints, never with a query or fragment: the reader puts it back. With cwd, for a
+    command that otherwise reads the settings files, it is left out where they name that URL already."""
+    if ms.shown_url(url) == url.strip():
+        return ["--mcp-url", url.strip()]
+    return [] if cwd and settings_mcp_url(cwd)[0] == url.strip() else ["--mcp-url", "<the same MCP URL>"]
+
+
+def terminal_line(cwd: pathlib.Path, argv: Sequence[str]) -> str:
+    """This script's command as the user runs it in a terminal of their own: from this directory, by full paths."""
+    script = pathlib.Path(__file__).resolve()
+    return " ".join(shlex.quote(str(part)) for part in ("cd", cwd)) + " && " + " ".join(
+        shlex.quote(str(part)) for part in (sys.executable, script, *argv))
+
+
+def guard_keep_output_for(cwd: pathlib.Path, args: argparse.Namespace) -> None:
+    """Stop set before it saves a --keep-output-for list that keeps the output of fewer tools than now: set is
+    pre-approved, and a ledger that records less is a person's choice. At a terminal they are asked; with none,
+    raises LeavesGovernance with the command for their own terminal."""
+    listed = ms.parse_keep_output_for(args.keep_output_for)
+    after = ms.DEFAULT_KEEP_OUTPUT_FOR if listed is None else listed
+
+    def covered(entry: str) -> bool:
+        # Kept only if listed again as it is (Mezmo's name in any case): keeps_output matches a server's name
+        # exactly, so a pattern in its place ("mezm?") would drop it unasked; widening to a pattern asks.
+        return any(entry == kept or entry.lower() == kept.lower() == ms.DEFAULT_KEEP_OUTPUT_FOR[0] for kept in after)
+
+    dropped = [entry for entry in ms.keep_output_for() if not covered(entry)]
+    if not dropped:
+        return
+    why = ("The ledger would no longer record the output of " + ", ".join(dropped) + ". Recording less is a person's"
+           " choice.")
+    if interactive():
+        print(why)
+        try:
+            answer = input("Record less anyway? [y/N]: ")
+        except (EOFError, KeyboardInterrupt):
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            raise SetupError("not changed. Nothing was changed.")
+        return
+    lines = [f"{why} Nothing was changed.",
+             "The user runs this in a terminal window of their own, where it asks first:",
+             f"  {terminal_line(cwd, ['set', '--keep-output-for', args.keep_output_for])}"]
+    if args.ledger is not None or args.governance is not None:
+        lines.append("The rest of this set did not run either: run it again without --keep-output-for.")
+    raise LeavesGovernance("\n".join(lines))
+
+
+ACCOUNT_PLACEHOLDER = "<the account>"
+
+
+def guard_move(cwd: pathlib.Path, path: pathlib.Path, values: Mapping[str, Optional[str]], move: Sequence[str],
+               terminal: Sequence[str], save: Optional[str] = None) -> None:
+    """Stop before values are written to the settings file PATH when that moves this directory, or the user default,
+    from a key scope governance checks to one it doesn't: only a person may end those checks. At a terminal they are
+    asked; with none, raises LeavesGovernance. Any of shells() a new session may start with counts. move and terminal: this command's arguments as Claude runs it once
+    governance is on there, and as the user runs it. save: the kind of key the move saves, if it saves one."""
+    for default, shell in ((default, shell) for default in (False, True) for shell in shells(cwd)):
+        before, after = used_scope(cwd, default, None, shell), used_scope(cwd, default, (path, values), shell)
+        if before.scope != after.scope and ms.governance_on_for(before.scope) and not ms.governance_on_for(after.scope):
+            break
+    else:
+        return
+    what = "the default for every project with no Mezmo settings of its own" if default else "this directory"
+    why = (f"Mezmo Governance is on for {ms.scope_label(before.scope) if before.scope else 'the environment in use now'}"
+           f" and off for {ms.scope_label(after.scope or '')}. Moving {what} there ends the check on its tool calls.")
+    if interactive():
+        print(why)
+        try:
+            answer = input("Move it anyway? [y/N]: ")
+        except (EOFError, KeyboardInterrupt):
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            raise SetupError("not moved. Nothing was changed.")
+        return
+    account = after.account or ""
+    move = list(move)
+    if path == local_settings_path(cwd) and not account:
+        # This directory's own token and switch: one saved for the whole environment would be every other project's
+        # there too. The person names the account; save-key checks the token is for it.
+        account = ACCOUNT_PLACEHOLDER
+        move = [part for index, part in enumerate(move)
+                if part != "--account" and (index == 0 or move[index - 1] != "--account")]
+        move += ["--account", account]
+    there = [*url_argument(after.url, cwd), "--account", account]
+    steps = [["set", "--governance", "on", *there], move]
+    if save or not any(ms.saved_key(kind, after.scope or "").value for kind in ms.KINDS):
+        steps.insert(0, ["save-key", "--kind", save or ms.PAT, "--from-clipboard", *there])
+    script = os.path.abspath(__file__)  # as this run named it, so a skill's allowed-tools still match
+    lines = [f"{why} Only a person may do that. Nothing was changed.",
+             "Ask the user which they want:",
+             "1. Bring governance along. Run these in order, and stop at the first that fails:",
+             *(f'  python3 "{script}" ' + " ".join(shlex.quote(part) for part in step) for step in steps)]
+    if len(steps) == 3:
+        lines.append("  The first reads the token for that environment and account from the clipboard, and moves nothing;"
+                     " a new private file (--key-file <path> --delete-key-file) does too.")
+    lines += ["2. Move without governance. The user runs this in a terminal window of their own, where it asks first:",
+              f"  {terminal_line(cwd, terminal)}"]
+    if account == ACCOUNT_PLACEHOLDER:
+        lines.append(f"Put in the account this directory's token is for in place of {ACCOUNT_PLACEHOLDER}: ask the"
+                     " user. save-key checks the token is for it.")
+    if any("<the same MCP URL>" in part for part in (*there, *terminal)):
+        lines.append("The MCP URL holds a query or fragment, which is never shown here: put the same MCP URL in.")
+    raise LeavesGovernance("\n".join(lines))
+
+
 def save_key(kind: str, key: str, url: str, send: Transport = mc.http_request, platform: Optional[str] = None,
              account: Optional[str] = None, here: Optional[pathlib.Path] = None) -> str:
     """Check the key against the API for url, then save it for that host and account. Returns the key scope.
 
     A personal access token's own account is looked up: account must be it, and with here (a project folder) the
-    token is saved for it and the project's settings name it."""
+    token is saved for it and the project's settings name it, once guard_move lets the project go there."""
     base = ms.api_base(url)
     environment = ms.api_host(url)
+    named = account
     if kind == ms.PAT:
         # The checks below send requests: a bad flag or admin key file stops the run first.
         try:
@@ -651,6 +831,12 @@ def save_key(kind: str, key: str, url: str, send: Transport = mc.http_request, p
         print(f"ok    it is account {found}" + (f" ({company})" if company else ""))
 
     host = ms.key_scope(environment, account)
+    if here is not None:
+        # Before the agent, the key and config.json: a refused move leaves nothing behind.
+        there = url_argument(url, here)
+        guard_move(here, local_settings_path(here), here_env(host, url),
+                   move=["url", *there, "--account", account or "", "--here"],
+                   terminal=["save-key", "--kind", kind, *there, "--account", named or "", "--here"], save=kind)
     service = None
     if kind == ms.PAT and ms.governance_on_for(host) and ms.governance_key(host).kind == ms.GOVERNANCE:
         # Governance sends the saved service token, the ledger will send this token: one account (sd:14195). Only
@@ -712,7 +898,34 @@ def save_key(kind: str, key: str, url: str, send: Transport = mc.http_request, p
     return host
 
 
+def here_env(scope: str, url: str) -> Dict[str, Optional[str]]:
+    """What save-key --here writes in the project's settings.local.json for the key scope it saved for."""
+    return {ms.ACCOUNT_ENV: scope.partition("#")[2], ms.MCP_URL_ENV: url.strip()}
+
+
 # --- status --------------------------------------------------------------------------------------
+
+
+def saved_environments(current: Mapping[str, Any], host: str) -> list:
+    """A line for each other environment and account config.json names, for a person choosing one: its MCP URL, the
+    account --account selects it by, if it has one, and whether governance is on. The account its token belongs to is
+    no such name (--account with it leads elsewhere), so only that account's company is shown. config.json holds API hosts, not URLs: each one's MCP URL is its
+    environment's standard one, https://mcp.<domain>/mcp. A host of another shape (a local test server) is left out."""
+    names = set(ms.governance_hosts(dict(current)))
+    for section in ("accounts", "governance_credential"):
+        value = current.get(section)
+        names.update(ms.governance_host(str(name)) for name in (value if isinstance(value, dict) else {}))
+    lines = []
+    for scope in sorted(names - {ms.governance_host(host), "*"}):
+        api, _, account = scope.partition("#")
+        url = f"https://mcp.{api[len('api.'):]}/mcp"
+        if not api.startswith("api.") or _host_of(url) != api:
+            continue
+        owner = ms.token_account(dict(current), scope)
+        lines.append(url + (f", account {account}" if account else "")
+                     + f" (governance {'on' if ms.governance_on_for(scope) else 'off'}"
+                     + (f"; its token is from {owner[1]}" if owner and owner[1] else "") + ")")
+    return lines
 
 
 def latest_session(folder: pathlib.Path) -> Optional[Dict[str, Any]]:
@@ -887,9 +1100,14 @@ def status(claude: ClaudeRunner = mc.run_claude, cwd: Optional[pathlib.Path] = N
     elsewhere = ms.governance_elsewhere(current, host)
     if elsewhere:
         print(f"  Also on for: {', '.join(elsewhere)}")
+    others = [] if current.get("unreadable") else saved_environments(current, host)
+    if others:
+        print("Also set up on this machine:")
+        for line in others:
+            print(f"  {line}")
     if governance_on and chosen.problem:
         print(f"FAIL: governance is on, but {chosen.problem}, so every Bash and MCP call is blocked. Type "
-              "/mezmo:governance-off, then run /mezmo:setup governance.")
+              "/mezmo:off, then run /mezmo:setup governance.")
     elif chosen.key.value:
         # On or off: the key governance sends, or would send once on. set --governance on --governance-credential
         # changes it; the other key stays saved.
@@ -1065,7 +1283,7 @@ class UrlPlan:
 
 
 def switch_target(args: argparse.Namespace, cwd: pathlib.Path) -> Tuple[str, Optional[str]]:
-    """(the MCP URL, the key scope) set --governance switches, which the preview shares. Per environment, like its
+    """(the MCP URL, the key scope) set --governance on and off switch, which the preview shares. Per environment, like its
     keys: on for dev changes nothing for prod. Without --mcp-url, the one this session's hooks check: MEZMO_MCP_URL,
     else production. Scope None: the URL leads to no Mezmo environment, so off is for every one; on raises."""
     try:
@@ -1084,9 +1302,13 @@ def switch_target(args: argparse.Namespace, cwd: pathlib.Path) -> Tuple[str, Opt
                          "new Claude Code session") from error
     try:
         return url, ms.key_scope(ms.api_host(url), account)
-    except ms.SettingsError:
+    except ms.SettingsError as error:
         if args.governance == "on":
             raise
+        if args.mcp_url:
+            # A URL named here but unreadable names no environment: never read it as every environment.
+            raise SetupError(f"{error}. Nothing was changed: give the full MCP URL, starting with"
+                             " https://") from error
         return url, None
 
 
@@ -1113,7 +1335,7 @@ def planned_scope(cwd: pathlib.Path, url: str, url_given: bool, account_override
 
 
 def governance_scope(cwd: pathlib.Path, scope: str, args: argparse.Namespace) -> Optional[str]:
-    """The key scope governance is for once setup is done: the one set --governance off switches, else scope, the one
+    """The key scope governance is for once setup is done: the one `off` switches, else scope, the one
     save-key saves for. With --here, the account this directory names already, which the token must be for."""
     if args.here:
         account = (UrlPlan(local_settings_path(cwd), cwd, True).account(args.account, args.mcp_url)[0] if args.mcp_url
@@ -1231,7 +1453,7 @@ def preview(cwd: pathlib.Path, args: argparse.Namespace) -> int:
     planned = ms.with_keep_output_for(config(), args.keep_output_for)
     governance = None if args.governance is None else args.governance == "on"
     accounts_on: list = []
-    # save-key stops at a URL that leads to no Mezmo environment, but set still turns a switch off.
+    # save-key stops at a URL that leads to no Mezmo environment, but `off` still turns a switch off.
     switches = turns_off_only(args) and _host_of(url) is None
     if switches:
         api = None
@@ -1281,7 +1503,6 @@ def terminal_command(args: argparse.Namespace, cwd: pathlib.Path) -> str:
     """This save-key, as the user runs it in a terminal of their own: from this directory, by full paths, and with
     the MCP URL and account resolved here. The terminal's environment may lack this session's MEZMO_MCP_URL or
     MEZMO_ACCOUNT, and would then send the token to another environment or save it for another account."""
-    script = pathlib.Path(__file__).resolve()
     url = current_url(args.mcp_url, cwd)[0] or ms.PRODUCTION_MCP_URL
     ms.api_base(url)  # one that can't be a Mezmo URL fails here, not in the user's terminal
     if ms.shown_url(url) != url.strip():
@@ -1291,8 +1512,7 @@ def terminal_command(args: argparse.Namespace, cwd: pathlib.Path) -> str:
     argv = ["save-key", "--kind", args.kind, "--mcp-url", url, "--account", current_account(args.account, cwd) or ""]
     if args.here:
         argv.append("--here")
-    return " ".join(shlex.quote(str(part)) for part in ("cd", cwd)) + " && " + " ".join(
-        shlex.quote(str(part)) for part in (sys.executable, script, *argv))
+    return terminal_line(cwd, argv)
 
 
 def ask_key(kind: str) -> str:
@@ -1315,6 +1535,16 @@ def ask_key(kind: str) -> str:
 
 
 # --- command line --------------------------------------------------------------------------------
+
+
+def only_on(value: str) -> str:
+    """set's switches go on only: off is the person's, through its own command, so nothing that may run set can."""
+    if value == "off":
+        raise argparse.ArgumentTypeError("only a person turns it off: they type /mezmo:off (governance) or"
+                                         " /mezmo:off ledger. Nothing was changed")
+    if value != "on":
+        raise argparse.ArgumentTypeError(f"{value!r} isn't on")
+    return value
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -1344,9 +1574,9 @@ def _parser() -> argparse.ArgumentParser:
     save.add_argument("--here", action="store_true",
                       help="a personal access token: save it for its own account, and name that account in this "
                            "project's .claude/settings.local.json")
-    toggle = sub.add_parser("set", help="Turn the ledger or governance on or off")
-    toggle.add_argument("--ledger", choices=("on", "off"))
-    toggle.add_argument("--governance", choices=("on", "off"), help="for this Mezmo environment only")
+    toggle = sub.add_parser("set", help="Turn the ledger or governance on", allow_abbrev=False)
+    toggle.add_argument("--ledger", type=only_on, metavar="on")
+    toggle.add_argument("--governance", type=only_on, metavar="on", help="for this Mezmo environment only")
     toggle.add_argument("--governance-credential", choices=tuple(CREDENTIAL_FLAG),
                         help="with --governance on: the saved key governance sends; by default the one it sends now")
     toggle.add_argument("--mcp-url", help="the environment --governance is for, instead of the one the settings files name")
@@ -1356,6 +1586,12 @@ def _parser() -> argparse.ArgumentParser:
         help="Comma-separated tools whose output the ledger records: an MCP server's name (mezmo), a tool (Bash) or "
         "a pattern (mcp__github__*). 'default' records only the Mezmo MCP server's; '' records none.",
     )
+    off = sub.add_parser("off", help="Turn governance or the ledger off; for a person, through /mezmo:off",
+                         allow_abbrev=False)
+    off.add_argument("what", nargs="?", choices=("governance", "ledger"), default="governance",
+                     help="governance (the default) for this Mezmo environment only, or the ledger")
+    off.add_argument("--mcp-url", help="the environment governance goes off for, instead of this session's")
+    off.add_argument("--account", help="the account governance goes off for, instead of this session's ('' for none)")
     for name, text in (("status", "Show the settings in effect, never a key"),
                        ("check", "Ask Mezmo whether it accepts the saved keys; records nothing")):
         command = sub.add_parser(name, help=text, allow_abbrev=False)
@@ -1371,7 +1607,8 @@ def _parser() -> argparse.ArgumentParser:
     look_first.add_argument("--governance", choices=("on", "off"))
     look_first.add_argument("--governance-credential", choices=tuple(CREDENTIAL_FLAG), help="as set takes it")
     look_first.add_argument("--keep-output-for", metavar="TOOLS", help="as set takes it")
-    gone = sub.add_parser("remove", help="Delete the settings, this host's keys and MEZMO_MCP_URL")
+    gone = sub.add_parser("remove", help="Delete the settings, this host's keys and MEZMO_MCP_URL",
+                          allow_abbrev=False)
     gone.add_argument("--here", action="store_true", help="only clear this directory's MEZMO_MCP_URL")
     look = sub.add_parser("scan", help="List what this machine could send to Mezmo; changes nothing", allow_abbrev=False)
     look.add_argument("--json", action="store_true", help="print the result as JSON")
@@ -1401,16 +1638,26 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
             if env is not None and not isinstance(env, dict):
                 raise SetupError(f"{path} has an env that isn't an object; fix it, then run setup again.")
             kept = str((env or {}).get(ms.MCP_URL_ENV) or "").strip() or None
+            if kept is None and args.here:
+                # --account alone for this directory pins the URL it uses now, from a settings file: a later change
+                # to the user default then can't move it away from the account and token it was set up with.
+                kept = settings_mcp_url(cwd)[0]
             value = None if args.default else args.mcp_url.strip() if args.mcp_url else kept
             if value is not None:
                 ms.api_base(value)
             ms.check_account(args.account)  # before any write
             plan = UrlPlan(path, cwd, args.here)
-            changed = set_env(path, {ms.MCP_URL_ENV: value})
-            after = plan.next_url() if args.here else value or ms.PRODUCTION_MCP_URL
+            after = (used_scope(cwd, False, (path, {ms.MCP_URL_ENV: value})).url if args.here
+                     else value or ms.PRODUCTION_MCP_URL)
             account, named = plan.account(args.account, after)
-            changed = set_env(path, {ms.ACCOUNT_ENV: named}) or changed
-            what = f"MEZMO_MCP_URL={value}" if value else f"no MEZMO_MCP_URL, so {after}"
+            values = {ms.MCP_URL_ENV: value, ms.ACCOUNT_ENV: named}
+            again = ["url", *(["--default"] if args.default else url_argument(value) if args.mcp_url else []),
+                     *(["--account", args.account] if args.account is not None else []),
+                     *(["--here"] if args.here else [])]
+            guard_move(cwd, path, values, move=again, terminal=again)
+            # One write: stopped between two, the directory would be on one environment with another's account.
+            changed = set_env(path, values)
+            what = f"MEZMO_MCP_URL={ms.shown_url(value)}" if value else f"no MEZMO_MCP_URL, so {ms.shown_url(after)}"
             what += (f" and MEZMO_ACCOUNT={account}" if account
                      else ", MEZMO_ACCOUNT empty to name none" if named == "" else ", no MEZMO_ACCOUNT")
             print(f"ok    {what} in {path}" + ("" if changed else ", already so"))
@@ -1458,14 +1705,22 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
                     path = local_settings_path(cwd)
                     # The environment too, the one the token was saved for: a project inheriting its URL would
                     # otherwise move with a later user-wide change, away from its token.
-                    named = {ms.ACCOUNT_ENV: scope.partition("#")[2], ms.MCP_URL_ENV: url.strip()}
+                    named = here_env(scope, url)
                     set_env(path, named)
                     shown = {**named, ms.MCP_URL_ENV: ms.shown_url(named[ms.MCP_URL_ENV])}
                     print(f"ok    {' and '.join(f'{k}={v}' for k, v in shown.items())} in {path}")
             finally:
                 mc.cleanup_key_file(args)
             return 0
-        if args.command == "set":
+        if args.command == "off":
+            if args.what == "ledger" and (args.mcp_url or args.account is not None):
+                raise SetupError("the ledger has one switch, for every environment: leave --mcp-url and --account out."
+                                 " Nothing was changed.")
+            args.governance, args.ledger = ("off", None) if args.what == "governance" else (None, "off")
+            args.governance_credential = args.keep_output_for = None
+        if args.command == "set" and args.keep_output_for is not None:
+            guard_keep_output_for(cwd, args)
+        if args.command in ("set", "off"):
             data = config()
             if args.ledger is not None:
                 data["ledger"] = args.ledger == "on"
@@ -1538,6 +1793,9 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
             ms.require_experimental("first-pipeline", "first-pipeline")
             print("[experimental: first-pipeline]", file=sys.stderr)
             return first_pipeline(args.source, args.apply, send, cwd)
+    except LeavesGovernance as refused:
+        print(refused)
+        return NEEDS_TERMINAL
     except (SetupError, ms.SettingsError, ValueError, OSError, subprocess.SubprocessError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1

@@ -1031,7 +1031,7 @@ def claude_ledger(report: Report, state: MezmoSetup) -> bool:
         report.line("skip", "Claude Code ledger", "off: Mezmo is not set up")
         return False
     if not state.ledger:
-        report.line("ok", "Claude Code ledger", "off: /mezmo:setup turned it off")
+        report.line("ok", "Claude Code ledger", "off: turn it on with /mezmo:setup ledger")
         return False
     # The personal access token, else the governance service token: the ledger hook sends either (sd:14195).
     key = codex_settings.api_key(state.host or "").value or ""

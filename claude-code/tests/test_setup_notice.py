@@ -164,7 +164,7 @@ class SetupNoticeTests(unittest.TestCase):
         self.set_up(governance=True)
         message = self.run_hook({"MEZMO_MCP_URL": "https://mcp2.use.dev.mezmo.it/mcp"})["systemMessage"]
         self.assertIn("every Bash and MCP call is blocked", message)
-        self.assertIn("/mezmo:governance-off", message)
+        self.assertIn("/mezmo:off", message)
 
     def test_an_mcp_url_with_no_api_says_how_to_fix_it(self) -> None:
         self.set_up()

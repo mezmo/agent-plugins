@@ -69,6 +69,9 @@ def read_key_file(path: pathlib.Path) -> str:
 
 
 def delete_key_file(path: pathlib.Path) -> None:
+    # Only what create-key-file made: an agent may run this unasked, and the settings and saved keys are private too.
+    if not path.parent.name.startswith("mezmo-key-") or path.name != "key":
+        raise ValueError("Only a file create-key-file made is deleted; remove another one yourself.")
     directory, fd = _private_key_fd(path)
     try:
         # Check that the path still names the opened file before unlinking.
@@ -80,11 +83,10 @@ def delete_key_file(path: pathlib.Path) -> None:
     finally:
         os.close(fd)
         os.close(directory)
-    if path.parent.name.startswith("mezmo-key-"):
-        try:
-            path.parent.rmdir()  # Only an empty helper-created directory.
-        except OSError:
-            pass
+    try:
+        path.parent.rmdir()  # Only an empty helper-created directory.
+    except OSError:
+        pass
 
 
 def key_file_main(argv: Optional[Sequence[str]] = None) -> int:

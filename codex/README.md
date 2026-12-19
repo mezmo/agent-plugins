@@ -189,7 +189,7 @@ script runs it, it asks nothing and needs a token from `--key-file` or
 | `--governance on\|off` | Turn Mezmo Governance on or off for this MCP URL's Mezmo environment only; others keep their own setting. Default: as saved, else off. Once Codex setup has run, turning it or the ledger off with no other option only saves that switch: no token prompt, nothing sent to Mezmo, nothing else changed |
 | `--governance-key-file PATH` | Read a governance service token from a private file; governance then sends it |
 | `--governance-credential pat\|service-token` | The saved token governance sends for this environment. Default: the one it sends now |
-| `--delete-key-file` | Delete the key files afterwards, on failure too |
+| `--delete-key-file` | Delete the key files afterwards, on failure too. Only a file `create-key-file` made is deleted; setup names another one for you to delete |
 | `--ledger on\|off` | Turn the ledger on or off. Default: as saved, else on |
 | `--no-ledger` | The same as `--ledger off` |
 | `--replace-mcp` | Replace a `[mcp_servers.mezmo]` setup did not write |
@@ -198,6 +198,15 @@ script runs it, it asks nothing and needs a token from `--key-file` or
 | `--preview` | List each file and key store entry setup writes (with the private file it falls back to if the keychain refuses the token), the hooks the plugin brings, and what Mezmo records (every tool call with its arguments, under your name or, with a service key alone, its service account; output only for the tools `keep_output_for` lists; in an investigation, what the agent writes between calls). Takes setup's other options, such as `--mcp-url`, `--keep-output-for`, `--ledger`, `--governance`, `--governance-credential` and the key files (which it never opens), and shows what setup writes with them: a run that only turns switches off writes `config.json` alone, and with an MCP URL that leads to no Mezmo environment, `--governance off` is for every environment. With no `--governance`, it says whether governance stays on as saved. It says which token governance sends (the one chosen or recorded, else a saved service key before the personal access token), how setup checks it, and when the other takes over. It stops where setup stops: at a `[mcp_servers.mezmo]` setup did not write, give it `--replace-mcp` too. A linked `config.toml` or `.env` is shown with the file setup writes through it. Refuses `--remove`, `--status`, `--scan` and `--delete-key-file`. Reads only: writes nothing and sends nothing. The setup skill shows it and asks before you run setup |
 | `--remove` | Delete this environment's tokens, `~/.mezmo/config.json` and the MCP entry setup wrote |
 | `--scan` | List what this machine could send to Mezmo (Kubernetes contexts, Docker containers, cloud CLI profiles, collector configs, log folders) and propose Mezmo pipeline sources. Reads only and changes nothing; prints names, paths and source types, never a value. `--json` prints it as JSON. Experimental: runs only when `MEZMO_EXPERIMENTAL` names `scan` ([flags](../README.md#experimental-demo-flags)). Like `--remove` and `--status`, it refuses a key file option and leaves the file alone |
+
+Without a terminal, setup doesn't move Codex from an environment where
+Governance is on to one where it would be off: it exits 1 and saves nothing.
+Add `--governance on` to bring Governance along, or run it in your own
+terminal. The `mezmo-setup` skill also leaves `--governance off`,
+`--ledger off` and `--remove` to you. These guard against a mistake, not
+against an agent that wants Governance off: one with a shell outside Codex's
+sandbox can run the same script with those options, open a terminal of its
+own, or edit `~/.mezmo/config.json`.
 
 A token never goes through the chat or a command line: the ledger records
 each shell command's arguments, so a token there would end up in it.
