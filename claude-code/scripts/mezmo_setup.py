@@ -668,6 +668,9 @@ def terminal_line(cwd: pathlib.Path, argv: Sequence[str]) -> str:
         shlex.quote(str(part)) for part in (sys.executable, script, *argv))
 
 
+ACCOUNT_PLACEHOLDER = "<the account>"
+
+
 def guard_move(cwd: pathlib.Path, path: pathlib.Path, values: Mapping[str, Optional[str]], move: Sequence[str],
                terminal: Sequence[str], save: Optional[str] = None) -> None:
     """Stop before values are written to the settings file PATH when that moves this directory, or the user default,
@@ -692,8 +695,18 @@ def guard_move(cwd: pathlib.Path, path: pathlib.Path, values: Mapping[str, Optio
         if answer.strip().lower() not in ("y", "yes"):
             raise SetupError("not moved. Nothing was changed.")
         return
-    there = [*url_argument(after.url, cwd), "--account", after.account or ""]
-    steps = [["set", "--governance", "on", *there], list(move)]
+    account = after.account or ""
+    move = list(move)
+    if path == local_settings_path(cwd) and not account:
+        # This directory's own token and switch: one saved for the whole environment would be every other project's
+        # there too. The person names the account; save-key checks the token is for it.
+        account = ACCOUNT_PLACEHOLDER
+        move = [part for index, part in enumerate(move)
+                if part != "--account" and (index == 0 or move[index - 1] != "--account")]
+        move[-1:-1] = ["--account", account] if move[-1] == "--here" else []
+        move += [] if "--account" in move else ["--account", account]
+    there = [*url_argument(after.url, cwd), "--account", account]
+    steps = [["set", "--governance", "on", *there], move]
     if save or not any(ms.saved_key(kind, after.scope or "").value for kind in ms.KINDS):
         steps.insert(0, ["save-key", "--kind", save or ms.PAT, "--from-clipboard", *there])
     script = os.path.abspath(__file__)  # as this run named it, so a skill's allowed-tools still match
@@ -706,6 +719,9 @@ def guard_move(cwd: pathlib.Path, path: pathlib.Path, values: Mapping[str, Optio
                      " a new private file (--key-file <path> --delete-key-file) does too.")
     lines += ["2. Move without governance. The user runs this in a terminal window of their own, where it asks first:",
               f"  {terminal_line(cwd, terminal)}"]
+    if account == ACCOUNT_PLACEHOLDER:
+        lines.append(f"Put in the account this directory's token is for in place of {ACCOUNT_PLACEHOLDER}: ask the"
+                     " user. save-key checks the token is for it.")
     if any("<the same MCP URL>" in part for part in (*there, *terminal)):
         lines.append("The MCP URL holds a query or fragment, which is never shown here: put the same MCP URL in.")
     raise LeavesGovernance("\n".join(lines))
