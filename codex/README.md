@@ -936,7 +936,7 @@ its documentation.
   command the agent runs change the governance settings. So the skills run
   only what reads (`--status`, `--preview`, `--scan`), and each command that
   writes is one you run in your terminal.
-- **Only you turn protection off.** Claude Code's `/mezmo:off` and
+- **Only you turn protection off.** Claude Code's `/mezmo:governance-off` and
   `/mezmo:remove` are commands the model can't start. Codex has no such
   command: `mezmo-off` and `mezmo-remove` are skills Codex never picks on its
   own (`allow_implicit_invocation: false`), and they hand you the command.

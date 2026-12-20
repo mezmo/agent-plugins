@@ -29,7 +29,8 @@ to run the command in their own terminal, outside Codex:
 Once Codex setup has run, either one asks for no token, sends nothing to Mezmo and changes nothing
 else, so it works while governance blocks every call (a rejected, revoked or missing token). If
 `~/.mezmo/bin/mezmo-setup` is missing, Codex setup has never run on this machine. The Claude Code
-plugin may still have set Mezmo up: turn it off there with `/mezmo:governance-off`.
+plugin may still have set Mezmo up: `/mezmo:governance-off` there turns governance off. It has no
+command for the ledger.
 
 Give the command as is, with no check first: while governance blocks every call, a check is blocked
 too.
@@ -43,7 +44,9 @@ Tell the user what the line it prints means:
 - `Mezmo Governance is off for every environment`: setup couldn't tell which environment Codex uses,
   so tool calls in every Mezmo environment, by Codex or Claude Code, run without a check.
   `$mezmo-setup` turns it back on, one environment at a time.
-- `the ledger is off`: no tool call is recorded, in any environment, by Codex or Claude Code.
-  `~/.mezmo/bin/mezmo-setup --ledger on` turns it back on.
+- `the ledger is off`: no tool call is sent to the Mezmo ledger, in any environment, by Codex or
+  Claude Code. While governance is on, its local audit log, `~/.mezmo/governance-audit.jsonl`, still
+  keeps each call with a preview of its output. `~/.mezmo/bin/mezmo-setup --ledger on` turns the
+  ledger back on.
 
 Don't run any tool here.

@@ -38,7 +38,7 @@ Add the same `--mcp-url <url>` here if the user named another environment.
 | `MCP URL: ... (from ...)`, any other source | Codex's `config.toml` points Codex at that Mezmo environment, with that environment's tokens. To move, run `$mezmo-setup` with the other environment. |
 | `not set up` | Run `$mezmo-setup`. |
 | `FAIL: ... config.json can't be read` | The ledger is off and governance blocks every call. Fix or delete `~/.mezmo/config.json`, then run `$mezmo-setup`. |
-| `ledger: off` | No tool call is recorded, by Codex or Claude Code. `~/.mezmo/bin/mezmo-setup --ledger on` turns it back on. |
+| `ledger: off` | No tool call is sent to the Mezmo ledger, by Codex or Claude Code. While governance is on, its local audit log, `~/.mezmo/governance-audit.jsonl`, still keeps each call with a preview of its output. `~/.mezmo/bin/mezmo-setup --ledger on` turns the ledger back on. |
 | `Output kept for: ...` with a warning | Say it plainly: the user added tools, so whatever they print, secrets included, is stored in the ledger, on the user's responsibility. `--keep-output-for default` undoes it. |
 | `governance for <host>: off` | Codex's tool calls in this Mezmo environment run without a check. `$mezmo-setup` turns it on. |
 | `also on for: ...` | Governance is on in those other Mezmo environments. |
@@ -47,7 +47,7 @@ Add the same `--mcp-url <url>` here if the user named another environment.
 | `... none saved` | Create a token in Mezmo under **User Preferences > Access Tokens**, then run `$mezmo-setup`. |
 | `... can't be used: ...` | The store or the key file can't be read. Tell the user the fix the line names. |
 | `governance for <host> sends: ...` | The token governance sends here. `, while it is saved` means no choice is recorded: the service key goes while it is saved, else the personal access token. |
-| `FAIL: governance is on, but ...` | Every tool call is blocked. Codex can't run setup either, so tell the user to turn governance off themselves (`$mezmo-off`), fix what the line names, then run `$mezmo-setup` again. |
+| `FAIL: governance is on, but ...` | For the environment Codex uses (no `--mcp-url`): every tool call is blocked. Codex can't run setup either, so tell the user to turn governance off themselves (`$mezmo-off`), fix what the line names, then run `$mezmo-setup` again. For an environment the user named, this session isn't blocked: fix what the line names, then run `$mezmo-setup` for that environment. |
 | `Codex MCP: not set up in ...` | The Mezmo MCP is off for Codex. Run `$mezmo-setup`. |
 | `Codex MCP: ... (not written by setup)` | Someone added a `mezmo` MCP server by hand. Setup replaces it only with `--replace-mcp`. |
 | `FAIL: the mezmo entry ... is from an older setup` | The entry sends the token to any URL a profile, a project's `.codex/config.toml` or `-c` sets for `mezmo`. Run `$mezmo-setup` again, then quit Codex completely and start it again. |
