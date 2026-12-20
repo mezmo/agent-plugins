@@ -31,7 +31,9 @@ agent and framework Mezmo supports.
 
 The Claude Code and Codex plugins can run on one personal access token.
 A Mezmo service key (`sts_...`) works too: the plugin's README says how
-to set one up. One flow serves both kinds of person; it forks only here.
+to set one up. For CI or a service, with no person, see
+[Run with no person or terminal](run-unattended.md). One flow serves both
+kinds of person; it forks only here.
 
 1. **Ask first: "Do you already have a Mezmo account?"** Never assume
    the person needs to sign up, and never skip the question.

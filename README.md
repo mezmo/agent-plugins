@@ -14,6 +14,7 @@ Mezmo's MCP server. (The Claude Code plugin needs a key first: see
 
 To get access to Mezmo Governance, see [mezmo.com/platform/governance](https://www.mezmo.com/platform/governance).
 To have an agent set it up, give it [Set up Mezmo](docs/set-up-mezmo.md).
+For CI or a service, see [Run with no person or terminal](docs/run-unattended.md).
 
 ```text
 Coding agents: Claude Code, Codex, Cursor, Gemini CLI, Antigravity CLI,
@@ -658,8 +659,7 @@ both run the hook twice. `smoke` checks only the file install; `doctor` also che
 - Codex CLI: `codex plugin marketplace add mezmo/agent-plugins`, then `codex plugin add mezmo@mezmo`, then trust all six hooks in `/hooks` (governance and ledger, for `PreToolUse` and `PostToolUse`, and the ledger for `Stop` and for `SessionStart` after a compaction).
   **Until you trust them, Codex skips the hooks without a warning and every tool runs ungoverned** (seen live on 0.163.0).
   `doctor` asks `codex app-server` for the trust state and fails when the PreToolUse hook is not trusted or changed since you trusted it.
-  For a headless setup, `codex app-server` method `hooks/list` gives each hook's key and current hash; add a
-  `[hooks.state."<key>"]` table with `trusted_hash = "<hash>"` to `$CODEX_HOME/config.toml` for each.
+  With no one to open `/hooks`, see [Run with no person or terminal](docs/run-unattended.md).
   After each plugin update, approve every hook again; until then Codex runs tools ungoverned (see [Upgrading](codex/README.md#upgrading)).
   Codex's setup adds the Mezmo MCP server with only `list_ledger_entries`, the six investigation tools and the read-only log tools on, which run without asking (see [The Mezmo MCP](codex/README.md#the-mezmo-mcp)).
 - Copilot CLI: `copilot plugin marketplace add mezmo/agent-plugins`, then `copilot plugin install mezmo-governance@mezmo`.

@@ -415,7 +415,8 @@ Headless `codex exec` skips hooks that are not trusted yet, so the tool runs
 ungoverned. Trust the hooks once in an interactive session first. For CI,
 `codex exec --dangerously-bypass-hook-trust` runs them without stored trust.
 It trusts every enabled hook, not just this one, so use it only where you
-control every hook source.
+control every hook source. The whole setup is in
+[Run with no person or terminal](../docs/run-unattended.md).
 
 To gate only some tools, change `matcher`. Examples: `Bash`, `^apply_patch$`,
 `mcp__kubernetes__.*`. `apply_patch` also matches `Edit` and `Write`. The
@@ -437,7 +438,7 @@ run `/hooks` again and trust the Mezmo hooks: Codex skips a plugin hook whose
 plugin files changed since you approved it. Use the plugin or the file
 install, not both: both run the hook twice. `doctor` checks the plugin's
 trust; `smoke` checks only the file install. For a headless setup, see
-[Codex CLI, Copilot CLI and Droid](../README.md#codex-cli-copilot-cli-and-droid).
+[Run with no person or terminal](../docs/run-unattended.md).
 
 ### Upgrading
 
