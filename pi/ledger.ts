@@ -655,7 +655,10 @@ export async function savedGovernance(
       ? { on: true, problem: "MEZMO_MCP_URL names no Mezmo API, and Mezmo Governance is on" }
       : { on: false };
   }
-  const host = governanceHost(hostKey(base));
+  // The switch and the kind are saved under governance_host (no default port); keys under the host as written
+  // (mezmo_settings.api_host), so governance_key(api_host) finds the key ledgerTarget finds.
+  const keyHost = hostKey(base);
+  const host = governanceHost(keyHost);
   if ((hosts[host] ?? hosts["*"]) !== true) {
     return { on: false };
   }
@@ -667,23 +670,23 @@ export async function savedGovernance(
   // A key that can't be read blocks with its reason; it never gives way to the other (governance_key).
   const chosen = credential(config, host);
   if (chosen !== "pat") {
-    const service = await cachedKey(store, "governance", host);
+    const service = await cachedKey(store, "governance", keyHost);
     if (service.key) {
       return { on: true, url: base + GOVERNANCE_PATH, token: service.key };
     }
     if (service.problem) {
-      return { on: true, problem: `the governance service token for ${host} can't be read: ${service.problem}` };
+      return { on: true, problem: `the governance service token for ${keyHost} can't be read: ${service.problem}` };
     }
     if (chosen === "governance") {
-      return { on: true, problem: `no governance service token for ${host} is saved; run setup again` };
+      return { on: true, problem: `no governance service token for ${keyHost} is saved; run setup again` };
     }
   }
-  const pat = await cachedKey(store, "pat", host);
+  const pat = await cachedKey(store, "pat", keyHost);
   if (pat.problem) {
-    return { on: true, problem: `the personal access token for ${host} can't be read: ${pat.problem}` };
+    return { on: true, problem: `the personal access token for ${keyHost} can't be read: ${pat.problem}` };
   }
   if (!pat.key) {
-    return { on: true, problem: `no key for Mezmo Governance in ${host} is saved; run setup again` };
+    return { on: true, problem: `no key for Mezmo Governance in ${keyHost} is saved; run setup again` };
   }
   return { on: true, url: base + GOVERNANCE_PATH, token: pat.key };
 }

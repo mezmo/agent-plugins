@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import plugin, { MezmoGovernance } from "../mezmo-governance.ts";
-import { apiBase, hostKey, ledgerTarget, savedGovernance } from "../mezmo-governance/ledger.ts";
+import { apiBase, GOVERNANCE_PATH, hostKey, ledgerTarget, savedGovernance } from "../mezmo-governance/ledger.ts";
 import { type FakeFetch, withFakeMezmo } from "./runtime.ts";
 
 // The Mezmo Ledger once ./mezmo-governance setup opencode saved a key. runtime.ts points HOME at a
@@ -250,5 +250,46 @@ test("the key host keeps the port the MCP URL writes, as Python reads it (shared
     const base = apiBase(item.mcpUrl);
     assert.ok(base, item.mcpUrl);
     assert.equal(hostKey(base), item.host, item.mcpUrl);
+  }
+});
+
+test("governance reads the key under the host setup saves it under, a written port kept (shared fixture)", async (t) => {
+  // The switch is saved under governance_host (no :443); the key under api_host (the port as written), so
+  // https://mcp.mezmo.com:443/mcp finds api.mezmo.com_443.pat, as Python's governance_key(api_host) does.
+  const root = join(dirname(new URL(import.meta.url).pathname), "..", "..");
+  const fixture = JSON.parse(readFileSync(join(root, "tools", "fixtures", "agent-ledger-keys.json"), "utf8"));
+  assert.ok(fixture.hosts.some((item: { host: string }) => item.host.endsWith(":443")));
+  const names = ["HOME", "MEZMO_MCP_URL", "MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN"];
+  const before = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  t.after(() => {
+    for (const name of names) {
+      if (before[name] === undefined) {
+        delete process.env[name];
+      } else {
+        process.env[name] = before[name];
+      }
+    }
+  });
+  delete process.env.MEZMO_GOVERNANCE_URL;
+  delete process.env.MEZMO_GOVERNANCE_TOKEN;
+  for (const item of fixture.hosts as { mcpUrl: string; host: string }[]) {
+    const home = await mkdtemp(join(tmpdir(), "mezmo-oc-gov-"));
+    await mkdir(join(home, ".mezmo", "keys"), { recursive: true, mode: 0o700 });
+    const config = {
+      key_store: "file",
+      governance: { [item.host.replace(/:443$/, "")]: true },
+      agent_mcp_urls: { opencode: item.mcpUrl },
+    };
+    await writeFile(join(home, ".mezmo", "config.json"), JSON.stringify(config));
+    const key = join(home, ".mezmo", "keys", `${item.host.replaceAll(":", "_")}.pat`);
+    await writeFile(key, `${LEDGER_KEY}\n`);
+    await chmod(key, 0o600);
+    process.env.HOME = home;
+    process.env.MEZMO_MCP_URL = item.mcpUrl;
+    assert.deepEqual(
+      await savedGovernance(undefined, "opencode"),
+      { on: true, url: `${apiBase(item.mcpUrl)}${GOVERNANCE_PATH}`, token: LEDGER_KEY },
+      item.mcpUrl,
+    );
   }
 });

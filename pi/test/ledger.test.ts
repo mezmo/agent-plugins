@@ -11,6 +11,7 @@ import {
   application,
   apiBase,
   duplicateKey,
+  GOVERNANCE_PATH,
   type LedgerCall,
   ledgerEvent,
   hostKey,
@@ -322,6 +323,39 @@ test("keys are read under the host setup saves them under (shared fixture, as Py
   });
   assert.equal(target?.key, FAKE_KEY);
   assert.equal(target?.url, "https://api.mezmo.com:443/v1/audit/events");
+});
+
+test("governance reads the key under the host setup saves it under, a written port kept (shared fixture)", async (t) => {
+  const shell = { URL: process.env.MEZMO_GOVERNANCE_URL, TOKEN: process.env.MEZMO_GOVERNANCE_TOKEN };
+  delete process.env.MEZMO_GOVERNANCE_URL;
+  delete process.env.MEZMO_GOVERNANCE_TOKEN;
+  t.after(() => {
+    for (const [name, value] of Object.entries(shell)) {
+      if (value !== undefined) {
+        process.env[`MEZMO_GOVERNANCE_${name}`] = value;
+      }
+    }
+  });
+  // The switch is saved under governance_host (no :443); the key under api_host (the port as written), so
+  // https://mcp.mezmo.com:443/mcp finds api.mezmo.com_443.pat, as Python's governance_key(api_host) does.
+  const fixture = JSON.parse(readFileSync(join(REPO, "tools", "fixtures", "agent-ledger-keys.json"), "utf8"));
+  assert.ok(fixture.hosts.some((item: { host: string }) => item.host.endsWith(":443")));
+  for (const item of fixture.hosts as { mcpUrl: string; host: string }[]) {
+    const config = {
+      key_store: "file",
+      governance: { [item.host.replace(/:443$/, "")]: true },
+      agent_mcp_urls: { pi: item.mcpUrl },
+    };
+    const home = await savedSettings(9, config, null);
+    const path = join(home, ".mezmo", "keys", `${item.host.replaceAll(":", "_")}.pat`);
+    await writeFile(path, `${FAKE_KEY}\n`);
+    await chmod(path, 0o600);
+    const found = await withHome(home, 9, () => {
+      process.env.MEZMO_MCP_URL = item.mcpUrl;
+      return savedGovernance(undefined, "pi");
+    });
+    assert.deepEqual(found, { on: true, url: `${apiBase(item.mcpUrl)}${GOVERNANCE_PATH}`, token: FAKE_KEY }, item.mcpUrl);
+  }
 });
 
 test("a key that can't be read is never passed over for the other (shared fixture, as Python chooses)", async (t) => {
