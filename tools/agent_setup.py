@@ -22,7 +22,6 @@ import hashlib
 import io
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -421,21 +420,16 @@ def opencode_split(url: str, host: str, store: Optional[str]) -> Optional[str]:
         # As the plugin gets them: {env:NAME} as OpenCode's service has it, which lacks the shell's exports.
         governance = doctor.opencode_value(options.get("MEZMO_GOVERNANCE_URL"))
         token = doctor.opencode_value(options.get("MEZMO_GOVERNANCE_TOKEN"))
-        for name in ("MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN"):
-            unset = unset_variable(options.get(name))
-            if unset is not None:
-                # ledger.ts counts an option given whatever its value, and the client blocks the empty one.
-                return (f"OpenCode's plugin options in {path} set {name} to {{env:{unset}}}, and {unset} is not"
-                        " set (or is empty) here, so OpenCode reads the option as empty and blocks every call. Set"
-                        f" {unset} where OpenCode runs, or remove MEZMO_GOVERNANCE_URL and MEZMO_GOVERNANCE_TOKEN"
-                        " from that entry's options, then run setup again")
-        if not option_set(governance) and not option_set(token):
+        # Given, whatever the value: the plugin then reads the options, an {env:} the service lacks as "", and the
+        # client blocks that (ledger.ts variablesSet; doctor.opencode_governance_options).
+        if not doctor.opencode_governance_options(options):
             continue
         # Either option set takes over from the saved settings (ledger.ts variablesSet), so the plugin then needs
         # both, and a token file OpenCode can read (sd:14503): else it blocks every call after setup said ok.
         missing = opencode_token_problem(token, path)
         if not option_set(governance) or missing:
-            lacks = "MEZMO_GOVERNANCE_URL" if not option_set(governance) else f"a usable token: {missing}"
+            lacks = ("MEZMO_GOVERNANCE_URL, which is unset or names an {env:} variable OpenCode's service lacks"
+                     if not option_set(governance) else f"a usable token: {missing}")
             return (f"OpenCode's mezmo-governance plugin entry in {path} sets plugin options that take over from"
                     f" what setup saves, but it lacks {lacks}, so OpenCode would block every call. Remove"
                     " MEZMO_GOVERNANCE_URL and MEZMO_GOVERNANCE_TOKEN from that entry's options, or set both,"
@@ -446,12 +440,6 @@ def opencode_split(url: str, host: str, store: Optional[str]) -> Optional[str]:
                     f" {shown}. Remove MEZMO_GOVERNANCE_URL and MEZMO_GOVERNANCE_TOKEN from those options, or"
                     " run setup for that environment, then run setup again")
     return None
-
-
-def unset_variable(value: Any) -> Optional[str]:
-    """The first {env:NAME} in the option VALUE whose variable is unset or empty in setup's environment, else None."""
-    names = re.findall(r"\{env:([^}]+)\}", value) if isinstance(value, str) else []
-    return next((name for name in names if not os.environ.get(name)), None)
 
 
 def option_set(value: Any) -> bool:

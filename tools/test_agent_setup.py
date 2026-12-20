@@ -349,10 +349,11 @@ class SetupTests(unittest.TestCase):
                 self.assertNotIn("sts_fake-option-token-0008", out + err)
                 self.assertNotIn("sts_fake-shell-token-0012", out + err)
 
-    def test_opencode_options_naming_an_unset_variable_are_refused(self) -> None:
-        # Options of {env:MEZMO_GOVERNANCE_*} with the variable unset (or empty) resolve to "" where OpenCode runs;
-        # ledger.ts counts an option given whatever its value and the client blocks the empty URL, so every call
-        # was blocked after a setup that said ok. Setup refuses before any write, naming the option and variable.
+    def test_opencode_options_naming_a_variable_the_service_lacks_are_refused(self) -> None:
+        # Options of {env:MEZMO_GOVERNANCE_*} resolve to "" in OpenCode's background service, which never has those
+        # variables (doctor.OPENCODE_SERVICE_VARIABLES), whether or not this shell exports them. ledger.ts counts an
+        # option given whatever its value and the client blocks the empty URL, so every call was blocked after a
+        # setup that said ok. Setup refuses before any write, naming the option.
         stand_in = cli.Installer(lambda: None, list, list, "")
         self.patch(cli, "INSTALLERS", {**cli.INSTALLERS, "opencode": stand_in})
         self.save({"key_store": mezmo_settings.KEY_FILE})
@@ -361,19 +362,21 @@ class SetupTests(unittest.TestCase):
         options = {"MEZMO_GOVERNANCE_URL": "{env:MEZMO_GOVERNANCE_URL}",
                    "MEZMO_GOVERNANCE_TOKEN": "{env:MEZMO_GOVERNANCE_TOKEN}"}
         path.write_text(json.dumps({"plugins": [{"package": "./mezmo-governance", "options": options}]}))
-        for value in (None, ""):
-            with self.subTest(variable=value):
-                environment = mock.patch.dict(os.environ, {"MEZMO_GOVERNANCE_URL": value or "", "MEZMO_GOVERNANCE_TOKEN": value or ""})
+        for shell in ("unset", "empty", "exported"):
+            with self.subTest(shell=shell):
+                environment = mock.patch.dict(os.environ)
                 environment.start()
                 self.addCleanup(environment.stop)
-                if value is None:
-                    del os.environ["MEZMO_GOVERNANCE_URL"], os.environ["MEZMO_GOVERNANCE_TOKEN"]
+                for name in ("MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN"):
+                    os.environ.pop(name, None)
+                    if shell != "unset":
+                        os.environ[name] = "" if shell == "empty" else f"http://{self.host}/exported"
                 before = tree(self.home)
                 self.typed.append(FAKE_TOKEN)
                 code, out, err = self.setup("opencode", "--governance", "off")
                 self.assertEqual(code, 1, out + err)
-                self.assertIn("MEZMO_GOVERNANCE_URL", err)
-                self.assertIn("not set", err)
+                self.assertIn("lacks MEZMO_GOVERNANCE_URL", err)
+                self.assertIn("service lacks", err)
                 self.assertIn("Nothing was saved or changed.", err)
                 self.assertEqual(tree(self.home), before)
                 self.assertNotIn(FAKE_TOKEN, out + err)
