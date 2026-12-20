@@ -1076,13 +1076,24 @@ def ledger_removal(name: str) -> list:
     return [step for path in mine for step in hook_removal(path, folder)]
 
 
+def ledger_refresh(name: str) -> list:
+    """A step to bring the Ledger copies setup NAME wrote up to this repository's, as the hook is: none before setup."""
+    folder = agent_setup.hook_folder(name) if name in agent_setup.AGENTS else None
+    if folder is None or not (folder / agent_setup.LEDGER_RECORD).is_file():
+        return []
+    if not any(differs(folder / source.name, source.read_bytes()) for source in agent_setup.LEDGER_SOURCES):
+        return []
+    return [Step(f"update the Ledger copies in {shown(folder)}", (), lambda: agent_setup.copy_ledger_files(name))]
+
+
 def change(verb: str, names: list, dry_run: bool, hints: bool = True) -> int:
     """Install or uninstall each agent's hook. hints prints the closing next steps: setup prints its own."""
     failed = False
     for name in names:
         installer = INSTALLERS[name]
         try:
-            steps = installer.install() if verb == "install" else ledger_removal(name) + installer.uninstall()
+            steps = (installer.install() + ledger_refresh(name) if verb == "install"
+                     else ledger_removal(name) + installer.uninstall())
         except (doctor.Unknown, Failure) as error:
             print(f"FAIL  {name}: {error}", flush=True)
             failed = True
