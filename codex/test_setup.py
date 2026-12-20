@@ -2907,6 +2907,14 @@ class ScanTests(unittest.TestCase):
 
 
 class SkillTests(unittest.TestCase):
+    def test_the_session_check_names_a_tool_setup_turns_on(self):
+        # A tool setup never enables can't be in the session, so the check would always fail.
+        text = (ADAPTER_DIR / "skills" / "mezmo-test" / "SKILL.md").read_text(encoding="utf-8")
+        named = re.findall(r"named\s+`(\w+)`", text)
+        self.assertTrue(named)
+        for name in named:
+            self.assertIn(name, mezmo_setup.MCP_TOOLS)
+
     def skills(self) -> dict:
         manifest = json.loads((ADAPTER_DIR / ".codex-plugin" / "plugin.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["skills"], "./skills/")

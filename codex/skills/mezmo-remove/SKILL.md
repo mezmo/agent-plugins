@@ -21,8 +21,8 @@ Mezmo environment Codex uses now, the `[mcp_servers.mezmo]` table setup wrote, a
 added to Codex's `.env`. It backs up `config.toml` first and prints where. Tokens saved for other
 Mezmo environments stay. A table setup did not write stays too: it says so.
 
-If `~/.mezmo/bin/mezmo-setup` is missing, setup has never run on this machine: there is nothing to
-remove.
+If `~/.mezmo/bin/mezmo-setup` is missing, Codex setup has never run on this machine. The Claude Code
+plugin may still have set Mezmo up: remove it there with `/mezmo:remove`.
 
 ## Tell the user
 

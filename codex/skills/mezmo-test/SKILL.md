@@ -27,12 +27,15 @@ terminal, outside Codex:
 ~/.mezmo/bin/mezmo-setup --status
 ```
 
+Add the same `--mcp-url <url>` here if the user named another environment.
+
 ## 2. Explain the results
 
 | What you see | What to tell the user |
 | --- | --- |
 | `MCP URL: ... (default, nothing saved)` | Production. Every call goes to `api.mezmo.com`. |
-| `MCP URL: ... (from ...)` | Codex's `config.toml` points Codex at that Mezmo environment, with that environment's tokens. To move, run `$mezmo-setup` with the other environment. |
+| `MCP URL: ... (from --mcp-url)` | The environment the user named. It shows only what is saved for it; Codex still uses the one in its `config.toml`, and step 3 checks that one. To move, run `$mezmo-setup` with the other environment. |
+| `MCP URL: ... (from ...)`, any other source | Codex's `config.toml` points Codex at that Mezmo environment, with that environment's tokens. To move, run `$mezmo-setup` with the other environment. |
 | `not set up` | Run `$mezmo-setup`. |
 | `FAIL: ... config.json can't be read` | The ledger is off and governance blocks every call. Fix or delete `~/.mezmo/config.json`, then run `$mezmo-setup`. |
 | `ledger: off` | No tool call is recorded, by Codex or Claude Code. `~/.mezmo/bin/mezmo-setup --ledger on` turns it back on. |
@@ -47,12 +50,13 @@ terminal, outside Codex:
 | `FAIL: governance is on, but ...` | Every tool call is blocked. Codex can't run setup either, so tell the user to turn governance off themselves (`$mezmo-off`), fix what the line names, then run `$mezmo-setup` again. |
 | `Codex MCP: not set up in ...` | The Mezmo MCP is off for Codex. Run `$mezmo-setup`. |
 | `Codex MCP: ... (not written by setup)` | Someone added a `mezmo` MCP server by hand. Setup replaces it only with `--replace-mcp`. |
-| `FAIL: the mezmo entry ... is from an older setup` or `doesn't set MEZMO_CODEX_HELPER` | The Mezmo MCP gets no token. Run `$mezmo-setup` again, then quit Codex completely and start it again. |
+| `FAIL: the mezmo entry ... is from an older setup` | The entry sends the token to any URL a profile, a project's `.codex/config.toml` or `-c` sets for `mezmo`. Run `$mezmo-setup` again, then quit Codex completely and start it again. |
+| `FAIL: ... doesn't set MEZMO_CODEX_HELPER` | The Mezmo MCP gets no token. Run `$mezmo-setup` again, then quit Codex completely and start it again. |
 
 ## 3. Check the session
 
 1. Check whether this session has the Mezmo MCP tools: whether a tool of the `mezmo` MCP server named
-   `get_ledger_investigation` is among your tools. Don't call it. If not, tell the user to quit Codex
+   `get_investigation` is among your tools. Don't call it. If not, tell the user to quit Codex
    completely and start it again, then trust the Mezmo hooks in `/hooks`.
 2. If the workspace is a clone of the plugin's repository (it has a `mezmo-governance` script at its
    root), run `./mezmo-governance doctor codex` there: it checks the hooks' trust, the tokens, the
