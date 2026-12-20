@@ -869,6 +869,20 @@ class LedgerFixtureTests(unittest.TestCase):
             with self.subTest(case=case["name"]):
                 self.assertEqual(python_event(case["input"]), case["event"])
 
+    def test_the_targets_are_what_python_resolves(self) -> None:
+        # tools/fixtures/agent-ledger-targets.json: what Codex's resolve_target makes of a Bash command. Pi's and
+        # OpenCode's ledger.ts must read their own shell tool the same (pi/test/ledger.test.ts).
+        sys.path.insert(0, str(REPO / "codex"))
+        import mezmo_ledger_hook
+
+        cases = json.loads((FIXTURE.parent / "agent-ledger-targets.json").read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(cases), 18)
+        for case in cases:
+            command = case["command"] + (" " + "x" * case["pad"] if "pad" in case else "")
+            with self.subTest(case=case["name"]):
+                self.assertEqual(mezmo_ledger_hook.resolve_target(mezmo_ledger_hook.AGENT, "Bash", {"command": command}),
+                                 (case["target"], case["access"]))
+
 
 KEYS_FIXTURE = REPO / "tools" / "fixtures" / "agent-ledger-keys.json"
 

@@ -26,8 +26,44 @@ const MAX_INTENT_COMMAND_CHARACTERS = 80;
 const MAX_LEDGER_JSON_CHARACTERS = 4096;
 const MAX_LEDGER_MESSAGE_CHARACTERS = 200;
 const LEDGER_ENDINGS: Record<string, string> = { failed: "failed", no_result: "no result reported", not_run: "not run" };
+// What resolveTarget reads, as codex/mezmo_ledger_hook.py's resolve_target: demo only, until there is a
+// service catalog.
 const DEMO_DEFAULT_ENV = "prod";
 const DEMO_TARGETS: Record<string, string> = { checkout: "checkout/prod" };
+// Each agent's own shell tools, whose `command` is read as Codex reads Bash's: OpenCode 1.x names its
+// shell tool bash, 2.x shell. The governance side's shellCommandField splits the same tools.
+const SHELL_TOOLS: Record<string, string[]> = { opencode: ["bash", "shell"], pi: ["bash"] };
+const KUBECTL_FILE_FLAGS = ["--filename", "--kustomize", "-f", "-k"];
+const KUBECTL_KINDS = [
+  "deploy", "deployment", "deployments", "service", "services", "statefulset", "statefulsets", "sts", "svc",
+];
+const KUBECTL_READ_ROLLOUTS = ["history", "status"];
+const KUBECTL_SERVICE_TYPES = ["clusterip", "externalname", "loadbalancer", "nodeport"];
+const KUBECTL_TARGET_VALUE_FLAGS = [
+  "--clusterip", "--external-name", "--field-selector", "--label-columns", "--node-port", "--output",
+  "--selector", "--sort-by", "--tcp", "--template", "--templatefile", "-l", "-o",
+];
+const KUBECTL_VALUE_FLAGS = [
+  "--as", "--as-group", "--as-uid", "--as-user-extra", "--cache-dir", "--certificate-authority",
+  "--client-certificate", "--client-key", "--cluster", "--context", "--kubeconfig", "--kuberc",
+  "--log-flush-frequency", "--namespace", "--password", "--profile", "--profile-output",
+  "--request-timeout", "--server", "--tls-server-name", "--token", "--user", "--username", "--v",
+  "--vmodule", "-n", "-s", "-v",
+];
+const KUBECTL_WRITE_VERBS = [
+  "annotate", "apply", "create", "delete", "drain", "edit", "label", "patch", "replace", "restart",
+  "rollout", "scale", "set", "taint",
+];
+// Above this many code points, commandWords splits as UNQUOTED_WORD does, as Python skips shlex.
+const MAX_SHLEX_CHARACTERS = 100_000;
+const SHELL_PUNCTUATION = "();<>|&\n";
+// Python's str.isspace() characters, and a word shlex doesn't read: a run of SHELL_PUNCTUATION, or
+// of other characters that aren't whitespace.
+const PY_SPACE = /[\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/u;
+// Python's str.strip().
+const PY_STRIP = new RegExp(`^${PY_SPACE.source}+|${PY_SPACE.source}+$`, "gu");
+const UNQUOTED_WORD =
+  /[();<>|&\n]+|[^\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000();<>|&\n]+/gu;
 const MCP_ENV_ARGUMENTS = ["env", "environment", "namespace"];
 const MCP_READ_PREFIXES = ["describe", "fetch", "find", "get", "list", "query", "read", "search", "show", "watch"];
 const MCP_SERVICE_ARGUMENTS = ["service", "service_name"];
@@ -143,7 +179,7 @@ function outputText(value: unknown): string {
 }
 
 function plainName(value: unknown): string | null {
-  const name = typeof value === "string" ? value.trim().toLowerCase() : "";
+  const name = typeof value === "string" ? value.replace(PY_STRIP, "").toLowerCase() : "";
   return PLAIN_NAME.test(name) && !/^\d+$/.test(name) ? name : null;
 }
 
@@ -189,8 +225,259 @@ function mcpTarget(args: Record<string, unknown>, name: string): string {
   return `${service}/${env || DEMO_DEFAULT_ENV}`;
 }
 
-// (target, access): the TypeScript agents' own tools are never Codex's Bash, so only an MCP call
-// has a target.
+// The words shlex.shlex(command, posix=True, punctuation_chars=SHELL_PUNCTUATION) gives, with
+// whitespace " \t\r", whitespace_split and no commenters. Throws where shlex raises ValueError.
+function shlexWords(command: string): string[] {
+  const words: string[] = [];
+  let state: string | null = " ";
+  let position = 0;
+  let pushed = "";
+  for (;;) {
+    let token = "";
+    let quoted = false;
+    let escapedState = " ";
+    for (;;) {
+      const next = pushed || (command[position] ?? "");
+      if (pushed) {
+        pushed = "";
+      } else if (next) {
+        position += 1;
+      }
+      const space = next === " " || next === "\t" || next === "\r";
+      if (state === null) {
+        break;
+      } else if (state === " ") {
+        if (!next) {
+          state = null;
+          break;
+        } else if (space) {
+          continue;
+        } else if (next === "\\") {
+          [escapedState, state] = ["a", next];
+        } else if (SHELL_PUNCTUATION.includes(next)) {
+          [token, state] = [next, "c"];
+        } else if (next === "'" || next === '"') {
+          state = next;
+        } else {
+          [token, state] = [next, "a"];
+        }
+      } else if (state === "'" || state === '"') {
+        quoted = true;
+        if (!next) {
+          throw new Error("No closing quotation");
+        } else if (next === state) {
+          state = "a";
+        } else if (next === "\\" && state === '"') {
+          [escapedState, state] = [state, next];
+        } else {
+          token += next;
+        }
+      } else if (state === "\\") {
+        if (!next) {
+          throw new Error("No escaped character");
+        }
+        // Inside double quotes only the quote and the backslash itself are escaped.
+        if (escapedState === '"' && next !== "\\" && next !== '"') {
+          token += "\\";
+        }
+        token += next;
+        state = escapedState;
+      } else if (!next) {
+        state = null;
+        break;
+      } else if (space) {
+        state = " ";
+        if (token || quoted) {
+          break;
+        }
+      } else if (state === "c") {
+        if (SHELL_PUNCTUATION.includes(next)) {
+          token += next;
+        } else {
+          [pushed, state] = [next, " "];
+          break;
+        }
+      } else if (next === "'" || next === '"') {
+        state = next;
+      } else if (next === "\\") {
+        [escapedState, state] = ["a", next];
+      } else if (!SHELL_PUNCTUATION.includes(next)) {
+        token += next;
+      } else {
+        [pushed, state] = [next, " "];
+        if (token || quoted) {
+          break;
+        }
+      }
+    }
+    if (!token && !quoted) {
+      return words;
+    }
+    words.push(token);
+  }
+}
+
+// `command` without unquoted shell comments, keeping newlines and quoted strings.
+function withoutShellComments(command: string): string {
+  let result = "";
+  let escaped = false;
+  let quote: string | null = null;
+  let start = true;
+  let position = 0;
+  while (position < command.length) {
+    const character = command[position];
+    position += 1;
+    if (escaped) {
+      result += character;
+      [escaped, start] = [false, false];
+      continue;
+    }
+    if (character === "\\" && quote !== "'") {
+      result += character;
+      [escaped, start] = [true, false];
+      continue;
+    }
+    if (quote === null && character === "#" && start) {
+      while (position < command.length && command[position] !== "\n") {
+        position += 1;
+      }
+      continue;
+    }
+    result += character;
+    if (quote !== null) {
+      quote = character === quote ? null : quote;
+    } else if (character === "'" || character === '"') {
+      [quote, start] = [character, false];
+    } else {
+      start = SHELL_PUNCTUATION.includes(character) || PY_SPACE.test(character);
+    }
+  }
+  return result;
+}
+
+// The command's words; each run of shell punctuation, newlines included, is its own word. A command
+// shlex can't read, or a long one, splits as UNQUOTED_WORD says, its quotes left in.
+function commandWords(command: string): string[] {
+  const text = withoutShellComments(command).replaceAll("\\\r\n", "").replaceAll("\\\n", "");
+  if ([...text].length <= MAX_SHLEX_CHARACTERS) {
+    try {
+      return shlexWords(text);
+    } catch {
+      // An unclosed quote, or a backslash at the end.
+    }
+  }
+  return text.match(UNQUOTED_WORD) ?? [];
+}
+
+// The words of each kubectl call, from `kubectl` to the next punctuation word or kubectl.
+function kubectlCalls(words: string[]): string[][] {
+  const calls: string[][] = [];
+  let call: string[] | null = null;
+  for (const word of words) {
+    if (word.slice(word.lastIndexOf("/") + 1) === "kubectl") {
+      call = [];
+      calls.push(call);
+    } else if (word !== "" && SHELL_PUNCTUATION.includes(word[0])) {
+      call = null;
+    } else {
+      call?.push(word);
+    }
+  }
+  return calls;
+}
+
+// [namespace, rest] for one call: rest without KUBECTL_VALUE_FLAGS and their values, up to a `--`
+// after the verb. namespace is null when no flag gives one, "" when one can't be read; the last wins.
+function kubectlParts(words: string[]): [string | null, string[]] {
+  let namespace: string | null = null;
+  const rest: string[] = [];
+  let hasVerb = false;
+  let position = 0;
+  while (position < words.length) {
+    const word = words[position];
+    position += 1;
+    let value: string | null = null;
+    if (word === "--") {
+      if (hasVerb) {
+        break;
+      }
+    } else if (word === "-n" || word === "--namespace") {
+      value = words[position] ?? "";
+      position += 1;
+    } else if (word.startsWith("-n=") || word.startsWith("--namespace=")) {
+      value = word.slice(word.indexOf("=") + 1);
+    } else if (word.startsWith("-n")) {
+      value = word.slice(2);
+    } else if (KUBECTL_VALUE_FLAGS.includes(word)) {
+      position += 1;
+    } else {
+      rest.push(word);
+      hasVerb ||= !word.startsWith("-");
+    }
+    if (value !== null) {
+      namespace = plainName(value) ?? "";
+    }
+  }
+  return [namespace, rest];
+}
+
+function kubectlAccess(rest: string[]): string {
+  const plain = rest.filter((word) => !word.startsWith("-"));
+  if (!plain.length || !KUBECTL_WRITE_VERBS.includes(plain[0])) {
+    return "read";
+  }
+  return plain[0] === "rollout" && KUBECTL_READ_ROLLOUTS.includes(plain[1] ?? "") ? "read" : "write";
+}
+
+// One call's target: null when it names no service, "unknown" when its namespace can't be read.
+function kubectlTarget(namespace: string | null, rest: string[]): string | null {
+  const found = rest.findIndex((word) => !word.startsWith("-"));
+  const verb = found < 0 ? rest.length : found;
+  const after = rest.slice(verb + 1);
+  // In `logs`, `-f` means follow; elsewhere a file flag's value is never a service.
+  const fileFlags = rest[verb] === "logs" ? [] : KUBECTL_FILE_FLAGS;
+  const words = after.map((word, index) => (index > 0 && fileFlags.includes(after[index - 1]) ? "" : word));
+  // Without flags and the values of those that can sit between kind and name.
+  const targetWords: string[] = [];
+  for (let index = 0; index < words.length; index += 1) {
+    if (KUBECTL_TARGET_VALUE_FLAGS.includes(words[index])) {
+      index += 1;
+    } else if (!words[index].startsWith("-")) {
+      targetWords.push(words[index]);
+    }
+  }
+  // In `create service clusterip payments`, the service type sits between kind and name.
+  if (rest[verb] === "create" && ["service", "svc"].includes(targetWords[0]) &&
+    KUBECTL_SERVICE_TYPES.includes(targetWords[1] ?? "")) {
+    targetWords.splice(1, 1);
+  }
+  // `deploy/checkout` anywhere comes before `deploy checkout`.
+  const named = targetWords.map((word) => {
+    const slash = word.indexOf("/");
+    return slash < 0 ? [word, ""] : [word.slice(0, slash), word.slice(slash + 1)];
+  });
+  targetWords.slice(1).forEach((name, index) => {
+    if (!targetWords[index].includes("/")) {
+      named.push([targetWords[index], name]);
+    }
+  });
+  let service = named
+    .filter(([kind]) => KUBECTL_KINDS.includes(kind.toLowerCase().split(".")[0]))
+    .map(([, name]) => plainName(name))
+    .find(Boolean) ?? null;
+  let env = "";
+  if (service === null) {
+    [service, env] = demoTarget(after);
+  }
+  if (service === null) {
+    return null;
+  }
+  return namespace === "" ? "unknown" : `${service}/${namespace || env || DEMO_DEFAULT_ENV}`;
+}
+
+// (target, access) as Codex's resolve_target: the agent's own shell tool reads as Codex's Bash, an
+// MCP call by its name and arguments, any other built-in is ("unknown", "read"). Never throws; on
+// an error the target is "unknown" and the access what was worked out before it.
 function resolveTarget(agent: string, namespace: string, name: string, args: Record<string, unknown>): [string, string] {
   let access = "read";
   try {
@@ -198,7 +485,16 @@ function resolveTarget(agent: string, namespace: string, name: string, args: Rec
       access = mcpAccess(name);
       return [mcpTarget(args, name), access];
     }
-    return ["unknown", access];
+    const command = args.command;
+    if (!SHELL_TOOLS[agent]?.includes(name) || typeof command !== "string") {
+      return ["unknown", access];
+    }
+    const calls = kubectlCalls(commandWords(command)).map((call) => kubectlParts(call));
+    const writes = calls.filter(([, rest]) => kubectlAccess(rest) === "write");
+    access = writes.length ? "write" : "read";
+    // A reading call never lends its service to a write.
+    const targets = (writes.length ? writes : calls).map(([ns, rest]) => kubectlTarget(ns, rest));
+    return [targets.find(Boolean) ?? "unknown", access];
   } catch {
     return ["unknown", access];
   }

@@ -40,6 +40,33 @@ test("each event matches the one Codex's Python ledger_event builds (shared fixt
   }
 });
 
+const TARGETS = join(REPO, "tools", "fixtures", "agent-ledger-targets.json");
+type TargetCase = { name: string; command: string; pad?: number; target: string; access: string };
+
+// The (target, access) of one built-in call, as its event records them.
+function shellTarget(agent: string, name: string, command: string): [unknown, unknown] {
+  const identity = { decisionId: "d", requestId: "r", sessionId: "s" };
+  const call = { agent, kind: "started", namespace: agent, name, toolName: name, arguments: { command }, identity };
+  const { extra } = ledgerEvent({ ...call, governed: true } as LedgerCall) as { extra: Record<string, unknown> };
+  return [extra.target, extra.access];
+}
+
+test("Pi's bash reads kubectl as Codex's Python resolve_target does (shared fixture)", (t) => {
+  if (!existsSync(TARGETS)) {
+    t.skip("the fixture needs the whole repository");
+    return;
+  }
+  const cases = JSON.parse(readFileSync(TARGETS, "utf8")) as TargetCase[];
+  assert.ok(cases.length >= 18);
+  for (const { name, command, pad, target, access } of cases) {
+    const full = pad ? `${command} ${"x".repeat(pad)}` : command;
+    assert.deepEqual(shellTarget("pi", "bash", full), [target, access], name);
+  }
+  // Only the agent's own shell tool is read: Pi has no shell tool named shell.
+  assert.deepEqual(shellTarget("pi", "shell", "kubectl delete deploy checkout"), ["unknown", "read"]);
+  assert.deepEqual(shellTarget("pi", "read", "kubectl delete deploy checkout"), ["unknown", "read"]);
+});
+
 test("the application is named for the agent", () => {
   assert.equal(application("pi"), "mezmo-pi-plugin");
   assert.equal(application("opencode"), "mezmo-opencode-plugin");

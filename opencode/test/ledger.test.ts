@@ -6,7 +6,15 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import plugin, { MezmoGovernance } from "../mezmo-governance.ts";
-import { apiBase, GOVERNANCE_PATH, hostKey, ledgerTarget, savedGovernance } from "../mezmo-governance/ledger.ts";
+import {
+  apiBase,
+  GOVERNANCE_PATH,
+  hostKey,
+  type LedgerCall,
+  ledgerEvent,
+  ledgerTarget,
+  savedGovernance,
+} from "../mezmo-governance/ledger.ts";
 import { type FakeFetch, withFakeMezmo } from "./runtime.ts";
 
 // The Mezmo Ledger once ./mezmo-governance setup opencode saved a key. runtime.ts points HOME at a
@@ -281,6 +289,27 @@ test("governance off in the saved settings: no authorize, and neither event clai
       assert.equal(event.extra.decision_id, undefined, version);
     }
   }
+});
+
+test("OpenCode's shell tools read kubectl as Codex's Python resolve_target does (shared fixture)", () => {
+  // tools/fixtures/agent-ledger-targets.json; tools/test_agent_ledger.py checks Python against the same rows.
+  const root = join(dirname(new URL(import.meta.url).pathname), "..", "..");
+  const cases = JSON.parse(readFileSync(join(root, "tools", "fixtures", "agent-ledger-targets.json"), "utf8"));
+  assert.ok(cases.length >= 18);
+  const identity = { decisionId: "d", requestId: "r", sessionId: "s" };
+  const resolved = (name: string, command: string) => {
+    const call = { agent: "opencode", kind: "started", namespace: "opencode", name, toolName: name, identity };
+    const { extra } = ledgerEvent({ ...call, arguments: { command }, governed: true } as LedgerCall) as any;
+    return [extra.target, extra.access];
+  };
+  // OpenCode 1.x names its shell tool bash, 2.x shell.
+  for (const tool of ["bash", "shell"]) {
+    for (const item of cases as { name: string; command: string; pad?: number; target: string; access: string }[]) {
+      const command = item.pad ? `${item.command} ${"x".repeat(item.pad)}` : item.command;
+      assert.deepEqual(resolved(tool, command), [item.target, item.access], `${tool}: ${item.name}`);
+    }
+  }
+  assert.deepEqual(resolved("read", "kubectl delete deploy checkout"), ["unknown", "read"]);
 });
 
 test("the key host keeps the port the MCP URL writes, as Python reads it (shared fixture)", () => {
