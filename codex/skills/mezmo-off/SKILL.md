@@ -28,9 +28,10 @@ to run the command in their own terminal, outside Codex:
 
 Once Codex setup has run, either one asks for no token, sends nothing to Mezmo and changes nothing
 else, so it works while governance blocks every call (a rejected, revoked or missing token). If
-`~/.mezmo/bin/mezmo-setup` is missing, Codex setup has never run on this machine. The Claude Code
-plugin may still have set Mezmo up: `/mezmo:governance-off` there turns governance off. It has no
-command for the ledger.
+`~/.mezmo/bin/mezmo-setup` is missing, give the same command with
+`python3 "<plugin root>/mezmo_setup.py"` in its place: setup goes on when it can't write that
+launcher. `<plugin root>` is the folder two levels above this file's folder (this file is
+`<plugin root>/skills/mezmo-off/SKILL.md`): write its absolute path, quoted.
 
 Give the command as is, with no check first: while governance blocks every call, a check is blocked
 too.

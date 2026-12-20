@@ -21,8 +21,10 @@ Mezmo environment Codex uses now, the `[mcp_servers.mezmo]` table setup wrote, a
 added to Codex's `.env`. It backs up `config.toml` first and prints where. Tokens saved for other
 Mezmo environments stay. A table setup did not write stays too: it says so.
 
-If `~/.mezmo/bin/mezmo-setup` is missing, Codex setup has never run on this machine. The Claude Code
-plugin may still have set Mezmo up: remove it there with `/mezmo:remove`.
+If `~/.mezmo/bin/mezmo-setup` is missing, give the same command with
+`python3 "<plugin root>/mezmo_setup.py"` in its place: setup goes on when it can't write that
+launcher. `<plugin root>` is the folder two levels above this file's folder (this file is
+`<plugin root>/skills/mezmo-remove/SKILL.md`): write its absolute path, quoted.
 
 ## Tell the user
 
