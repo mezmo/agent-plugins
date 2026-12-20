@@ -20,17 +20,17 @@ From a clone of this repository at the version you want:
 # Claude Code
 claude plugin marketplace add "$PWD"
 claude plugin install mezmo@mezmo
-python3 claude-code/scripts/mezmo_setup.py save-key --kind governance --key-file <path>
+python3 claude-code/scripts/mezmo_setup.py save-key --kind governance --key-file <path> --delete-key-file
 claude -p "..."
 
 # Codex
 codex plugin marketplace add "$PWD"
 codex plugin add mezmo@mezmo
-python3 codex/mezmo_setup.py --governance-key-file <path> --ledger on --governance off
+python3 codex/mezmo_setup.py --governance-key-file <path> --delete-key-file --ledger on --governance off
 codex exec --dangerously-bypass-hook-trust "..."
 ```
 
-Delete the key file after setup: `rm -f <path>`. Setup saves the key in the
+`--delete-key-file` deletes the key file even when setup fails. Setup saves the key in the
 Keychain or with `secret-tool` where there is one, else in a 0600 file under
 `~/.mezmo/keys/`. Keep that home folder until the agent has run.
 
