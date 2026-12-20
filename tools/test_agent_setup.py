@@ -557,6 +557,10 @@ class SetupTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as shown:
             self.assertEqual(cli.main(["install", "cursor"]), 0, shown.getvalue())
         self.assertEqual(copy.read_bytes(), (cli.REPO / "codex" / "mezmo_settings.py").read_bytes())
+        copy.unlink()  # a copy deleted by hand comes back too
+        with contextlib.redirect_stdout(io.StringIO()) as shown:
+            self.assertEqual(cli.main(["install", "cursor"]), 0, shown.getvalue())
+        self.assertEqual(copy.read_bytes(), (cli.REPO / "codex" / "mezmo_settings.py").read_bytes())
 
     def test_setup_cursor_is_no_consent_for_pi_or_opencode(self) -> None:
         # setup cursor turns the Ledger on; Pi and OpenCode, installed but never set up, send no tool call to the

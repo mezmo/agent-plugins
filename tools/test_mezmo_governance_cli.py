@@ -435,6 +435,24 @@ class InstallTests(CliTestCase):
         self.assertEqual(self.cli("uninstall", "codex").returncode, 0)
         self.assertEqual(json.loads(path.read_text()), ORIGINALS["codex"]["codex/hooks.json"])
 
+    def test_install_adds_the_ending_events_to_a_pre_call_only_install(self) -> None:
+        # main's install wrote only the pre-call entry; install must add the Ledger's ending events, not stop there.
+        for agent, relative, keep in (("cursor", "home/.cursor/hooks.json", None),
+                                      ("antigravity", "home/.gemini/config/hooks.json", "mezmo-governance")):
+            with self.subTest(agent=agent):
+                self.assertEqual(self.cli("install", agent).returncode, 0)
+                path = self.tmp / relative
+                config = json.loads(path.read_text())
+                full = json.loads(path.read_text())
+                if keep is None:
+                    config["hooks"] = {"preToolUse": config["hooks"]["preToolUse"]}
+                else:
+                    config[keep] = {"PreToolUse": config[keep]["PreToolUse"]}
+                path.write_text(json.dumps(config, indent=2))
+                result = self.cli("install", agent)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(json.loads(path.read_text()), full, result.stdout)
+
     def test_cursor_uninstall_keeps_a_hooks_json_the_user_had(self) -> None:
         # Cursor's own hooks.json can hold only its version; install cannot tell that file from one it wrote.
         self.write({"home/.cursor/hooks.json": {"version": 1}})

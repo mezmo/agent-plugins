@@ -544,7 +544,8 @@ def file_hook_agent(
         data = example(adapter, "hooks.example.json", folder(), home_folder())
         if ledger:
             return steps + ledger_steps(data, folder() / "hooks.json")
-        return steps + merge_steps(folder() / "hooks.json", data, events)
+        # Every event the example names: an older install that ran only the pre-call one gains the endings.
+        return steps + merge_steps(folder() / "hooks.json", data, tuple(as_dict(data.get("hooks"))))
 
     def uninstall() -> list:
         path = folder() / "hooks.json"
@@ -962,7 +963,7 @@ def antigravity() -> Installer:
         path, script = paths()
         source = REPO / "antigravity" / HOOK_FILE
         if installed():
-            return hook_refresh(source, script)
+            return hook_refresh(source, script) + missing_events(path)
         config = load_object(path)
         problem = doctor.antigravity_problem(config)
         if problem:
@@ -981,6 +982,20 @@ def antigravity() -> Installer:
             write_json(path, {**load_object(path), **data})
 
         return [hook_copy(source, script), Step(f"add the Mezmo hook entries to {shown(path)}", (path,), add)]
+
+    def missing_events(path: Path) -> list:
+        """A step to add the events the example's named hook has and an older install of it lacks (its endings)."""
+        config = load_object(path)
+        for name, spec in example("antigravity", "hooks.example.json", doctor.antigravity_dir(), home_folder()).items():
+            ours = as_dict(config.get(name))
+            lacking = {event: value for event, value in spec.items() if event not in ours}
+            if lacking and doctor.antigravity_hooks({name: ours}):
+                def add(name: str = name, lacking: dict = lacking) -> None:
+                    current = load_object(path)
+                    write_json(path, {**current, name: {**as_dict(current.get(name)), **lacking}})
+
+                return [Step(f"add the Mezmo hook's missing events to {shown(path)}", (path,), add)]
+        return []
 
     def without(config: dict) -> dict:
         """The config with each handler that runs the hook taken out, and each named hook that held only those."""
@@ -1081,7 +1096,8 @@ def ledger_refresh(name: str) -> list:
     folder = agent_setup.hook_folder(name) if name in agent_setup.AGENTS else None
     if folder is None or not (folder / agent_setup.LEDGER_RECORD).is_file():
         return []
-    if not any(differs(folder / source.name, source.read_bytes()) for source in agent_setup.LEDGER_SOURCES):
+    if all((folder / source.name).is_file() and not differs(folder / source.name, source.read_bytes())
+           for source in agent_setup.LEDGER_SOURCES):
         return []
     return [Step(f"update the Ledger copies in {shown(folder)}", (), lambda: agent_setup.copy_ledger_files(name))]
 
