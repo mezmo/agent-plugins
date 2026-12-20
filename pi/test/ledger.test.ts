@@ -16,7 +16,6 @@ import {
   ledgerEvent,
   hostKey,
   ledgerTarget,
-  PRODUCTION_MCP_URL,
   record,
   savedGovernance,
 } from "../ledger.ts";
@@ -428,7 +427,7 @@ test("with no MEZMO_MCP_URL the plugin follows the environment setup used, or bl
   const two = await savedSettings(port, {
     ...config,
     governance: { [host]: true, "api.mezmo.com": false },
-    agent_mcp_urls: { opencode: `http://${host}/mcp`, pi: PRODUCTION_MCP_URL },
+    agent_mcp_urls: { opencode: `http://${host}/mcp`, pi: "https://mcp.mezmo.com/mcp" },
   });
   assert.deepEqual(await clean(two, () => savedGovernance(undefined, "opencode")), governed);
   assert.equal((await clean(two, () => ledgerTarget("opencode")))?.url, `http://${host}/v1/audit/events`);

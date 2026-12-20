@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, rename, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -239,6 +239,48 @@ test("a plugin option given but empty or unusable blocks, even with governance o
     const v1 = await MezmoGovernance(undefined, {});
     await v1["tool.execute.before"]({ tool: "bash", sessionID: "s", callID: "c" }, { args: { command: "ls" } });
   });
+});
+
+test("governance off in the saved settings: no authorize, and neither event claims a decision", async () => {
+  // Pi checks this in extension.test.ts; here gate's governed flag must reach both after hooks (1.x and 2.x).
+  for (const version of ["1.x", "2.x"]) {
+    const events: any[] = [];
+    let authorized = 0;
+    const fake = mezmoWithLedger(true, events);
+    await withFakeMezmo(async (url, init) => {
+      if (url !== "https://api.example.test/v1/audit/events") {
+        authorized += 1;
+      }
+      return fake(url, init);
+    }, async (audit) => {
+      const home = join(audit, "..");
+      await saveLedger(home);
+      const path = join(home, ".mezmo", "config.json");
+      const config = JSON.parse(await readFile(path, "utf8"));
+      await writeFile(path, JSON.stringify({ ...config, governance: { "api.example.test": false } }));
+      delete process.env.MEZMO_GOVERNANCE_URL;
+      delete process.env.MEZMO_GOVERNANCE_TOKEN;
+      if (version === "1.x") {
+        const hooks = await MezmoGovernance(undefined, {});
+        const input = { tool: "bash", sessionID: "ses_off", callID: "call_off" };
+        await hooks["tool.execute.before"](input, { args: { command: "ls" } });
+        await hooks["tool.execute.after"]({ ...input, args: { command: "ls" } }, { output: "a.txt", metadata: {} });
+      } else {
+        const hooks: Record<string, (event: any) => Promise<void>> = {};
+        await plugin.setup({
+          tool: { hook: async (name: string, callback: (event: any) => Promise<void>) => void (hooks[name] = callback) },
+        } as any);
+        const base = { tool: "shell", sessionID: "ses_off", id: "call_off", input: { command: "ls" } };
+        await hooks["execute.before"](base);
+        await hooks["execute.after"]({ ...base, status: "completed", result: { output: "a.txt" } });
+      }
+    });
+    assert.equal(authorized, 0, version);
+    assert.deepEqual(events.map((event) => event.event), ["agent.tool_call.started", "agent.tool_call.ran"], version);
+    for (const event of events) {
+      assert.equal(event.extra.decision_id, undefined, version);
+    }
+  }
 });
 
 test("the key host keeps the port the MCP URL writes, as Python reads it (shared fixture)", () => {

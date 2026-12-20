@@ -23,18 +23,20 @@ into its own folder under a trusted extension path:
 
 ```bash
 mkdir -p ~/.pi/agent/extensions/mezmo-governance
-cp pi/mezmo-governance.ts pi/client.ts pi/package.json ~/.pi/agent/extensions/mezmo-governance/
+cp pi/mezmo-governance.ts pi/client.ts pi/ledger.ts pi/package.json ~/.pi/agent/extensions/mezmo-governance/
 ```
 
 Keep the files in that folder. Pi loads every `.ts` file directly under
-`extensions/` as an extension, and `client.ts` is not one. Inside the folder,
+`extensions/` as an extension, and `client.ts` and `ledger.ts` are not. Inside the folder,
 `package.json` (`"pi": { "extensions": ["./mezmo-governance.ts"] }`) names
 the entry point, so `pi install` of the folder also works.
 
 Project-local: `.pi/extensions/mezmo-governance/` after the project is trusted.
 One session only: `pi -e ./mezmo-governance.ts`.
 
-Then:
+Then run `./mezmo-governance setup pi` from the repository root. It saves the
+key; the extension then records each call in the Mezmo Ledger and follows the
+saved governance setting. A variable you set takes over from it:
 
 ```bash
 export MEZMO_GOVERNANCE_URL="https://api.mezmo.com/governance/workflow/authorize"

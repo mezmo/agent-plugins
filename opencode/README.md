@@ -88,7 +88,10 @@ Or copy both into `.opencode/plugins/` of a project. OpenCode loads every
 earlier install left `plugins/client.ts` behind, delete it. Do not copy
 `index.ts` there: it would load the plugin a second time.
 
-Then:
+Then run `./mezmo-governance setup opencode` from the repository root. It
+saves the key and the Mezmo MCP entry; the plugin then records each call in the
+Mezmo Ledger and follows the saved governance setting. An option or variable
+you set takes over from it:
 
 ```bash
 export MEZMO_GOVERNANCE_URL="https://api.mezmo.com/governance/workflow/authorize"

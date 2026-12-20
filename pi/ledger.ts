@@ -16,7 +16,6 @@ import { AGENT, callIdentity, splitToolName } from "./client.ts";
 
 export const LEDGER_VERSION = "0.14.1";
 export const LEDGER_PATH = "/v1/audit/events";
-export const PRODUCTION_MCP_URL = "https://mcp.mezmo.com/mcp";
 // The longest a tool call waits for its event: the key read and the send together.
 export const LEDGER_WAIT_MS = 2000;
 const KEY_SECONDS = 1.5;
