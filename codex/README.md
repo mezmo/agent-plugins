@@ -923,6 +923,38 @@ ledger hook reads and deletes a call's file when the call ends, for
 `duration_ms`. A call that never reports back leaves its file, so the ledger
 hook also deletes any file there older than 7 days.
 
+## What Codex does differently
+
+The Codex plugin does what the Claude Code plugin does, with these
+differences. Each comes from Codex itself, checked on Codex CLI 0.177.4 and
+its documentation.
+
+- **You run setup, not Codex.** Claude Code runs setup itself. Codex's
+  sandbox can't write `~/.mezmo`, its own `config.toml` or the Keychain, and a
+  command Codex runs takes its input from Codex, so a token typed there would
+  pass through the model. Adding `~/.mezmo` as a writable root would let every
+  command the agent runs change the governance settings. So the skills run
+  only what reads (`--status`, `--preview`, `--scan`), and each command that
+  writes is one you run in your terminal.
+- **Only you turn protection off.** Claude Code's `/mezmo:off` and
+  `/mezmo:remove` are commands the model can't start. Codex has no such
+  command: `mezmo-off` and `mezmo-remove` are skills Codex never picks on its
+  own (`allow_implicit_invocation: false`), and they hand you the command.
+- **One account per Mezmo environment.** Claude Code can name an account per
+  directory (`MEZMO_ACCOUNT`, `--here`). Codex has no safe place for it: a
+  project's `.codex/config.toml` loads only in a trusted project, and a project
+  that changes the Mezmo MCP URL gets no token, on purpose (see
+  [The Mezmo MCP](#the-mezmo-mcp)). This is not planned.
+- **No `check`.** Claude Code's `check` asks Mezmo whether it accepts the saved
+  keys. Codex setup checks the token when it saves it, and `mezmo-test` proves
+  the rest with the Mezmo MCP and a governed call.
+- **Fewer tool results.** Codex has no `PostToolUseFailure` or
+  `PermissionDenied` hook: see
+  [What Codex does not report](#what-codex-does-not-report).
+- **Not in Codex yet: telemetry and a first pipeline.** Claude Code's setup can
+  send its telemetry to Mezmo and build a first pipeline. These wait on the
+  onboarding plan; until then, set them up from Claude Code or in Mezmo.
+
 ## Troubleshooting
 
 Run `./mezmo-governance doctor --probe codex` from the repository root.
