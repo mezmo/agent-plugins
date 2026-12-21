@@ -1031,6 +1031,7 @@ class OneKeyGovernanceTests(SetupTestCase):
         self.assertEqual({auth for _, _, auth, _ in api.calls}, {f"Token {PAT}"})
         self.assertNotIn("policy_id", api.calls[1][3])
         self.assertEqual(api.calls[1][3]["user_id"], "64f1c2e5a1b2c3d4e5f6a7b8")
+        self.assertEqual(api.calls[1][3]["runtime_name"], "claude_code")
         self.assertIn("governance on for api.mezmo.com", out)
         self.assertTrue(ms.governance_on_for("api.mezmo.com"))
         # The hooks send the same token, the choice recorded with the switch; the older list kept in step.

@@ -465,7 +465,7 @@ class DefaultPolicyBridgeTests(unittest.TestCase):
                 patch.object(ms, "agent_identity", return_value=("pat on box", "mezmo-plugins:pat@box")), \
                 patch("getpass.getpass", side_effect=AssertionError("asked for a key")), \
                 patch.object(sys, "stderr", io.StringIO()) as err:
-            result = ms.connect_agent(mezmo, BASE, PROBE, admin.sender)
+            result = ms.connect_agent(mezmo, BASE, PROBE, "claude_code", admin.sender)
         self.assertNotIn(ADMIN_KEY, result.detail + err.getvalue())
         return result, mezmo
 
@@ -752,7 +752,7 @@ class ConnectAgentTests(unittest.TestCase):
     def connect(self, **answers):  # type: ignore[no-untyped-def]
         mezmo = FakeMezmo(**answers)
         with patch.object(ms, "agent_identity", return_value=("pat on box", "mezmo-plugins:pat@box")):
-            return ms.connect_agent(mezmo, BASE, PROBE), mezmo
+            return ms.connect_agent(mezmo, BASE, PROBE, "claude_code"), mezmo
 
     def test_registers_for_the_caller_with_no_policy_then_runs_the_test_call(self) -> None:
         result, mezmo = self.connect()
@@ -760,8 +760,8 @@ class ConnectAgentTests(unittest.TestCase):
         self.assertIn("registered the agent", result.detail)
         self.assertEqual(mezmo.steps(), [("GET", "/v3/auth/token"), ("POST", "/v3/governance/agent"),
                                          ("POST", "/governance/workflow/authorize?response_type=poll")])
-        self.assertEqual(mezmo.calls[1][2], {"name": "pat on box", "instance_id": "mezmo-plugins:pat@box",
-                                             "user_id": USER_ID})
+        self.assertEqual(mezmo.calls[1][2], {"name": "pat on box", "runtime_name": "claude_code",
+                                             "instance_id": "mezmo-plugins:pat@box", "user_id": USER_ID})
         self.assertEqual(mezmo.calls[2][2], PROBE)
 
     def test_a_409_whose_test_call_passes_reuses_the_agent(self) -> None:

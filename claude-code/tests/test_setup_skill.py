@@ -664,7 +664,7 @@ class GetStartedTests(unittest.TestCase):
         codex = (self.REPO / "codex" / "mezmo_setup.py").read_text(encoding="utf-8")
         self.assertIn("mezmo_settings.ask_hidden(", codex)
         source = (ROOT / "scripts" / "mezmo_settings.py").read_text(encoding="utf-8")
-        self.assertIn('request = {"name": name, "instance_id": instance_id}', source)
+        self.assertIn('request = {"name": name, "runtime_name": runtime, "instance_id": instance_id}', source)
         self.assertNotIn('request["policy_id"]', source)
 
 
