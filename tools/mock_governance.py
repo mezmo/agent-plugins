@@ -321,6 +321,7 @@ def make_handler(deny: list[str], hold: list[str], governance: dict | None = Non
                 return 409, {"code": "ECONFLICT", "message": "Resource with matching criteria already exists"}
             policy_id = body.get("policy_id") or (state["policies"][0]["policy_id"] if state["policies"] else None)
             agent = {"agent_id": object_id(), "name": body["name"], "instance_id": body["instance_id"],
+                     "runtime_name": body.get("runtime_name"),
                      "user_id": body.get("user_id"), "policy_id": policy_id, "status": "active"}
             state["agents"].append(agent)
             return 201, {"data": agent}
