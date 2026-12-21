@@ -89,7 +89,7 @@ deny. `--port` sets the port (default 8787).
    | --- | --- |
    | Agent Name | `Claude Code on my-laptop` |
    | Description | `Claude Code with the Mezmo plugin` |
-   | Runtime Name | `claude-code`, the adapter folder name |
+   | Runtime Name | `claude_code`, the adapter folder name in snake_case |
    | Version | `2.1.300`, from `claude --version` |
    | Instance ID | `claude-code-my-laptop`, unique per machine |
 
@@ -308,7 +308,7 @@ covers its shell tool and its read tool. Mezmo picks the policy from the
 token's service account, and every agent here may send the same token. So
 when Mezmo has one agent, every installed agent gets its policy. With several,
 an installed agent maps to the Mezmo agents whose Runtime Name is its adapter
-folder name, such as `claude-code`; pass `--agent <name or agent_id>` to use one
+folder name in snake_case, such as `claude_code` (`claude-code` matches too); pass `--agent <name or agent_id>` to use one
 Mezmo agent's policy for all of them. A rule covers a tool when its tool and
 tool space conditions (`eq`, `neq`, `in`, `nin`, or none) match the tool in
 the agent's space and it checks no arguments. Mezmo decides from every

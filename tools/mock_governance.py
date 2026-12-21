@@ -91,7 +91,7 @@ def governance_state() -> dict:
     probe = compiled({"recourse": "allow", "namespace": {"op": "eq", "value": "doctor"}, "tool": {"op": "eq", "value": "probe"}})
     return {
         "agents": [
-            {"agent_id": object_id(), "name": "Claude Code on example.test", "runtime_name": "claude-code", "policy_id": policy_id,
+            {"agent_id": object_id(), "name": "Claude Code on example.test", "runtime_name": "claude_code", "policy_id": policy_id,
              "service_account_id": object_id(), "status": "active", "description": "A stand-in agent"}
         ],
         "policies": [

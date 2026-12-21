@@ -110,7 +110,7 @@ MAX_REFERENCES = 20
 MEMORY_BRIEF_TOOL_NAME = "mezmo_memory_brief"
 # For application.version. A constant, not read from the manifest, so no script names the
 # manifest, which names the icon. test_ledger.py checks it against .claude-plugin/plugin.json.
-LEDGER_VERSION = "0.14.2"
+LEDGER_VERSION = "0.15.0"
 # The socket timeout of each ledger_hook.py request, and the deadline its main thread waits for
 # its ledger threads from when they start. A socket timeout alone bounds neither DNS nor the whole
 # request, hence the threads. Read at call time, so a test can patch it.

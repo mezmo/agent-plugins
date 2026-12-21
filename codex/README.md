@@ -133,7 +133,7 @@ or switch.
 With governance on the personal access token, setup registers an agent for
 the personal access token, named for your user and machine, with no policy, so
 Mezmo applies the account's default policy. The Claude Code plugin and a rerun
-reuse that agent. Its Runtime Name is `codex`, or `claude-code` when the Claude
+reuse that agent. Its Runtime Name is `codex`, or `claude_code` when the Claude
 Code plugin's setup registered it; reuse doesn't change it. Setup then sends a test call and turns governance on only if
 Mezmo answers it. When it can't, it saves the rest with governance off, exits
 1 and says what failed and who can fix it: an admin sets a default policy,

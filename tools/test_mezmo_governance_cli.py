@@ -2222,6 +2222,18 @@ def flat(tool: dict, recourse: str, namespace: dict = None) -> dict:
     return mock_governance.compiled(definition)
 
 
+class RuntimeNameTests(unittest.TestCase):
+    def test_a_runtime_name_matches_in_snake_case_or_as_the_folder_name(self) -> None:
+        policies = [{"policy_id": "p1"}, {"policy_id": "p2"}]
+        other = {"name": "other", "runtime_name": "codex", "policy_id": "p2"}
+        for runtime in ("claude_code", "claude-code"):
+            with self.subTest(runtime=runtime):
+                record = {"name": "mine", "runtime_name": runtime, "policy_id": "p1"}
+                self.assertEqual(cli.assigned("claude-code", [record, other], policies, None), ([policies[0]], ""))
+        self.assertEqual(cli.assigned("claude-code", [other], policies, None),
+                         ([], "no Mezmo agent has Runtime Name claude_code; pass --agent <name or agent_id>"))
+
+
 class ServerTextTests(unittest.TestCase):
     """Server and hook text in a printed line: masked before any cut, safe before print (sd:13537)."""
 
@@ -2339,7 +2351,7 @@ class PolicyTests(CliTestCase):
         result = self.policy("show")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         policy_id = self.mock_policy["policy_id"]
-        self.assertIn(f"agent   Claude Code on example.test  runtime claude-code  policy {policy_id}", result.stdout)
+        self.assertIn(f"agent   Claude Code on example.test  runtime claude_code  policy {policy_id}", result.stdout)
         self.assertIn(f"policy  Mock policy ({policy_id})", result.stdout)
         self.assertIn(f"  rule     allow doctor tool eq probe: - (rule_id {self.seeded['rule_id']})", result.stdout)
         self.assertIn("  default  approval_required: No rule in this policy covers this request.", result.stdout)

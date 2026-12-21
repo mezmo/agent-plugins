@@ -277,7 +277,8 @@ don't need it. Until then the hook lets every call through and sends nothing to 
 It runs on a personal access token or a Mezmo service key; see
 [Which token governance uses](#which-token-governance-uses). With a personal access token,
 setup registers an agent for that token, named for your user and machine, with no policy, so
-Mezmo applies the account's default policy; the Codex plugin and a rerun reuse it. Setup then
+Mezmo applies the account's default policy; the Codex plugin and a rerun reuse it. Its Runtime Name is
+`claude_code`, or `codex` when the Codex plugin's setup registered it; reuse doesn't change it. Setup then
 sends a test call and turns governance on only if Mezmo answers it. When it can't, it keeps
 governance off and says what failed and who can fix it: an admin sets a default policy, grants
 the token `agent:write` and `service_account:read`, or deactivates another agent with your

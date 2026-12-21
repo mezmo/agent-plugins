@@ -288,12 +288,15 @@ def connect_agent(key: str, url: str, send: Transport, scope: Optional[str] = No
     for a server that predates agents for the token. scope is the key scope (API host, and account) whose
     governance switch the failure message names; by default url's API host. owner: (account id, company) of a token
     not saved yet, as looked up, for the admin's message; by default config.json's record."""
+    import governance_hook
+
     base, host = ms.api_base(url), scope or ms.api_host(url)
     # Nothing is saved on a failure, so governance stays as config.json has it: say which that is.
     state = governance_state(host)
     try:
         # The admin send only runs for MEZMO_EXPERIMENTAL=admin-default-policy (mezmo_settings.default_policy_bridge).
-        result = ms.connect_agent(json_send(key, send), base, test_probe(), lambda admin: json_send(admin, send))
+        result = ms.connect_agent(json_send(key, send), base, test_probe(), governance_hook.AGENT,
+                                  lambda admin: json_send(admin, send))
     except OSError as error:
         raise SetupError(f"Couldn't reach Mezmo Governance at {base}: {error}. Nothing was saved; {state}.") from error
     if result.old_server:

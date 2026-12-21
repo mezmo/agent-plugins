@@ -1714,9 +1714,11 @@ def mezmo_agent(records: list, chosen: Optional[str]) -> Optional[dict]:
 
 def assigned(name: str, records: list, policies: list, fixed: Optional[dict]) -> tuple:
     """The policies the agent's token gets, from the fixed Mezmo agent or by Runtime Name, or ([], why not)."""
-    matched = [fixed] if fixed else [record for record in map(as_dict, records) if record.get("runtime_name") == name]
+    runtime = AGENTS[name].namespace
+    # An agent registered by hand may still have the folder name, such as claude-code, as its Runtime Name.
+    matched = [fixed] if fixed else [record for record in map(as_dict, records) if record.get("runtime_name") in (runtime, name)]
     if not matched:
-        return [], f"no Mezmo agent has Runtime Name {name}; pass --agent <name or agent_id>"
+        return [], f"no Mezmo agent has Runtime Name {runtime}; pass --agent <name or agent_id>"
     ids = {str(record.get("policy_id")) for record in matched}
     found = [policy for policy in policies if str(as_dict(policy).get("policy_id")) in ids]
     return found, "" if found else f"Mezmo agent {safe(matched[0].get('name'))} has no policy that this key can read"
