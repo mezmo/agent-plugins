@@ -1494,6 +1494,7 @@ class OneKeyGovernanceTests(NonInteractiveCase):
             ("POST", "/governance/workflow/authorize")])
         self.assertEqual({key for _, _, key, _ in self.sent}, {KEY})
         self.assertEqual(self.sent[2][3]["user_id"], USER_ID)
+        self.assertEqual(self.sent[2][3]["runtime_name"], "codex")
         self.assertNotIn("policy_id", self.sent[2][3])
         self.assertEqual(self.config()["governance"], {PRODUCTION_HOST: True})
         self.assertIsNone(mezmo_settings.saved_key(mezmo_settings.GOVERNANCE, PRODUCTION_HOST).value)

@@ -1291,9 +1291,13 @@ def agent_identity() -> Tuple[str, str]:
     return f"{user} on {machine}"[:128], f"mezmo-plugins:{user}@{machine}"[:256]
 
 
-def connect_agent(send: JsonSend, base: str, probe: dict, admin: Optional[Callable[[str], JsonSend]] = None) -> AgentCheck:
+def connect_agent(send: JsonSend, base: str, probe: dict, runtime: str,
+                  admin: Optional[Callable[[str], JsonSend]] = None) -> AgentCheck:
     """Register the agent for the personal access token send uses, with no policy_id so the account's default policy
     applies, then send probe, a made-up tool call, to authorize. ok only when Mezmo Governance answers it.
+
+    runtime is the agent's runtime_name, CLAUDE_CODE or CODEX. The two plugins share one agent on a machine, so it
+    names the plugin whose setup registered the agent; an agent already registered keeps the one it has.
 
     admin makes a send with another key. With MEZMO_EXPERIMENTAL naming admin-default-policy, an agent left with no
     policy gets one from default_policy_bridge, with an admin key; otherwise admin is never called."""
@@ -1305,7 +1309,7 @@ def connect_agent(send: JsonSend, base: str, probe: dict, admin: Optional[Callab
     user_id = _own_user_id(send, base)
     if isinstance(user_id, AgentCheck):
         return user_id
-    request = {"name": name, "instance_id": instance_id}
+    request = {"name": name, "runtime_name": runtime, "instance_id": instance_id}
     if user_id:
         # The API needs it until LOG-25776; it can only ever be the caller's own.
         request["user_id"] = user_id

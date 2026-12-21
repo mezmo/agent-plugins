@@ -1,7 +1,7 @@
 {
   "name": "mezmo",
   "description": "Keep a shared activity record across agents, draw on memory of past investigations when Codex works an incident, and optionally govern Codex's local tool calls with your Mezmo policies.",
-  "version": "0.14.2",
+  "version": "0.15.0",
   "author": {
     "name": "Mezmo"
   },
