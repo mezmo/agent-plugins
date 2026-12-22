@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readdir, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -35,6 +35,8 @@ test("two OpenCodes on one session never give the same number", async () => {
   const numbers = (await Promise.all([run(), run(), run()])).flatMap(({ stdout }) => JSON.parse(stdout));
   assert.equal(numbers.length, 900);
   assert.equal(new Set(numbers).size, 900);
+  const kept = (await readFile(join(path, "ses_1.calls.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line).n);
+  assert.deepEqual(kept, Array.from({ length: 900 }, (_, index) => index + 1));
   assert.deepEqual((await readdir(path)).sort(), ["ses_1.calls.jsonl", "ses_1.json"]);
 });
 
@@ -115,6 +117,21 @@ test("the list has a session's own calls that its conversation no longer shows, 
   assert.match(lines[40], /^54: /);
 });
 
+test("the list has the calls that another OpenCode on the session recorded", async () => {
+  const path = await directory();
+  const [one, two] = [new Sessions(path), new Sessions(path)];
+  one.number("ses_1", "ses_1", copy("a", { title: "One" }));
+  two.number("ses_1", "ses_1", copy("b", { title: "Two" }));
+  const lines = (sessions: Sessions) => sessions.list("ses_1", "ses_1", new Set())!.split("\n").slice(1);
+  assert.deepEqual(lines(one), ["1: github.get_issue One", "2: github.get_issue Two"]);
+  // Also when its own call came after the other's.
+  two.number("ses_1", "ses_1", copy("c", { title: "Three é" }));
+  one.number("ses_1", "ses_1", copy("d", { title: "Four" }));
+  for (const sessions of [one, two]) {
+    assert.deepEqual(lines(sessions).slice(2), ["3: github.get_issue Three é", "4: github.get_issue Four"]);
+  }
+});
+
 test("the files hold tool output, so only their owner can read them", async () => {
   const path = await directory();
   const sessions = new Sessions(path);
@@ -151,4 +168,17 @@ test("a session's files go a week after its last call", async () => {
   }
   new Sessions(path).hold("ses_new", HELD);
   assert.deepEqual((await readdir(path)).sort(), ["ses_kept.calls.jsonl", "ses_kept.json", "ses_new.json"]);
+});
+
+test("a session that goes on after a week keeps the calls it made before", async () => {
+  const path = await directory();
+  const sessions = new Sessions(path);
+  sessions.number("ses_1", "ses_1", copy("a"));
+  const longAgo = Date.now() / 1000 - 8 * 86_400;
+  for (const file of ["ses_1.json", "ses_1.calls.jsonl"]) {
+    await utimes(join(path, file), longAgo, longAgo);
+  }
+  sessions.hold("ses_1", HELD);
+  new Sessions(path).hold("ses_new", HELD);
+  assert.deepEqual(sessions.cited("ses_1", [1]), [copy("a")]);
 });

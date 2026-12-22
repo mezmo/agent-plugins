@@ -28,6 +28,7 @@ export type Copy = {
   time: string;
 };
 type Numbered = { n: number; session: string; copy: Copy };
+type Listed = { n: number; session: string; line: string };
 type State = { investigation_id?: string; next_call_number?: number; references?: Reference[] };
 
 // A finding cites a number this session did not give.
@@ -52,9 +53,9 @@ export function described(copy: Copy): string {
 
 export class Sessions {
   private readonly directory: string;
-  // Each session's numbered calls as a list shows them. Read from disk once, since every request to
-  // the model looks at them.
-  private readonly lines = new Map<string, { n: number; session: string; line: string }[]>();
+  // Each session's numbered calls as a list shows them, with the size of the file they are from. Every
+  // request to the model looks at them, so the file is read again only when another OpenCode added to it.
+  private readonly lines = new Map<string, { size: number; calls: Listed[] }>();
 
   constructor(directory: string) {
     this.directory = directory;
@@ -86,15 +87,16 @@ export class Sessions {
   // highest number the conversation already has: a forked session's can come from another session, and
   // a finding must not cite the wrong call.
   number(root: string, session: string, copy: Copy, shown = 0): number {
-    const known = this.listed(root);
     let n = 0;
     this.change(root, (state) => {
-      n = Math.max(state.next_call_number ?? 1, shown + 1, (known.at(-1)?.n ?? 0) + 1);
+      const known = this.listed(root);
+      n = Math.max(state.next_call_number ?? 1, shown + 1, (known.calls.at(-1)?.n ?? 0) + 1);
+      const line = `${JSON.stringify({ n, session, copy })}\n`;
+      appendFileSync(this.path(root, ".calls.jsonl"), line, { mode: 0o600 });
+      known.size += Buffer.byteLength(line);
+      known.calls.push({ n, session, line: `${n}: ${described(copy)}` });
       return { ...state, next_call_number: n + 1 };
     });
-    const path = this.path(root, ".calls.jsonl");
-    appendFileSync(path, `${JSON.stringify({ n, session, copy })}\n`, { mode: 0o600 });
-    known.push({ n, session, line: `${n}: ${described(copy)}` });
     return n;
   }
 
@@ -114,7 +116,7 @@ export class Sessions {
   // The session's own numbered calls that its conversation no longer shows, for the model, or null.
   // OpenCode drops them when it compacts a conversation or clears old tool results.
   list(root: string, session: string, shown: Set<number>): string | null {
-    const missing = this.listed(root).filter((call) => call.session === session && !shown.has(call.n));
+    const missing = this.listed(root).calls.filter((call) => call.session === session && !shown.has(call.n));
     return missing.length
       ? [
           "Ledger calls recorded so far in this session (number: tool, what it did):",
@@ -123,10 +125,12 @@ export class Sessions {
       : null;
   }
 
-  private listed(root: string) {
+  private listed(root: string): { size: number; calls: Listed[] } {
+    const size = statSync(this.path(root, ".calls.jsonl"), { throwIfNoEntry: false })?.size ?? 0;
     let known = this.lines.get(root);
-    if (!known) {
-      known = this.calls(root).map(({ n, session, copy }) => ({ n, session, line: `${n}: ${described(copy)}` }));
+    if (known?.size !== size) {
+      const calls = this.calls(root).map(({ n, session, copy }) => ({ n, session, line: `${n}: ${described(copy)}` }));
+      known = { size, calls };
       this.lines.set(root, known);
     }
     return known;
@@ -207,15 +211,25 @@ export class Sessions {
     }
   }
 
+  // A session's files go together, a week after the last change to any of them.
   private prune() {
+    const sessions = new Map<string, { changed: number; paths: string[] }>();
     for (const name of readdirSync(this.directory)) {
+      const [, id] = /^(ses_.+?)\.(?:json|json\.tmp|calls\.jsonl)$/.exec(name) ?? [];
       const path = join(this.directory, name);
-      try {
-        if (/^ses_.*\.(json|jsonl|tmp)$/.test(name) && Date.now() - statSync(path).mtimeMs > RETENTION_MS) {
+      const changed = id && statSync(path, { throwIfNoEntry: false })?.mtimeMs;
+      if (id && changed) {
+        const known = sessions.get(id);
+        sessions.set(id, { changed: Math.max(changed, known?.changed ?? 0), paths: [...(known?.paths ?? []), path] });
+      }
+    }
+    for (const { changed, paths } of sessions.values()) {
+      for (const path of Date.now() - changed > RETENTION_MS ? paths : []) {
+        try {
           unlinkSync(path);
+        } catch {
+          // Another OpenCode removed it first.
         }
-      } catch {
-        // Another OpenCode removed it first.
       }
     }
   }
