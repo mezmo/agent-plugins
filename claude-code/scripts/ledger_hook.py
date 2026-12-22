@@ -27,6 +27,8 @@ Bash and MCP group, and Claude Code runs the two in parallel:
 - Before the Mezmo server's open, add finding, close and reopen investigation calls it adds the
   session, and on a finding turns the numbers the model cites into those copies. A cited number
   the session didn't give denies the call. Any other failure lets the call go out as written.
+- It never approves a call. Whether a rewritten one runs is up to the user's own permissions. Auto
+  mode can't review an input a hook changed, so there the call needs an allow rule.
 - It always exits 0. Apart from that deny it never blocks a call.
 - Each run sends its events and resends saved ones on their own threads, waits for all of them up
   to one short deadline, and saves what it couldn't send to ~/.mezmo/ledger-spool.jsonl for a
@@ -277,10 +279,10 @@ def _keep_call_ids(*, deadline: float, event: Mapping[str, Any], hook_input: Map
 
 def _investigation_answer(*, event: Mapping[str, Any], started: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
     """PreToolUse's answer for one of the Mezmo server's investigation writes: its input with the
-    hook's fields beside an allow, or a deny for a number the session didn't give. Without the allow,
-    auto mode refuses a call whose input a hook changed; the user's deny and ask rules still apply
-    to it. None when the input can't be built, and the call goes out as the model wrote it. Never
-    raises."""
+    hook's fields, or a deny for a number the session didn't give. It never approves the call: the
+    user's own permissions decide. Auto mode blocks a call whose input a hook changed unless a rule
+    or a skill allows it; an "ask" here would override that rule. None when the input can't be built,
+    and the call goes out as the model wrote it. Never raises."""
     try:
         if started is None:
             return None
@@ -298,7 +300,7 @@ def _investigation_answer(*, event: Mapping[str, Any], started: Optional[Mapping
         return {"hookSpecificOutput": {
             "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": result,
         }}
-    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow", "updatedInput": result}}
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": result}}
 
 
 def _number_call(*, deadline: float, ended: Mapping[str, Any], event: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
