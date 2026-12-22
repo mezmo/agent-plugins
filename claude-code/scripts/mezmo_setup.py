@@ -293,16 +293,17 @@ def connect_agent(key: str, url: str, send: Transport, scope: Optional[str] = No
     base, host = ms.api_base(url), scope or ms.api_host(url)
     # Nothing is saved on a failure, so governance stays as config.json has it: say which that is.
     state = governance_state(host)
+    identity = ms.agent_identity("Claude Code", governance_hook.AGENT)
     try:
         # The admin send only runs for MEZMO_EXPERIMENTAL=admin-default-policy (mezmo_settings.default_policy_bridge).
-        result = ms.connect_agent(json_send(key, send), base, test_probe(), governance_hook.AGENT,
+        result = ms.connect_agent(json_send(key, send), base, test_probe(), governance_hook.AGENT, identity,
                                   lambda admin: json_send(admin, send))
     except OSError as error:
         raise SetupError(f"Couldn't reach Mezmo Governance at {base}: {error}. Nothing was saved; {state}.") from error
     if result.old_server:
         raise OldServer(result.detail, state)
     print(("ok    " if result.ok else "FAIL  ") + result.detail)
-    for line in ms.admin_request(result, account_label(host, owner)):
+    for line in ms.admin_request(result, account_label(host, owner), identity):
         print(line)
     if not result.ok:
         raise SetupError(f"Nothing was saved; {state}.")

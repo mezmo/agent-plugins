@@ -18,11 +18,11 @@ Configure the enabled credentials in the agent process's secret store or environ
 | `MEZMO_PERSONAL_ACCESS_TOKEN` | Required for Ledger; only send this credential to your chosen Mezmo deployment. |
 | `MEZMO_GOVERNANCE_TOKEN` | Required for Governance. Register a `strands` agent, assign a policy, and use its dedicated authorize-only service key rather than a policy administrator key. |
 
-An admin can register the agent for a service account, with a policy, as in [Register an agent](../README.md#register-an-agent), so the app does not depend on any one person's account. For local development, a personal access token made for this app alone can register the agent instead. Run this once from the repository root, with `MEZMO_GOVERNANCE_TOKEN` exported as that token and the API host of your deployment in the URL. The id must stay the same when the app restarts or moves. A personal access token stops working when its owner revokes it, and then governed tool calls are blocked:
+An admin can register the agent for a service account, with a policy, as in [Register an agent](../README.md#register-an-agent), so the app does not depend on any one person's account. For local development, a personal access token made for this app alone can register the agent instead. Run this once from the repository root, with `MEZMO_GOVERNANCE_TOKEN` exported as that token and the API host of your deployment in the URL. `<app>` is the app's name, and tells it from your other apps on this machine. A personal access token stops working when its owner revokes it, and then governed tool calls are blocked:
 
 ```bash
 MEZMO_GOVERNANCE_URL="https://api.mezmo.com/governance/workflow/authorize" \
-  ./mezmo-governance register strands --instance-id <id>
+  ./mezmo-governance register strands --name <app>
 ```
 
 Add the plugin last in your existing `Agent(plugins=...)` list. Start with Ledger only if you are not ready to enforce policy:
