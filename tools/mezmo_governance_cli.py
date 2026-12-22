@@ -8,6 +8,7 @@ finds Python 3.9 or later. It never writes the token into any file.
 from __future__ import annotations
 
 import codecs
+import getpass
 import http.client
 import json
 import os
@@ -15,6 +16,7 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -43,6 +45,14 @@ LIBRARIES = (
     ("Claude Agent SDK", "claude-agent-sdk/README.md"),
     ("Mastra", "mastra/README.md"),
 )
+# The libraries register takes, by folder: the name for people, and the Runtime Name, the AGENT its client sends.
+SDK_RUNTIMES = {
+    "langchain": ("LangChain", "langchain"),
+    "openai-agents": ("OpenAI Agents SDK", "openai_agents"),
+    "claude-agent-sdk": ("Claude Agent SDK", "claude_agent_sdk"),
+    "mastra": ("Mastra", "mastra"),
+    "strands": ("Strands", "strands"),
+}
 # Codex's second script: its own handler in each group records the call in the Mezmo ledger. The two scripts
 # import each other, so it sits beside HOOK_FILE.
 LEDGER_FILE = "mezmo_ledger_hook.py"
@@ -103,6 +113,11 @@ Commands:
                            access token and whether to turn governance on, check them, and save them
                            (keys in the OS key store); --status, --remove, --no-ledger, --mcp-url URL,
                            --governance on|off and the key-file options go to it as they are
+  register <agent>         register one agent in Mezmo for the personal access token in
+                           MEZMO_GOVERNANCE_TOKEN, then send Mezmo one test call; each agent needs a token
+                           of its own. Not for claude-code and codex, whose setup registers them.
+                           --instance-id ID names the installation; a library ({', '.join(SDK_RUNTIMES)})
+                           needs it
   doctor [agent...]        check the settings, Mezmo and each agent; --probe sends Mezmo one test call;
                            --check GROUP|ID (repeatable) shows only those checks, --list-checks names
                            the groups, --json adds the lines shown as checks, --mws runs fabric doctor
@@ -141,6 +156,8 @@ Examples:
   ./mezmo-governance install claude-code --dry-run
   ./mezmo-governance install claude-code codex
   ./mezmo-governance setup codex
+  ./mezmo-governance register cursor
+  ./mezmo-governance register langchain --instance-id billing-agent-prod
   ./mezmo-governance doctor --probe
   ./mezmo-governance agents --json
   ./mezmo-governance smoke
@@ -2053,6 +2070,148 @@ def policy(action: str, names: list, yes: bool, url: Optional[str], chosen_agent
         return 1
 
 
+# --- register -----------------------------------------------------------------
+
+
+def register_args(args: list) -> tuple:
+    """(agent, instance id or None) from the words after `register`. Raises Usage."""
+    instance_id, names, rest = None, [], list(args)
+    while rest:
+        word = rest.pop(0)
+        option, equals, value = word.partition("=")
+        if option == "--instance-id":
+            if instance_id is not None:
+                raise Usage("register: give --instance-id once")
+            if not equals and not rest:
+                raise Usage("register: --instance-id needs a value")
+            instance_id = (value if equals else rest.pop(0)).strip()
+            if not instance_id or len(instance_id) > 256 or not instance_id.isprintable():
+                raise Usage("register: --instance-id takes 1 to 256 printable characters")
+            if instance_id.startswith("-"):
+                # Most likely the next option: registering it as the id would use up the token.
+                raise Usage("register: --instance-id takes an id that does not start with -")
+        elif word.startswith("-"):
+            raise Usage(f"register: unknown option {option}")
+        else:
+            names.append(word)
+    if len(names) != 1:
+        raise Usage("register: name one agent; each needs a personal access token of its own")
+    name = names[0]
+    if name in ("claude-code", "codex"):
+        setup = "/mezmo:setup governance in Claude Code" if name == "claude-code" else command_line("setup", "codex")
+        raise Usage(f"register: {name}'s own setup registers its agent: {setup}")
+    if name not in AGENTS and name not in SDK_RUNTIMES:
+        raise Usage(f"unknown agent: {name}")
+    if name in SDK_RUNTIMES and not instance_id:
+        raise Usage(f"register {name}: pass --instance-id, an id for the app that stays the same when it restarts or moves")
+    url_inputs(None)
+    return name, instance_id
+
+
+def register_identity(name: str, instance_id: Optional[str]) -> tuple:
+    """(runtime name, (agent name, instance id)) to register the agent with. A coding agent's instance id comes
+    from the user and machine, so a rerun finds the same agent."""
+    if name in SDK_RUNTIMES:
+        label, runtime = SDK_RUNTIMES[name]
+    else:
+        label, runtime = AGENTS[name].name, AGENTS[name].namespace
+    if instance_id:
+        return runtime, (f"{label} {instance_id}"[:128], instance_id)
+    try:
+        user = getpass.getuser()
+    except (OSError, KeyError):
+        user = "user"
+    machine = socket.gethostname().split(".")[0] or "localhost"
+    return runtime, (f"{label} for {user} on {machine}"[:128], f"{runtime}:{user}@{machine}"[:256])
+
+
+def register_words(text: str) -> str:
+    """A message connect_agent shares with Claude Code's and Codex's setup, naming register as what to run again."""
+    return re.sub(r"\b([Rr])un setup again", r"\1un register again", text)
+
+
+def register_line(name: str, instance_id: Optional[str]) -> str:
+    return command_line("register", name, *(("--instance-id", instance_id) if instance_id else ()))
+
+
+def run_register(name: str, instance_id: Optional[str]) -> int:
+    try:
+        return register(name, instance_id)
+    except Failure as error:
+        # No answer from Mezmo carries no need of its own: running it again finds an agent that did get registered.
+        setup_output.emit_stop(setup_output.Stop(str(error), error.need or "Mezmo reachable at MEZMO_GOVERNANCE_URL",
+                                                 error.who or setup_output.WHO_YOU,
+                                                 error.next_step or register_line(name, instance_id)), "register", False)
+        return 1
+
+
+def register(name: str, instance_id: Optional[str]) -> int:
+    """Register the agent with the token its plugin sends, as Claude Code's and Codex's setup do."""
+    again = register_line(name, instance_id)
+    settings = doctor.codex_settings
+    token = (os.environ.get("MEZMO_GOVERNANCE_TOKEN") or "").strip()
+    if not (os.environ.get("MEZMO_GOVERNANCE_URL") or "").strip() or not token:
+        raise Failure("register needs MEZMO_GOVERNANCE_URL and MEZMO_GOVERNANCE_TOKEN, the two the plugin reads",
+                      need=f"both exported, the token a personal access token made for {name} alone",
+                      who=setup_output.WHO_YOU, next_step=again)
+    if KEY_BREAK.search(re.sub(r"^(token|bearer) +", "", token, flags=re.I)):
+        raise Failure("MEZMO_GOVERNANCE_TOKEN holds whitespace or a control character, so it is no token; nothing was sent",
+                      need="MEZMO_GOVERNANCE_TOKEN set again, on one line", who=setup_output.WHO_YOU, next_step=again)
+    try:
+        base = policy_base(None)[: -len(mock_governance.API)]
+    except Failure as error:
+        # policy_base's own advice is policy's --url, which register does not take.
+        raise Failure(str(error).partition("; pass --url")[0], need="MEZMO_GOVERNANCE_URL set to the URL the plugin sends calls to",
+                      who=setup_output.WHO_YOU, next_step=again) from None
+    runtime, identity = register_identity(name, instance_id)
+    replies: list = []
+
+    def send(method: str, url: str, payload: Optional[dict]) -> tuple:
+        status, body = api("register", token, method, url, payload)
+        if (method, url) == ("POST", base + settings.AGENT_PATH):
+            replies.append(status)
+        return status, body
+
+    result = settings.connect_agent(send, base, doctor.probe_payload(), runtime, identity=identity)
+    if not result.ok:
+        for line in settings.admin_request(result, urlparse(base).netloc, identity):
+            print(register_words(line), flush=True)
+        raise Failure(f"register {name}: {register_words(result.detail)}",
+                      need="the cause above fixed. The token must be a personal access token, not a service account's,"
+                           " with access_token:read, agent:read, agent:write and service_account:read",
+                      who=setup_output.WHO_ADMIN if result.admin_ask else setup_output.WHO_YOU, next_step=again)
+    if replies == [409]:
+        same_agent(name, runtime, identity[1], send("GET", base + settings.AGENT_PATH, None), again)
+        # Mezmo answers the same 409 when the token runs another agent, so this must not say the token is this agent's.
+        print(f"ok    {name}: {identity[0]!r} is already registered, and Mezmo Governance answered a test call with this token", flush=True)
+        print(f"      Mezmo does not say which agent the token runs: check that it is the one {name} was registered with", flush=True)
+    else:
+        print(f"ok    {name}: {result.detail}", flush=True)
+    print(f"      Runtime Name {runtime}, Instance ID {identity[1]}", flush=True)
+    return 0
+
+
+def same_agent(name: str, runtime: str, instance_id: str, reply: tuple, again: str) -> None:
+    """Raise Failure unless REPLY, Mezmo's agent list, shows this agent. A 409 also means the token already runs
+    another agent, whose policy would then answer this one's calls: the test call passes either way."""
+    status, body = reply
+    if status != 200 or not isinstance(body.get("data"), list):
+        raise Failure(f"register {name}: Mezmo already has an agent for this token or instance id, and refused the agent"
+                      f" list (HTTP {status}) that tells which",
+                      need="a personal access token with the agent:read permission too", who=setup_output.WHO_YOU, next_step=again)
+    found = [agent for agent in map(as_dict, body["data"])
+             if agent.get("instance_id") == instance_id and str(agent.get("status") or "active").lower() == "active"]
+    if not found:
+        raise Failure(f"register {name}: this personal access token already runs another agent; a token runs only one",
+                      need=f"MEZMO_GOVERNANCE_TOKEN set to a new personal access token made for {name} alone",
+                      who=setup_output.WHO_YOU, next_step=again)
+    held = found[0].get("runtime_name")
+    if held not in (None, runtime, name):
+        raise Failure(f"register {name}: instance id {instance_id} belongs to an agent with Runtime Name {safe(held)}",
+                      need="an --instance-id no other agent uses", who=setup_output.WHO_YOU,
+                      next_step=command_line("register", name, "--instance-id", "ID"))
+
+
 def doctor_checks(args: list) -> tuple:
     """(the other args, each --check value): --check takes the next word, which is not an agent name."""
     rest, checks = [], []
@@ -2154,7 +2313,7 @@ def json_default(verb: str, args: Sequence[str] = ()) -> setup_output.Stop:
         need = "the cause the FAIL line names fixed" if plain else ASK_FOR_KEY
         return with_refill(setup_output.Stop("setup codex failed; its FAIL line is on stderr", need, setup_output.WHO_YOU,
                                              setup_line(options, keep)))
-    if verb in ("install", "uninstall", "doctor"):
+    if verb in ("install", "uninstall", "doctor", "register"):
         again = command_line(verb, *args)
     else:
         # The doctor takes the agent names, not the command's own options: --all or --live would stop it.
@@ -2271,6 +2430,8 @@ def main(argv: Optional[list] = None) -> int:
             flags, chosen = setup_args(args), ["codex"]
         elif verb == "policy":
             parsed = policy_args(args)
+        elif verb == "register":
+            registering = register_args(args)
         else:
             if verb not in FLAGS:
                 raise Usage(f"unknown command: {verb}")
@@ -2302,6 +2463,8 @@ def main(argv: Optional[list] = None) -> int:
         setup_output.emit_notice()  # on stderr, so --json stdout stays one object
     if verb == "policy":
         command, handler = f"policy {parsed[0]}", lambda: policy(*parsed)
+    elif verb == "register":
+        command, handler = verb, lambda: run_register(*registering)
     else:
         command = "setup codex" if verb == "setup" else verb
         handler = lambda: run_verb(verb, chosen, flags, checks, extra if as_json else None)  # noqa: E731

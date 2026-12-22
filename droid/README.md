@@ -85,14 +85,23 @@ cp droid/mezmo_governance_hook.py ~/.factory/hooks/
    first, or they stop running. `install` refuses, and changes nothing, until
    you do.
 
-3. Export the URL and the service account token. The token is a standard
-   Mezmo service key, not a key of the agent; see
+3. Export the URL and the token; see
    [Connect to Mezmo](../README.md#connect-to-mezmo):
 
 ```bash
 export MEZMO_GOVERNANCE_URL="https://api.mezmo.com/governance/workflow/authorize"
-export MEZMO_GOVERNANCE_TOKEN="<service account token>"
+export MEZMO_GOVERNANCE_TOKEN="<personal access token>"
 ```
+
+   Then register the agent once, from the repository root, in the same shell:
+
+```bash
+./mezmo-governance register droid
+```
+
+   Use a personal access token made for Droid alone. With a service
+   account token, an admin registers the agent instead. See
+   [Register an agent](../README.md#register-an-agent).
 
 4. Start Droid and run `/hooks`. Check that the **Effective** tab lists both
    Mezmo hooks.

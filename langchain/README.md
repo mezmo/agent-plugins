@@ -74,6 +74,20 @@ export OPENAI_API_KEY="…"
 .venv/bin/python example_agent.py   # from this folder, after the venv step above
 ```
 
+An admin can register the app's agent for a service account, with a policy, as
+in [Register an agent](../README.md#register-an-agent), so the app does not
+depend on any one person's account. For local development only, a personal
+access token made for this app alone can register it instead, once, from the
+repository root, with that token exported:
+
+```bash
+./mezmo-governance register langchain --instance-id <id>
+```
+
+The id must stay the same when the app restarts or moves. A personal access
+token stops working when its owner revokes it, and then the app's governed
+tool calls are blocked.
+
 `example_agent.py` reads the model from `OPENAI_MODEL` (default
 `gpt-4.1-mini`).
 
