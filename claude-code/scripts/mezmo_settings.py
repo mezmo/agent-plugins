@@ -1265,12 +1265,12 @@ class AgentCheck(NamedTuple):
     old_server: bool = False
 
 
-def admin_request(check: AgentCheck, account: str) -> List[str]:
+def admin_request(check: AgentCheck, account: str, identity: Optional[Tuple[str, str]] = None) -> List[str]:
     """What to ask a Mezmo admin for, then a short message the person can send them, naming the account and this
-    machine's agent and never a key. [] when the failure needs no admin."""
+    machine's agent (identity, else agent_identity's) and never a key. [] when the failure needs no admin."""
     if check.ok or check.admin_ask not in ADMIN_ASKS:
         return []
-    name, instance_id = agent_identity()
+    name, instance_id = identity or agent_identity()
     why, give = ADMIN_ASKS[check.admin_ask]
     lead = ADMIN_LEAD.get(check.admin_ask) or f"Only a Mezmo admin can fix this: ask them for {check.admin_ask}."
     return [
@@ -1292,13 +1292,14 @@ def agent_identity() -> Tuple[str, str]:
 
 
 def connect_agent(send: JsonSend, base: str, probe: dict, runtime: str,
-                  admin: Optional[Callable[[str], JsonSend]] = None) -> AgentCheck:
+                  admin: Optional[Callable[[str], JsonSend]] = None,
+                  identity: Optional[Tuple[str, str]] = None) -> AgentCheck:
     """Register the agent for the personal access token send uses, with no policy_id so the account's default policy
     applies, then send probe, a made-up tool call, to authorize. ok only when Mezmo Governance answers it.
 
     runtime is the agent's runtime_name, the AGENT its governance hook sends. The two plugins share one agent on a
     machine, so it names the plugin whose setup registered the agent; an agent already registered keeps the one it
-    has.
+    has. identity is the (name, instance_id) of another plugin's agent, which `mezmo-governance register` gives.
 
     admin makes a send with another key. With MEZMO_EXPERIMENTAL naming admin-default-policy, an agent left with no
     policy gets one from default_policy_bridge, with an admin key; otherwise admin is never called."""
@@ -1306,7 +1307,7 @@ def connect_agent(send: JsonSend, base: str, probe: dict, runtime: str,
         experimental_preflight()
     except SettingsError as error:
         return AgentCheck(False, f"{error}; nothing was sent")
-    name, instance_id = agent_identity()
+    name, instance_id = identity or agent_identity()
     user_id = _own_user_id(send, base)
     if isinstance(user_id, AgentCheck):
         return user_id
