@@ -727,6 +727,20 @@ class CredentialDocsTests(unittest.TestCase):
                       self.flat(ROOT / "skills" / "test" / "SKILL.md"))
 
 
+class RemoveSkillTests(unittest.TestCase):
+    def test_it_pre_approves_only_the_commands_it_runs(self) -> None:
+        _, front, body = (ROOT / "skills" / "remove" / "SKILL.md").read_text(encoding="utf-8").split("---\n", 2)
+        allowed = [line.strip()[2:] for line in front.splitlines() if line.strip().startswith("- ")]
+        script = 'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/'
+        self.assertEqual(allowed, [
+            f'Bash({script}mezmo_setup.py" remove*)',
+            f'Bash({script}claude_code_otel.py" remove*)',
+            f'Bash({script}claude_code_otel.py" status)',
+        ])
+        ran = set(re.findall(r'scripts/(\w+\.py)" (\w+)', body))
+        self.assertEqual(ran, set(re.findall(r'scripts/(\w+\.py)" (\w+)', front)))
+
+
 class InvestigateSkillTests(unittest.TestCase):
     def test_the_investigation_tools_are_pre_approved_under_both_server_names(self) -> None:
         front = INVESTIGATE.read_text(encoding="utf-8").split("---\n", 2)[1]

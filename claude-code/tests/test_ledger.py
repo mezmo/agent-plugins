@@ -1264,8 +1264,10 @@ class NumberedCallTests(LedgerTestCase):
         )
 
     def updated(self, answer: Any) -> Dict[str, Any]:
+        """The rewritten input, from an answer that leaves the permission decision to Claude Code."""
         output = answer["hookSpecificOutput"]
-        self.assertEqual((output["hookEventName"], output["permissionDecision"]), ("PreToolUse", "allow"))
+        self.assertEqual(sorted(output), ["hookEventName", "updatedInput"])
+        self.assertEqual(output["hookEventName"], "PreToolUse")
         return output["updatedInput"]
 
     def test_calls_after_an_open_are_numbered_with_the_ledgers_text(self) -> None:
@@ -1390,6 +1392,22 @@ class NumberedCallTests(LedgerTestCase):
                     elif cites is not DROP:
                         expected["cites"] = cites
                     self.assertEqual(self.updated(answer), expected)
+
+    def test_the_hook_leaves_a_rewritten_call_to_the_users_permissions(self) -> None:
+        # Anthropic's plugin directory refuses a hook that approves a call.
+        for tool in sorted(ledger.REWRITTEN_TOOL_NAMES):
+            for mode in (DROP, "default", "acceptEdits", "auto", "plan", "dontAsk", "bypassPermissions"):
+                with self.subTest(tool=tool, mode=mode):
+                    answer = self.run_hook(investigation_call(tool, "PreToolUse", permission_mode=mode), self.fake())
+                    self.assertEqual(self.updated(answer)["session"]["session_id"], "session-1")
+
+    def test_auto_mode_still_denies_a_number_the_session_did_not_give(self) -> None:
+        self.numbered(1)
+        event = investigation_call(
+            "add_investigation_finding", "PreToolUse", permission_mode="auto", tool_input={**self.FINDING, "cites": [99]}
+        )
+        answer = self.run_hook(event, self.fake())
+        self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_a_number_the_session_did_not_give_denies_the_finding(self) -> None:
         self.numbered(1)
