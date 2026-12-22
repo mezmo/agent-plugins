@@ -81,11 +81,11 @@ access token made for this app alone can register it instead, once, from the
 repository root, with that token exported:
 
 ```bash
-./mezmo-governance register langchain --instance-id <id>
+./mezmo-governance register langchain --name <app>
 ```
 
-The id must stay the same when the app restarts or moves. A personal access
-token stops working when its owner revokes it, and then the app's governed
+`<app>` is the app's name, and tells it from your other apps on this machine.
+A personal access token stops working when its owner revokes it, and then the app's governed
 tool calls are blocked.
 
 `example_agent.py` reads the model from `OPENAI_MODEL` (default

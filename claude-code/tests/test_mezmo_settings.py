@@ -413,7 +413,8 @@ class FakeMezmo:
 
 ADMIN_KEY = "admin-key-3f9d6c20"
 ALLOW_ALL = {"policy_id": "p-allow", "name": ms.ALLOW_ALL_POLICY, "default_action": {"recourse": "allow"}, "rules": []}
-AGENT = {"agent_id": "a-1", "name": "pat on box", "instance_id": "mezmo-plugins:pat@box", "policy_id": None, "user_id": USER_ID,
+IDENTITY = ("pat on box", "4f0c6a52-6f0e-5d1c-9b55-0d8a1f2b3c4d")
+AGENT = {"agent_id": "a-1", "name": "pat on box", "instance_id": IDENTITY[1], "policy_id": None, "user_id": USER_ID,
          "status": "active"}
 
 
@@ -462,10 +463,9 @@ class DefaultPolicyBridgeTests(unittest.TestCase):
         answers.setdefault("authorize", [(403, {"code": "EPOLICYUNASSIGNED"}), (200, {"approved": True})])
         mezmo = FakeMezmo(**answers)
         with patch.dict(os.environ, self.env if env is None else env), \
-                patch.object(ms, "agent_identity", return_value=("pat on box", "mezmo-plugins:pat@box")), \
                 patch("getpass.getpass", side_effect=AssertionError("asked for a key")), \
                 patch.object(sys, "stderr", io.StringIO()) as err:
-            result = ms.connect_agent(mezmo, BASE, PROBE, "claude_code", admin.sender)
+            result = ms.connect_agent(mezmo, BASE, PROBE, "claude_code", IDENTITY, admin.sender)
         self.assertNotIn(ADMIN_KEY, result.detail + err.getvalue())
         return result, mezmo
 
@@ -655,7 +655,7 @@ class DefaultPolicyBridgeTests(unittest.TestCase):
 
     def bridge_without_a_key_file(self, admin: FakeAdmin, stdin, ask):  # type: ignore[no-untyped-def]
         env = {"MEZMO_EXPERIMENTAL": "admin-default-policy", "MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE": ""}
-        request = {"name": "pat on box", "instance_id": "mezmo-plugins:pat@box", "user_id": USER_ID}
+        request = {"name": "pat on box", "instance_id": IDENTITY[1], "user_id": USER_ID}
         with patch.dict(os.environ, env), patch.object(sys, "stdin", stdin):
             return ms.default_policy_bridge(FakeMezmo(), BASE, PROBE, request, admin.sender, ask=ask)
 
@@ -697,9 +697,8 @@ class DefaultPolicyBridgeTests(unittest.TestCase):
         admin = FakeAdmin()
         env = {"MEZMO_EXPERIMENTAL": "admin-default-policy", "MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE": ""}
         mezmo = FakeMezmo()
-        with patch.dict(os.environ, env), patch.object(ms, "agent_identity", return_value=("pat on box", "mezmo-plugins:pat@box")), \
-                patch.object(sys, "stdin", Terminal()):
-            result = ms.default_policy_bridge(mezmo, BASE, PROBE, {"name": "pat on box", "instance_id": "mezmo-plugins:pat@box",
+        with patch.dict(os.environ, env), patch.object(sys, "stdin", Terminal()):
+            result = ms.default_policy_bridge(mezmo, BASE, PROBE, {"name": "pat on box", "instance_id": IDENTITY[1],
                                                                     "user_id": USER_ID},
                                               admin.sender, ask=lambda prompt: f" {ADMIN_KEY} ")
             self.assertTrue(result.ok, result.detail)
@@ -751,8 +750,7 @@ class ConnectAgentTests(unittest.TestCase):
 
     def connect(self, **answers):  # type: ignore[no-untyped-def]
         mezmo = FakeMezmo(**answers)
-        with patch.object(ms, "agent_identity", return_value=("pat on box", "mezmo-plugins:pat@box")):
-            return ms.connect_agent(mezmo, BASE, PROBE, "claude_code"), mezmo
+        return ms.connect_agent(mezmo, BASE, PROBE, "claude_code", IDENTITY), mezmo
 
     def test_registers_for_the_caller_with_no_policy_then_runs_the_test_call(self) -> None:
         result, mezmo = self.connect()
@@ -761,7 +759,7 @@ class ConnectAgentTests(unittest.TestCase):
         self.assertEqual(mezmo.steps(), [("GET", "/v3/auth/token"), ("POST", "/v3/governance/agent"),
                                          ("POST", "/governance/workflow/authorize?response_type=poll")])
         self.assertEqual(mezmo.calls[1][2], {"name": "pat on box", "runtime_name": "claude_code",
-                                             "instance_id": "mezmo-plugins:pat@box", "user_id": USER_ID})
+                                             "instance_id": IDENTITY[1], "user_id": USER_ID})
         self.assertEqual(mezmo.calls[2][2], PROBE)
 
     def test_a_409_whose_test_call_passes_reuses_the_agent(self) -> None:
@@ -769,11 +767,14 @@ class ConnectAgentTests(unittest.TestCase):
         result, _ = self.connect(register=(409, {"code": "ECONFLICT"}))
         self.assertTrue(result.ok, result.detail)
         self.assertIn("already registered", result.detail)
+        # It may be the other plugin's: Mezmo doesn't say, so this names no agent.
+        self.assertNotIn(IDENTITY[0], result.detail)
+        self.assertIn("Plugins that share a token run as one agent", result.detail)
 
     def test_a_409_whose_test_call_finds_no_agent_means_the_instance_id_is_taken(self) -> None:
         result, _ = self.connect(register=(409, {"code": "ECONFLICT"}), authorize=(403, {"code": "ENOAGENT"}))
         self.assertFalse(result.ok)
-        self.assertIn("another active agent already has the instance id 'mezmo-plugins:pat@box'", result.detail)
+        self.assertIn(f"another active agent already has the instance id {IDENTITY[1]!r}", result.detail)
         self.assertIn("An admin can deactivate it", result.detail)
 
     def test_an_existing_agent_with_no_policy_is_named_as_such_not_a_missing_default(self) -> None:
@@ -872,9 +873,88 @@ class ConnectAgentTests(unittest.TestCase):
                 self.assertTrue(result.ok, result.detail)
                 self.assertEqual(mezmo.steps()[-1], ("DELETE", "/governance/workflow/authorize?decision_id=d-1"))
 
-    def test_the_agent_is_named_from_the_user_and_the_machine(self) -> None:
-        with patch("getpass.getuser", return_value="pat"), patch("socket.gethostname", return_value="box.example.test"):
-            self.assertEqual(ms.agent_identity(), ("pat on box", "mezmo-plugins:pat@box"))
+
+MACHINE = "0123456789abcdef0123456789abcdef"
+
+
+class InstanceIdTests(unittest.TestCase):
+    """Which agent registered again is the same one: an id that drifts leaves the old agent behind."""
+
+    def identity(self, *args: str, user: str = "pat", host: str = "box.example.test", machine: str = MACHINE) -> tuple:
+        with patch("getpass.getuser", return_value=user), patch("socket.gethostname", return_value=host), \
+                patch.object(ms, "machine_id", return_value=machine):
+            return ms.agent_identity(*(args or ("Claude Code", "claude_code")))
+
+    def test_the_formula_never_changes(self) -> None:
+        # Hardcoded: a new value here means every registered agent would get a new id.
+        self.assertEqual(self.identity(), ("Claude Code for pat on box", "2a91c3c1-ec0f-5ad5-82e9-3479c532687f"))
+        self.assertEqual(self.identity("LangChain", "langchain", "billing"), ("billing for pat on box", "db24a0b7-b711-5b7e-831b-ee270b9a2076"))
+
+    def test_client_app_user_and_machine_each_give_another_id(self) -> None:
+        ids = [self.identity()[1], self.identity("Codex", "codex")[1], self.identity("x", "claude_code", "app")[1],
+               self.identity(user="sam")[1], self.identity(machine="f" * 32)[1]]
+        self.assertEqual(len(set(ids)), len(ids))
+        # Neighbouring parts can't run together.
+        self.assertNotEqual(self.identity("x", "ab", "c")[1], self.identity("x", "a", "bc")[1])
+
+    def test_an_app_name_in_another_casing_or_spacing_is_the_same_app(self) -> None:
+        first = self.identity("LangChain", "langchain", "Caf\u00e9 Agent")
+        for app in ("caf\u00e9 agent", "CAF\u00c9 AGENT", "Cafe\u0301  Agent "):
+            with self.subTest(app=app):
+                self.assertEqual(self.identity("LangChain", "langchain", app)[1], first[1])
+        self.assertNotEqual(self.identity("LangChain", "langchain", "Caf\u00e9-Agent")[1], first[1])
+        # Only the id: the name people read keeps its casing.
+        self.assertEqual(first[0], "Caf\u00e9 Agent for pat on box")
+
+    def test_casing_joins_machines_but_not_users(self) -> None:
+        self.assertEqual(self.identity(machine="1A2B")[1], self.identity(machine="1a2b")[1])
+        self.assertEqual(self.identity(machine="", host="BOX")[1], self.identity(machine="", host="box")[1])
+        self.assertNotEqual(self.identity(user="Pat")[1], self.identity()[1])
+
+    def test_a_new_host_name_keeps_the_id_unless_there_is_no_machine_id(self) -> None:
+        self.assertEqual(self.identity()[1], self.identity(host="renamed")[1])
+        self.assertEqual(self.identity(machine="")[1], self.identity(machine="", host="box.other.test")[1])
+        self.assertNotEqual(self.identity(machine="")[1], self.identity(machine="", host="renamed")[1])
+
+    def test_a_user_name_that_is_no_utf_8_still_gets_an_id(self) -> None:
+        self.assertRegex(self.identity(user="p\udce9")[1], r"^[0-9a-f-]{36}$")
+
+    def test_the_machine_id_is_never_sent_or_shown(self) -> None:
+        mezmo = FakeMezmo()
+        identity = self.identity()
+        result = ms.connect_agent(mezmo, BASE, PROBE, "claude_code", identity)
+        self.assertTrue(result.ok, result.detail)
+        self.assertNotIn(MACHINE, f"{identity} {mezmo.calls} {result.detail}")
+
+    def test_linux_reads_the_first_usable_file(self) -> None:
+        folder = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(folder))
+        first, second = folder / "dbus", folder / "etc"
+        with patch.object(ms, "MACHINE_ID_FILES", (str(first), str(second))):
+            self.assertEqual(ms.machine_id("linux"), "")
+            second.write_text(MACHINE + "\n")
+            self.assertEqual(ms.machine_id("linux"), MACHINE)
+            for unusable in ("", "uninitialized\n", "0" * 32, "\u00e9" * 32):
+                with self.subTest(unusable=unusable):
+                    first.write_text(unusable, encoding="utf-8")
+                    self.assertEqual(ms.machine_id("linux"), MACHINE)
+            first.write_text("f" * 32)
+            self.assertEqual(ms.machine_id("linux"), "f" * 32)
+
+    def test_macos_reads_the_platform_uuid(self) -> None:
+        platform_uuid = "1A2B3C4D-0000-1111-2222-333344445555"
+        shown = ('+-o J314sAP  <class IOPlatformExpertDevice, id 0x100000227>\n    {\n      "IOPlatformSerialNumber" = "SERIAL"\n'
+                 f'      "IOPlatformUUID" = "{platform_uuid}"\n    }}\n')
+        with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, shown, "")):
+            self.assertEqual(ms.machine_id("darwin"), platform_uuid)
+        with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 1, "", "denied")):
+            self.assertEqual(ms.machine_id("darwin"), "")
+        for error in (FileNotFoundError(), subprocess.TimeoutExpired("ioreg", 5)):
+            with patch("subprocess.run", side_effect=error):
+                self.assertEqual(ms.machine_id("darwin"), "")
+
+    def test_another_system_has_none(self) -> None:
+        self.assertEqual(ms.machine_id("win32"), "")
 
 
 class AccountIdTests(unittest.TestCase):

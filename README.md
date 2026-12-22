@@ -200,23 +200,27 @@ turns governance on only once its test call passes.
 
 For every other agent, `register` does the same. Create a personal access
 token for that agent alone, with `access_token:read` (to find your user id),
-`agent:read`, `agent:write` and `service_account:read`, export it with the
-URL the plugin uses, and run:
+`agent:write`, `service_account:read` and `workflow:read` (to check, when you
+register again, which agent the token runs), export it with the URL the
+plugin uses, and run:
 
 ```bash
 export MEZMO_GOVERNANCE_URL="https://api.mezmo.com/governance/workflow/authorize"
 export MEZMO_GOVERNANCE_TOKEN="<personal access token>"
 ./mezmo-governance register cursor
-./mezmo-governance register langchain --instance-id billing-agent-prod
+./mezmo-governance register langchain --name billing-agent
 ```
 
 It sends Mezmo the agent's name, its Runtime Name (`cursor`, `gemini_cli`,
-`langchain`) and an Instance ID, and then one test call. A coding agent's
-Instance ID is `<runtime>:<user>@<machine>`. The libraries (`langchain`,
-`openai-agents`, `claude-agent-sdk`, `mastra`, `strands`) need
-`--instance-id`: an id for the app that stays the same when it restarts or
-moves. The agent gets the account's default policy; with none, `register`
-stops and says what to ask an admin for. Running it again is safe.
+`langchain`) and an Instance ID, and then one test call. The Instance
+ID is a UUID made from the Runtime Name, your user name and the machine's own
+id (its host name where it has none, as in many containers), so each client on
+each machine has its own, and registering again gives the same one. The
+libraries (`langchain`, `openai-agents`, `claude-agent-sdk`, `mastra`,
+`strands`) need `--name`, the app's name, which is part of the UUID too: two
+apps on one machine are two agents, and `Billing` and `billing` are one. The agent gets the account's default policy; with none, `register`
+stops and says what to ask an admin for. Running it again is safe: it passes
+only when Mezmo shows that the token runs this agent.
 
 A personal access token runs one agent, for good: `register` stops when the
 token already runs another one, so Cursor and Goose need a token each. Mezmo
@@ -785,9 +789,9 @@ Not every plugin sends only that, and not only to the Governance service:
   and up to 8,000 characters of the result. The span goes wherever the app's
   OpenTelemetry exporter sends it; see [langchain/README.md](langchain/README.md).
 - `./mezmo-governance register`, and governance setup in Claude Code and Codex,
-  send Mezmo the agent's name, Runtime Name and Instance ID, which hold your
-  user name and machine name unless you pass `--instance-id`, and your Mezmo
-  user id.
+  send Mezmo the agent's name, which holds your user name and host name, its
+  Runtime Name and Instance ID, and your Mezmo user id. The Instance ID is a
+  hash: the machine id in it is never sent.
 - Where the agent gives a reason for a call, it goes to Mezmo as
   `tool_call_intent`, which approvers see: Bash's `description` in Claude
   Code and the Claude Agent SDK, `run_shell_command`'s `description` in

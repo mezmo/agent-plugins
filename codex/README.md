@@ -131,10 +131,12 @@ token that governance still sends blocks every call until you save it again
 or switch.
 
 With governance on the personal access token, setup registers an agent for
-the personal access token, named for your user and machine, with no policy, so
-Mezmo applies the account's default policy. The Claude Code plugin and a rerun
-reuse that agent. Its Runtime Name is `codex`, or `claude_code` when the Claude
-Code plugin's setup registered it; reuse doesn't change it. Setup then sends a test call and turns governance on only if
+the personal access token, named for Codex, your user and machine, with no policy, so
+Mezmo applies the account's default policy. A rerun reuses that agent.
+Mezmo runs one agent per token, and the Claude Code plugin shares this token, so
+both run as the agent registered first, with its name, Runtime Name (`codex` or
+`claude_code`) and policy. A new token given to either plugin moves both to a
+new agent; the old one stays until an admin deactivates it. Setup then sends a test call and turns governance on only if
 Mezmo answers it. When it can't, it saves the rest with governance off, exits
 1 and says what failed and who can fix it: an admin sets a default policy,
 grants the token `agent:write` and `service_account:read`, or deactivates

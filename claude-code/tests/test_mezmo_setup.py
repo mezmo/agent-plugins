@@ -1055,7 +1055,7 @@ class OneKeyGovernanceTests(SetupTestCase):
 
     def test_a_failure_only_an_admin_can_fix_says_what_to_ask_for_and_drafts_the_message(self) -> None:
         # sd:13382: no default policy, an agent with no policy, or a 403 on registering the agent.
-        name = ms.agent_identity()[0]
+        name = ms.agent_identity("Claude Code", "claude_code")[0]
         only = "Only a Mezmo admin can fix this: ask them for "
         cases = (
             ({"/v3/governance/agent": (400, {"code": "ENODEFAULTPOLICY"})}, only + "a default policy for agents, or a"
@@ -1113,7 +1113,7 @@ class OneKeyGovernanceTests(SetupTestCase):
         self.addCleanup(lambda: __import__("shutil").rmtree(folder))
         (folder / "admin").write_text(admin)
         (folder / "admin").chmod(0o600)
-        agent = {"agent_id": "a-1", "name": "me on box", "instance_id": ms.agent_identity()[1], "policy_id": None,
+        agent = {"agent_id": "a-1", "name": "me on box", "instance_id": ms.agent_identity("Claude Code", "claude_code")[1], "policy_id": None,
                  "user_id": "64f1c2e5a1b2c3d4e5f6a7b8"}
         unassigned = [(403, {"code": "EPOLICYUNASSIGNED"})]
         answers = {("GET", "/v3/governance/policy"): (200, {"data": [], "meta": {"page": {"next": None}}}),
@@ -1156,7 +1156,7 @@ class OneKeyGovernanceTests(SetupTestCase):
         self.addCleanup(lambda: __import__("shutil").rmtree(folder))
         (folder / "admin").write_text(admin)
         (folder / "admin").chmod(0o600)
-        agent = {"agent_id": "a-1", "name": "me on box", "instance_id": ms.agent_identity()[1], "policy_id": None,
+        agent = {"agent_id": "a-1", "name": "me on box", "instance_id": ms.agent_identity("Claude Code", "claude_code")[1], "policy_id": None,
                  "user_id": "64f1c2e5a1b2c3d4e5f6a7b8"}
         echo = {"code": admin, "message": f"bad key {admin}"}
         cases = {

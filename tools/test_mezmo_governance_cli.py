@@ -23,6 +23,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import uuid
 import warnings
 from contextlib import redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -2314,17 +2315,20 @@ class RegisterTests(CliTestCase):
     def test_every_other_agent_registers_with_its_own_runtime_name(self) -> None:
         names = [name for name in cli.AGENTS if name not in ("claude-code", "codex")]
         for name in names:
-            result = self.register(name)
+            result = self.register(name, MEZMO_GOVERNANCE_TOKEN=f"{name}-token")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("registered the agent", result.stdout)
         for name in cli.SDK_RUNTIMES:
-            result = self.register(name, "--instance-id", f"{name}-prod")
+            result = self.register(name, "--name", f"{name}-app", MEZMO_GOVERNANCE_TOKEN=f"{name}-token")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         found = self.registered()
         self.assertEqual([agent["runtime_name"] for agent in found],
                          [cli.AGENTS[name].namespace for name in names] + [runtime for _, runtime in cli.SDK_RUNTIMES.values()])
         self.assertEqual(len({agent["instance_id"] for agent in found}), len(names) + len(cli.SDK_RUNTIMES))
-        self.assertTrue(found[0]["instance_id"].startswith(f"{found[0]['runtime_name']}:"))
+        for agent in found:
+            self.assertEqual(uuid.UUID(agent["instance_id"]).version, 5)
+        self.assertTrue(found[0]["name"].startswith("Cursor for "), found[0]["name"])
+        self.assertTrue(found[len(names)]["name"].startswith("langchain-app for "), found[len(names)]["name"])
         self.assertEqual({agent["user_id"] for agent in found}, {mock_governance.USER_ID})
 
     def test_the_library_runtime_names_are_what_their_clients_send(self) -> None:
@@ -2339,46 +2343,49 @@ class RegisterTests(CliTestCase):
         self.assertEqual(self.register("cursor").returncode, 0)
         result = self.register("cursor")
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn("already registered", result.stdout)
+        self.assertIn("already registered for this personal access token", result.stdout)
         self.assertEqual(len(self.registered()), 1)
 
-    def test_a_409_never_says_the_token_is_this_agents(self) -> None:
-        # Mezmo answers the same 409 when the token runs another agent, whose policy then answers the test call.
-        self.assertEqual(self.register("cursor").returncode, 0)
-        result = self.register("cursor")
-        self.assertNotIn("for this personal access token", result.stdout)
-        self.assertIn("does not say which agent the token runs", result.stdout)
-
-    def test_a_token_that_runs_another_agent_is_refused(self) -> None:
-        # Mezmo answers 409 for a token already bound to an agent, and that agent answers the test call.
-        self.governance["raw"][("POST", mock_governance.API + "/agent")] = (409, {"code": "ECONFLICT"})
-        result = self.register("goose", "--json")
+    def test_another_agents_token_is_refused_though_this_agent_exists(self) -> None:
+        # The test call passes, under Goose's policy: exiting 0 would leave Cursor governed by it.
+        self.assertEqual(self.register("cursor", MEZMO_GOVERNANCE_TOKEN="cursor-token").returncode, 0)
+        self.assertEqual(self.register("goose", MEZMO_GOVERNANCE_TOKEN="goose-token").returncode, 0)
+        result = self.register("cursor", "--json", MEZMO_GOVERNANCE_TOKEN="goose-token")
         self.assertEqual(result.returncode, 1, result.stdout)
         stop = json.loads(result.stdout)
-        self.assertIn("already runs another agent", stop["failed"])
-        self.assertIn("made for goose alone", stop["needs"])
-        self.assertTrue(stop["nextStep"].endswith("mezmo-governance register goose"), stop["nextStep"])
+        self.assertIn("already runs another agent, Goose for ", stop["failed"])
+        self.assertIn("cursor's own personal access token", stop["needs"])
+        self.assertTrue(stop["nextStep"].endswith("mezmo-governance register cursor"), stop["nextStep"])
+        self.assertEqual(self.register("cursor", MEZMO_GOVERNANCE_TOKEN="cursor-token").returncode, 0)
 
-    def test_a_409_it_cannot_explain_is_refused(self) -> None:
-        self.governance["raw"][("POST", mock_governance.API + "/agent")] = (409, {"code": "ECONFLICT"})
-        self.governance["raw"][("GET", mock_governance.API + "/agent")] = (403, {"code": "EACCESS"})
-        result = self.register("goose")
-        self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn("agent:read", result.stdout)
+    def test_a_conflict_it_cannot_settle_is_unresolved_not_ok(self) -> None:
+        self.assertEqual(self.register("cursor").returncode, 0)
+        other = {"decision_id": "another call", "agent": {"instance_id": self.registered()[0]["instance_id"]}}
+        for answer, why in (((403, {"code": "EACCESS"}), "HTTP 403"), ((500, {}), "HTTP 500"), ((200, {"data": None}), "doesn't show"),
+                            ((200, {"data": []}), "doesn't show"), ((200, {"data": [other, None]}), "doesn't show")):
+            with self.subTest(answer=answer):
+                self.governance["raw"][("GET", mock_governance.API + "/workflow")] = answer
+                result = self.register("cursor")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("unresolved", result.stdout)
+                self.assertIn(why, result.stdout)
+                self.assertIn("workflow:read", result.stdout)
+                self.assertNotIn("ok    cursor", result.stdout)
 
-    def test_an_instance_id_of_another_runtime_is_refused(self) -> None:
-        self.assertEqual(self.register("mastra", "--instance-id", "shared").returncode, 0)
-        result = self.register("langchain", "--instance-id=shared")
-        self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn("belongs to an agent with Runtime Name mastra", result.stdout)
+    def test_two_apps_on_one_library_are_two_agents_and_one_name_is_one(self) -> None:
+        for args in (("langchain", "--name", "billing"), ("langchain", "--name=support"), ("mastra", "--name", "billing"),
+                     ("langchain", "--name", "Billing")):
+            token = " ".join(args).replace("=", " ").lower().replace(" ", "-")
+            self.assertEqual(self.register(*args, MEZMO_GOVERNANCE_TOKEN=token).returncode, 0, args)
+        self.assertEqual(len({agent["instance_id"] for agent in self.registered()}), 3)
+        self.assertEqual(len(self.registered()), 3)
 
     def test_no_default_policy_names_this_agent_to_the_admin(self) -> None:
         self.governance["raw"][("POST", mock_governance.API + "/agent")] = (409, {"code": "ENODEFAULTPOLICY"})
         result = self.register("cursor")
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("no default policy", result.stdout)
-        self.assertIn("instance id cursor:", result.stdout)
-        self.assertNotIn("mezmo-plugins:", result.stdout)
+        self.assertRegex(result.stdout, r"'Cursor for .*' \(instance id [0-9a-f-]{36};")
         self.assertIn("then run register again", result.stdout)
         self.assertIn("I'll run register again after", result.stdout)
         self.assertNotIn("run setup again", result.stdout)
@@ -2391,10 +2398,11 @@ class RegisterTests(CliTestCase):
 
     def test_wrong_words_are_usage_errors(self) -> None:
         for args, text in (((), "name one agent"), (("cursor", "goose"), "name one agent"), (("claude-code",), "own setup"),
-                           (("codex",), "own setup"), (("langchain",), "--instance-id"), (("nope",), "unknown agent"),
-                           (("cursor", "--instance-id"), "needs a value"),
-                           (("langchain", "--instance-id", "--dry-run"), "does not start with -"),
-                           (("langchain", "--instance-id=-x"), "does not start with -"), (("cursor", "--all"), "unknown option")):
+                           (("codex",), "own setup"), (("langchain",), "--name"), (("nope",), "unknown agent"),
+                           (("langchain", "--name"), "needs a value"),
+                           (("cursor", "--name", "x"), "is for a library's app"),
+                           (("langchain", "--name", "--dry-run"), "does not start with -"),
+                           (("langchain", "--name=-x"), "does not start with -"), (("cursor", "--all"), "unknown option")):
             with self.subTest(args=args):
                 result = self.register(*args)
                 self.assertEqual(result.returncode, 2, result.stdout)
