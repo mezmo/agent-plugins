@@ -26,7 +26,9 @@ and records which one governance sends there; the ledger and MCP send the
 personal access token, else the service token. The ledger is a separate hook
 that never blocks a call; for a call governance refuses, the governance hook sends the one ledger
 record itself (see [claude-code/README.md](../claude-code/README.md#ledger)
-and [codex/README.md](../codex/README.md#ledger)).
+and [codex/README.md](../codex/README.md#ledger)). The OpenCode plugin sends
+the same records itself, once it has a personal access token (see
+[opencode/README.md](../opencode/README.md#ledger-and-investigations)).
 
 The Strands plugin also publishes the MCP tools it can call. Its
 `sync_catalog` sends `POST /v3/governance/catalog` on the same API host, with

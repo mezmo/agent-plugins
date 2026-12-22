@@ -36,7 +36,8 @@ Known limits, not vulnerabilities:
 - Droid skips every hook in a folder you have not trusted yet.
 - Cursor cloud agents do not load `~/.cursor/hooks.json`, so they run
   ungoverned unless the project has the hook in `.cursor/hooks.json`.
-- OpenCode runs tools ungated when the plugin fails to load.
+- OpenCode runs tools ungated when the plugin fails to load, or when its
+  `MEZMO_GOVERNANCE_ENABLED` setting is `false`.
 - Mastra tools that `prepareStep` or an input processor returns per step run
   without the hooks, even tools declared on the agent, unless you pass them
   through `governTools` (`mastra/README.md`).
@@ -94,6 +95,13 @@ has the details and these exceptions:
   [codex/README.md](codex/README.md#ledger).
 - Claude Code's opt-in telemetry and once-per-session ingestion key check.
 - The LangChain middleware's OpenTelemetry span.
+- OpenCode's ledger, which is on when you give the plugin a personal access
+  token. It sends a record when each tool call starts and one when it ends:
+  the shell, scripts and MCP calls with their arguments, other tools with only
+  their path, description, subagent type or URL host, and output only for the
+  tools in `MEZMO_LEDGER_KEEP_OUTPUT_FOR` (by default Mezmo's own MCP server).
+  In an investigation it also sends what the agent writes between calls. See
+  [opencode/README.md](opencode/README.md#ledger-and-investigations).
 - Strands' ledger, when you enable it: tool identity, timestamps, the
   linked policy decision and outcomes. Arguments go only with
   `record_arguments`, and results only for the tools in `keep_output_for`.

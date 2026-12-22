@@ -448,7 +448,7 @@ class HiddenPrerequisiteTests(DoctorTestCase):
         self.write(".cursor/hooks.json", {"version": 1, "hooks": {"preToolUse": [{"command": command, "failClosed": True}]}})
         self.agent("pi", "1.3.0")
         (self.home / ".pi/agent/extensions/mezmo-governance").mkdir(parents=True)
-        self.agent("opencode", "opencode 1.19.0")
+        self.agent("opencode", "opencode 1.19.6")
         self.write(".config/opencode/plugins/mezmo-governance.ts", "")
         full = self.doctor()
         self.assertTrue(self.lines(full, "Pi extension")[0].startswith("FAIL"), full.stdout)
@@ -2418,7 +2418,7 @@ class TypeScriptAgentTests(DoctorTestCase):
         shutil.copytree(REPO / "opencode", self.home / ".config/opencode/mezmo-governance")
 
     def test_opencode_2_with_options_and_a_key_file_passes(self) -> None:
-        self.agent("opencode", "opencode v2.0.25")
+        self.agent("opencode", "opencode v2.6.7")
         self.opencode_folder()
         self.write(".config/mezmo/governance-key", CANARY + "\n")
         options = {
@@ -2434,7 +2434,7 @@ class TypeScriptAgentTests(DoctorTestCase):
         self.assertEqual([line[:4] for line in self.lines(result, "OpenCode options")], ["ok  ", "ok  "])
 
     def test_opencode_2_problems_fail(self) -> None:
-        self.agent("opencode", "opencode v2.0.25")
+        self.agent("opencode", "opencode v2.6.7")
         self.opencode_folder()
         entry_without_options = {"plugins": ["./mezmo-governance"]}
         missing_file = {"plugins": [{"package": "./mezmo-governance", "options": {
@@ -2448,12 +2448,28 @@ class TypeScriptAgentTests(DoctorTestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertTrue(any(line.startswith("FAIL") and words in line for line in self.lines(result, "OpenCode options")), result.stdout)
 
+    def test_opencode_2_ledger_and_governance_off_warn(self) -> None:
+        self.agent("opencode", "opencode v2.6.7")
+        self.opencode_folder()
+        options = {"MEZMO_GOVERNANCE_URL": "https://api.example.test/a", "MEZMO_GOVERNANCE_TOKEN": "k" * 8}
+        off = {"MEZMO_GOVERNANCE_ENABLED": "false", "MEZMO_PERSONAL_ACCESS_TOKEN": "p" * 8}
+        for given, statuses, words in (
+            ({**options, "MEZMO_PERSONAL_ACCESS_TOKEN": "p" * 8}, ["ok  ", "ok  ", "ok  "], "MEZMO_PERSONAL_ACCESS_TOKEN is set"),
+            ({**options, "MEZMO_PERSONAL_ACCESS_TOKEN": "{file:~/absent}"}, ["ok  ", "ok  ", "warn"], "so no call is recorded"),
+            (off, ["warn", "ok  "], "so every call runs unchecked"),
+            ({**off, "MEZMO_GOVERNANCE_ENABLED": False}, ["warn", "ok  "], "so every call runs unchecked"),
+        ):
+            with self.subTest(given=given):
+                self.write(".config/opencode/opencode.json", {"plugins": [{"package": "./mezmo-governance", "options": given}]})
+                lines = self.lines(self.doctor(), "OpenCode options")
+                self.assertEqual([line[:4] for line in lines], statuses, lines)
+                self.assertTrue(any(words in line for line in lines), lines)
+
     def test_opencode_1_files_on_2_or_twice_fail(self) -> None:
-        self.agent("opencode", "opencode v2.0.25")
+        self.agent("opencode", "opencode v2.6.7")
         plugins = self.home / ".config/opencode/plugins"
-        (plugins / "mezmo-governance").mkdir(parents=True)
+        shutil.copytree(REPO / "opencode/mezmo-governance", plugins / "mezmo-governance")
         shutil.copy(REPO / "opencode/mezmo-governance.ts", plugins)
-        shutil.copy(REPO / "opencode/mezmo-governance/client.ts", plugins / "mezmo-governance")
 
         result = self.doctor()
         self.assertIn("passes no options", self.assertStatus(result, "OpenCode plugin", "FAIL"))
@@ -2464,19 +2480,43 @@ class TypeScriptAgentTests(DoctorTestCase):
         result = self.doctor()
         self.assertTrue(any("loaded twice" in line for line in self.lines(result, "OpenCode plugin")), result.stdout)
 
-    def test_opencode_1_files_pass_on_1_and_a_stale_client_warns(self) -> None:
-        self.agent("opencode", "1.19.0")
+    def test_opencode_files_left_out_of_a_copy_fail(self) -> None:
+        # OpenCode skips a plugin that can't import a file, and then runs every tool.
+        self.agent("opencode", "1.19.6")
         plugins = self.home / ".config/opencode/plugins"
-        (plugins / "mezmo-governance").mkdir(parents=True)
+        shutil.copytree(REPO / "opencode/mezmo-governance", plugins / "mezmo-governance")
         shutil.copy(REPO / "opencode/mezmo-governance.ts", plugins)
-        shutil.copy(REPO / "opencode/mezmo-governance/client.ts", plugins / "mezmo-governance")
+        # The entry file imports the first, and only the ledger's file the second.
+        for name in ("ledger.ts", "outbox.ts"):
+            with self.subTest(name=name):
+                kept = (plugins / "mezmo-governance" / name).read_text()
+                (plugins / "mezmo-governance" / name).unlink()
+                line = self.assertStatus(self.doctor(), "OpenCode plugin", "FAIL")
+                self.assertIn(f"mezmo-governance/{name}", line)
+                self.assertIn("every tool runs unchecked", line)
+                (plugins / "mezmo-governance" / name).write_text(kept)
+        self.assertStatus(self.doctor(), "OpenCode plugin", "ok")
+
+        self.agent("opencode", "opencode v2.6.7")
+        shutil.rmtree(plugins)
+        self.opencode_folder()
+        (self.home / ".config/opencode/mezmo-governance/mezmo-governance/ledger.ts").unlink()
+        options = {"MEZMO_GOVERNANCE_URL": "https://api.example.test/a", "MEZMO_GOVERNANCE_TOKEN": "k" * 8}
+        self.write(".config/opencode/opencode.json", {"plugins": [{"package": "./mezmo-governance", "options": options}]})
+        self.assertIn("mezmo-governance/ledger.ts", self.assertStatus(self.doctor(), "OpenCode plugin", "FAIL"))
+
+    def test_opencode_1_files_pass_on_1_and_a_stale_client_warns(self) -> None:
+        self.agent("opencode", "1.19.6")
+        plugins = self.home / ".config/opencode/plugins"
+        shutil.copytree(REPO / "opencode/mezmo-governance", plugins / "mezmo-governance")
+        shutil.copy(REPO / "opencode/mezmo-governance.ts", plugins)
         shutil.copy(REPO / "opencode/mezmo-governance/client.ts", plugins)
 
         result = self.doctor()
 
         statuses = [line[:4] for line in self.lines(result, "OpenCode plugin")]
         self.assertEqual(statuses, ["ok  ", "warn"])
-        self.assertTrue(self.lines(result, "OpenCode")[0].startswith("ok    OpenCode: 1.19.0"))
+        self.assertTrue(self.lines(result, "OpenCode")[0].startswith("ok    OpenCode: 1.19.6"))
 
     def test_pi_install_checks(self) -> None:
         self.agent("pi", "1.3.0")
@@ -2539,7 +2579,7 @@ class ConfigFolderTests(DoctorTestCase):
         (xdg / "opencode" / "opencode.json").write_text(
             json.dumps({"plugins": [{"package": "./mezmo-governance", "options": options}]})
         )
-        self.agent("opencode", "2.0.25")
+        self.agent("opencode", "2.6.7")
         pi = self.tmp / "pi-agent"
         pi.mkdir()
         (pi / "settings.json").write_text(json.dumps({"packages": ["npm:other", str(REPO / "pi")]}))

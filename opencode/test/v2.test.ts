@@ -52,6 +52,20 @@ test("execute.before resolves when Mezmo approves", async () => {
   assert.deepEqual(sent[0].items[0].arguments, { command: "ls", program: "ls" });
 });
 
+test("a tool the model calls by its Code Mode name reaches policy under its own", async () => {
+  // OpenCode 2.4 and later run github.delete_repo as github_delete_repo, so a rule on that must match.
+  const sent: any[] = [];
+  await withV2(recording(sent), async (hooks, audit) => {
+    const event = { ...BASE, tool: "github.delete_repo", codemode: true, input: { name: "a" } };
+    await hooks["execute.before"](event);
+    await hooks["execute.after"]({ ...event, tool: "github_delete_repo", status: "completed", result: { content: [] } });
+    const [line] = await auditLines(audit);
+    assert.equal(line.tool_name, "github_delete_repo");
+    assert.equal(line.arguments_changed, undefined);
+  });
+  assert.equal(sent[0].items[0].tool_name, "github_delete_repo");
+});
+
 test("execute.before rejects with the reason when Mezmo denies", async () => {
   await withV2(decision({ approved: false, reason: "no shell" }), async (hooks) => {
     await assert.rejects(

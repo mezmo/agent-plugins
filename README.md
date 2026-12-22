@@ -684,7 +684,7 @@ does not fit your setup.
 | [Windsurf](windsurf/) | `pre_run_command`, `pre_read_code`, `pre_write_code` and `pre_mcp_tool_use` hooks. Partial coverage: grep/find, `write_to_file`, web search, URL reads, git commit, deploy and subagents run ungoverned, and Restricted Mode loads no hooks | on a crash yes (with the `\|\| exit 2` guard); Windsurf sets no hook timeout | copy the script, merge `hooks.example.json` into `~/.codeium/windsurf/hooks.json` |
 | [Antigravity CLI](antigravity/) | `PreToolUse` command hook | yes: a crash, a non-zero exit, output that is not JSON and a timeout all block | copy the script, add the `mezmo-governance` hook from `hooks.example.json` to `~/.gemini/config/hooks.json` |
 | [Pi](pi/) | `tool_call` extension | yes | `pi install ./pi`, or copy the folder to `~/.pi/agent/extensions/` |
-| [OpenCode](opencode/) 1.x and 2.x | `tool.execute.before` plugin | on a crash yes; a plugin that fails to load lets every tool run (on 2.x `opencode plugin list` shows `-` for it) | 2.x: copy the folder, name it in `opencode.json` `plugins` with options; 1.x: copy to `~/.config/opencode/plugins/` |
+| [OpenCode](opencode/) 1.x and 2.x | `tool.execute.before` plugin; optional Ledger | on a crash yes; a plugin that fails to load lets every tool run (on 2.x `opencode plugin list` shows `-` for it) | 2.x: copy the folder, name it in `opencode.json` `plugins` with options; 1.x: copy to `~/.config/opencode/plugins/` |
 | [Strands](strands/) 1.69 (Python) | Native plugin wrapping tool execution; optional Governance and Ledger | yes, for covered calls when Governance is enabled and the plugin is registered as the last execution wrapper | `pip install ./strands` |
 | [LangChain](langchain/) v1 | `AgentMiddleware` (`wrap_tool_call` and `awrap_tool_call`) | yes | `pip install ./langchain` |
 | [OpenAI Agents SDK](openai-agents/) (Python) | tool input guardrail on function and MCP tools; refuses hosted MCP; other hosted tools are not gated | yes | `pip install ./openai-agents` |
@@ -746,7 +746,7 @@ Before each tool call it governs (for Claude Code, each Bash and MCP tool
 call), the plugin sends Mezmo the tool name and its full arguments: the shell command, the file path, and for write tools the file
 content. It also sends the session id and the tool call id (Gemini CLI, Antigravity CLI, Copilot, Droid and Windsurf send a fresh random id per call, because they expose none; VS Code Local exposes one). Tool results are
 not sent to Mezmo: post-tool hooks only append a line to a local file. The
-ledger sending of Claude Code and Codex, below, is the one exception.
+ledger sending of Claude Code, Codex and OpenCode, below, is the one exception.
 
 Not every plugin sends only that, and not only to the Governance service:
 
@@ -785,6 +785,14 @@ Not every plugin sends only that, and not only to the Governance service:
   and `update_plan`, not only Bash and MCP calls. Turn it off with
   `./mezmo-governance setup codex --no-ledger`. See
   [codex/README.md](codex/README.md#ledger).
+- OpenCode's ledger sending is on once you give the plugin a personal access
+  token. It sends to the Mezmo API next to `MEZMO_MCP_URL`, plus
+  `/v1/audit/events`. The shell, scripts and MCP calls carry their arguments,
+  cut at 4,096 characters, and other tools only their path, description,
+  subagent type or URL host. Output goes only for the tools you list, by
+  default those of Mezmo's own MCP server. In an investigation it also sends
+  what OpenCode writes between calls. See
+  [opencode/README.md](opencode/README.md#ledger-and-investigations).
 - Antigravity CLI sends its built-in tools' arguments as it gets them,
   including the model's `toolAction` and `toolSummary` notes. For every call,
   MCP calls too, the first of those that is set also goes as
