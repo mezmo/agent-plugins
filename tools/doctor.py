@@ -1868,16 +1868,32 @@ def opencode_option(report: Report, options: dict, name: str) -> None:
     if reference:
         path = Path(os.path.expanduser(reference.group(1)))
         if not (read_text(path) or "").strip():
-            report.line(
-                "FAIL", "OpenCode options", f"{name} names {shown(path)}, which is missing or empty, so every call is blocked",
-                "write the service account token to that file",
-            )
+            missing = f"{name} names {shown(path)}, which is missing or empty"
+            if name == "MEZMO_PERSONAL_ACCESS_TOKEN":
+                report.line("warn", "OpenCode options", f"{missing}, so no call is recorded", "write your personal access token to that file")
+            else:
+                report.line("FAIL", "OpenCode options", f"{missing}, so every call is blocked", "write the service account token to that file")
             return
     elif name == "MEZMO_GOVERNANCE_URL" and url_problem(value):
         report.line("FAIL", "OpenCode options", f"{name} {url_problem(value)}", f"use {DEFAULT_URL}")
         return
     local = " (local mock)" if name == "MEZMO_GOVERNANCE_URL" and local_url(value.strip()) else ""
     report.line("ok", "OpenCode options", f"{name} is set{local}")
+
+
+def missing_file(*files: Path) -> Optional[Path]:
+    """One of these TypeScript files that is not there, or one that they import, themselves or through another."""
+    seen, waiting = set(), list(reversed(files))
+    while waiting:
+        path = waiting.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        text = read_text(path)
+        if text is None:
+            return path
+        waiting.extend(path.parent / name for name in re.findall(r'\bfrom "(\./[^"]+)";$', text, re.MULTILINE))
+    return None
 
 
 def check_opencode(report: Report, version: Optional[tuple]) -> Optional[list]:
@@ -1892,18 +1908,26 @@ def check_opencode(report: Report, version: Optional[tuple]) -> Optional[list]:
     if not entries and not file_install:
         return None
     major2 = version is not None and version[0] >= 2
+    unchecked = "so the plugin does not load and every tool runs unchecked"
     for package, options in entries:
         folder = Path(os.path.expanduser(package))
         folder = folder if folder.is_absolute() else config / folder
-        if (folder / "index.ts").is_file():
+        absent = missing_file(folder / "index.ts", folder / "mezmo-governance" / "client.ts")
+        if absent is None:
             report.line("ok", "OpenCode plugin", f"{package} is named in {shown(config / 'opencode.json')}")
         else:
-            report.line("FAIL", "OpenCode plugin", f"{shown(folder)} has no index.ts", "copy the opencode folder as in opencode/README.md")
-        for name in ("MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN"):
-            opencode_option(report, options, name)
+            report.line("FAIL", "OpenCode plugin", f"{shown(folder)} has no {absent.relative_to(folder)}, {unchecked}", "copy the opencode folder as in opencode/README.md")
+        if str(options.get("MEZMO_GOVERNANCE_ENABLED")).strip().lower() == "false":
+            report.line("warn", "OpenCode options", "MEZMO_GOVERNANCE_ENABLED is false, so every call runs unchecked", "remove it to turn governance on")
+        else:
+            for name in ("MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN"):
+                opencode_option(report, options, name)
+        if options.get("MEZMO_PERSONAL_ACCESS_TOKEN"):
+            opencode_option(report, options, "MEZMO_PERSONAL_ACCESS_TOKEN")
     if file_install:
-        if not (plugins / "mezmo-governance" / "client.ts").is_file():
-            report.line("FAIL", "OpenCode plugin", f"{shown(plugins)} lacks mezmo-governance/client.ts", "copy both, as in opencode/README.md")
+        absent = missing_file(plugins / "mezmo-governance.ts", plugins / "mezmo-governance" / "client.ts")
+        if absent is not None:
+            report.line("FAIL", "OpenCode plugin", f"{shown(plugins)} lacks {absent.relative_to(plugins)}, {unchecked}", "copy both, as in opencode/README.md")
         elif entries and major2:
             report.line(
                 "FAIL", "OpenCode plugin", "loaded twice; the copy in plugins/ has no options and blocks every call",
@@ -2167,7 +2191,7 @@ AGENTS = (
     Agent("Gemini CLI", "gemini", ("0.64.0",), None, "gemini-cli", check_gemini, "gemini_cli", "run_shell_command", "read_file"),
     Agent("Copilot CLI", "copilot", ("1.0.95", "1.0.98"), None, "copilot", check_copilot, "copilot", "bash", "view"),
     Agent("Goose", "goose", ("1.54.0",), None, "goose", check_goose, "goose", "shell", "tree"),
-    Agent("OpenCode", "opencode", ("1.19.0", "2.0.25"), None, "opencode", check_opencode, "opencode", "shell", "read", smoked=False),
+    Agent("OpenCode", "opencode", ("1.19.6", "2.0.25", "2.6.7"), None, "opencode", check_opencode, "opencode", "shell", "read", smoked=False),
     Agent("Pi", "pi", ("1.3.0",), None, "pi", check_pi, "pi", "bash", "read", smoked=False),
     Agent("Droid", "droid", ("0.244.0",), None, "droid", check_droid, "droid", "Execute", "Read"),
     Agent("Windsurf", "devin-desktop", ("1.126.0",), None, "windsurf", check_windsurf, "windsurf", "run_command", "read_code"),

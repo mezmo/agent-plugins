@@ -1,7 +1,7 @@
 {
   "name": "mezmo-governance",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "OpenCode plugin that gates tool calls through Mezmo Governance"
+  "description": "OpenCode plugin that gates tool calls through Mezmo Governance and records them in the Mezmo Ledger"
 }

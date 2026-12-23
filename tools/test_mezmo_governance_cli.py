@@ -57,7 +57,7 @@ VERSIONS = {
     "gemini": "0.64.0",
     "copilot": "GitHub Copilot CLI 1.0.95",
     "goose": "1.54.0",
-    "opencode": "2.0.25",
+    "opencode": "2.6.7",
     "pi": "1.3.0",
     "droid": "0.244.0",
     # What devin-desktop --version printed, as Windsurf 1.126.0 lays it out.
@@ -956,7 +956,7 @@ class InstallTests(CliTestCase):
         self.assertEqual(sorted(entry["options"]), ["MEZMO_GOVERNANCE_TOKEN", "MEZMO_GOVERNANCE_URL"])
 
     def test_opencode_1_is_refused(self) -> None:
-        self.fake("opencode", "1.19.0")
+        self.fake("opencode", "1.19.6")
         result = self.cli("install", "opencode")
         self.assertEqual(result.returncode, 1)
         self.assertIn("Install on 1.x", result.stdout)
@@ -2210,10 +2210,12 @@ class KeyTests(CliTestCase):
         key.parent.mkdir(parents=True)
         key.write_text(FILE_KEY + "\n")
         self.write({"xdg/opencode/opencode.json": {"plugins": [{"package": "/x/mezmo-governance", "options": {
-            "MEZMO_GOVERNANCE_TOKEN": f"{{file:{key}}}"}}]}})
+            "MEZMO_GOVERNANCE_TOKEN": f"{{file:{key}}}", "MEZMO_PERSONAL_ACCESS_TOKEN": "{file:/x/absent}"}}]}})
         with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.tmp / "xdg")}):
             options = cli.plugin_options("opencode", {}, True)
         self.assertEqual(options["MEZMO_GOVERNANCE_TOKEN"], FILE_KEY)
+        # Empty, not left out: the plugin would then take it from the environment, and record the smoke call.
+        self.assertEqual(options["MEZMO_PERSONAL_ACCESS_TOKEN"], "")
         self.assertEqual(cli.setup_output.one_line(f"denied: Token {FILE_KEY}"), "denied: Token ***")
 
 

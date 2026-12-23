@@ -293,6 +293,30 @@ jobs:
           [ -z "$TOKEN" ] || echo "MEZMO_GOVERNANCE_TOKEN=$TOKEN" >> "$GITHUB_ENV"
 ```
 
+### OpenCode Ledger
+
+To check the Ledger and investigations on a real OpenCode, set the plugin up as
+in [opencode/README.md](../opencode/README.md#ledger-and-investigations), with
+`HOME` set to a new folder so that your own configuration stays out. Ask for
+these in one session, then read the investigation in Mezmo:
+
+1. Open an investigation, then run a shell command. The command's result must
+   start with `Ledger call 1.`
+2. Run a command that exits with 3, one that Governance denies, one that
+   OpenCode's own `permission` setting denies, and one that you turn down when
+   OpenCode asks. The first is recorded as failed, the others as not run.
+3. Start a subagent that runs a command. The call is in the investigation too.
+4. On 2.x, call a Mezmo tool from an `execute` script. The script's result lists
+   the number of the call it made.
+5. Add a finding that cites the calls. A finding that cites `99` is refused.
+6. Compact the conversation, then cite one of the earlier calls.
+7. Stop OpenCode, start it with `--continue`, and run a command. The numbers go
+   on from where they were.
+
+2.0.25 and 2.6.7 passed all of these, and 1.19.6 all but the fourth, which it
+has no scripts for. A scripted model made the calls, and a local server stood in
+for Mezmo and its MCP server.
+
 ## 3. Hook crash
 
 This checks that the agent blocks the tool when the hook itself fails. It
@@ -466,7 +490,7 @@ one shell call (expected: denied) and one file read (expected: approved):
 | Droid | 0.244.0, `droid exec` with a bring-your-own-key model (no Factory plan); also against production Mezmo | pass | blocked with the guard |
 | Windsurf | 1.126.0 (Devin Desktop 3.10.67); also against production Mezmo | pass, started from a shell or from the Dock after `launchctl setenv`; a plain Dock launch passes no settings, so every call is denied | blocked with the guard |
 | Antigravity CLI | 1.4.0, `agy -p` with a workspace `.agents/hooks.json`; 1.4.1 with `~/.gemini/config/hooks.json` against production Mezmo | pass | blocked, also on exit 1, output that is not JSON, a missing script and a timeout |
-| OpenCode | 2.0.25 | pass, through the background service with plugin options | not checked |
+| OpenCode | 2.0.25 | pass, through the background service with plugin options. With a scripted model, 1.19.6, 2.0.25 and 2.6.7 also passed the [Ledger checks](#opencode-ledger) | not checked |
 | Pi | 1.3.0 | pass | not checked |
 | Mastra | 1.77.0, `generate` and `stream` | pass | not checked |
 | LangChain | 1.4.6, `invoke` and `ainvoke` | pass | not checked |
@@ -474,7 +498,7 @@ one shell call (expected: denied) and one file read (expected: approved):
 | Claude Agent SDK | Python 0.2.168, `query` and `ClaudeSDKClient`; TypeScript 0.3.301, `query` | pass | runs if a callback raises (Python, checked), so the callbacks catch every error |
 
 The TypeScript plugins also pass `tsc --strict` against the real Pi, OpenCode
-(1.19.0 and 2.0.25) and Mastra types. That check is not part of `make test`.
+(1.19.6, 2.0.25 and 2.6.7) and Mastra types. That check is not part of `make test`.
 
 To repeat any of these checks, follow the sections above: the setup, the two
 prompts, and the crash, timeout and production runs.

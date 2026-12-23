@@ -1249,7 +1249,8 @@ def plugin_files(name: str) -> list:
 def plugin_options(name: str, env: dict, live: bool) -> dict:
     """The options OpenCode passes the plugin: its opencode.json entry's, with each {file:...} read, as OpenCode reads them.
 
-    The smoke's own timeout and audit log win, and against the mock its URL and token do too.
+    The smoke's own timeout and audit log win, and against the mock its URL and token do too. An empty personal access
+    token keeps the ledger off, whatever the environment has: a smoke call is not the agent's work.
     """
     if name != "opencode":
         return {}
@@ -1259,6 +1260,7 @@ def plugin_options(name: str, env: dict, live: bool) -> dict:
     if not live:
         forced += ["MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN"]
     options = {**as_dict(as_dict(entry).get("options")), **{key: env[key] for key in forced if key in env}}
+    options["MEZMO_PERSONAL_ACCESS_TOKEN"] = ""
 
     def read(match: re.Match) -> str:
         path = Path(os.path.expanduser(match.group(1)))
