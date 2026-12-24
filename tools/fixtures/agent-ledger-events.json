@@ -25,7 +25,7 @@
       },
       "application": {
         "name": "mezmo-pi-plugin",
-        "version": "0.14.1"
+        "version": "0.15.1"
       },
       "entity_type": "tool_call",
       "event": "agent.tool_call.started",
@@ -79,7 +79,7 @@
       },
       "application": {
         "name": "mezmo-pi-plugin",
-        "version": "0.14.1"
+        "version": "0.15.1"
       },
       "entity_type": "tool_call",
       "event": "agent.tool_call.ran",
@@ -131,7 +131,7 @@
       },
       "application": {
         "name": "mezmo-pi-plugin",
-        "version": "0.14.1"
+        "version": "0.15.1"
       },
       "entity_type": "tool_call",
       "event": "agent.tool_call.ran",
@@ -179,7 +179,7 @@
       },
       "application": {
         "name": "mezmo-opencode-plugin",
-        "version": "0.14.1"
+        "version": "0.15.1"
       },
       "entity_type": "tool_call",
       "event": "agent.tool_call.not_run",
@@ -237,7 +237,7 @@
       },
       "application": {
         "name": "mezmo-opencode-plugin",
-        "version": "0.14.1"
+        "version": "0.15.1"
       },
       "entity_type": "tool_call",
       "event": "agent.tool_call.failed",
@@ -285,7 +285,7 @@
       },
       "application": {
         "name": "mezmo-pi-plugin",
-        "version": "0.14.1"
+        "version": "0.15.1"
       },
       "entity_type": "tool_call",
       "event": "agent.tool_call.started",
@@ -340,7 +340,7 @@
       },
       "application": {
         "name": "mezmo-opencode-plugin",
-        "version": "0.14.1"
+        "version": "0.15.1"
       },
       "entity_type": "tool_call",
       "event": "agent.tool_call.failed",
@@ -388,7 +388,7 @@
       },
       "application": {
         "name": "mezmo-pi-plugin",
-        "version": "0.14.1"
+        "version": "0.15.1"
       },
       "entity_type": "tool_call",
       "event": "agent.tool_call.started",
@@ -436,7 +436,7 @@
       },
       "application": {
         "name": "mezmo-pi-plugin",
-        "version": "0.14.1"
+        "version": "0.15.1"
       },
       "entity_type": "tool_call",
       "event": "agent.tool_call.not_run",

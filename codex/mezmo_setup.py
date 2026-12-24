@@ -248,11 +248,12 @@ def connect_agent(api_url: str, key: str, send: Http = http, host: str = "") -> 
         "tool_name": "mcp__mezmo_setup__test_call", "tool_input": {},
     })
     # sender(admin) only runs for MEZMO_EXPERIMENTAL=admin-default-policy (mezmo_settings.default_policy_bridge).
-    result = mezmo_settings.connect_agent(sender(key), api_url, probe, sender)
+    identity = mezmo_settings.agent_identity("Codex", mezmo_governance_hook.AGENT)
+    result = mezmo_settings.connect_agent(sender(key), api_url, probe, mezmo_governance_hook.AGENT, identity, sender)
     if result.old_server:
         raise OldServer(result.detail)
     if not result.ok:
-        lines = mezmo_settings.admin_request(result, mezmo_settings.scope_label(host) if host else api_url)
+        lines = mezmo_settings.admin_request(result, mezmo_settings.scope_label(host) if host else api_url, identity)
         raise AdminNeeded(result.detail, lines) if lines else SetupError(result.detail)
     print(f"ok    {result.detail}")
 
