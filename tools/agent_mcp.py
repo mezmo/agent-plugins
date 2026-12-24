@@ -138,8 +138,8 @@ def setup_names(url: object) -> Tuple[str, ...]:
             current = token_env(url)
         except ValueError as error:
             # Such as an unclosed IPv6 bracket: whose entry it is can't be told, so it is never rewritten. The URL
-            # stays out of the message: its user part may hold a secret.
-            raise SettingsError(f"the mezmo MCP entry's URL can't be read ({error}); fix or remove that entry, then"
+            # and the parser's words, which may quote it, stay out of the message: its user part may hold a secret.
+            raise SettingsError("the mezmo MCP entry's URL can't be read; fix or remove that entry, then"
                                 " run setup again; nothing was changed") from error
         names += [current, re.sub(r"_[0-9A-F]{8}$", "", current)]
     return tuple(dict.fromkeys(names))
