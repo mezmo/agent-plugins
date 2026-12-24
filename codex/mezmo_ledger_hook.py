@@ -68,15 +68,46 @@ from mezmo_governance_hook import (  # noqa: E402
     AGENT,
     HookContractError,
     RefuseRedirect,
-    _session_state,
     call_identity,
-    held_investigation,
     normalize_tool_call,
     refuse_exposed_token,
-    session_state_path,
-    state_dir,
 )
 import mezmo_settings  # noqa: E402
+
+try:
+    from mezmo_governance_hook import _session_state, held_investigation, session_state_path, state_dir
+except ImportError:
+    # Another agent's hook, which setup <agent> puts this file beside (tools/mezmo_agent_ledger.py), has no
+    # session helpers: without these, the import failed and that agent's Ledger recorded nothing. They are
+    # Codex's own (tools/test_agent_ledger.py checks they match), reading the agent's own folder by default,
+    # so one agent's session never reads another agent's investigation.
+    DEFAULT_STATE_DIR = Path.home() / ".mezmo" / "governance" / f"{AGENT}-sessions"
+
+    def state_dir() -> Path:
+        configured = os.environ.get("MEZMO_GOVERNANCE_STATE_DIR")
+        return Path(configured).expanduser() if configured else DEFAULT_STATE_DIR
+
+    def session_state_path(session_id: str) -> Path:
+        return state_dir() / (re.sub(r"[^A-Za-z0-9_.-]", "_", session_id)[:128] + ".json")
+
+    def _session_state(*, hook_input: Mapping[str, Any]) -> Dict[str, Any]:
+        """This session's state, or {} when there is none or it can't be read. Never raises."""
+        state: Any = {}
+        session_id = hook_input.get("session_id")
+        if isinstance(session_id, str) and session_id.strip():
+            try:
+                state = json.loads(session_state_path(session_id.strip()).read_text(encoding="utf-8"))
+            except Exception:
+                state = {}
+        return state if isinstance(state, dict) else {}
+
+    def held_investigation(state: Mapping[str, Any]) -> Optional[str]:
+        """The id of the investigation the session state holds, or None."""
+        investigation = state.get("investigation")
+        investigation_id = investigation.get("investigation_id") if isinstance(investigation, dict) else None
+        if isinstance(investigation_id, str) and investigation_id.strip():
+            return investigation_id.strip()
+        return None
 
 LEDGER_SPOOL_ENV = "MEZMO_LEDGER_SPOOL"
 DEFAULT_LEDGER_SPOOL = Path.home() / ".mezmo" / "ledger-spool.jsonl"
@@ -130,7 +161,7 @@ MAX_REFERENCES = 20
 MEMORY_BRIEF_TOOL_NAME = "mezmo_memory_brief"
 # For application.version. A file install has no manifest beside the script, so this is a
 # constant, and test_ledger.py checks it against .codex-plugin/plugin.json.
-LEDGER_VERSION = "0.15.0"
+LEDGER_VERSION = "0.15.1"
 # The socket timeout of each request this hook makes, and the deadline its main thread waits for
 # its ledger threads from when they start. A socket timeout alone bounds neither DNS nor the whole
 # request, hence the threads. Read at call time, so a test can patch it.
@@ -1142,6 +1173,17 @@ def call_intent(tool: Any) -> str:
     return intent
 
 
+def full_tool_name(hook_input: Mapping[str, Any], tool: Any) -> str:
+    """The name keep_output_for patterns match: an MCP tool's full mcp__<server>__<tool>, as Codex sends it.
+    Another agent's hook can send a bare name with the server apart (Cursor's afterMCPExecution), or
+    <extension>__<tool> (Goose): matched as sent, a bare "mezmo" kept another server's tool named mezmo.
+    Windsurf and Antigravity send no tool_name: their hooks' server and tool make it (sd:14478). A built-in
+    tool keeps the name as sent, else its own."""
+    if tool.namespace == AGENT:
+        return str(hook_input.get("tool_name") or "") or tool.name
+    return f"mcp__{tool.namespace}__{tool.name}"
+
+
 def ledger_event(
     *,
     config: LedgerConfig,
@@ -1196,7 +1238,7 @@ def ledger_event(
         # Output is whatever the system returned, so it is kept only for the tools setup lists
         # (mezmo_settings.keep_output_for).
         if mezmo_settings.keeps_output(
-            tool.namespace, tool.name, str(hook_input.get("tool_name") or ""), builtin=tool.namespace == AGENT,
+            tool.namespace, tool.name, full_tool_name(hook_input, tool), builtin=tool.namespace == AGENT,
         ):
             if "tool_response" in hook_input:
                 extra["output"] = ledger_json(hook_input["tool_response"])

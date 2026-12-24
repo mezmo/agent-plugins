@@ -2458,21 +2458,17 @@ class SafetyTests(LedgerTestCase):
 
     def test_only_these_names_come_from_the_governance_hook(self) -> None:
         tree = ast.parse(LEDGER_PATH.read_text(encoding="utf-8"))
-        found = 0
-        for node in tree.body:
-            if isinstance(node, ast.ImportFrom) and node.module == "mezmo_governance_hook":
-                found += 1
-                # Nothing the plan leaves out: not the zero-argument authorization_header, and
-                # not result_has_known_error.
-                self.assertEqual(
-                    sorted(alias.name for alias in node.names),
-                    sorted([
-                        "AGENT", "HookContractError", "RefuseRedirect", "_session_state", "call_identity",
-                        "held_investigation", "normalize_tool_call", "refuse_exposed_token", "session_state_path",
-                        "state_dir",
-                    ]),
-                )
-        self.assertEqual(found, 1)
+        # Two imports: the names every agent's hook has, and the session helpers only Codex's has, which
+        # the ledger hook defines itself beside another agent's hook (tools/test_agent_ledger.py).
+        imports = [sorted(alias.name for alias in node.names) for node in ast.walk(tree)
+                   if isinstance(node, ast.ImportFrom) and node.module == "mezmo_governance_hook"]
+        # Nothing the plan leaves out: not the zero-argument authorization_header, and
+        # not result_has_known_error.
+        self.assertEqual(imports, [
+            sorted(["AGENT", "HookContractError", "RefuseRedirect", "call_identity", "normalize_tool_call",
+                    "refuse_exposed_token"]),
+            sorted(["_session_state", "held_investigation", "session_state_path", "state_dir"]),
+        ])
 
 
 class RefusedTests(LedgerTestCase):

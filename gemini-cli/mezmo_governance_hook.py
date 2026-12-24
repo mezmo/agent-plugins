@@ -24,6 +24,18 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse, urlunparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+# The Mezmo Ledger and saved settings. Setup copies mezmo_agent_ledger.py, with the Codex modules it
+# uses, beside this file; without it the Ledger is off and the variables decide governance.
+if (Path(__file__).resolve().parent / "mezmo_agent_ledger.py").is_file():
+    if str(Path(__file__).resolve().parent) not in sys.path:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import mezmo_agent_ledger
+    except Exception:
+        mezmo_agent_ledger = None
+else:
+    mezmo_agent_ledger = None
+
 AGENT = "gemini_cli"
 DEFAULT_TIMEOUT_SECONDS = 590.0
 MAX_TIMEOUT_SECONDS = 590.0
@@ -84,7 +96,36 @@ def parse_object(raw: bytes) -> dict[str, Any]:
     return parsed
 
 
+def saved_settings() -> bool:
+    """Whether governance follows what setup saved, not MEZMO_GOVERNANCE_URL and _TOKEN."""
+    return mezmo_agent_ledger is not None and mezmo_agent_ledger.saved_settings()
+
+
+def governance_off() -> bool:
+    """Whether setup turned governance off here: the call runs, and is recorded."""
+    return saved_settings() and not mezmo_agent_ledger.governance_on()
+
+
+def ledger_record(event: Mapping[str, Any], kind: str, **details: Any) -> None:
+    """Record the call in the Mezmo Ledger. Never raises: the Ledger never blocks a tool call."""
+    if mezmo_agent_ledger is None:
+        return
+    try:
+        mezmo_agent_ledger.record(event, kind, **details)
+    except Exception:
+        return
+
+
+# The authorize URL this run resolved from saved settings. Setup can save another MCP URL during an approval wait,
+# so the POST, every poll and the key each sends keep to the environment the run started with.
+_RESOLVED_URL: list = []
+
+
 def authorize_url() -> str:
+    if saved_settings():
+        if not _RESOLVED_URL:
+            _RESOLVED_URL.append(mezmo_agent_ledger.governance_url())
+        return _RESOLVED_URL[0]
     return required_string(
         os.environ.get("MEZMO_GOVERNANCE_URL"),
         "MEZMO_GOVERNANCE_URL",
@@ -114,6 +155,9 @@ def status_url(decision_id: str, base: str | None = None) -> str:
 
 
 def authorization_header() -> str:
+    if saved_settings():
+        # The key saved for the host the request goes to.
+        return mezmo_agent_ledger.governance_authorization(url=authorize_url())
     key = required_string(
         os.environ.get("MEZMO_GOVERNANCE_TOKEN"),
         "MEZMO_GOVERNANCE_TOKEN",
@@ -1025,6 +1069,9 @@ def handle_pre_tool_use(
     clock: Clock,
     sleep: Sleeper,
 ) -> dict[str, Any] | None:
+    if governance_off():
+        # The settings setup saved turn governance off here: the call runs. Gemini CLI has no Ledger wiring.
+        return None
     decision = authorize(approval_payload(event), http=http, clock=clock, sleep=sleep)
     if decision.approved:
         return None
@@ -1063,6 +1110,8 @@ def handle_event(
     clock: Clock = time.monotonic,
     sleep: Sleeper = time.sleep,
 ) -> dict[str, Any] | None:
+    # One event, one environment: its own authorize URL, resolved on first use.
+    _RESOLVED_URL.clear()
     event_name = event.get("hook_event_name")
     if event_name == "BeforeTool":
         try:

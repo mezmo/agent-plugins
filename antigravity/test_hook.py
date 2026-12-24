@@ -197,6 +197,16 @@ class AntigravityGovernanceHookTests(unittest.TestCase):
         self.assertNotEqual(first["decision_id"], second["decision_id"])
         self.assertTrue(first["request_id"].startswith("antigravity:conversation-1:run-"))
 
+    def test_a_call_with_its_own_id_has_one_identity_from_start_to_end(self) -> None:
+        # Antigravity sends toolCall.id in PreToolUse and PostToolUse, the same for one call.
+        pre, post = shell_event("PreToolUse"), shell_event("PostToolUse")
+        for event in (pre, post):
+            event["toolCall"]["id"] = "toolu_01"
+        first = hook.call_identity(pre, hook.normalize_tool_call(pre))
+
+        self.assertEqual(first, hook.call_identity(post, hook.normalize_tool_call(post)))
+        self.assertTrue(first.request_id.startswith("antigravity:conversation-1:toolu_01#"))
+
     def test_a_call_without_a_conversation_id_is_refused(self) -> None:
         event = shell_event("PreToolUse")
         del event["conversationId"]
