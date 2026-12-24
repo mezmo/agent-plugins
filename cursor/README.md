@@ -51,8 +51,18 @@ cp cursor/mezmo_governance_hook.py ~/.cursor/hooks/
 
 ```bash
 export MEZMO_GOVERNANCE_URL="https://api.mezmo.com/governance/workflow/authorize"
-export MEZMO_GOVERNANCE_TOKEN="<service account token>"
+export MEZMO_GOVERNANCE_TOKEN="<personal access token>"
 ```
+
+   Then register the agent once, from the repository root, in the same shell:
+
+```bash
+./mezmo-governance register cursor
+```
+
+   Use a personal access token made for Cursor alone. With a service
+   account token, an admin registers the agent instead. See
+   [Register an agent](../README.md#register-an-agent).
 
    Start Cursor from that shell (`cursor-agent`, or `cursor .` for the
    editor). Started from the Dock, the Cursor editor 3.25.9 read the variables

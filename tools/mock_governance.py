@@ -91,7 +91,7 @@ def governance_state() -> dict:
     probe = compiled({"recourse": "allow", "namespace": {"op": "eq", "value": "doctor"}, "tool": {"op": "eq", "value": "probe"}})
     return {
         "agents": [
-            {"agent_id": object_id(), "name": "Claude Code on example.test", "runtime_name": "claude-code", "policy_id": policy_id,
+            {"agent_id": object_id(), "name": "Claude Code on example.test", "runtime_name": "claude_code", "policy_id": policy_id,
              "service_account_id": object_id(), "status": "active", "description": "A stand-in agent"}
         ],
         "policies": [
@@ -216,6 +216,11 @@ def make_handler(deny: list[str], hold: list[str], governance: dict | None = Non
             """(status, body) of one policy API call, the state changed as Mezmo would."""
             if (method, parts) == ("GET", ["agent"]):
                 return (200, {"meta": {"page": {"next": None}}, "data": state["agents"]})
+            if (method, parts) == ("GET", ["workflow"]):
+                query = parse_qs(url.query)
+                tools = set(query.get("tool_name", []))
+                found = [item for item in reversed(state.get("workflows", [])) if not tools or tools & {tool["tool_name"] for tool in item["items"]}]
+                return 200, {"meta": {"page": {"next": None}}, "data": found[: int(query.get("limit", ["10"])[0])]}
             if (method, parts) == ("GET", ["policy"]):
                 query = parse_qs(url.query)
                 limit = int(query.get("limit", ["10"])[0])
@@ -313,16 +318,22 @@ def make_handler(deny: list[str], hold: list[str], governance: dict | None = Non
 
         def register(self, body: object) -> tuple:
             """Setup's registration of a personal access token's agent. Like Mezmo: no policy_id means the account's
-            default policy, here the mock's first; a second agent with the same instance_id is a 409."""
+            default policy, here the mock's first; a token that runs an agent, or a second agent with the same
+            instance_id, is a 409."""
             if not isinstance(body, dict) or not body.get("name") or not body.get("instance_id"):
                 return 400, {"code": "EINVAL", "message": "name and instance_id are required"}
+            token = self.headers.get("Authorization", "")
+            if token in state.setdefault("tokens", {}):
+                return 409, {"code": "ECONFLICT", "message": "This access token is already bound to an agent"}
             if any(item.get("instance_id") == body["instance_id"] and item.get("status", "active") == "active"
                    for item in state["agents"]):
                 return 409, {"code": "ECONFLICT", "message": "Resource with matching criteria already exists"}
             policy_id = body.get("policy_id") or (state["policies"][0]["policy_id"] if state["policies"] else None)
             agent = {"agent_id": object_id(), "name": body["name"], "instance_id": body["instance_id"],
+                     "runtime_name": body.get("runtime_name"),
                      "user_id": body.get("user_id"), "policy_id": policy_id, "status": "active"}
             state["agents"].append(agent)
+            state["tokens"][token] = agent
             return 201, {"data": agent}
 
         def create(self, body: object) -> tuple:
@@ -373,8 +384,8 @@ def make_handler(deny: list[str], hold: list[str], governance: dict | None = Non
                 return self.reply(404, {})
             if not self.authorized():
                 return
-            # Like Mezmo: the key needs an agent, and the agent a policy. The mock's first agent is the key's.
-            agent = next(iter(state["agents"]), None)
+            # Like Mezmo: the key needs an agent, and the agent a policy. A key that registered none gets the mock's first.
+            agent = state.get("tokens", {}).get(self.headers.get("Authorization", "")) or next(iter(state["agents"]), None)
             if agent is None:
                 return self.reply(403, {"status": 403, "code": "ENOAGENT", "message": "no agent is registered for these credentials"})
             if not agent.get("policy_id"):
@@ -390,6 +401,10 @@ def make_handler(deny: list[str], hold: list[str], governance: dict | None = Non
                 return self.reply(409, {"error": "decision already open"})
             status = decide(item, deny, hold)
             decisions[decision_id] = status
+            state.setdefault("workflows", []).append({
+                "decision_id": decision_id, "status": status, "agent_id": agent["agent_id"],
+                "agent": {key: agent.get(key) for key in ("agent_id", "name", "instance_id")},
+                "items": [{key: item.get(key) for key in ("tool_namespace", "tool_name")}]})
             label = f"{item.get('tool_namespace')}:{item.get('tool_name')}"
             # Tool arguments can hold secrets, so print only the decision.
             # One write per line: parallel tool calls arrive on parallel threads.

@@ -23,6 +23,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import uuid
 import warnings
 from contextlib import redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -2260,6 +2261,18 @@ def flat(tool: dict, recourse: str, namespace: dict = None) -> dict:
     return mock_governance.compiled(definition)
 
 
+class RuntimeNameTests(unittest.TestCase):
+    def test_a_runtime_name_matches_in_snake_case_or_as_the_folder_name(self) -> None:
+        policies = [{"policy_id": "p1"}, {"policy_id": "p2"}]
+        other = {"name": "other", "runtime_name": "codex", "policy_id": "p2"}
+        for runtime in ("claude_code", "claude-code"):
+            with self.subTest(runtime=runtime):
+                record = {"name": "mine", "runtime_name": runtime, "policy_id": "p1"}
+                self.assertEqual(cli.assigned("claude-code", [record, other], policies, None), ([policies[0]], ""))
+        self.assertEqual(cli.assigned("claude-code", [other], policies, None),
+                         ([], "no Mezmo agent has Runtime Name claude_code; pass --agent <name or agent_id>"))
+
+
 class ServerTextTests(unittest.TestCase):
     """Server and hook text in a printed line: masked before any cut, safe before print (sd:13537)."""
 
@@ -2316,6 +2329,124 @@ class StarterDraftInterruptTests(unittest.TestCase):
     def test_ctrl_c_during_the_write_deletes_the_draft_and_goes_on(self) -> None:
         calls = self.run_write("PUT")
         self.assertEqual(calls[-1], ("DELETE", "/v3/governance/policy/p1/draft/d1"))
+
+class RegisterTests(CliTestCase):
+    """register, for every plugin whose own setup does not register its agent."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.governance = mock_governance.governance_state()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), mock_governance.make_handler([], [], self.governance))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.env["MEZMO_GOVERNANCE_URL"] = f"http://127.0.0.1:{server.server_port}{mock_governance.PATH}"
+
+    def register(self, *args: str, **env: str) -> subprocess.CompletedProcess:
+        result = self.cli("register", *args, **env)
+        self.assertNotIn(CANARY, result.stdout + result.stderr)
+        return result
+
+    def registered(self) -> list:
+        return [agent for agent in self.governance["agents"] if agent.get("instance_id")]
+
+    def test_every_other_agent_registers_with_its_own_runtime_name(self) -> None:
+        names = [name for name in cli.AGENTS if name not in ("claude-code", "codex")]
+        for name in names:
+            result = self.register(name, MEZMO_GOVERNANCE_TOKEN=f"{name}-token")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("registered the agent", result.stdout)
+        for name in cli.SDK_RUNTIMES:
+            result = self.register(name, "--name", f"{name}-app", MEZMO_GOVERNANCE_TOKEN=f"{name}-token")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        found = self.registered()
+        self.assertEqual([agent["runtime_name"] for agent in found],
+                         [cli.AGENTS[name].namespace for name in names] + [runtime for _, runtime in cli.SDK_RUNTIMES.values()])
+        self.assertEqual(len({agent["instance_id"] for agent in found}), len(names) + len(cli.SDK_RUNTIMES))
+        for agent in found:
+            self.assertEqual(uuid.UUID(agent["instance_id"]).version, 5)
+        self.assertTrue(found[0]["name"].startswith("Cursor for "), found[0]["name"])
+        self.assertTrue(found[len(names)]["name"].startswith("langchain-app for "), found[len(names)]["name"])
+        self.assertEqual({agent["user_id"] for agent in found}, {mock_governance.USER_ID})
+
+    def test_the_library_runtime_names_are_what_their_clients_send(self) -> None:
+        clients = {"langchain": "mezmo_governance/client.py", "openai-agents": "mezmo_governance_openai_agents/client.py",
+                   "claude-agent-sdk": "typescript/client.ts", "mastra": "client.ts", "strands": "mezmo_strands/client.py"}
+        self.assertEqual(set(clients), set(cli.SDK_RUNTIMES))
+        for name, client in clients.items():
+            with self.subTest(name=name):
+                self.assertIn(f'AGENT = "{cli.SDK_RUNTIMES[name][1]}"', (REPO / name / client).read_text(encoding="utf-8"))
+
+    def test_a_rerun_finds_the_same_agent(self) -> None:
+        self.assertEqual(self.register("cursor").returncode, 0)
+        result = self.register("cursor")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("already registered for this personal access token", result.stdout)
+        self.assertEqual(len(self.registered()), 1)
+
+    def test_another_agents_token_is_refused_though_this_agent_exists(self) -> None:
+        # The test call passes, under Goose's policy: exiting 0 would leave Cursor governed by it.
+        self.assertEqual(self.register("cursor", MEZMO_GOVERNANCE_TOKEN="cursor-token").returncode, 0)
+        self.assertEqual(self.register("goose", MEZMO_GOVERNANCE_TOKEN="goose-token").returncode, 0)
+        result = self.register("cursor", "--json", MEZMO_GOVERNANCE_TOKEN="goose-token")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        stop = json.loads(result.stdout)
+        self.assertIn("already runs another agent, Goose for ", stop["failed"])
+        self.assertIn("cursor's own personal access token", stop["needs"])
+        self.assertTrue(stop["nextStep"].endswith("mezmo-governance register cursor"), stop["nextStep"])
+        self.assertEqual(self.register("cursor", MEZMO_GOVERNANCE_TOKEN="cursor-token").returncode, 0)
+
+    def test_a_conflict_it_cannot_settle_is_unresolved_not_ok(self) -> None:
+        self.assertEqual(self.register("cursor").returncode, 0)
+        other = {"decision_id": "another call", "agent": {"instance_id": self.registered()[0]["instance_id"]}}
+        for answer, why in (((403, {"code": "EACCESS"}), "HTTP 403"), ((500, {}), "HTTP 500"), ((200, {"data": None}), "doesn't show"),
+                            ((200, {"data": []}), "doesn't show"), ((200, {"data": [other, None]}), "doesn't show")):
+            with self.subTest(answer=answer):
+                self.governance["raw"][("GET", mock_governance.API + "/workflow")] = answer
+                result = self.register("cursor")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("unresolved", result.stdout)
+                self.assertIn(why, result.stdout)
+                self.assertIn("workflow:read", result.stdout)
+                self.assertNotIn("ok    cursor", result.stdout)
+
+    def test_two_apps_on_one_library_are_two_agents_and_one_name_is_one(self) -> None:
+        for args in (("langchain", "--name", "billing"), ("langchain", "--name=support"), ("mastra", "--name", "billing"),
+                     ("langchain", "--name", "Billing")):
+            token = " ".join(args).replace("=", " ").lower().replace(" ", "-")
+            self.assertEqual(self.register(*args, MEZMO_GOVERNANCE_TOKEN=token).returncode, 0, args)
+        self.assertEqual(len({agent["instance_id"] for agent in self.registered()}), 3)
+        self.assertEqual(len(self.registered()), 3)
+
+    def test_no_default_policy_names_this_agent_to_the_admin(self) -> None:
+        self.governance["raw"][("POST", mock_governance.API + "/agent")] = (409, {"code": "ENODEFAULTPOLICY"})
+        result = self.register("cursor")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("no default policy", result.stdout)
+        self.assertRegex(result.stdout, r"'Cursor for .*' \(instance id [0-9a-f-]{36};")
+        self.assertIn("then run register again", result.stdout)
+        self.assertIn("I'll run register again after", result.stdout)
+        self.assertNotIn("run setup again", result.stdout)
+
+    def test_missing_settings_send_nothing(self) -> None:
+        for env in ({"MEZMO_GOVERNANCE_URL": ""}, {"MEZMO_GOVERNANCE_TOKEN": ""}, {"MEZMO_GOVERNANCE_TOKEN": "two words"}):
+            with self.subTest(env=env):
+                self.assertEqual(self.register("cursor", **env).returncode, 1)
+        self.assertEqual(self.governance["calls"], [])
+
+    def test_wrong_words_are_usage_errors(self) -> None:
+        for args, text in (((), "name one agent"), (("cursor", "goose"), "name one agent"), (("claude-code",), "own setup"),
+                           (("codex",), "own setup"), (("langchain",), "--name"), (("nope",), "unknown agent"),
+                           (("langchain", "--name"), "needs a value"),
+                           (("cursor", "--name", "x"), "is for a library's app"),
+                           (("langchain", "--name", "--dry-run"), "does not start with -"),
+                           (("langchain", "--name=-x"), "does not start with -"), (("cursor", "--all"), "unknown option")):
+            with self.subTest(args=args):
+                result = self.register(*args)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertIn(text, result.stderr)
+        self.assertEqual(self.governance["calls"], [])
+
 
 class PolicyTests(CliTestCase):
     """policy show and apply against the mock's in-memory agent and policy."""
@@ -2377,7 +2508,7 @@ class PolicyTests(CliTestCase):
         result = self.policy("show")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         policy_id = self.mock_policy["policy_id"]
-        self.assertIn(f"agent   Claude Code on example.test  runtime claude-code  policy {policy_id}", result.stdout)
+        self.assertIn(f"agent   Claude Code on example.test  runtime claude_code  policy {policy_id}", result.stdout)
         self.assertIn(f"policy  Mock policy ({policy_id})", result.stdout)
         self.assertIn(f"  rule     allow doctor tool eq probe: - (rule_id {self.seeded['rule_id']})", result.stdout)
         self.assertIn("  default  approval_required: No rule in this policy covers this request.", result.stdout)

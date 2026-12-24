@@ -41,6 +41,8 @@ import stat
 import subprocess
 import sys
 import time
+import unicodedata
+import uuid
 import warnings
 from contextlib import contextmanager
 from pathlib import Path
@@ -790,7 +792,8 @@ def credential_line(config: Optional[dict], scope: Optional[str], named: Optiona
     kind named (--governance-credential), else the one recorded, else as governance_key chooses. It reads no key, so
     it states the rule: a key may be saved after the preview, and Codex's sandbox can't see the Keychain."""
     names = {PAT: "personal access token", GOVERNANCE: "governance service token"}
-    checks = {PAT: f"registers an agent named {agent_identity()[0]!r}, or reuses it, and sends it one test call",
+    checks = {PAT: "registers an agent named for this plugin, your user and this machine, or reuses the token's, and sends it"
+                   " one test call",
               GOVERNANCE: "checks it with a status lookup, which records nothing, and registers no agent"}
     kind = named or governance_credential(config, scope or "")
     if named:
@@ -1276,12 +1279,12 @@ class AgentCheck(NamedTuple):
     old_server: bool = False
 
 
-def admin_request(check: AgentCheck, account: str) -> List[str]:
-    """What to ask a Mezmo admin for, then a short message the person can send them, naming the account and this
-    machine's agent and never a key. [] when the failure needs no admin."""
+def admin_request(check: AgentCheck, account: str, identity: Tuple[str, str]) -> List[str]:
+    """What to ask a Mezmo admin for, then a short message the person can send them, naming the account and the
+    agent (identity, from agent_identity) and never a key. [] when the failure needs no admin."""
     if check.ok or check.admin_ask not in ADMIN_ASKS:
         return []
-    name, instance_id = agent_identity()
+    name, instance_id = identity
     why, give = ADMIN_ASKS[check.admin_ask]
     lead = ADMIN_LEAD.get(check.admin_ask) or f"Only a Mezmo admin can fix this: ask them for {check.admin_ask}."
     return [
@@ -1291,20 +1294,75 @@ def admin_request(check: AgentCheck, account: str) -> List[str]:
     ]
 
 
-def agent_identity() -> Tuple[str, str]:
-    """(name, instance_id) of the one agent the Claude Code and Codex plugins share on this machine, named from the
-    user and the machine, so setup in either plugin, or setup again, finds the same one."""
+# Every instance id is made in this namespace: another value would give every agent a new id.
+INSTANCE_NAMESPACE = uuid.UUID("70b1c523-056b-49e9-b236-f54105a728b4")
+MACHINE_ID_FILES = ("/var/lib/dbus/machine-id", "/etc/machine-id")
+IOREG = ("/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice")
+
+
+def machine_id(platform: Optional[str] = None) -> str:
+    """The operating system's id for this machine, or "" when there is none to read, as in many containers. It is
+    confidential (man machine-id): instance_id hashes it, and nothing sends, prints or logs it."""
+    platform = platform or sys.platform
+    if platform == "darwin":
+        try:
+            done = subprocess.run(IOREG, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=STORE_SECONDS, check=False)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return ""
+        found = re.search(r'"IOPlatformUUID" = "([0-9A-Fa-f-]{36})"', done.stdout)
+        return found.group(1) if found else ""
+    if platform.startswith("linux"):
+        for path in MACHINE_ID_FILES:
+            try:
+                value = Path(path).read_text(encoding="ascii").strip()
+            except (OSError, ValueError):
+                continue
+            # An image not booted yet holds nothing, or the word uninitialized.
+            if re.fullmatch(r"[0-9a-f]{32}", value) and value.strip("0"):
+                return value
+    return ""
+
+
+def user_and_host() -> Tuple[str, str]:
     try:
         user = getpass.getuser()
     except (OSError, KeyError):
         user = "user"
-    machine = socket.gethostname().split(".")[0] or "localhost"
-    return f"{user} on {machine}"[:128], f"mezmo-plugins:{user}@{machine}"[:256]
+    return user, socket.gethostname().split(".")[0] or "localhost"
 
 
-def connect_agent(send: JsonSend, base: str, probe: dict, admin: Optional[Callable[[str], JsonSend]] = None) -> AgentCheck:
+def same_name(name: str) -> str:
+    """name as instance_id hashes it: one form for every casing, spacing and Unicode spelling of the same name."""
+    return " ".join(unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", name).casefold()).split())
+
+
+def instance_id(runtime: str, app: str = "") -> str:
+    """The id of one agent on this machine: a UUIDv5 of its runtime_name, the app's name for an SDK, the user, and
+    the machine id, else the host name. The same four always give the same id, so registering again finds the same
+    agent, and another client, app, user or machine gets its own. The app and machine count as the same in any
+    casing; the user doesn't, as Linux user names that differ only in case are two people."""
+    user, host = user_and_host()
+    # Each part with its length, as Aura's instance ids are made: ("ab", "c") and ("a", "bc") stay apart.
+    parts = [part.encode("utf-8", "replace").decode("utf-8") for part in
+             (runtime, same_name(app), user, same_name(machine_id() or host))]
+    return str(uuid.uuid5(INSTANCE_NAMESPACE, "".join(f"{len(part.encode('utf-8'))}:{part}" for part in parts)))
+
+
+def agent_identity(label: str, runtime: str, app: str = "") -> Tuple[str, str]:
+    """(name, instance_id) to register an agent with: the name says which client, or app, user and machine it is,
+    for a person reading Mezmo's agent list."""
+    user, host = user_and_host()
+    return f"{app or label} for {user} on {host}"[:128], instance_id(runtime, app)
+
+
+def connect_agent(send: JsonSend, base: str, probe: dict, runtime: str, identity: Tuple[str, str],
+                  admin: Optional[Callable[[str], JsonSend]] = None) -> AgentCheck:
     """Register the agent for the personal access token send uses, with no policy_id so the account's default policy
     applies, then send probe, a made-up tool call, to authorize. ok only when Mezmo Governance answers it.
+
+    runtime is the agent's runtime_name, the AGENT its governance hook sends, and identity its (name, instance_id),
+    from agent_identity. Mezmo runs one agent per token, so while the Claude Code and Codex plugins save one token
+    between them, both run as the agent registered first, whose name, runtime_name and instance_id stay.
 
     admin makes a send with another key. With MEZMO_EXPERIMENTAL naming admin-default-policy, an agent left with no
     policy gets one from default_policy_bridge, with an admin key; otherwise admin is never called."""
@@ -1312,11 +1370,11 @@ def connect_agent(send: JsonSend, base: str, probe: dict, admin: Optional[Callab
         experimental_preflight()
     except SettingsError as error:
         return AgentCheck(False, f"{error}; nothing was sent")
-    name, instance_id = agent_identity()
+    name, instance_id = identity
     user_id = _own_user_id(send, base)
     if isinstance(user_id, AgentCheck):
         return user_id
-    request = {"name": name, "instance_id": instance_id}
+    request = {"name": name, "runtime_name": runtime, "instance_id": instance_id}
     if user_id:
         # The API needs it until LOG-25776; it can only ever be the caller's own.
         request["user_id"] = user_id
@@ -1335,9 +1393,12 @@ def connect_agent(send: JsonSend, base: str, probe: dict, admin: Optional[Callab
         return default_policy_bridge(send, base, probe, request, admin)
     if not result.ok:
         return result
-    how = "registered the agent" if registered else "found the agent already registered"
-    return AgentCheck(True, f"Mezmo Governance {how} for this personal access token, {name!r}, and answered its test"
-                            " call")
+    if not registered:
+        # The 409 doesn't say whose agent it is: an earlier setup's, or the other plugin's on a shared token.
+        return AgentCheck(True, "Mezmo Governance has an agent already registered for this personal access token, and"
+                                " answered a test call as that agent. Plugins that share a token run as one agent")
+    return AgentCheck(True, f"Mezmo Governance registered the agent for this personal access token, {name!r}, and"
+                            " answered its test call")
 
 
 def probe_agent(send: JsonSend, base: str, probe: dict, registered: Optional[bool], instance_id: str = "") -> AgentCheck:

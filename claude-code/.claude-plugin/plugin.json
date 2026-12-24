@@ -1,14 +1,14 @@
 {
   "name": "mezmo",
   "displayName": "Mezmo",
-  "version": "0.14.1",
+  "version": "0.15.1",
   "description": "Keep a shared activity record across agents, give Claude live production insights from Mezmo, draw on memory of past investigations when it works an incident, and optionally govern its commands and MCP tools with your Mezmo policies.",
   "icon": "./assets/icon.png",
   "author": {
     "name": "Mezmo",
     "url": "https://www.mezmo.com"
   },
-  "homepage": "https://docs.mezmo.com/telemetry-pipelines/open-telemetry-source",
+  "homepage": "https://www.mezmo.com/",
   "repository": "https://github.com/mezmo/agent-plugins",
   "license": "Apache-2.0",
   "privacyPolicyUrl": "https://www.mezmo.com/privacy-policy",
