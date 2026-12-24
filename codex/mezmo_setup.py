@@ -224,8 +224,10 @@ class OldServer(SetupError):
         self.detail = detail
 
 
-def connect_agent(api_url: str, key: str, send: Http = http, host: str = "") -> None:
+def connect_agent(api_url: str, key: str, send: Http = http, host: str = "",
+                  agent: Tuple[str, str] = ("Codex", "codex")) -> None:
     """Register the agent for the personal access token and run the test call (mezmo_settings.connect_agent).
+    agent is its (label, Runtime Name): `setup <agent>` passes the one it sets up.
     Raises SetupError, saying what failed and who can fix it, unless Mezmo Governance answered the test call:
     OldServer for a server that predates agents for the token, and AdminNeeded, with a message for an admin naming
     host's account, when only an admin can fix it."""
@@ -248,8 +250,8 @@ def connect_agent(api_url: str, key: str, send: Http = http, host: str = "") -> 
         "tool_name": "mcp__mezmo_setup__test_call", "tool_input": {},
     })
     # sender(admin) only runs for MEZMO_EXPERIMENTAL=admin-default-policy (mezmo_settings.default_policy_bridge).
-    identity = mezmo_settings.agent_identity("Codex", mezmo_governance_hook.AGENT)
-    result = mezmo_settings.connect_agent(sender(key), api_url, probe, mezmo_governance_hook.AGENT, identity, sender)
+    identity = mezmo_settings.agent_identity(*agent)
+    result = mezmo_settings.connect_agent(sender(key), api_url, probe, agent[1], identity, sender)
     if result.old_server:
         raise OldServer(result.detail)
     if not result.ok:

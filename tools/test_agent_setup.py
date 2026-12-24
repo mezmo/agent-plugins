@@ -438,7 +438,11 @@ class SetupTests(unittest.TestCase):
     def test_a_malformed_url_in_an_agents_entry_is_refused_cleanly(self) -> None:
         # Round 16 advisory: an existing mezmo entry whose URL a URL parser refuses (an unclosed IPv6 bracket)
         # raised ValueError through setup: a traceback, not a refusal. Now exit 1, nothing written, no traceback.
-        bad = "https://[mcp.dev.example.test/mcp"
+        # A host NFKC refuses (a fullwidth colon) too: the parser's own message quotes the URL's password.
+        for bad in ("https://[mcp.dev.example.test/mcp", "https://user:FAKE_SECRET@mcp.dev.example.test\uff1a443/mcp"):
+            self.check_malformed_url(bad)
+
+    def check_malformed_url(self, bad: str) -> None:
         entries = {
             "cursor": json.dumps({"mcpServers": {"mezmo": {
                 "url": bad, "headers": {"Authorization": "Token ${env:MEZMO_MCP_TOKEN_MCP_DEV_EXAMPLE_TEST}"}}}}),
@@ -451,13 +455,13 @@ class SetupTests(unittest.TestCase):
         }
         stand_in = cli.Installer(lambda: None, list, list, "")
         for agent, text in entries.items():
-            with self.subTest(agent=agent):
+            with self.subTest(agent=agent, url=bad):
                 self.setUp()
                 self.patch(cli, "INSTALLERS", {**cli.INSTALLERS, "opencode": stand_in})
                 self.save({"key_store": "file"}, FAKE_TOKEN)
                 path = self.home / MCP_FILES[agent]
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(text)
+                path.write_text(text, encoding="utf-8")
                 before = tree(self.home)
                 try:
                     code, out, err = self.setup(agent, "--governance", "off")
@@ -465,6 +469,7 @@ class SetupTests(unittest.TestCase):
                     self.fail(f"setup {agent} raised {error!r}")
                 self.assertEqual(code, 1, out + err)
                 self.assertIn("can't be read", err)
+                self.assertNotIn("FAKE_SECRET", out + err)
                 self.assertEqual(tree(self.home), before)
 
     # --- each agent ---------------------------------------------------------------------------------
@@ -691,6 +696,7 @@ class SetupTests(unittest.TestCase):
                         self.assertEqual(asked, [])
                         self.assertFalse(any("decision_id" in e["extra"] for e in events))
                     else:
+                        self.assertEqual(mezmo_setup.connect_agent.call_args.args[4], (cli.AGENTS[agent].name, agent))
                         self.assertEqual([r["authorization"] for r in asked], [f"Token {FAKE_TOKEN}"])
                         self.assertTrue(all("decision_id" in e["extra"] for e in events))
                         # A policy that denies: the call is blocked, as Mezmo decided.
@@ -1249,6 +1255,39 @@ class SetupTests(unittest.TestCase):
         refuse.assert_called_once()
         self.assertIn("Mezmo refused the agent", err)
         self.assertEqual(tree(self.home), {})
+
+    def test_setup_registers_the_agent_it_sets_up(self) -> None:
+        # As `register <agent>` does: policies are matched by Runtime Name, so Cursor registered as codex gets none.
+        # Both paths: governance turned on now, and already on, where the kept token's agent is checked again.
+        self.patch(mezmo_settings, "instance_id", lambda runtime, app="": f"id of {runtime}")
+        for name in HOOK_FOLDERS:
+            for path in ("turned on", "already on"):
+                with self.subTest(agent=name, governance=path):
+                    connect = mock.Mock(return_value=mezmo_settings.AgentCheck(True, "registered"))
+                    self.patch(mezmo_settings, "connect_agent", connect)
+                    self.save({"key_store": "file", "governance": {self.host: path == "already on"}}, FAKE_TOKEN)
+                    code, out, err = self.setup(name, "--governance", "on")
+                    self.assertEqual(code, 0, out + err)
+                    agent = cli.AGENTS[name]
+                    self.assertEqual(connect.call_args.args[3:5],
+                                     (agent.namespace, mezmo_settings.agent_identity(agent.name, agent.namespace)))
+
+    def test_hooks_that_are_no_object_stop_setup_before_it_saves(self) -> None:
+        # The merge would crash on them after the token and settings were saved.
+        for name, file in (("cursor", ".cursor/hooks.json"), ("windsurf", ".codeium/windsurf/hooks.json"),
+                           ("copilot", ".copilot/hooks/mezmo-governance.json")):
+            for hooks in ([], None, "x"):
+                with self.subTest(agent=name, hooks=hooks):
+                    shutil.rmtree(self.home, True)
+                    path = self.home / file
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(json.dumps({"hooks": hooks}))
+                    before = tree(self.home)
+                    self.typed[:] = [FAKE_TOKEN]
+                    code, out, err = self.setup(name, "--governance", "off")
+                    self.assertEqual(code, 1, out + err)
+                    self.assertIn("Nothing was saved or changed", err)
+                    self.assertEqual(tree(self.home), before)
 
     def test_governance_on_registers_then_saves(self) -> None:
         self.typed.append(FAKE_TOKEN)
