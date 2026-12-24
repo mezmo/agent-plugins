@@ -144,18 +144,6 @@ def recorded(agent: Optional[str]) -> Optional[str]:
     return mezmo_agent_ledger.recorded_url(config, agent or "")
 
 
-def duplicate_key() -> Optional[str]:
-    """Why config.json can't be rewritten when it names a key twice ("the key "x" appears twice"), else None."""
-    try:
-        json.loads(mezmo_settings.config_path().read_text(encoding="utf-8"),
-                   object_pairs_hook=mezmo_settings.no_duplicate_keys)
-    except ValueError as error:
-        return str(error) if "appears twice" in str(error) else None
-    except OSError:
-        return None
-    return None
-
-
 def off_command(agent: str, url: str) -> str:
     """The command that turns governance off in URL's environment, which it names: never another's."""
     return f"./mezmo-governance setup {agent} --mcp-url {mezmo_settings.shown_url(url)} --governance off"
@@ -516,12 +504,6 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
         return install(True)
     interactive = mezmo_settings.terminal()
     config = mezmo_settings.read_config() or {}
-    duplicate = duplicate_key()
-    if duplicate:
-        # json.loads keeps the last of two: a rewrite would drop what the others hold, such as another agent's URL.
-        print(f"FAIL  {mezmo_settings.config_path()}: {duplicate}. Keep one, then run setup {agent} again."
-              " Nothing was saved.", file=sys.stderr)
-        return 2
     if config.get("unreadable"):
         # Writing over it would lose what Claude Code and Codex saved there (codex/mezmo_setup.py does the same).
         print(f"FAIL  {mezmo_settings.config_path()} can't be read. Fix or delete it, then run setup {agent} again."
@@ -559,7 +541,8 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
         governance = options.governance
         if governance is None:
             governance = was_on or (interactive and ask_yes(
-                ask, f"Check {label}'s tool calls with Mezmo Governance in {host}?", False))
+                ask, f"Check tool calls in {host} with Mezmo Governance, for {label} and every agent set up there,"
+                     " Claude Code and Codex included?", False))
         turn_off = was_on and governance is False and options.mcp_url is not None
         if was_on and governance is False and not turn_off:
             # The command names this environment: Codex's setup would act on Codex's own, which may be another.

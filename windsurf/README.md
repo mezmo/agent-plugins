@@ -107,14 +107,23 @@ cp windsurf/mezmo_governance_hook.py ~/.codeium/windsurf/hooks/
    JetBrains plugin reads `~/.codeium/hooks.json`; `install` covers only the
    stable editor.
 
-3. Export the URL and the service account token. The token is a standard
-   Mezmo service key, not a key of the agent; see
+3. Export the URL and the token; see
    [Connect to Mezmo](../README.md#connect-to-mezmo):
 
 ```bash
 export MEZMO_GOVERNANCE_URL="https://api.mezmo.com/governance/workflow/authorize"
-export MEZMO_GOVERNANCE_TOKEN="<service account token>"
+export MEZMO_GOVERNANCE_TOKEN="<personal access token>"
 ```
+
+   Then register the agent once, from the repository root, in the same shell:
+
+```bash
+./mezmo-governance register windsurf
+```
+
+   Use a personal access token made for Windsurf alone. With a service
+   account token, an admin registers the agent instead. See
+   [Register an agent](../README.md#register-an-agent).
 
 4. Quit and start Windsurf, and trust the workspace. Ask Cascade to run
    `ls`. Mezmo, or the mock from [Verify](#verify), shows a

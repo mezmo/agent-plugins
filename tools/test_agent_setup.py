@@ -847,6 +847,26 @@ class SetupTests(unittest.TestCase):
         self.assertRegex(cli.agent_setup.agent_mcp.token_env("https://user@mcp.use.dev.example.test:8443/mcp"),
                          r"^MEZMO_MCP_TOKEN_MCP_USE_DEV_EXAMPLE_TEST_8443_[0-9A-F]{8}$")
 
+    def test_install_refreshes_the_ledger_copies_setup_wrote(self) -> None:
+        # The README's upgrade path is pull, then install: setup's copies of the Ledger files must follow the hook.
+        self.server.approved = True
+        self.typed.append(FAKE_TOKEN)
+        code, out, err = self.setup("cursor", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+        folder = cli.agent_setup.hook_folder("cursor")
+        copy = folder / "mezmo_settings.py"
+        old = b"# an older release\n"
+        copy.write_bytes(old)
+        record = cli.agent_setup.ledger_record(folder)
+        cli.agent_setup._write_record(folder, {**record, copy.name: cli.agent_setup._digest(old)})
+        with contextlib.redirect_stdout(io.StringIO()) as shown:
+            self.assertEqual(cli.main(["install", "cursor"]), 0, shown.getvalue())
+        self.assertEqual(copy.read_bytes(), (cli.REPO / "codex" / "mezmo_settings.py").read_bytes())
+        copy.unlink()  # a copy deleted by hand comes back too
+        with contextlib.redirect_stdout(io.StringIO()) as shown:
+            self.assertEqual(cli.main(["install", "cursor"]), 0, shown.getvalue())
+        self.assertEqual(copy.read_bytes(), (cli.REPO / "codex" / "mezmo_settings.py").read_bytes())
+
     def test_setup_cursor_is_no_consent_for_pi_or_opencode(self) -> None:
         # setup cursor turns the Ledger on; Pi and OpenCode, installed but never set up, send no tool call to the
         # Ledger and read no saved governance: they do what they did before setup (sd:13342 round 7).
@@ -1311,7 +1331,7 @@ class SetupTests(unittest.TestCase):
         for agent in ("cursor", "droid"):
             with self.subTest(agent=agent):
                 code, out, err = self.setup(agent, "--governance", "off")
-                self.assertEqual(code, 2, out + err)
+                self.assertEqual(code, 1, out + err)
                 self.assertIn('the key "agent_mcp_urls" appears twice', err)
                 self.assertEqual(path.read_text(), text)
                 self.assertFalse((self.home / ".cursor").exists())

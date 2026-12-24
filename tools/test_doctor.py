@@ -1254,7 +1254,7 @@ class ClaudeCodeTests(DoctorTestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         form = self.assertStatus(result, "Mezmo agent form for Claude Code", "info")
         self.assertIn(f'Agent Name "Claude Code on {host}"', form)
-        self.assertIn('Runtime Name "claude-code"', form)
+        self.assertIn('Runtime Name "claude_code"', form)
         self.assertIn('Version "2.1.300"', form)
         self.assertIn(f'Instance ID "claude-code-{host}"', form)
         self.assertEqual(self.lines(result, "Mezmo agent form for Codex"), [])

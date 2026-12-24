@@ -2617,7 +2617,7 @@ def agent_forms(report: Report, agents: tuple) -> None:
         report.line(
             "info", f"Mezmo agent form for {agent.name}",
             f'Agent Name "{agent.name} on {host}", Description "{agent.name} with the mezmo-governance plugin", '
-            f'Runtime Name "{agent.readme}", Version "{dotted(version)}", Instance ID "{agent.readme}-{host}"',
+            f'Runtime Name "{agent.namespace}", Version "{dotted(version)}", Instance ID "{agent.readme}-{host}"',
         )
         report.agent = None
 

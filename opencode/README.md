@@ -67,8 +67,10 @@ not to files it finds in `plugins/`.
    ```
 
    OpenCode replaces `{file:...}` with the file's content, so the key stays
-   out of the config. A missing file becomes an empty key, which blocks every
-   call. `index.ts` is the folder's entry. Do not also copy the plugin into
+   out of the config. Register the agent once with the token in that file, by
+   running `./mezmo-governance register opencode` from the repository root with
+   the same two variables in front, as in [Verify it works](#verify-it-works).
+   A missing file becomes an empty key, which blocks every call. `index.ts` is the folder's entry. Do not also copy the plugin into
    `plugins/`: OpenCode would load it twice, and the copy without options
    blocks every call.
 
@@ -92,8 +94,18 @@ Then (`./mezmo-governance setup opencode` handles 2.x only):
 
 ```bash
 export MEZMO_GOVERNANCE_URL="https://api.mezmo.com/governance/workflow/authorize"
-export MEZMO_GOVERNANCE_TOKEN="<service account token>"
+export MEZMO_GOVERNANCE_TOKEN="<personal access token>"
 ```
+
+Then register the agent once, from the repository root, in the same shell:
+
+```bash
+./mezmo-governance register opencode
+```
+
+Use a personal access token made for OpenCode alone. With a service
+account token, an admin registers the agent instead. See
+[Register an agent](../README.md#register-an-agent).
 
 ## Settings
 

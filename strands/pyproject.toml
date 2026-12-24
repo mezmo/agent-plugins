@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mezmo-strands"
-version = "0.1.0"
+version = "0.2.0"
 description = "Mezmo Governance and Ledger plugin for Python Strands agents"
 readme = "README.md"
 license = "Apache-2.0"

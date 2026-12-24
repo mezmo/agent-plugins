@@ -40,8 +40,18 @@ saved governance setting. A variable you set takes over from it:
 
 ```bash
 export MEZMO_GOVERNANCE_URL="https://api.mezmo.com/governance/workflow/authorize"
-export MEZMO_GOVERNANCE_TOKEN="<service account token>"
+export MEZMO_GOVERNANCE_TOKEN="<personal access token>"
 ```
+
+Then register the agent once, from the repository root, in the same shell:
+
+```bash
+./mezmo-governance register pi
+```
+
+Use a personal access token made for Pi alone. With a service
+account token, an admin registers the agent instead. See
+[Register an agent](../README.md#register-an-agent).
 
 ## Settings
 
