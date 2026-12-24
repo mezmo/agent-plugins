@@ -842,6 +842,39 @@ class SetupTests(unittest.TestCase):
         self.assertIn("Mezmo refused the agent", err)
         self.assertEqual(tree(self.home), {})
 
+    def test_setup_registers_the_agent_it_sets_up(self) -> None:
+        # As `register <agent>` does: policies are matched by Runtime Name, so Cursor registered as codex gets none.
+        # Both paths: governance turned on now, and already on, where the kept token's agent is checked again.
+        self.patch(mezmo_settings, "instance_id", lambda runtime, app="": f"id of {runtime}")
+        for name in HOOK_FOLDERS:
+            for path in ("turned on", "already on"):
+                with self.subTest(agent=name, governance=path):
+                    connect = mock.Mock(return_value=mezmo_settings.AgentCheck(True, "registered"))
+                    self.patch(mezmo_settings, "connect_agent", connect)
+                    self.save({"key_store": "file", "governance": {self.host: path == "already on"}}, FAKE_TOKEN)
+                    code, out, err = self.setup(name, "--governance", "on")
+                    self.assertEqual(code, 0, out + err)
+                    agent = cli.AGENTS[name]
+                    self.assertEqual(connect.call_args.args[3:5],
+                                     (agent.namespace, mezmo_settings.agent_identity(agent.name, agent.namespace)))
+
+    def test_hooks_that_are_no_object_stop_setup_before_it_saves(self) -> None:
+        # The merge would crash on them after the token and settings were saved.
+        for name, file in (("cursor", ".cursor/hooks.json"), ("windsurf", ".codeium/windsurf/hooks.json"),
+                           ("copilot", ".copilot/hooks/mezmo-governance.json")):
+            for hooks in ([], None, "x"):
+                with self.subTest(agent=name, hooks=hooks):
+                    shutil.rmtree(self.home, True)
+                    path = self.home / file
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(json.dumps({"hooks": hooks}))
+                    before = tree(self.home)
+                    self.typed[:] = [FAKE_TOKEN]
+                    code, out, err = self.setup(name, "--governance", "off")
+                    self.assertEqual(code, 1, out + err)
+                    self.assertIn("Nothing was saved or changed", err)
+                    self.assertEqual(tree(self.home), before)
+
     def test_governance_on_registers_then_saves(self) -> None:
         self.typed.append(FAKE_TOKEN)
         connect = mock.Mock(return_value=None)

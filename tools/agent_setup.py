@@ -327,7 +327,12 @@ def ledger_files_to_delete(agent: str) -> Tuple[List[Path], List[Path]]:
     return mine, kept
 
 
-def check_governance_key(base: str, host: str, token: str, send: Callable) -> None:
+def registered_as(agent: str) -> Tuple[str, str]:
+    """The (label, Runtime Name) Mezmo registers agent under, as `register <agent>` does."""
+    return next((known.name, known.namespace) for known in doctor.AGENTS if known.readme == agent)
+
+
+def check_governance_key(agent: str, base: str, host: str, token: str, send: Callable) -> None:
     """Governance is on for host: check the key it will send, as Codex setup does before it saves one
     (codex/mezmo_setup.py check_keys_in_use, agent_or_service_token), whether setup keeps it or saves a new one: a
     kept key may have been revoked since, and the hooks would then block every call (round 14). Raises
@@ -335,7 +340,7 @@ def check_governance_key(base: str, host: str, token: str, send: Callable) -> No
     now = mezmo_settings.governance_key(host)
     if now.kind == mezmo_settings.PAT:
         # Governance sends this token next: it needs its agent and the test call, or every governed call is blocked.
-        mezmo_setup.connect_agent(base, token, send, host)
+        mezmo_setup.connect_agent(base, token, send, host, registered_as(agent))
         return
     if now.problem:
         # The service token governance sends is not saved, or can't be read: every governed call is blocked, so
@@ -442,9 +447,9 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
                   f" `{off_command(agent, url)}` turns it off there, for every agent")
             governance = True
         if governance and not was_on:
-            mezmo_setup.connect_agent(base, token, send, host)
+            mezmo_setup.connect_agent(base, token, send, host, registered_as(agent))
         elif was_on and not turn_off:
-            check_governance_key(base, host, token, send)
+            check_governance_key(agent, base, host, token, send)
     except mezmo_setup.OldServer as error:
         # Its own advice names Codex's --governance-key-file, which setup <agent> does not take (round 15).
         print(f"FAIL  {error.detail}, and `setup {agent}` sends only the personal access token."

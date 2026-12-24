@@ -274,6 +274,9 @@ def load_object(path: Path) -> dict:
         return {}
     if not isinstance(data, dict):
         raise doctor.Unknown(f"{shown(path)} is not a JSON object")
+    if not isinstance(data.get("hooks", {}), dict):
+        # The merge could not add to it, and setup would find out after it saved the token.
+        raise doctor.Unknown(f"{shown(path)}: hooks is not a JSON object")
     # json.loads keeps the last of two equal keys, and the rewrite would drop the others: refuse such a file.
     try:
         json.loads(doctor.read_text(path) or "{}", object_pairs_hook=doctor.codex_settings.no_duplicate_keys)
