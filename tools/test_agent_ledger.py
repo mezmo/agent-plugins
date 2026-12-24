@@ -403,6 +403,40 @@ class AgentLedgerTests(unittest.TestCase):
         key.chmod(0o600)
         return other
 
+    def test_a_url_moved_after_the_governance_check_keeps_the_call_on_its_host(self) -> None:
+        # Governance is off on the first host. Setup saves another MCP URL right after the hook reads that switch:
+        # the call's arguments went to the other host's Ledger (Greptile review of #129).
+        probe = (
+            "import pathlib, runpy, sys, mezmo_agent_ledger as a\n"
+            "hook, config, moved = sys.argv[1:4]\n"
+            "check = a.governance_on\n"
+            "def then_move(*args):\n"
+            "    found = check(*args)\n"
+            "    pathlib.Path(config).write_text(moved)\n"
+            "    return found\n"
+            "a.governance_on = then_move\n"
+            "sys.argv = [hook, *sys.argv[4:]]\n"
+            "runpy.run_path(hook, run_name='__main__')\n"
+        )
+        for agent, (pre_argv, pre, _, _) in CALLS.items():
+            with self.subTest(agent=agent):
+                self.setUp()
+                self.settings(governance=False)
+                hook = self.install(agent)
+                config = self.home / ".mezmo" / "config.json"
+                first = config.read_text()
+                self.move_url()
+                moved = config.read_text()
+                config.write_text(first)
+                env = {key: value for key, value in os.environ.items() if not key.startswith("MEZMO_")}
+                result = subprocess.run(
+                    [sys.executable, "-c", probe, str(hook), str(config), moved, *pre_argv], cwd=hook.parent,
+                    input=json.dumps(pre), capture_output=True, text=True, env={**env, "HOME": str(self.home)},
+                    timeout=60, check=False)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(config.read_text(), moved)
+                self.assertEqual([r["host"] for r in self.server.requests], [self.host])
+
     def test_a_call_the_agent_names_ends_where_its_own_start_went(self) -> None:
         # Two identical calls the agent gives their own ids: t1 starts on the first host and stays open, t2
         # starts and ends on the second. t2's ending paired with t1's start and went to the first host

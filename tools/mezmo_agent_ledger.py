@@ -110,8 +110,11 @@ def api_host_key(url: str) -> str:
 
 def scope(agent: Optional[str] = None, url: Optional[str] = None) -> str:
     """The key scope of this hook's environment, or of the API URL `url` when given: the key goes with the host
-    it is sent to. Raises SettingsError as mcp_url does, or for a bad MCP URL."""
-    return mezmo_settings.key_scope(api_host_key(url) if url else host_key(mcp_url(agent)))
+    it is sent to. With neither, it is the host of run_mcp_url, so the governance switch and the Ledger send of one
+    hook run agree. Raises SettingsError as mcp_url does, or for a bad MCP URL."""
+    if url:
+        return mezmo_settings.key_scope(api_host_key(url))
+    return mezmo_settings.key_scope(host_key(mcp_url(agent) if agent else run_mcp_url()))
 
 
 def governance_on(agent: Optional[str] = None) -> bool:
