@@ -539,6 +539,31 @@ class SetupTests(unittest.TestCase):
                 self.assertNotIn("sts_fake-option-token-0008", out + err)
                 self.assertNotIn("sts_fake-shell-token-0012", out + err)
 
+    def test_opencode_urls_the_plugin_refuses_stop_setup_and_show_no_password(self) -> None:
+        # opencode/mezmo-governance/client.ts refuses http to another machine and a URL with a login in it, on every
+        # call, after a setup that said ok. No message quotes what a mistyped URL holds.
+        self.patch(cli, "INSTALLERS", {**cli.INSTALLERS, "opencode": cli.Installer(lambda: None, list, list, "")})
+        path = self.home / MCP_FILES["opencode"]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        host, governance = "api.mezmo.com", "/governance/workflow/authorize"
+        for url, why in ((f"http://{host}{governance}", "https"), (f"https://user:CANARY@{host}{governance}", "password"),
+                         (f"https:/user:CANARY@{host}{governance}", "")):
+            with self.subTest(url=url):
+                path.write_text(json.dumps({"plugins": [{"package": "./mezmo-governance", "options": {
+                    "MEZMO_GOVERNANCE_URL": url, "MEZMO_GOVERNANCE_TOKEN": "sts_fake-option-token-0008"}}]}))
+                said = cli.agent_setup.opencode_split(mezmo_settings.PRODUCTION_MCP_URL, host, mezmo_settings.KEY_FILE)
+                self.assertIsNotNone(said)
+                self.assertIn(why, said)
+                self.assertNotIn("CANARY", said)
+        # An MCP entry that is no URL at all: any JSON value may stand there.
+        for entry in ("https:/user:CANARY@mcp.mezmo.com/mcp", {"url": "https://user:CANARY@mcp.mezmo.com/mcp"}):
+            with self.subTest(entry=entry):
+                path.write_text(json.dumps({"mcp": {"servers": {"mezmo": {"type": "remote", "url": entry}}}}))
+                self.assertIsNotNone(cli.agent_setup.agent_mcp.entry_url("opencode"))
+                said = cli.agent_setup.opencode_split(mezmo_settings.PRODUCTION_MCP_URL, host, None)
+                self.assertIsNotNone(said)
+                self.assertNotIn("CANARY", said)
+
     def test_opencode_options_naming_a_variable_the_service_lacks_are_refused(self) -> None:
         # Options of {env:MEZMO_GOVERNANCE_*} resolve to "" in OpenCode's background service, which never has those
         # variables (doctor.OPENCODE_SERVICE_VARIABLES), whether or not this shell exports them. ledger.ts counts an

@@ -485,6 +485,14 @@ def opencode_split(url: str, host: str, store: Optional[str]) -> Optional[str]:
                     f" what setup saves, but it lacks {lacks}, so OpenCode would block every call. Remove"
                     " MEZMO_GOVERNANCE_URL and MEZMO_GOVERNANCE_TOKEN from that entry's options, or set both,"
                     " then run setup again")
+        try:
+            # The rule the plugin applies on every call (opencode/mezmo-governance/client.ts authorizeUrl).
+            doctor.hook.refuse_exposed_token(str(governance).strip(), "")
+        except (ValueError, doctor.hook.HookContractError) as error:
+            return (f"OpenCode's plugin options in {path} hold a Governance URL OpenCode would refuse on every call:"
+                    f" {error if isinstance(error, doctor.hook.HookContractError) else 'it is not a valid URL'}."
+                    " Remove MEZMO_GOVERNANCE_URL and MEZMO_GOVERNANCE_TOKEN from those options, or fix the URL, then"
+                    " run setup again")
         if not same_environment(governance, host, False):
             return (f"OpenCode's plugin options in {path} send Mezmo Governance to"
                     f" {mezmo_settings.shown_url(str(governance))}, and they take over from what setup saves for"
