@@ -671,6 +671,20 @@ class NonInteractiveTests(NonInteractiveCase):
         self.assertEqual(self.main("--remove")[0], 0)
         self.assertFalse(path.exists())
 
+    def test_remove_stops_when_the_settings_cannot_be_read(self) -> None:
+        # They name the key store and the agents set up from them: --remove guessed the store and deleted the file.
+        self.assertEqual(self.main("--key-file", str(self.key_file()), "--delete-key-file")[0], 0)
+        path = self.dir / "config.json"
+        for broken in ("{broken", '{"key_store": "file", "key_store": "file"}'):
+            with self.subTest(broken=broken):
+                path.write_text(broken)
+                codex = self.codex_config()
+                code, text = self.main("--remove")
+                self.assertEqual(code, 1, text)
+                self.assertIn("Nothing was removed", text)
+                self.assertEqual((path.read_text(), self.codex_config()), (broken, codex))
+                self.assertIsNotNone(mezmo_settings.read_key("file", mezmo_settings.PAT, PRODUCTION_HOST))
+
     def test_production_writes_the_mezmo_mcp_server_and_keeps_the_rest_of_config_toml(self) -> None:
         self.codex.mkdir()
         before = 'model = "x"\n\n[mcp_servers.other]\nurl = "https://other.example.test/mcp"\n'

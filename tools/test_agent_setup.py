@@ -1608,6 +1608,21 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(cli.main(["uninstall", "droid"]), 0, shown.getvalue())
         self.assertEqual(mezmo_settings.other_agents(self.config()), [])
 
+    def test_uninstall_keeps_the_settings_of_an_agent_it_leaves_installed(self) -> None:
+        # A Pi extension copied by hand, which uninstall doesn't delete, blocked every call without its saved URL.
+        config = {"key_store": "file", "agent_mcp_urls": {"pi": self.url}}
+        self.save(config, FAKE_TOKEN)
+        folder = cli.doctor.pi_dir() / "extensions" / "mezmo-governance"
+        folder.mkdir(parents=True)
+        with contextlib.redirect_stdout(io.StringIO()) as shown:
+            self.assertEqual(cli.main(["uninstall", "pi"]), 1, shown.getvalue())
+        self.assertIn("extensions/mezmo-governance", shown.getvalue())
+        self.assertEqual(self.config()["agent_mcp_urls"], {"pi": self.url})
+        folder.rmdir()
+        with contextlib.redirect_stdout(io.StringIO()) as shown:
+            self.assertEqual(cli.main(["uninstall", "pi"]), 0, shown.getvalue())
+        self.assertEqual(self.config()["agent_mcp_urls"], {})
+
     def test_one_governance_variable_alone_stops_setup_before_any_write(self) -> None:
         # The hook keeps to the variables once either is set, so it blocks every call with the other one missing,
         # governance on or off, while setup said it was done.
@@ -1677,6 +1692,23 @@ class SetupTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as shown:
             self.assertEqual(cli.main(["install", "antigravity"]), 0, shown.getvalue())
         self.assertEqual(json.loads(path.read_text()), config)
+
+    def test_an_antigravity_event_without_the_mezmo_handler_gets_it(self) -> None:
+        # The event's key alone counted as installed, so the Ledger never got an ending.
+        self.save({"key_store": "file"}, FAKE_TOKEN)
+        code, out, err = self.setup("antigravity", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+        path = self.home / ".gemini/config/hooks.json"
+        whole = json.loads(path.read_text())["mezmo-governance"]
+        own = {"matcher": "*", "hooks": [{"type": "command", "command": "true"}]}
+        for key, value in (("PostToolUse", []), ("PostToolUse", None), ("postToolUse", [own])):
+            with self.subTest(key=key, value=value):
+                path.write_text(json.dumps({"mezmo-governance": {"PreToolUse": whole["PreToolUse"], key: value}}))
+                for _ in range(2):  # The second run changes nothing.
+                    with contextlib.redirect_stdout(io.StringIO()) as shown:
+                        self.assertEqual(cli.main(["install", "antigravity"]), 0, shown.getvalue())
+                    self.assertEqual(json.loads(path.read_text())["mezmo-governance"],
+                                     {"PreToolUse": whole["PreToolUse"], key: (value or []) + whole["PostToolUse"]})
 
     def test_a_malformed_file_beside_the_hook_stops_setup_before_any_write(self) -> None:
         # Setup reads these after it installs, to see whether the agent's hooks are off: broken JSON there stopped it

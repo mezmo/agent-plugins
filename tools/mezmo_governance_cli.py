@@ -1069,11 +1069,16 @@ def antigravity() -> Installer:
         for name, spec in example("antigravity", "hooks.example.json", doctor.antigravity_dir(), home_folder()).items():
             ours = as_dict(config.get(name))
             present = doctor.go_fields(ours)  # Antigravity reads keys in any case: a second spelling replaces the first.
-            lacking = {event: value for event, value in spec.items() if event.lower() not in present}
+            lacking = {event: value for event, value in spec.items()
+                       if not doctor.antigravity_hooks({name: {"PreToolUse": present.get(event.lower())}})}
             if lacking and doctor.antigravity_hooks({name: ours}):
                 def add(name: str = name, lacking: dict = lacking) -> None:
                     current = load_object(path)
-                    write_json(path, {**current, name: {**as_dict(current.get(name)), **lacking}})
+                    hook = as_dict(current.get(name))
+                    for event, value in lacking.items():
+                        key = next((key for key in reversed(hook) if key.lower() == event.lower()), event)
+                        hook = {**hook, key: as_list(hook.get(key)) + value}
+                    write_json(path, {**current, name: hook})
 
                 return [Step(f"add the Mezmo hook's missing events to {shown(path)}", (path,), add)]
         return []
@@ -1177,7 +1182,14 @@ def settings_removal(name: str) -> list:
     settings = agent_setup.mezmo_settings
     if name not in settings.other_agents(settings.read_config()):
         return []
-    return [Step(f"take {name} out of {shown(settings.config_path())}", (), lambda: agent_setup.forget(name))]
+
+    def run() -> None:
+        left = installed_at(name)
+        if left:  # Without its settings, a hook or extension still there blocks every call.
+            raise Failure(f"still installed at {left}, which uninstall did not remove, so its settings stay. Remove that")
+        agent_setup.forget(name)
+
+    return [Step(f"take {name} out of {shown(settings.config_path())}, once nothing of it is installed", (), run)]
 
 
 def ledger_refresh(name: str) -> list:

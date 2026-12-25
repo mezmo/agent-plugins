@@ -1970,6 +1970,19 @@ class RemoveTests(SetupTestCase):
         self.assertEqual(self.run_setup("remove")[0], 0)
         self.assertFalse(path.exists())
 
+    def test_remove_stops_when_the_settings_cannot_be_read(self) -> None:
+        # They name the key store and the agents set up from them: remove guessed the store and deleted the file.
+        mezmo_env.write_settings(str(self.home), governance=False, ledger=True, pat="sta", host="api.mezmo.com")
+        path = ms.config_path()
+        for broken in ("{broken", '{"key_store": "file", "key_store": "file"}'):
+            with self.subTest(broken=broken):
+                path.write_text(broken)
+                code, out, err = self.run_setup("remove")
+                self.assertEqual(code, 1, out + err)
+                self.assertIn("Nothing was removed", out + err)
+                self.assertEqual(path.read_text(), broken)
+                self.assertTrue(ms.key_path(ms.PAT, "api.mezmo.com").exists())
+
     def test_remove_here_only_clears_this_directory(self) -> None:
         mezmo_env.write_settings(str(self.home), governance=False, ledger=True, host="api.mezmo.com")
         self.run_setup("url", "--mcp-url", DEV, "--here")

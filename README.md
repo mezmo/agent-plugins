@@ -619,7 +619,9 @@ as the hook would block every call. It also stops if `MEZMO_MCP_URL` and
 `uninstall <agent>` also deletes the
 Ledger files setup copied, and keeps one it did not write or that changed
 since. Uninstall these agents before `/mezmo:remove` or `setup codex
---remove`, which delete the settings they share and stop until you do.
+--remove`, which delete the settings they share and stop until you do. If a
+hook or extension you installed by hand is still there, `uninstall` names it
+and keeps that agent's settings, as it would block every call without them.
 
 What each agent gets:
 

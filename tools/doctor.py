@@ -1976,15 +1976,17 @@ def goose_disabled(folder: Path) -> list:
 
 def yaml_plugin_off(text: str, keys: set) -> bool:
     """Whether the `plugins:` map of a Goose config.yaml has `enabled: false` under one of the keys."""
-    block = re.search(r"^(?:plugins|'plugins'|\"plugins\"):(?:[ \t]+#.*|[ \t]*)\n((?:[ \t]+.*(?:\n|$)|#.*(?:\n|$)|[ \t]*\n)*)", text, re.M)
+    block = re.search(r"^(?:plugins|'plugins'|\"plugins\"):((?:[ \t].*)?(?:\n(?:[ \t}#].*)?)*)", text, re.M)
     off = r"""(['"]?)\benabled\1:[ \t]*(?:false|False|FALSE)\b"""
     lines = [line for line in block.group(1).splitlines() if not line.lstrip().startswith("#")] if block else []
+    for key in keys:
+        braces = re.search(r"""(?:^[ \t]+|[{,]\s*)(['"]?)""" + re.escape(key) + r"\1:\s*\{([^{}]*)\}", "\n".join(lines), re.M)
+        if braces:
+            return re.search(off, braces.group(2)) is not None
     for number, line in enumerate(lines):
         match = re.match(r"^([ \t]+)(['\"]?)(.+?)\2:(?:[ \t]+(.*))?$", line)
         if not match or match.group(3) not in keys:
             continue
-        if match.group(4) and not match.group(4).startswith("#"):
-            return re.search(off, match.group(4)) is not None
         for inner in lines[number + 1:]:
             if inner.strip() and len(inner) - len(inner.lstrip()) <= len(match.group(1)):
                 break
