@@ -614,7 +614,9 @@ starts.
 
 With `MEZMO_GOVERNANCE_URL` or `MEZMO_GOVERNANCE_TOKEN` set, a hook keeps
 to those variables, as before setup; setup stops if only one of them is set,
-as the hook would block every call. `uninstall <agent>` also deletes the
+as the hook would block every call. It also stops if `MEZMO_MCP_URL` and
+`--mcp-url` name two environments, as the hook follows the variable.
+`uninstall <agent>` also deletes the
 Ledger files setup copied, and keeps one it did not write or that changed
 since. Uninstall these agents before `/mezmo:remove` or `setup codex
 --remove`, which delete the settings they share and stop until you do.

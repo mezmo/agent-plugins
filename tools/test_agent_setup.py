@@ -1627,13 +1627,42 @@ class SetupTests(unittest.TestCase):
             code, out, err = self.setup("cursor", "--governance", "off")
             self.assertEqual(code, 0, out + err)
 
-    def test_one_governance_variable_alone_does_not_stop_setup_opencode(self) -> None:
+    def test_the_shells_variables_do_not_stop_setup_opencode(self) -> None:
         # OpenCode's service sees none of the shell's variables, so its plugin follows the saved settings.
         self.patch(cli.doctor, "binary_version", lambda path: (2, 5, 1))
         self.save({"key_store": "file"}, FAKE_TOKEN)
-        with mock.patch.dict(os.environ, {"MEZMO_GOVERNANCE_TOKEN": "sts_fake"}):
+        shell = {"MEZMO_GOVERNANCE_TOKEN": "sts_fake", "MEZMO_MCP_URL": "https://mcp.dev.example.test/mcp"}
+        with mock.patch.dict(os.environ, shell):
             code, out, err = self.setup("opencode", "--governance", "off")
         self.assertEqual(code, 0, out + err)
+
+    def test_another_environment_in_mezmo_mcp_url_stops_setup_before_any_write(self) -> None:
+        # The hook follows the variable before what setup records: governance went on for --mcp-url's environment,
+        # and every call ran unchecked in the variable's.
+        self.save({"key_store": "file"}, FAKE_TOKEN)
+        before = tree(self.home)
+        with mock.patch.dict(os.environ, {"MEZMO_MCP_URL": "https://mcp.dev.example.test/mcp"}):
+            code, out, err = self.setup("cursor", "--governance", "off")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("MEZMO_MCP_URL", err)
+        self.assertIn("api.dev.example.test", err)
+        self.assertIn("Nothing was saved", err)
+        self.assertEqual(tree(self.home), before)
+        self.assertEqual(self.server.requests, [])
+        with mock.patch.dict(os.environ, {"MEZMO_MCP_URL": self.url}):
+            code, out, err = self.setup("cursor", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+
+    def test_a_bad_experimental_flag_stops_setup_before_any_request(self) -> None:
+        # Found after the Ledger check, it said "nothing was sent" of a token Mezmo already had.
+        self.save({"key_store": "file"}, FAKE_TOKEN)
+        before = tree(self.home)
+        with mock.patch.dict(os.environ, {"MEZMO_EXPERIMENTAL": "typo"}):
+            code, out, err = self.setup("cursor", "--governance", "on")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("MEZMO_EXPERIMENTAL", err)
+        self.assertEqual(self.server.requests, [])
+        self.assertEqual(tree(self.home), before)
 
     def test_an_antigravity_event_in_another_case_is_not_added_again(self) -> None:
         # Antigravity reads its keys in any case, so a second PostToolUse replaced the person's own handlers.
@@ -2551,6 +2580,20 @@ class McpEntryTests(unittest.TestCase):
         self.assertIn(f'    headers:\n      Authorization: "Token ${{{variable}}}"\n', after)
         self.assertIn(f"    env_keys:\n      - {variable}\n", after)
         self.assertIn(f'uri: "{dev}"', after)
+
+    def test_a_goose_env_keys_list_with_no_end_on_its_line_is_refused(self) -> None:
+        # Its closing bracket was missing or on a later line: setup crashed with an IndexError.
+        mcp = cli.agent_setup.agent_mcp
+        for rest in ((), ("    ]",)):
+            with self.subTest(rest=rest):
+                path = self.goose_entry(
+                    "name: mezmo", "type: streamable_http", f'uri: "{self.URL}"',
+                    "headers:", '  Authorization: "Token ${MEZMO_MCP_TOKEN}"',
+                    "env_keys: [MEZMO_MCP_TOKEN", *rest, "enabled: true")
+                before = path.read_bytes()
+                with self.assertRaisesRegex(mezmo_settings.SettingsError, "env_keys"):
+                    mcp.set_agent_mcp("goose", "https://mcp.dev.example.test/mcp")
+                self.assertEqual(path.read_bytes(), before)
 
     def test_goose_entry_setup_cant_read_with_confidence_is_refused(self) -> None:
         # Ambiguous YAML is refused, never guessed: a field given twice, a headers mapping with a nested block,

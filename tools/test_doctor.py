@@ -2535,6 +2535,9 @@ class OtherHookAgentTests(DoctorTestCase):
             (".config/goose/settings.json", json.dumps({"disabledPlugins": ["mezmo-governance"]}), "disabledPlugins"),
             (".config/goose/config.yaml", f"GOOSE_MODE: auto\nplugins:\n  {folder}:\n    enabled: false\n  /other:\n    enabled: true\n", "enabled: false"),
             (".config/goose/config.yaml", f"plugins:\n  '{folder}': {{enabled: false}}\n", "enabled: false"),
+            # Quoted keys, and the spellings YAML gives false.
+            (".config/goose/config.yaml", f"'plugins':\n  {folder}:\n    \"enabled\": false\n", "enabled: false"),
+            (".config/goose/config.yaml", f"plugins:\n  {folder}: {{'enabled': False}}\n", "enabled: false"),
             # A comment after the map's key, after the plugin's, or on its own line changes nothing in YAML.
             (".config/goose/config.yaml", f"plugins: # mine\n  {folder}:\n    enabled: false\n", "enabled: false"),
             (".config/goose/config.yaml", f"plugins:\n  {folder}: # mine\n    enabled: false\n", "enabled: false"),
