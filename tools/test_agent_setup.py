@@ -1381,6 +1381,37 @@ class SetupTests(unittest.TestCase):
                     self.assertEqual(connect.call_args.args[3:5],
                                      (agent.namespace, mezmo_settings.agent_identity(agent.name, agent.namespace)))
 
+    def test_hooks_the_agent_turned_off_fail_setup(self) -> None:
+        # The agent then runs no hook at all, while setup said governance is on. Both ways round: turned off before
+        # the first setup (Antigravity's switch is in the hook's own entry, so only after it), and after it.
+        self.patch(mezmo_setup, "connect_agent", mock.Mock(return_value=None))
+        self.patch(cli.agent_setup, "check_governance_key", mock.Mock(return_value=None))
+        for agent, file, change in (
+                ("droid", ".factory/hooks.json", lambda data: {**data, "hooksDisabled": True}),
+                ("droid", ".factory/settings.json", lambda data: {**data, "hooks": {"hooksDisabled": True}}),
+                ("copilot", ".copilot/hooks/mezmo-governance.json", lambda data: {**data, "disableAllHooks": True}),
+                ("goose", ".config/goose/settings.json",
+                 lambda data: {**data, "disabledPlugins": [cli.doctor.goose_dir().name]}),
+                ("antigravity", ".gemini/config/hooks.json",
+                 lambda data: {name: {**spec, "enabled": False} for name, spec in data.items()})):
+            for first in (True, False) if agent != "antigravity" else (False,):
+                with self.subTest(agent=agent, file=file, before_first_setup=first):
+                    shutil.rmtree(self.home, True)
+                    self.save({"key_store": "file"}, FAKE_TOKEN)
+                    if not first:
+                        code, out, err = self.setup(agent, "--governance", "on")
+                        self.assertEqual(code, 0, out + err)
+                    path = self.home / file
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(json.dumps(change(json.loads(path.read_text()) if path.is_file() else {})))
+                    code, out, err = self.setup(agent, "--governance", "on")
+                    self.assertEqual(code, 1, out + err)
+                    self.assertIn("every tool call runs ungoverned", err)
+                    self.assertIn(path.name, err)
+                    # Turning both off stays possible: no hook is needed for that.
+                    code, out, err = self.setup(agent, "--governance", "off", "--ledger", "off")
+                    self.assertEqual(code, 0, out + err)
+
     def test_hooks_that_are_no_object_stop_setup_before_it_saves(self) -> None:
         # The merge would crash on them after the token and settings were saved.
         for name, file in (("cursor", ".cursor/hooks.json"), ("windsurf", ".codeium/windsurf/hooks.json"),

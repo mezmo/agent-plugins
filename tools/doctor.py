@@ -1846,11 +1846,11 @@ def check_copilot(report: Report, version: Optional[tuple]) -> Optional[list]:
     event = {"sessionId": "doctor", "timestamp": 0, "cwd": ".", "toolName": "bash", "toolArgs": '{"command":"echo hi"}'}
     smokes = []
     installed = False
+    for problem in hooks_off("copilot"):
+        report.line("FAIL", "Copilot hooks", f"{problem}, {UNGOVERNED}", "remove disableAllHooks")
     for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
         data = as_dict(read_json(path))
         hooks = as_dict(data.get("hooks"))
-        if data.get("disableAllHooks") is True:
-            report.line("FAIL", "Copilot hooks", f"{shown(path)} sets disableAllHooks, {UNGOVERNED}", "remove disableAllHooks")
         if mezmo_handlers(hooks.get("PreToolUse"), "bash"):
             installed = True
             report.line(
@@ -1919,6 +1919,27 @@ def check_goose(report: Report, version: Optional[tuple]) -> Optional[list]:
         "tool_input": {"command": "echo hi"},
     }
     return [Smoke("Goose", folder / HOOK_FILE, event)]
+
+
+def hooks_off(agent: str) -> list:
+    """Where the agent's own config turns its hooks off, installed yet or not: [] for an agent with no such switch."""
+    if agent == "copilot":
+        folder = copilot_dir() / "hooks"
+        return [f"{shown(path)} sets disableAllHooks" for path in (sorted(folder.glob("*.json")) if folder.is_dir() else [])
+                if as_dict(read_json(path)).get("disableAllHooks") is True]
+    if agent == "goose":
+        return goose_disabled(goose_dir())
+    if agent == "droid":
+        # Droid 0.244.0 lays hooks.json over the hooks in settings.json.
+        settings, config = droid_dir() / "settings.json", droid_dir() / "hooks.json"
+        ours, theirs = as_dict(read_json(config)), as_dict(as_dict(read_json(settings)).get("hooks"))
+        where = config if "hooksDisabled" in ours else settings
+        return [f"hooksDisabled turns every hook off in {shown(where)}"] if {**theirs, **ours}.get("hooksDisabled") is True else []
+    if agent == "antigravity":
+        path = antigravity_dir() / "hooks.json"
+        return [f'the {name} hook in {shown(path)} has "enabled": false' for name, spec, _ in antigravity_hooks(read_json(path))
+                if spec.get("enabled") is False]
+    return []
 
 
 def goose_disabled(folder: Path) -> list:
@@ -2139,8 +2160,8 @@ def check_droid(report: Report, version: Optional[tuple]) -> Optional[list]:
     if not found:
         return None
     where = path if "PreToolUse" in config else settings
-    if hooks.get("hooksDisabled") is True:
-        report.line("FAIL", "Droid hooks", f"hooksDisabled turns every hook off, {UNGOVERNED}", f"remove it from {shown(where)}")
+    for problem in hooks_off("droid"):
+        report.line("FAIL", "Droid hooks", f"{problem}, {UNGOVERNED}", "remove hooksDisabled")
     event = {
         "hook_event_name": "PreToolUse",
         "session_id": "doctor",
@@ -2314,9 +2335,9 @@ def check_antigravity(report: Report, version: Optional[tuple]) -> Optional[list
         report.line("FAIL", "Antigravity CLI hooks", f"Antigravity drops {shown(path)} because {problem}, {UNGOVERNED}", "fix the file as in antigravity/README.md")
     event = {"conversationId": "doctor", "stepIdx": 1, "toolCall": {"name": "run_command", "args": {"CommandLine": "echo hi"}}}
     smokes = []
+    for off in hooks_off("antigravity"):
+        report.line("FAIL", "Antigravity CLI hooks", f"{off}, {UNGOVERNED}", "remove it")
     for name, spec, command in found:
-        if spec.get("enabled") is False:
-            report.line("FAIL", "Antigravity CLI hooks", f'the {name} hook has "enabled": false, {UNGOVERNED}', f"remove it from {shown(path)}")
         report.line("ok", "Antigravity CLI hook", f"PreToolUse hook {name} in {shown(path)}")
         fail_closed(report, "Antigravity CLI hook", True, "Antigravity blocks the tool when a hook fails", "antigravity/hooks.example.json")
         smokes.append(Smoke("Antigravity CLI", hook_path(command), event, ("PreToolUse",)))
