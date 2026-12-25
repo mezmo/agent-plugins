@@ -925,6 +925,33 @@ class SetupTests(unittest.TestCase):
                     code, out, err = self.setup(agent, "--governance", "off", "--ledger", "off")
                     self.assertEqual(code, 0, out + err)
 
+    def test_a_hooks_file_antigravity_drops_stops_a_rerun(self) -> None:
+        # With the Mezmo hook already in it, setup said governance was on, while Antigravity ran no hook at all.
+        self.save({"key_store": "file"}, FAKE_TOKEN)
+        code, out, err = self.setup("antigravity", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+        path = self.home / ".gemini/config/hooks.json"
+        other = {"PostToolUse": [{"hooks": [{"command": "x", "timeout": 1.5}]}]}
+        path.write_text(json.dumps({**json.loads(path.read_text()), "other": other}))
+        before = tree(self.home)
+        code, out, err = self.setup("antigravity", "--governance", "off")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("timeout", err)
+        self.assertEqual(tree(self.home), before)
+
+    def test_a_mistyped_url_shows_no_secret(self) -> None:
+        # A URL given without --mcp-url, and one whose missing slash moves the password out of the host.
+        for args in (["https://mcp.example.test/mcp?token=CANARY"], ["-https://u:CANARY@mcp.example.test/mcp"],
+                     ["--CANARY"], ["--mcp-url", "https:/user:CANARY@mcp.example.test/mcp"],
+                     ["--mcp-url", "https:user:CANARY@mcp.example.test/mcp"]):
+            for as_json in ([], ["--json"]):
+                with self.subTest(args=args, as_json=as_json):
+                    out, err = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        code = cli.main(["setup", "cursor", *args, *as_json])
+                    self.assertEqual(code, 2, out.getvalue() + err.getvalue())
+                    self.assertNotIn("CANARY", out.getvalue() + err.getvalue())
+
     def test_hooks_that_are_no_object_stop_setup_before_it_saves(self) -> None:
         # The merge would crash on them after the token and settings were saved.
         for name, file in (("cursor", ".cursor/hooks.json"), ("windsurf", ".codeium/windsurf/hooks.json"),
