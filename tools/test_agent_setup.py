@@ -352,6 +352,23 @@ class SetupTests(unittest.TestCase):
                     self.assertIn("in two accounts", err)
                     self.assertEqual(tree(self.home), before)
 
+    def test_opencodes_own_token_goes_to_no_other_host(self) -> None:
+        # The account check sends the token it asks about: OpenCode's production token must not go to the host
+        # another agent is set up for, though OpenCode was recorded there.
+        stand_in = cli.Installer(lambda: None, list, list, "")
+        self.patch(cli, "INSTALLERS", {**cli.INSTALLERS, "cursor": stand_in})
+        self.save({"key_store": mezmo_settings.KEY_FILE, "agent_mcp_urls": {"opencode": self.url}}, FAKE_TOKEN)
+        path = self.home / MCP_FILES["opencode"]
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"plugins": [{"package": "./mezmo-governance", "options": {
+            "MEZMO_GOVERNANCE_URL": "https://api.mezmo.com/governance/workflow/authorize",
+            "MEZMO_GOVERNANCE_TOKEN": "sts_fake-service-token-0009"}}]}))
+        code, out, err = self.setup("cursor", "--governance", "off", "--ledger", "on")
+        sent = [r["authorization"] or "" for r in self.server.requests]
+        self.assertTrue(sent)
+        self.assertEqual([a for a in sent if "sts_fake-service-token-0009" in a], [])
+        self.assertEqual(code, 0, out + err)
+
     def test_opencode_options_with_no_usable_token_are_refused(self) -> None:
         # sd:14503: options that set either variable take over from the saved settings (ledger.ts variablesSet),
         # so options with no usable token left the plugin blocking every call after a setup that said ok. Unless

@@ -420,6 +420,8 @@ def check_opencode_account(agent: str, config: dict, base: str, host: str, token
         value = doctor.opencode_value(options.get("MEZMO_GOVERNANCE_TOKEN"))
         if opencode_token_problem(value, path):
             continue  # No token: OpenCode blocks every call. Its own setup refused before this.
+        if not same_environment(doctor.opencode_value(options.get("MEZMO_GOVERNANCE_URL")), host, False):
+            continue  # Another host's token: the check would send it to this one.
         named = doctor.opencode_file(value, path)
         found = bare_token(named.read_text() if named else str(value))
         setup_output.keep_secret(found)
