@@ -413,13 +413,15 @@ def check_opencode_account(agent: str, config: dict, base: str, host: str, token
     records at its own host too, so its saved token there is the one checked. Raises SetupError, SettingsError or
     OSError."""
     url, kind = mezmo_agent_ledger.recorded_url(config, "opencode"), mezmo_settings.PAT
-    if agent != "opencode" and not same_environment(url, host, True):
-        if not turning_on or url is None:
+    try:
+        # As written, default port and all: that is the host its key is saved under.
+        theirs = mezmo_settings.api_host(url) if url is not None else None
+    except mezmo_settings.SettingsError:
+        theirs = None  # OpenCode can't read it either, so it sends nothing.
+    if agent != "opencode" and theirs != host:
+        if not turning_on or url is None or theirs is None:
             return  # OpenCode was not set up here, so it sends no Ledger record with this token.
-        try:
-            base, host = mezmo_settings.api_base(url), mezmo_settings.api_host(url)
-        except mezmo_settings.SettingsError:
-            return  # OpenCode can't read it either, so it sends nothing.
+        base, host = mezmo_settings.api_base(url), theirs
         # The key its Ledger sends (ledger.ts savedKey): the service token when no personal one is saved.
         kind, token = mezmo_settings.api_key_kind(host), bare_token(mezmo_settings.api_key(host).value or "")
         if not token:

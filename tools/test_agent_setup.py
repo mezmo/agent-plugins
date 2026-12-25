@@ -456,6 +456,29 @@ class SetupTests(unittest.TestCase):
                 if refused:
                     self.assertEqual(tree(self.home), held)
 
+    def test_the_account_check_reads_the_token_saved_with_the_default_port(self) -> None:
+        # Keys are saved under the host as written, so :443 has its own: OpenCode's Ledger sends that one, and the
+        # check took Cursor's, which matched OpenCode's option, and passed.
+        self.patch(cli, "INSTALLERS", {**cli.INSTALLERS, "cursor": cli.Installer(lambda: None, list, list, "")})
+        self.patch(mezmo_setup, "check_ledger", mock.Mock(return_value=None))
+        path = self.home / MCP_FILES["opencode"]
+        path.parent.mkdir(parents=True)
+        self.save({"key_store": mezmo_settings.KEY_FILE, "ledger": False,
+                   "agent_mcp_urls": {"opencode": "https://mcp.dev.example.test:443/mcp"}})
+        for host, token in (("api.dev.example.test", FAKE_TOKEN), ("api.dev.example.test:443", OLD_TOKEN)):
+            mezmo_settings.write_key(mezmo_settings.KEY_FILE, mezmo_settings.PAT, host, token)
+        path.write_text(json.dumps({"plugins": [{"package": "./mezmo-governance", "options": {
+            "MEZMO_GOVERNANCE_URL": "https://api.dev.example.test/governance/workflow/authorize",
+            "MEZMO_GOVERNANCE_TOKEN": FAKE_TOKEN}}]}))
+        same = mock.Mock(side_effect=mezmo_setup.SetupError("the two tokens are in two accounts"))
+        self.patch(mezmo_setup, "same_account", same)
+        held = tree(self.home)
+        self.url = "https://mcp.dev.example.test/mcp"
+        code, out, err = self.setup("cursor", "--governance", "off", "--ledger", "on")
+        self.assertEqual(code, 1, out + err)
+        self.assertEqual(same.call_args.args[1:3], (OLD_TOKEN, FAKE_TOKEN))
+        self.assertEqual(tree(self.home), held)
+
     def test_opencodes_own_token_goes_to_no_other_host(self) -> None:
         # The account check sends the token it asks about: OpenCode's production token must not go to the host
         # another agent is set up for, though OpenCode was recorded there.
