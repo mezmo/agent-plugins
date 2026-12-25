@@ -2908,6 +2908,14 @@ class ScanTests(unittest.TestCase):
 
 
 class SkillTests(unittest.TestCase):
+    def test_the_session_check_names_a_tool_setup_turns_on(self):
+        # A tool setup never enables can't be in the session, so the check would always fail.
+        text = (ADAPTER_DIR / "skills" / "mezmo-test" / "SKILL.md").read_text(encoding="utf-8")
+        named = re.findall(r"named\s+`(\w+)`", text)
+        self.assertTrue(named)
+        for name in named:
+            self.assertIn(name, mezmo_setup.MCP_TOOLS)
+
     def skills(self) -> dict:
         manifest = json.loads((ADAPTER_DIR / ".codex-plugin" / "plugin.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["skills"], "./skills/")
@@ -2924,14 +2932,47 @@ class SkillTests(unittest.TestCase):
 
     def test_the_plugin_declares_the_setup_and_investigate_skills(self) -> None:
         skills = self.skills()
-        self.assertEqual(set(skills), {"mezmo-setup", "mezmo-investigate"})
+        self.assertEqual(set(skills), {"mezmo-setup", "mezmo-investigate", "mezmo-off", "mezmo-remove", "mezmo-test"})
         for name, text in skills.items():
             with self.subTest(skill=name):
                 # No install path or version in it.
                 self.assertNotIn("plugins/cache", text)
                 self.assertIsNone(re.search(r"\b\d+\.\d+\.\d+\b", text))
-        # Setup runs the plugin's scripts, found from the skill's own folder.
-        self.assertIn("<plugin root>/skills/mezmo-setup/SKILL.md", skills["mezmo-setup"])
+                # A skill that runs a plugin file says where the plugin root is.
+                if "<plugin root>" in text:
+                    self.assertIn(f"<plugin root>/skills/{name}/SKILL.md", text)
+
+    def test_only_the_person_starts_off_and_remove(self) -> None:
+        # Claude Code's off and remove skills set disable-model-invocation; Codex's equivalent is the skill's
+        # agents/openai.yaml policy. Explicit $mezmo-off still works, and the skill hands the person the command.
+        for name in ("mezmo-off", "mezmo-remove"):
+            with self.subTest(skill=name):
+                policy = (ADAPTER_DIR / "skills" / name / "agents" / "openai.yaml").read_text(encoding="utf-8")
+                self.assertRegex(policy, r"(?m)^policy:\n  allow_implicit_invocation: false$")
+                text = " ".join(self.skills()[name].split())
+                self.assertIn("Never run these commands yourself", text)
+                self.assertIn("in their own terminal", text)
+        self.assertFalse((ADAPTER_DIR / "skills" / "mezmo-test" / "agents" / "openai.yaml").exists())
+
+    def test_every_setup_command_a_skill_names_parses(self) -> None:
+        # A skill that names a flag setup lacks hands the person a command that fails at their terminal.
+        commands = []
+        for name, text in self.skills().items():
+            for line in re.findall(r"(?:~/\.mezmo/bin/mezmo-setup|mezmo_setup\.py\")([^`\n]*)", text):
+                commands.append((name, line.split("&&", 1)[0].split("#", 1)[0].strip()))
+        self.assertGreater(len({name for name, _ in commands}), 3, commands)
+        stub = lambda *args, **kwargs: 0  # noqa: E731
+        with patch.dict(os.environ, {"MEZMO_EXPERIMENTAL": "scan,first-pipeline"}), \
+                patch.object(mezmo_setup, "setup", stub), patch.object(mezmo_setup, "status", stub), \
+                patch.object(mezmo_setup, "remove", stub), patch.object(mezmo_setup, "preview", stub), \
+                patch.object(mezmo_setup, "telemetry", stub, create=True), \
+                patch.object(mezmo_setup, "first_pipeline", stub, create=True), \
+                patch("mezmo_scan.report", stub):
+            for name, line in commands:
+                values = {"<url>": DEV_MCP, "<path>": "/nonexistent/key", "<list>": "mezmo", "<type>": "http"}
+                argv = [values.get(word, word) for word in line.split()]
+                with self.subTest(skill=name, command=line), redirect_stderr(StringIO()):
+                    self.assertEqual(mezmo_setup.main(argv), 0)
 
     def test_the_closing_offers_only_tries_that_use_the_tools_setup_enables(self) -> None:
         text = " ".join(self.skills()["mezmo-setup"].split())
