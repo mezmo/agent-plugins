@@ -939,6 +939,24 @@ class SetupTests(unittest.TestCase):
         self.assertIn("timeout", err)
         self.assertEqual(tree(self.home), before)
 
+    def test_setup_lists_the_tools_whose_output_goes_to_the_ledger(self) -> None:
+        # The list is shared, so one saved with Codex's setup applies to this agent too: shown before the token
+        # is asked for, with the warning Codex's setup gives for tools outside the default.
+        for saved, ledger, words, warned in (
+                (["*"], "on", "Output kept for: *", True), (None, "on", "Output kept for: mezmo (the default)", False),
+                (["*"], "off", None, False)):
+            with self.subTest(saved=saved, ledger=ledger):
+                shutil.rmtree(self.home, True)
+                self.save({"key_store": "file", **({"keep_output_for": saved} if saved else {})}, FAKE_TOKEN)
+                code, out, err = self.setup("cursor", "--governance", "off", "--ledger", ledger)
+                self.assertEqual(code, 0, out + err)
+                self.assertEqual(mezmo_settings.KEEP_OUTPUT_WARNING in err, warned)
+                if words is None:
+                    self.assertNotIn("Output kept for", out)
+                else:
+                    self.assertIn(words, out)
+                    self.assertLess(out.index(words), out.index("keeping the personal access token"))
+
     def test_a_mistyped_url_shows_no_secret(self) -> None:
         # A URL given without --mcp-url, and one whose missing slash moves the password out of the host.
         for args in (["https://mcp.example.test/mcp?token=CANARY"], ["-https://u:CANARY@mcp.example.test/mcp"],

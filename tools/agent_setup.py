@@ -432,14 +432,19 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
         return 1
     was_on = mezmo_settings.governance_decided(config, host) is True
     earlier = mezmo_settings.saved_key(mezmo_settings.PAT, host).value
+    # The switch as the final write saves it (fresh["ledger"] below). Turning recording off, or leaving it off,
+    # with the saved token kept never needs the Ledger to answer: a Ledger that is down would keep it on (round
+    # 24). A new token is checked there all the same, before it replaces the shared one, and with the Ledger
+    # down nothing changes (round 25). Governance's checks below still run.
+    ledger_off = options.ledger is False or (options.ledger is None and config.get("ledger") is False)
+    if not ledger_off:
+        # The list is shared: one saved with Claude Code's or Codex's setup sends this agent's output too.
+        print(f"note  {mezmo_settings.keep_output_line(config)}")
+        if mezmo_settings.keeps_outside_default():
+            print(f"warn  {mezmo_settings.KEEP_OUTPUT_WARNING}", file=sys.stderr)
     try:
         token, kept = read_token(host, ask, ask_hidden, interactive)
         setup_output.keep_secret(token)
-        # The switch as the final write saves it (fresh["ledger"] below). Turning recording off, or leaving it off,
-        # with the saved token kept never needs the Ledger to answer: a Ledger that is down would keep it on (round
-        # 24). A new token is checked there all the same, before it replaces the shared one, and with the Ledger
-        # down nothing changes (round 25). Governance's checks below still run.
-        ledger_off = options.ledger is False or (options.ledger is None and config.get("ledger") is False)
         if ledger_off and kept:
             print(f"note  the Ledger will be off and setup keeps the saved token, so it did not check that token"
                   f" with the Ledger for {host}")
