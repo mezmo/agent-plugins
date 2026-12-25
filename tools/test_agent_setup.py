@@ -1579,7 +1579,8 @@ class SetupTests(unittest.TestCase):
                            mock.Mock(side_effect=mezmo_setup.OldServer(mezmo_settings.OLD_SERVER)))
                 self.answers.append("")
                 before = tree(self.home)
-                code, out, err = self.setup("cursor", "--governance", "on")
+                # The Ledger choice typed stays in the printed command: without it, a retry turned recording on.
+                code, out, err = self.setup("cursor", "--governance", "on", "--no-ledger")
                 self.assertEqual(code, 1, out + err)
                 self.assertEqual(tree(self.home), before)
                 self.assertNotIn("--governance-key-file", err)
@@ -1587,13 +1588,43 @@ class SetupTests(unittest.TestCase):
                 self.assertIsNotNone(found, err)
                 printed = shlex.split(found.group(1))
                 options = cli.agent_setup.parse(printed[3:])
-                self.assertEqual((options.mcp_url, options.governance), (self.url, False))
+                self.assertEqual((options.mcp_url, options.governance, options.ledger), (self.url, False, False))
                 self.answers.append("")
                 out2, err2 = io.StringIO(), io.StringIO()
                 with contextlib.redirect_stdout(out2), contextlib.redirect_stderr(err2):
                     code = cli.main(printed[1:])
                 self.assertEqual(code, 0, out2.getvalue() + err2.getvalue())
                 self.assertIs(self.config().get("governance", {}).get(self.host, False), False)
+                self.assertIs(self.config()["ledger"], False)
+
+    def test_the_notice_s_command_keeps_the_options_given(self) -> None:
+        # Without --mcp-url, a first setup for another environment that pasted it set up production instead.
+        _, _, err = self.setup("cursor", "--governance", "on", "--preview")
+        line = next(line for line in err.splitlines() if line.startswith("    ./mezmo-governance"))
+        self.assertEqual(cli.agent_setup.parse(shlex.split(line)[3:]),
+                         cli.agent_setup.Options(False, True, self.url, False))
+
+    def test_the_test_call_names_the_agent_set_up(self) -> None:
+        # Setup and register build it with Codex's hook: Mezmo got a codex_hook call from Cursor. The table in
+        # docs/protocol.md says what each agent's own plugin sends.
+        rows = re.findall(r"^\| [^|]+ \| `(\w+)`,[^|]* \| `(\w+)` \|", (cli.REPO / "docs/protocol.md").read_text(), re.M)
+        runtimes = [agent.namespace for agent in cli.AGENTS.values()] + [name for _, name in cli.SDK_RUNTIMES.values()]
+        self.assertEqual(sorted(name for name, _ in rows), sorted(runtimes))
+        for runtime, kind in rows:
+            with self.subTest(runtime=runtime):
+                sent: list = []
+
+                def send(method: str, url: str, payload: Optional[dict]) -> tuple:
+                    if mezmo_settings.GOVERNANCE_PATH in url:
+                        sent.append(payload)
+                        return 200, {"approved": True}
+                    return (201 if method == "POST" else 200), {}
+
+                probe = cli.doctor.probe_payload()
+                result = mezmo_settings.connect_agent(send, "https://api.example.test", probe, runtime, ("n", "i"))
+                self.assertTrue(result.ok, result.detail)
+                self.assertEqual((sent[0]["origin"]["kind"], sent[0]["request_id"].split(":")[0]), (kind, runtime))
+                self.assertEqual(sent[0]["decision_id"], probe["decision_id"])
 
     def test_unreadable_settings_are_refused_before_any_write(self) -> None:
         mezmo = self.home / ".mezmo"

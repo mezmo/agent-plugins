@@ -157,9 +157,16 @@ def recorded(agent: Optional[str]) -> Optional[str]:
     return mezmo_agent_ledger.recorded_url(config, agent or "")
 
 
-def off_command(agent: str, url: str) -> str:
-    """The command that turns governance off in URL's environment, which it names: never another's."""
-    return f"./mezmo-governance setup {agent} --mcp-url {shlex.quote(mezmo_settings.shown_url(url))} --governance off"
+def command(agent: str, options: Options) -> str:
+    """setup AGENT with these options, to paste. The caller changes only what its advice changes: an option left out
+    would act on another environment, or turn the Ledger on."""
+    line = f"./mezmo-governance setup {agent}"
+    if options.mcp_url is not None:
+        line += f" --mcp-url {shlex.quote(mezmo_settings.shown_url(options.mcp_url))}"
+    for name, value in (("--governance", options.governance), ("--ledger", options.ledger)):
+        if value is not None:
+            line += f" {name} {'on' if value else 'off'}"
+    return line
 
 
 def planned(agent: str, url: str, host: str, platform: Optional[str] = None) -> List[Tuple[str, str]]:
@@ -463,6 +470,8 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
         print(f"FAIL  {refusal}. Nothing was saved or changed.", file=sys.stderr)
         return 1
     was_on = mezmo_settings.governance_decided(config, host) is True
+    # Governance off in this environment, which the command names: never another's.
+    off_command = command(agent, options._replace(mcp_url=url, governance=False))
     earlier = mezmo_settings.saved_key(mezmo_settings.PAT, host).value
     # The switch as the final write saves it (fresh["ledger"] below). Turning recording off, or leaving it off,
     # with the saved token kept never needs the Ledger to answer: a Ledger that is down would keep it on (round
@@ -494,7 +503,7 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
         if was_on and governance is False and not turn_off:
             # The command names this environment: Codex's setup would act on Codex's own, which may be another.
             print(f"warn  Mezmo Governance stays on for {host}: it is one switch for every agent there."
-                  f" `{off_command(agent, url)}` turns it off there, for every agent")
+                  f" `{off_command}` turns it off there, for every agent")
             governance = True
         if governance or not ledger_off:
             try:
@@ -510,7 +519,7 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
     except mezmo_setup.OldServer as error:
         # Its own advice names Codex's --governance-key-file, which setup <agent> does not take (round 15).
         print(f"FAIL  {error.detail}, and `setup {agent}` sends only the personal access token."
-              f" `{off_command(agent, url)}` sets {label} up with governance off"
+              f" `{off_command}` sets {label} up with governance off"
               f"{' there, for every agent' if was_on else ''}; or ask Mezmo to upgrade the server."
               " Nothing was saved or changed on this computer.", file=sys.stderr)
         return 1

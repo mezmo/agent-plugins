@@ -41,6 +41,14 @@ SAID = {
 }
 
 
+class SecretsCase(unittest.TestCase):
+    def setUp(self) -> None:
+        # A secret one test keeps would be masked in every later test's text.
+        patcher = mock.patch.object(so, "SECRETS", set())
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+
 class StopTests(unittest.TestCase):
     def test_text_names_what_failed_what_is_needed_who_and_next(self) -> None:
         out = io.StringIO()
@@ -65,7 +73,7 @@ class StopTests(unittest.TestCase):
         self.assertLessEqual(len(first), len("FAIL  signup: ") + 300)
 
 
-class NextStepTests(unittest.TestCase):
+class NextStepTests(SecretsCase):
     """A next step is a command to paste: printed whole, never cut or changed, or not printed at all."""
 
     def outputs(self, step: str) -> tuple:
@@ -111,13 +119,13 @@ class NoticeTests(unittest.TestCase):
         cases = json.loads(test_agent_ledger.FIXTURE.read_text(encoding="utf-8"))
         for agent in agent_setup.AGENTS:
             label = agent_setup.LABELS[agent]
-            text = " ".join(so.agent_notice(agent, label).split())
+            text = " ".join(so.agent_notice(label, f"./mezmo-governance setup {agent} --ledger off").split())
             with self.subTest(agent=agent):
                 self.assertNotIn("Ledger (Claude Code, Codex)", text)
                 self.assertIn(f"Ledger ({label})", text)
                 # Whole on its own line: pasted in two parts, it ran setup with the Ledger on.
                 self.assertIn(f"./mezmo-governance setup {agent} --ledger off",
-                              [line.strip() for line in so.agent_notice(agent, label).splitlines()])
+                              [line.strip() for line in so.agent_notice(label, f"./mezmo-governance setup {agent} --ledger off").splitlines()])
                 sent: set = set()
                 for case in cases:
                     event = test_agent_ledger.python_event({**case["input"], "agent": agent})
@@ -150,7 +158,7 @@ class NoticeTests(unittest.TestCase):
 
     def test_setup_agent_prints_its_own_notice(self) -> None:
         out = io.StringIO()
-        so.emit_notice(out, "cursor", "Cursor")
+        so.emit_notice(out, "Cursor", "./mezmo-governance setup cursor --ledger off")
         self.assertIn("Ledger (Cursor)", out.getvalue())
         self.assertNotIn("Claude Code, Codex)", out.getvalue())
 
@@ -233,7 +241,7 @@ class CommandLineTests(unittest.TestCase):
             self.assertIsNotNone(command_problem(bad, anywhere=True), bad)
 
 
-class SecretTests(unittest.TestCase):
+class SecretTests(SecretsCase):
     def test_a_kept_secret_is_masked_before_any_cut(self) -> None:
         secret = "so-canary-91be4c7d"
         so.keep_secret(secret)
@@ -278,7 +286,7 @@ class SecretTests(unittest.TestCase):
         self.assertEqual(found, [])
 
 
-class RunJsonTests(unittest.TestCase):
+class RunJsonTests(SecretsCase):
     def run_json(self, mode: str) -> tuple:
         result = subprocess.run([sys.executable, "-c", RUN_JSON, str(Path(so.__file__).parent), mode],
                                 capture_output=True, text=True, timeout=60, check=False)
@@ -429,7 +437,7 @@ for at in range(len(secret) + 1):
 """
 
 
-class PromptTests(unittest.TestCase):
+class PromptTests(SecretsCase):
     """A question shows before setup waits for its answer, with or without --json (sd:13342)."""
 
     def run_prompt(self, mode: str, fd: int) -> subprocess.CompletedProcess:
