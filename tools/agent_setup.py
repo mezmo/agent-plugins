@@ -415,6 +415,13 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
     if foreign:
         print(f"FAIL  {foreign_files_message(foreign)}. Nothing was saved.", file=sys.stderr)
         return 1
+    folder, moved = hook_folder(agent), os.environ.get("MEZMO_GOVERNANCE_HOOK")
+    if folder is not None and moved and Path(moved).expanduser().resolve() != (folder / doctor.HOOK_FILE).resolve():
+        # That script gets no Ledger files, so it would read none of these settings and block every call.
+        print(f"FAIL  MEZMO_GOVERNANCE_HOOK points {label} at {moved}, and setup installs its hook in {folder}. Unset"
+              f" the variable, here and where {label} starts, then run setup {agent} again. Nothing was saved.",
+              file=sys.stderr)
+        return 1
     refusal = later_refusal(agent, url, install)
     if refusal is not None:
         print(f"FAIL  {refusal}. Nothing was saved or changed.", file=sys.stderr)
