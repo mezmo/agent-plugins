@@ -810,6 +810,7 @@ class LedgerPairTests(unittest.TestCase):
     def setUp(self) -> None:
         sys.path.insert(0, str(REPO / "codex"))
         sys.path.insert(0, str(REPO / "tools"))
+        import mezmo_agent_ledger
         import mezmo_settings
 
         home = Path(tempfile.mkdtemp())
@@ -823,12 +824,17 @@ class LedgerPairTests(unittest.TestCase):
         # The governance hook binds its session folder from HOME when it is first imported, which an earlier
         # test may have done with the developer's own home: name every folder it writes or reads outright.
         state = home / ".mezmo" / "governance"
+        base = {key: value for key, value in os.environ.items() if not key.startswith("MEZMO_")}
         patcher = mock.patch.dict(os.environ, {
-            "HOME": str(home), "USERPROFILE": str(home), "MEZMO_GOVERNANCE_STATE_DIR": str(state),
+            **base, "HOME": str(home), "USERPROFILE": str(home), "MEZMO_GOVERNANCE_STATE_DIR": str(state),
             "MEZMO_GOVERNANCE_AUDIT_LOG": str(state / "audit.jsonl"),
-            "MEZMO_LEDGER_SPOOL": str(home / ".mezmo" / "ledger-spool.jsonl")})
+            "MEZMO_LEDGER_SPOOL": str(home / ".mezmo" / "ledger-spool.jsonl")}, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # The adapter keeps the URL it read for the process: a later test must not get this one's.
+        kept_url = mock.patch.object(mezmo_agent_ledger, "_RUN_URL", [])
+        kept_url.start()
+        self.addCleanup(kept_url.stop)
         mezmo_settings._cached_key.cache_clear()
         self.addCleanup(mezmo_settings._cached_key.cache_clear)
 
@@ -855,6 +861,20 @@ class LedgerPairTests(unittest.TestCase):
             mezmo_agent_ledger.record(event, "started", decided=False)
         self.assertEqual([(config.key, config.url) for config in sent],
                          [("KEY-A", "https://api.a.test/v1/audit/events")])
+
+    def test_building_an_event_leaves_codex_s_module_as_it_was(self) -> None:
+        import mezmo_agent_ledger
+        import mezmo_ledger_hook
+
+        before = dict(vars(mezmo_ledger_hook))
+        config = mezmo_ledger_hook.LedgerConfig("KEY-A", "https://api.a.test/v1/audit/events")
+        event = {"hook_event_name": "PreToolUse", "session_id": "s1", "tool_use_id": "t1", "tool_name": "Read",
+                 "tool_input": {"path": "a.txt"}}
+        with mock.patch.object(mezmo_agent_ledger, "application", lambda agent: "mezmo-cursor-plugin"):
+            made = mezmo_agent_ledger.ledger_event(event, "started", decided=False, config=config)
+        self.assertEqual(made["application"]["name"], "mezmo-cursor-plugin")
+        changed = [name for name, value in vars(mezmo_ledger_hook).items() if before.get(name) is not value]
+        self.assertEqual(changed, [])
 
 
 FIXTURE = REPO / "tools" / "fixtures" / "agent-ledger-events.json"
@@ -963,8 +983,9 @@ class LedgerKeyFixtureTests(unittest.TestCase):
                         path = keys / f"{fixture['host'].replace(':', '_')}.{kind}"
                         path.write_text(fixture["values"][kind] + "\n")
                         path.chmod(int(mode, 8))
-                env = {"HOME": str(home), "USERPROFILE": str(home), "MEZMO_MCP_URL": fixture["mcpUrl"]}
-                with mock.patch.dict(os.environ, env), mock.patch.object(mezmo_settings, "warn", lambda *_: None):
+                env = {key: value for key, value in os.environ.items() if not key.startswith("MEZMO_")}
+                env.update(HOME=str(home), USERPROFILE=str(home), MEZMO_MCP_URL=fixture["mcpUrl"])
+                with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(mezmo_settings, "warn", lambda *_: None):
                     mezmo_settings._cached_key.cache_clear()
                     host = mezmo_settings.api_host(fixture["mcpUrl"])
                     self.assertEqual(host, fixture["host"])

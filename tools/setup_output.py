@@ -58,8 +58,9 @@ LEDGER_SENDS = {
 }
 
 
-def agent_notice(agent: str, label: str) -> str:
-    """The notice for setup AGENT: what its hook sends Mezmo, the Ledger included, and how to keep the Ledger off."""
+def agent_notice(label: str, ledger_off: str) -> str:
+    """The notice for setup <agent>: what its hook sends Mezmo, the Ledger included, and LEDGER_OFF, the command that
+    keeps the Ledger off."""
     bullets = (
         f"Governance, once it is on: before each tool call the {label} hook governs, the tool name and its full"
         " arguments go to Mezmo, which decides whether the call may run.",
@@ -71,7 +72,7 @@ def agent_notice(agent: str, label: str) -> str:
              '(the README\'s "What leaves your machine" has the detail):']
     lines += [textwrap.fill(bullet, 76, initial_indent="- ", subsequent_indent="  ") for bullet in bullets]
     # A command to paste: whole on its own line, never wrapped.
-    lines.append(f"    ./mezmo-governance setup {agent} --ledger off")
+    lines.append(f"    {ledger_off}")
     lines.append("Keep secrets out of tool arguments: Mezmo sees every argument.")
     return "\n".join(lines)
 
@@ -315,7 +316,7 @@ def emit_stop(stop: Stop, command: str, as_json: bool, out: Optional[TextIO] = N
     out.flush()
 
 
-def emit_notice(out: Optional[TextIO] = None, agent: Optional[str] = None, label: str = "") -> None:
+def emit_notice(out: Optional[TextIO] = None, label: str = "", ledger_off: str = "") -> None:
     """The trust notice, on stderr so --json output stays one object; setup AGENT's names what that agent sends."""
-    text = agent_notice(agent, label or agent) if agent else NOTICE
+    text = agent_notice(label, ledger_off) if label else NOTICE
     print(text + "\n", file=out or sys.stderr, flush=True)

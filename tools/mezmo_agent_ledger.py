@@ -239,6 +239,7 @@ def ledger_event(hook_input: Mapping[str, Any], kind: str, *, response: Any = NO
     governed = governing() if decided is None else decided
     # Codex's module reads both at call time: the name, and whether governance decided the call, which Codex
     # reads from its own settings.
+    own = mezmo_ledger_hook.LEDGER_APPLICATION, mezmo_ledger_hook.governance_configured
     mezmo_ledger_hook.LEDGER_APPLICATION = application(mezmo_ledger_hook.AGENT)
     mezmo_ledger_hook.governance_configured = lambda: governed
     event_input = dict(hook_input)
@@ -255,6 +256,7 @@ def ledger_event(hook_input: Mapping[str, Any], kind: str, *, response: Any = NO
             config=config, decided=governed, hook_input=event_input, kind=kind, outcome=outcome, reason=reason,
         )
     finally:
+        mezmo_ledger_hook.LEDGER_APPLICATION, mezmo_ledger_hook.governance_configured = own
         mezmo_ledger_hook.call_identity = made
         mezmo_ledger_hook.resolve_target, mezmo_ledger_hook.call_intent = resolve, intent
 

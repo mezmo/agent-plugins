@@ -1378,6 +1378,21 @@ def agent_identity(label: str, runtime: str, app: str = "") -> Tuple[str, str]:
     return f"{app or label} for {user} on {host}"[:128], instance_id(runtime, app)
 
 
+# The origin.kind each agent's own client sends (docs/protocol.md), where it is not <runtime>_hook.
+ORIGIN_KINDS = {
+    "pi": "pi_extension", "opencode": "opencode_plugin", "langchain": "langchain_middleware",
+    "openai_agents": "openai_agents_guardrail", "mastra": "mastra_hooks",
+    "claude_agent_sdk": "claude_agent_sdk_hooks", "strands": "strands_middleware",
+}
+
+
+def probe_from(probe: dict, runtime: str) -> dict:
+    """probe, a test call one hook built, as RUNTIME's own client names itself: register and setup <agent> build it
+    with Codex's hook."""
+    return {**probe, "request_id": f"{runtime}:{probe['request_id'].partition(':')[2]}",
+            "origin": {**probe["origin"], "kind": ORIGIN_KINDS.get(runtime, f"{runtime}_hook")}}
+
+
 def connect_agent(send: JsonSend, base: str, probe: dict, runtime: str, identity: Tuple[str, str],
                   admin: Optional[Callable[[str], JsonSend]] = None) -> AgentCheck:
     """Register the agent for the personal access token send uses, with no policy_id so the account's default policy
@@ -1393,6 +1408,7 @@ def connect_agent(send: JsonSend, base: str, probe: dict, runtime: str, identity
         experimental_preflight()
     except SettingsError as error:
         return AgentCheck(False, f"{error}; nothing was sent")
+    probe = probe_from(probe, runtime)
     name, instance_id = identity
     user_id = _own_user_id(send, base)
     if isinstance(user_id, AgentCheck):
