@@ -37,7 +37,7 @@ not to files it finds in `plugins/`.
 
 ## Install on 2.x
 
-`./mezmo-governance install opencode` from the repository root does this for you, and `uninstall` undoes it. The steps below are the manual way.
+`./mezmo install opencode` from the repository root does this for you, and `uninstall` undoes it. The steps below are the manual way.
 
 1. Copy this folder to a place outside any `plugins/` folder, and put the key
    in a file only you can read. Run these from the repository root:
@@ -68,7 +68,7 @@ not to files it finds in `plugins/`.
 
    OpenCode replaces `{file:...}` with the file's content, so the key stays
    out of the config. Register the agent once with the token in that file, by
-   running `./mezmo-governance register opencode` from the repository root with
+   running `./mezmo register opencode` from the repository root with
    the same two variables in front, as in [Verify it works](#verify-it-works).
    A missing file becomes an empty key, which blocks every call. `index.ts` is the folder's entry. Do not also copy the plugin into
    `plugins/`: OpenCode would load it twice, and the copy without options
@@ -100,7 +100,7 @@ export MEZMO_GOVERNANCE_TOKEN="<personal access token>"
 Then register the agent once, from the repository root, in the same shell:
 
 ```bash
-./mezmo-governance register opencode
+./mezmo register opencode
 ```
 
 Use a personal access token made for OpenCode alone. With a service
@@ -129,7 +129,7 @@ folder.
    ```
 
    To see a deny and an allow without Mezmo, run
-   `./mezmo-governance mock --deny shell` from the repository root in a second
+   `./mezmo mock --deny shell` from the repository root in a second
    terminal, and export the two lines it prints. The command above then
    prints:
 

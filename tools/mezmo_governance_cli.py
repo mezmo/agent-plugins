@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""The `./mezmo-governance` command: install, check and try the plugins.
+"""The `./mezmo` command: install, check and try the plugins.
 
-Run it through the `mezmo-governance` script at the repository root, which
+Run it through the `mezmo` script at the repository root, which
 finds Python 3.9 or later. It never writes the token into any file.
 """
 
@@ -98,7 +98,7 @@ STARTER = {
 }
 
 HELP = f"""\
-Usage: ./mezmo-governance <command> [agent...] [options]
+Usage: ./mezmo <command> [agent...] [options]
 
 Commands:
   help                     show this text (also -h, --help, or no command)
@@ -151,18 +151,18 @@ Agents: {', '.join(agent.readme for agent in doctor.AGENTS)}
   install --all picks every agent whose binary is on PATH; uninstall --all picks every installed agent.
 
 Examples:
-  ./mezmo-governance install claude-code --dry-run
-  ./mezmo-governance install claude-code codex
-  ./mezmo-governance setup codex
-  ./mezmo-governance register cursor
-  ./mezmo-governance register langchain --name billing-agent
-  ./mezmo-governance doctor --probe
-  ./mezmo-governance agents --json
-  ./mezmo-governance smoke
-  ./mezmo-governance smoke --live codex
-  ./mezmo-governance mock --deny Bash
-  ./mezmo-governance policy apply claude-code --yes
-  ./mezmo-governance policy apply --rules starter.json
+  ./mezmo install claude-code --dry-run
+  ./mezmo install claude-code codex
+  ./mezmo setup codex
+  ./mezmo register cursor
+  ./mezmo register langchain --name billing-agent
+  ./mezmo doctor --probe
+  ./mezmo agents --json
+  ./mezmo smoke
+  ./mezmo smoke --live codex
+  ./mezmo mock --deny Bash
+  ./mezmo policy apply claude-code --yes
+  ./mezmo policy apply --rules starter.json
 
 Settings:
   MEZMO_GOVERNANCE_URL and MEZMO_GOVERNANCE_TOKEN come from the shell that starts the agent.
@@ -1504,7 +1504,7 @@ def publish_key(show: str) -> str:
     return key
 
 
-def admin_key(show: str = "./mezmo-governance policy show", publish: bool = False) -> str:
+def admin_key(show: str = "./mezmo policy show", publish: bool = False) -> str:
     """The admin key; with none, the stop's next step reads it, then runs SHOW, the policy show for the --url given.
     With PUBLISH (MEZMO_EXPERIMENTAL=admin-policy-apply) the key comes only from the 0600 file
     MEZMO_EXPERIMENTAL_ADMIN_KEY_FILE names, or a prompt in a terminal: never from MEZMO_GOVERNANCE_ADMIN_KEY,
@@ -1789,7 +1789,7 @@ def policy_show(records: list, policies: list, fixed: Optional[dict]) -> int:
     return 0
 
 
-def write_rules(base: str, key: str, policy: dict, names: list, show: str = "./mezmo-governance policy show",
+def write_rules(base: str, key: str, policy: dict, names: list, show: str = "./mezmo policy show",
                 publish: bool = False) -> tuple:
     """Open a draft, write the kept rules plus the starter rules, check it holds them; on a failure, delete it.
 
@@ -1892,7 +1892,7 @@ def accept_draft(http: policy_rules.Http, policy: dict, path: str, draft_id: str
 
 
 def policy_apply(base: str, key: str, records: list, policies: list, fixed: Optional[dict], names: list, yes: bool,
-                 show: str = "./mezmo-governance policy show", publish: bool = False) -> int:
+                 show: str = "./mezmo policy show", publish: bool = False) -> int:
     failed = False
     plans: dict = {}
     for name in names:
@@ -2001,7 +2001,7 @@ def rules_http(base: str, key: str) -> policy_rules.Http:
     return policy_rules.Http(call, every)
 
 
-def apply_rules(base: str, key: str, yes: bool, rules: dict, show: str = "./mezmo-governance policy show",
+def apply_rules(base: str, key: str, yes: bool, rules: dict, show: str = "./mezmo policy show",
                 publish: bool = False) -> int:
     try:
         # A file that does not read or parse is fixed here, not by a Mezmo admin: stop before any request.
@@ -2306,7 +2306,7 @@ def json_default(verb: str, args: Sequence[str] = ()) -> setup_output.Stop:
     return setup_output.Stop(f"{verb} failed", "each FAIL line on stderr fixed, as it says", setup_output.WHO_YOU, again)
 
 
-def policy_stop(error: Failure, show: str = "./mezmo-governance policy show") -> setup_output.Stop:
+def policy_stop(error: Failure, show: str = "./mezmo policy show") -> setup_output.Stop:
     """A policy stop: unless the failure says otherwise, the cause it names is for an admin to fix."""
     return setup_output.Stop(
         str(error),
@@ -2377,7 +2377,7 @@ def run_json(command: str, handler: Callable[[], int], default: setup_output.Sto
 
 def main(argv: Optional[list] = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    # --json may come first, as in ./mezmo-governance --json help.
+    # --json may come first, as in ./mezmo --json help.
     if args[:1] == ["--json"]:
         args = args[1:] + ["--json"]
     verb = args.pop(0) if args and args[0] != "--json" else "help"
@@ -2439,7 +2439,7 @@ def main(argv: Optional[list] = None) -> int:
         if as_json:
             setup_output.emit_stop(stop, verb, True)
             return 2
-        print(f"mezmo-governance: {error}\n", file=sys.stderr)
+        print(f"mezmo: {error}\n", file=sys.stderr)
         setup_output.emit_stop(stop, verb, False, sys.stderr)
         print(file=sys.stderr)
         print(HELP, end="", file=sys.stderr)

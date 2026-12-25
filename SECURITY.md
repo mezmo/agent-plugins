@@ -22,7 +22,7 @@ Known limits, not vulnerabilities:
   2.1.295 and later; Zed's cached adapter can bundle an older CLI.
 - The Claude Code and Codex plugins run every call ungoverned in two
   cases, and have no setting that denies instead. An install with no
-  governance setup (`/mezmo:setup governance`, `./mezmo-governance setup
+  governance setup (`/mezmo:setup governance`, `./mezmo setup
   codex`) governs nothing and sends nothing to Governance. After a trial
   ends, Mezmo answers HTTP 402 `EPAYMENTREQUIRED` or HTTP 401 `EACCOUNT`:
   the plugin denies that one call, turns governance off for that
@@ -54,11 +54,11 @@ Known limits, not vulnerabilities:
 - The token sits in the agent's environment or settings, or, for the Claude
   Code and Codex plugins, in the system key store or a file under
   `~/.mezmo/keys`, so a governed agent that can read it can call Mezmo with
-  it. A personal access token used with `./mezmo-governance register` keeps
+  it. A personal access token used with `./mezmo register` keeps
   its other permissions; Mezmo refuses only its policy changes once it runs
   an agent. Give a service account
   no write access to policies or agents, and keep `MEZMO_GOVERNANCE_ADMIN_KEY`,
-  which `./mezmo-governance policy` uses, out of the agents' environment.
+  which `./mezmo policy` uses, out of the agents' environment.
 - With a `MEZMO_EXPERIMENTAL` flag, setup and `policy apply` assign a
   policy to an agent that reads unassigned. Mezmo's agent update takes no
   condition, so a policy an admin assigns in the moment between that read
@@ -80,7 +80,7 @@ has the details and these exceptions:
   can describe a harmful call as harmless: judge the call by its arguments.
 - Claude Code's and Codex's ledger, which is on whenever setup has saved
   a personal access token, with governance on or off. Turn it off with
-  `/mezmo:setup ledger` in Claude Code, or `./mezmo-governance setup codex
+  `/mezmo:setup ledger` in Claude Code, or `./mezmo setup codex
   --no-ledger`. Each ledger sends Mezmo's ledger service a record when each
   tool call is requested and one when it ends, at `/v1/audit/events` on the
   Mezmo API next to the plugin's MCP URL, with the personal access token

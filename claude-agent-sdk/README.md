@@ -44,7 +44,7 @@ access token made for this app alone can register it instead, once, from the
 repository root, with that token exported:
 
 ```bash
-./mezmo-governance register claude-agent-sdk --name <app>
+./mezmo register claude-agent-sdk --name <app>
 ```
 
 `<app>` is the app's name, and tells it from your other apps on this machine.
@@ -139,7 +139,7 @@ set, the same command prints `{}` when Mezmo allows the call. Use a new
 seen.
 
 To see a deny and an allow without Mezmo, run
-`./mezmo-governance mock --deny Bash` from the repository root in a second
+`./mezmo mock --deny Bash` from the repository root in a second
 terminal, and run the command with the two lines it prints in place of the
 inline variables. It prints:
 

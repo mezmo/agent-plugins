@@ -28,7 +28,7 @@ Cursor still runs tools ungoverned when:
 
 ## Install
 
-`./mezmo-governance install cursor` from the repository root does this for you, and `uninstall` undoes it. The steps below are the manual way.
+`./mezmo install cursor` from the repository root does this for you, and `uninstall` undoes it. The steps below are the manual way.
 Run them from the repository root. Cursor has no override for the
 `~/.cursor` folder.
 
@@ -57,7 +57,7 @@ export MEZMO_GOVERNANCE_TOKEN="<personal access token>"
    Then register the agent once, from the repository root, in the same shell:
 
 ```bash
-./mezmo-governance register cursor
+./mezmo register cursor
 ```
 
    Use a personal access token made for Cursor alone. With a service
@@ -84,8 +84,8 @@ If you prefer the MCP-specific events, the script also handles
 From the repository root, with the two variables exported:
 
 ```bash
-./mezmo-governance doctor cursor
-./mezmo-governance smoke cursor
+./mezmo doctor cursor
+./mezmo smoke cursor
 ```
 
 `doctor` checks the install, the settings and the key. `smoke` runs the
@@ -93,7 +93,7 @@ installed hook against its own mock: one shell call must be denied and one
 read approved. Neither starts the agent.
 
 To check that the agent calls the hook, run
-`./mezmo-governance mock --deny Shell` in a second terminal. In the agent's
+`./mezmo mock --deny Shell` in a second terminal. In the agent's
 terminal, export the two lines it prints, start the agent, and ask it to run
 `ls`. The
 mock prints a `denied` line for `cursor:Shell`. No line means the hook did not
@@ -211,7 +211,7 @@ detected.
 
 ## Troubleshooting
 
-Run `./mezmo-governance doctor --probe cursor` from the repository root.
+Run `./mezmo doctor --probe cursor` from the repository root.
 [Troubleshooting](../README.md#troubleshooting) in the root README lists each
 error and its fix. For Cursor, check `failClosed: true` on the `preToolUse` entry. A cloud agent loads only the project `.cursor/hooks.json`.
 

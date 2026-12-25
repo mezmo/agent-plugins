@@ -1,4 +1,4 @@
-"""./mezmo-governance, run as a user runs it: temp config folders, fake agents on PATH.
+"""./mezmo, run as a user runs it: temp config folders, fake agents on PATH.
 
 The fake claude, gemini and pi write what the real CLIs wrote in a temp
 folder on 2026-10-15 (Claude Code 2.1.300, Gemini CLI 0.64.0, Pi 1.2.0),
@@ -34,7 +34,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 TOOLS = Path(__file__).resolve().parent
 REPO = TOOLS.parent
-WRAPPER = REPO / "mezmo-governance"
+WRAPPER = REPO / "mezmo"
 # The launcher as every printed step names it: absolute, so it runs from any folder.
 LAUNCHER = shlex.quote(str(WRAPPER))
 CANARY = "canary-key-5d1c8e40"
@@ -1132,7 +1132,7 @@ class CommandTests(CliTestCase):
             with self.subTest(args=args):
                 result = self.cli(*args)
                 self.assertEqual(result.returncode, 2)
-                self.assertIn("Usage: ./mezmo-governance", result.stderr)
+                self.assertIn("Usage: ./mezmo", result.stderr)
         self.assertIn("unknown agent: nope", self.cli("install", "nope").stderr)
 
     def test_a_usage_stop_says_what_to_do_and_json_gives_one_object(self) -> None:
@@ -1173,7 +1173,7 @@ class CommandTests(CliTestCase):
                 result = self.cli(*args)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(self.one_object(result.stdout), {"ok": True, "command": "help"})
-                self.assertIn("Usage: ./mezmo-governance", result.stderr)
+                self.assertIn("Usage: ./mezmo", result.stderr)
 
     def test_mock_under_json_gives_one_object(self) -> None:
         # A bad option is a stop; Ctrl-C ends a running mock with ok.
@@ -1456,7 +1456,7 @@ class CommandTests(CliTestCase):
             with self.subTest(args=args):
                 result = self.cli(*args)
                 self.assertEqual(result.returncode, 2, result.stdout)
-                self.assertIn("Usage: ./mezmo-governance", result.stderr)
+                self.assertIn("Usage: ./mezmo", result.stderr)
         # Options go to mezmo_setup.py as they are, once each is known and has its value.
         for args in (("setup", "codex", "--mcp-url"), ("setup", "codex", "--status=yes"), ("setup", "codex", "--key", "x")):
             with self.subTest(args=args):
@@ -2355,7 +2355,7 @@ class RegisterTests(CliTestCase):
         stop = json.loads(result.stdout)
         self.assertIn("already runs another agent, Goose for ", stop["failed"])
         self.assertIn("cursor's own personal access token", stop["needs"])
-        self.assertTrue(stop["nextStep"].endswith("mezmo-governance register cursor"), stop["nextStep"])
+        self.assertTrue(stop["nextStep"].endswith("/mezmo register cursor"), stop["nextStep"])
         self.assertEqual(self.register("cursor", MEZMO_GOVERNANCE_TOKEN="cursor-token").returncode, 0)
 
     def test_a_conflict_it_cannot_settle_is_unresolved_not_ok(self) -> None:
@@ -2738,7 +2738,7 @@ class PolicyTests(CliTestCase):
             with self.subTest(args=args):
                 result = self.cli("policy", *args)
                 self.assertEqual(result.returncode, 2, result.stdout)
-                self.assertIn("Usage: ./mezmo-governance", result.stderr)
+                self.assertIn("Usage: ./mezmo", result.stderr)
 
     def test_an_open_draft_stops_apply_and_is_left_alone(self) -> None:
         # A run stopped after the draft opened, or after it was written, leaves the draft open.
@@ -3260,7 +3260,7 @@ class WrapperTests(CliTestCase):
         for path in fallbacks:
             self.assertEqual(text.count(path), 1, path)
             text = text.replace(path, str(self.tmp / "missing" / "python3"))
-        copy = self.tmp / "wrapper" / "mezmo-governance"
+        copy = self.tmp / "wrapper" / "mezmo"
         copy.parent.mkdir()
         copy.write_text(text)
         old = self.tmp / "old-bin"
@@ -3275,7 +3275,7 @@ class WrapperTests(CliTestCase):
         )
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, "")
-        self.assertEqual(result.stderr, "mezmo-governance needs Python 3.9 or later; on macOS run: brew install python\n")
+        self.assertEqual(result.stderr, "mezmo needs Python 3.9 or later; on macOS run: brew install python\n")
 
     def test_the_wrapper_is_short_posix_sh_and_executable(self) -> None:
         self.assertTrue(os.access(WRAPPER, os.X_OK))

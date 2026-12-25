@@ -46,7 +46,7 @@ each install.
 
 ## Install
 
-`./mezmo-governance install gemini-cli` from the repository root installs
+`./mezmo install gemini-cli` from the repository root installs
 this folder as a Gemini CLI extension:
 
 ```bash
@@ -60,7 +60,7 @@ Gemini trusts nothing for this one command. Gemini copies the folder to
 `hooks/hooks.json`, the same two hooks as `settings.example.json`.
 `gemini extensions uninstall mezmo-governance` removes it. Gemini keeps its
 own copy, so after you update this repository, run
-`./mezmo-governance uninstall gemini-cli`, then `install`.
+`./mezmo uninstall gemini-cli`, then `install`.
 
 Without the extension, run these steps from the repository root. With
 `GEMINI_CLI_HOME` set, use `$GEMINI_CLI_HOME/.gemini` for `~/.gemini`.
@@ -88,7 +88,7 @@ export MEZMO_GOVERNANCE_TOKEN="<personal access token>"
    Then register the agent once, from the repository root, in the same shell:
 
 ```bash
-./mezmo-governance register gemini-cli
+./mezmo register gemini-cli
 ```
 
    Use a personal access token made for Gemini CLI alone. With a service
@@ -118,8 +118,8 @@ variables whose names contain `KEY` or `TOKEN` from the hook. Add
 From the repository root, with the two variables exported:
 
 ```bash
-./mezmo-governance doctor gemini-cli
-./mezmo-governance smoke gemini-cli
+./mezmo doctor gemini-cli
+./mezmo smoke gemini-cli
 ```
 
 `doctor` checks the install, the settings and the key. `smoke` runs the
@@ -127,7 +127,7 @@ installed hook against its own mock: one shell call must be denied and one
 read approved. Neither starts the agent.
 
 To check that the agent calls the hook, run
-`./mezmo-governance mock --deny run_shell_command` in a second terminal. In the agent's
+`./mezmo mock --deny run_shell_command` in a second terminal. In the agent's
 terminal, export the two lines it prints, start the agent, and ask it to run
 `ls`. The
 mock prints a `denied` line for `gemini_cli:run_shell_command`. No line means the hook did not
@@ -235,7 +235,7 @@ secrets; the hook creates it readable by you alone (file 0600, folder 0700).
 
 ## Troubleshooting
 
-Run `./mezmo-governance doctor --probe gemini-cli` from the repository root.
+Run `./mezmo doctor --probe gemini-cli` from the repository root.
 [Troubleshooting](../README.md#troubleshooting) in the root README lists each
 error and its fix. For Gemini CLI, check `security.environmentVariableRedaction`: it strips the token unless `MEZMO_GOVERNANCE_TOKEN` is in its `allowed` list.
 

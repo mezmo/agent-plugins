@@ -81,7 +81,7 @@ access token made for this app alone can register it instead, once, from the
 repository root, with that token exported:
 
 ```bash
-./mezmo-governance register langchain --name <app>
+./mezmo register langchain --name <app>
 ```
 
 `<app>` is the app's name, and tells it from your other apps on this machine.
@@ -111,7 +111,7 @@ print(asyncio.run(authorize(payload)))'
 ```
 
 To see a deny and an allow without Mezmo, run
-`./mezmo-governance mock --deny 'delete_*'` from the repository root in a
+`./mezmo mock --deny 'delete_*'` from the repository root in a
 second terminal, and export the two lines it prints. The command above then
 prints:
 

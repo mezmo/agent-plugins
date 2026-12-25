@@ -55,7 +55,7 @@ unchanged.
 
 The Claude Code and Codex plugins differ: they send the personal access token
 their setup saved, for which setup registers an agent with no policy, so Mezmo
-applies the account's default policy. `./mezmo-governance register <agent>`
+applies the account's default policy. `./mezmo register <agent>`
 does the same for the other plugins, with the token in
 `MEZMO_GOVERNANCE_TOKEN`: `POST /v3/governance/agent` with `name`,
 `runtime_name`, `instance_id` and `user_id`.

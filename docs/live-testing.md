@@ -52,9 +52,9 @@ Run these from the root of this repository.
 4. Install the agent's hook and check it:
 
    ```bash
-   ./mezmo-governance install <agent>
-   ./mezmo-governance doctor <agent>
-   ./mezmo-governance smoke <agent>
+   ./mezmo install <agent>
+   ./mezmo doctor <agent>
+   ./mezmo smoke <agent>
    ```
 
    `smoke` must print one denied and one approved line. It calls no model.
@@ -139,7 +139,7 @@ The mock lines read `antigravity:run_command` and `antigravity:view_file`.
 1. Install VS Code and the Copilot Chat extension:
    `brew install --cask visual-studio-code`, then
    `code --install-extension GitHub.copilot-chat`.
-2. `./mezmo-governance install copilot`. VS Code reads `~/.copilot/hooks/`.
+2. `./mezmo install copilot`. VS Code reads `~/.copilot/hooks/`.
 3. Quit VS Code (⌘Q), then start it from the terminal that holds the
    exports: `code "$T"`. The hook reads the settings from VS Code's
    environment. A Dock launch reads them from your login shell instead; see
@@ -159,7 +159,7 @@ The mock lines read `antigravity:run_command` and `antigravity:view_file`.
 ### Cursor editor
 
 1. `brew install --cask cursor`. Sign in on first start.
-2. `./mezmo-governance install cursor`, or put the hook in the folder's
+2. `./mezmo install cursor`, or put the hook in the folder's
    `.cursor/hooks.json`, with the script path made absolute.
 3. Quit Cursor (⌘Q), then start it from the terminal that holds the exports:
    `cursor "$T"`. Trust the folder.
@@ -180,8 +180,8 @@ each agent at a scratch folder and install there:
 
 ```bash
 S=$(mktemp -d)
-CLAUDE_CONFIG_DIR="$S/claude" ./mezmo-governance install claude-code
-CODEX_HOME="$S/codex" ./mezmo-governance install codex
+CLAUDE_CONFIG_DIR="$S/claude" ./mezmo install claude-code
+CODEX_HOME="$S/codex" ./mezmo install codex
 CODEX_HOME="$S/codex" codex   # log in, trust the six Mezmo hook entries in /hooks, then /quit
 ```
 
@@ -365,7 +365,7 @@ Codex CLI run the tool, guard or not. Restore the timeout afterwards.
 
    ```bash
    export MEZMO_GOVERNANCE_ADMIN_KEY="<admin key>"
-   ./mezmo-governance policy apply <agent> --yes
+   ./mezmo policy apply <agent> --yes
    unset MEZMO_GOVERNANCE_ADMIN_KEY
    ```
 
@@ -374,7 +374,7 @@ Codex CLI run the tool, guard or not. Restore the timeout afterwards.
 
    Without rules, the fallthrough decides, and a call may wait for approval.
 
-3. `./mezmo-governance smoke --live <agent>` must say denied for the shell
+3. `./mezmo smoke --live <agent>` must say denied for the shell
    call and allowed for the read.
 4. Run the two prompts in the agent. The shell call must show your rule's
    message, such as `Shell blocked by Mezmo policy`.
@@ -393,7 +393,7 @@ cd codex && MEZMO_CODEX_LIVE="$(command -v codex)" python3 -m unittest test_setu
 ## 6. Clean up
 
 ```bash
-./mezmo-governance uninstall <agent>
+./mezmo uninstall <agent>
 unset MEZMO_GOVERNANCE_HOOK MEZMO_GOVERNANCE_ADMIN_KEY MEZMO_GOVERNANCE_URL \
   MEZMO_GOVERNANCE_TOKEN MEZMO_GOVERNANCE_TIMEOUT_SECONDS
 rm -rf "$T"
@@ -431,7 +431,7 @@ A local HTTP server stands in for Mezmo. The tests confirm that:
   including the `|| exit 2` guard for Codex, Gemini CLI, Droid, Windsurf and
   Copilot (Copilot's example also carries a PowerShell form that exits 2 on a
   non-zero exit);
-- `./mezmo-governance` installs each agent, finds it installed, changes
+- `./mezmo` installs each agent, finds it installed, changes
   nothing on a second install, and on uninstall leaves each config as it was,
   with the user's other entries and a backup; a run stopped between two steps
   is finished by the next one; `--dry-run` changes nothing; the key is in no

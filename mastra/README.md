@@ -31,7 +31,7 @@ access token made for this app alone can register it instead, once, from the
 repository root, with that token exported:
 
 ```bash
-./mezmo-governance register mastra --name <app>
+./mezmo register mastra --name <app>
 ```
 
 `<app>` is the app's name, and tells it from your other apps on this machine.
@@ -80,7 +80,7 @@ console.log(await mezmoGovernanceHooks.beforeToolCall({ toolName: "echo", input:
 means it was denied or could not be checked; `output` says which.
 
 To see a deny and an allow without Mezmo, run
-`./mezmo-governance mock --deny 'delete_*'` from the repository root in a
+`./mezmo mock --deny 'delete_*'` from the repository root in a
 second terminal, and export the two lines it prints. The command above then
 prints `undefined`. With `toolName: "delete_note"` it prints:
 

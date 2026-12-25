@@ -22,7 +22,7 @@ An admin can register the agent for a service account, with a policy, as in [Reg
 
 ```bash
 MEZMO_GOVERNANCE_URL="https://api.mezmo.com/governance/workflow/authorize" \
-  ./mezmo-governance register strands --name <app>
+  ./mezmo register strands --name <app>
 ```
 
 Add the plugin last in your existing `Agent(plugins=...)` list. Start with Ledger only if you are not ready to enforce policy:

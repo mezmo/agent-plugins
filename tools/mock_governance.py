@@ -3,7 +3,7 @@
 
 It answers the authorize endpoint from docs/protocol.md and prints each
 decision. It is not a policy engine and has no authentication. It also
-answers the policy calls `./mezmo-governance policy` makes, from the agents,
+answers the policy calls `./mezmo policy` makes, from the agents,
 policies, revisions and approval channels it keeps in memory. Like Mezmo, it
 answers an authorize call with 403 ENOAGENT when that state has no agent, and
 403 EPOLICYUNASSIGNED when its agent has no policy. For plugin setup it answers

@@ -30,7 +30,7 @@ Agent SDKs:    Claude Agent SDK, LangChain, OpenAI Agents SDK, Mastra, Strands (
 
 ## Requirements
 
-- Python 3.9+ for the `mezmo-governance` command and the hook adapters.
+- Python 3.9+ for the `./mezmo` command and the hook adapters.
 - Python 3.10+ for the LangChain, OpenAI Agents SDK, Strands and Claude Agent SDK
   libraries.
 - Node 22.18+ for Pi, OpenCode, Mastra and the TypeScript Claude Agent SDK,
@@ -48,7 +48,7 @@ call before you connect it to anything. You need Python 3.9+ and Claude Code
    ```bash
    git clone https://github.com/mezmo/agent-plugins
    cd agent-plugins
-   ./mezmo-governance mock --deny Bash
+   ./mezmo mock --deny Bash
    ```
 
 2. In a second terminal, start Claude Code with the plugin loaded and
@@ -93,12 +93,12 @@ deny. `--port` sets the port (default 8787).
    | Version | `2.1.300`, from `claude --version` |
    | Instance ID | `claude-code-my-laptop`, unique per machine |
 
-   `./mezmo-governance register <agent>` does this step for you with a
+   `./mezmo register <agent>` does this step for you with a
    personal access token, and Claude Code's and Codex's setup do it for
    theirs: see [Register an agent](#register-an-agent). Steps 2 and 3 are
    then not needed, as the agent gets the account's default policy.
    No tool call carries these fields; Mezmo knows the agent by its token.
-   `./mezmo-governance doctor` prints these values for each agent on your
+   `./mezmo doctor` prints these values for each agent on your
    `PATH`.
 2. Give the agent a service account: the form asks for one next. Create one
    only for Governance and give it Governance permissions and nothing else,
@@ -143,25 +143,26 @@ deny. `--port` sets the port (default 8787).
    MCP need only a personal access token or service key, with no agent or policy. OpenCode 2.x takes them as
    plugin options in `opencode.json` (see [opencode/](opencode/)), because its tools run in a background
    service that does not see your shell.
-5. Install the plugin for your agent, from this repository. The install
-   governs every session of that agent on this machine, so try a new policy
-   in one Claude Code session first, as in
+5. Install the plugin for your agent. Run `mzm onboard`, or install from
+   this repository as below. The install governs every session of that
+   agent on this machine, so try a new policy in one Claude Code session
+   first, as in
    [A policy for an end-to-end check](#a-policy-for-an-end-to-end-check).
    See the change first with `--dry-run`:
 
    ```bash
-   ./mezmo-governance install claude-code --dry-run
-   ./mezmo-governance install claude-code
+   ./mezmo install claude-code --dry-run
+   ./mezmo install claude-code
    ```
 
    Name one or more agents, or pass `--all` for every agent on your `PATH`.
    The names are `claude-code`, `codex`, `cursor`, `gemini-cli`, `copilot`,
    `goose`, `opencode`, `pi`, `droid`, `windsurf` and `antigravity`.
-   `./mezmo-governance agents` lists them and marks the one this shell runs
+   `./mezmo agents` lists them and marks the one this shell runs
    in, from the variable that agent sets (`CLAUDECODE`, `GEMINI_CLI`,
    `CURSOR_AGENT`, `AGENT=goose` or `GOOSE_TERMINAL`, `COPILOT_AGENT_PROMPT`);
    with no signal, or two, it prints `running in: unknown`, so ask.
-   [The table below](#the-mezmo-governance-command)
+   [The table below](#the-mezmo-command)
    says what `install` does for each.
 6. Check your setup. The hooks of every agent except Claude Code and Codex
    read the two environment variables, and `doctor` reads them for its
@@ -171,8 +172,8 @@ deny. `--port` sets the port (default 8787).
    before it saves it.
 
    ```bash
-   ./mezmo-governance doctor
-   ./mezmo-governance smoke
+   ./mezmo doctor
+   ./mezmo smoke
    ```
 
    Each `doctor` check prints one `ok`, `warn`, `FAIL` or `skip` line with a
@@ -183,7 +184,7 @@ deny. `--port` sets the port (default 8787).
 7. Run one tool call your policy denies, and check that the agent shows the
    reason. Then check `~/.mezmo/governance-audit.jsonl` for the approved calls.
 
-To remove a plugin, run `./mezmo-governance uninstall <agent> --dry-run`, then
+To remove a plugin, run `./mezmo uninstall <agent> --dry-run`, then
 run it again without `--dry-run`.
 
 ### Register an agent
@@ -193,7 +194,7 @@ its service account, and that agent needs a policy. Without them, every
 authorize call gets `403 ENOAGENT` or `403 EPOLICYUNASSIGNED`, and the
 plugin blocks every governed tool call. The token check in `doctor` asks
 Mezmo only whether it accepts the token, so a token can pass it and still
-belong to no agent. `./mezmo-governance doctor --probe` sends Mezmo the
+belong to no agent. `./mezmo doctor --probe` sends Mezmo the
 test call `doctor:probe` and tells you. Claude Code and Codex differ: their
 governance setup registers an agent for your personal access token and
 turns governance on only once its test call passes.
@@ -207,8 +208,8 @@ plugin uses, and run:
 ```bash
 export MEZMO_GOVERNANCE_URL="https://api.mezmo.com/governance/workflow/authorize"
 export MEZMO_GOVERNANCE_TOKEN="<personal access token>"
-./mezmo-governance register cursor
-./mezmo-governance register langchain --name billing-agent
+./mezmo register cursor
+./mezmo register langchain --name billing-agent
 ```
 
 It sends Mezmo the agent's name, its Runtime Name (`cursor`, `gemini_cli`,
@@ -252,7 +253,7 @@ curl -sS -X POST "$API/agent" -H @- -H 'Content-Type: application/json' \
   <<<"Authorization: Token $MEZMO_GOVERNANCE_ADMIN_KEY"
 ```
 
-Both answer HTTP 201. Then run `./mezmo-governance doctor --probe`, with
+Both answer HTTP 201. Then run `./mezmo doctor --probe`, with
 `MEZMO_GOVERNANCE_TOKEN` exported: its `Mezmo agent` line is `ok`. A
 policy that holds `doctor:probe` for approval gives `warn` instead, with
 the call pending in Mezmo until someone decides. For another environment,
@@ -315,14 +316,14 @@ daily work.
 
 ### Set up rules
 
-`./mezmo-governance policy` reads and adds rules through the Mezmo policy
+`./mezmo policy` reads and adds rules through the Mezmo policy
 API, so you can start without the policy dialog:
 
 ```bash
 export MEZMO_GOVERNANCE_ADMIN_KEY="<your own personal access token, with Governance policy rights>"
-./mezmo-governance policy show
-./mezmo-governance policy apply
-./mezmo-governance policy apply --yes
+./mezmo policy show
+./mezmo policy apply
+./mezmo policy apply --yes
 ```
 
 `policy apply --yes` writes the rules to a draft and stops: you accept it in
@@ -381,7 +382,7 @@ wrote or edited instead, put them in a file and apply it with your admin key:
 ```
 
 ```bash
-./mezmo-governance policy apply --rules starter.json
+./mezmo policy apply --rules starter.json
 ```
 
 `agent` is one Mezmo agent, by name or `agent_id`; each rule takes the policy
@@ -491,11 +492,13 @@ and the write is still replaced, unseen (see [SECURITY.md](SECURITY.md)).
 
 ## Install options
 
-### The mezmo-governance command
+### The `./mezmo` command
 
-`./mezmo-governance help` lists the commands: `agents`, `install`,
+`./mezmo help` lists the commands: `agents`, `install`,
 `uninstall`, `setup`, `register`, `doctor`, `mock`, `smoke` and `policy`. It needs Python 3.9 or later, and
 Node 22.18+ for the OpenCode and Pi smoke tests.
+
+`./mezmo-governance` is the command's old name and still works.
 
 Every stop prints what failed, what is needed, who can give it and the
 next step (`FAIL`, `need`, `who`, `next`). `install` and `setup` first
@@ -686,7 +689,7 @@ reads none of the variables below: setup is its only configuration, and
 ### Codex CLI, Copilot CLI and Droid
 
 The same repository is a marketplace for each, and each reads its own manifest
-and gets its own adapter. Use this or `./mezmo-governance install`, not both:
+and gets its own adapter. Use this or `./mezmo install`, not both:
 both run the hook twice. `smoke` checks only the file install; `doctor` also checks the native Codex plugin.
 
 - Codex CLI: `codex plugin marketplace add mezmo/agent-plugins`, then `codex plugin add mezmo@mezmo`, then trust all six hooks in `/hooks` (governance and ledger, for `PreToolUse` and `PostToolUse`, and the ledger for `Stop` and for `SessionStart` after a compaction).
@@ -788,7 +791,7 @@ Not every plugin sends only that, and not only to the Governance service:
   span. With `trace_payloads=True` the span also carries the full arguments
   and up to 8,000 characters of the result. The span goes wherever the app's
   OpenTelemetry exporter sends it; see [langchain/README.md](langchain/README.md).
-- `./mezmo-governance register`, and governance setup in Claude Code and Codex,
+- `./mezmo register`, and governance setup in Claude Code and Codex,
   send Mezmo the agent's name, which holds your user name and host name, its
   Runtime Name and Instance ID, and your Mezmo user id. The Instance ID is a
   hash: the machine id in it is never sent.
@@ -821,7 +824,7 @@ Not every plugin sends only that, and not only to the Governance service:
   `/v1/audit/events`. It uses the same limits and retry file, and records
   every tool Codex runs a hook for, such as `apply_patch`, `Bash`, MCP tools
   and `update_plan`, not only Bash and MCP calls. Turn it off with
-  `./mezmo-governance setup codex --no-ledger`. See
+  `./mezmo setup codex --no-ledger`. See
   [codex/README.md](codex/README.md#ledger).
 - Antigravity CLI sends its built-in tools' arguments as it gets them,
   including the model's `toolAction` and `toolSummary` notes. For every call,
@@ -833,7 +836,7 @@ out of tool arguments.
 
 ## Troubleshooting
 
-Start with `./mezmo-governance doctor --probe` (or `python3 tools/doctor.py --probe`): it names most of the causes
+Start with `./mezmo doctor --probe` (or `python3 tools/doctor.py --probe`): it names most of the causes
 below. It does not check the LangChain, OpenAI Agents SDK, Claude Agent SDK
 or Mastra setup, which lives in app code; for those, run
 [examples/check.sh](examples/).
@@ -862,7 +865,7 @@ make test
 ```
 
 Run one adapter with `make test-<folder>`, such as `make test-codex`, or the
-`mezmo-governance` command's tests with `make test-tools`.
+`./mezmo` command's tests with `make test-tools`.
 `make test-claude-code-mod` runs the Claude Code status display tests; it
 needs the `claude` CLI and is not part of `make test`.
 
