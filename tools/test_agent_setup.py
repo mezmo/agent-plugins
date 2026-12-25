@@ -207,6 +207,18 @@ class SetupTests(unittest.TestCase):
         config.write_text("\n".join(line + "  # mine" if "Authorization:" in line else line for line in lines) + "\n")
         code, out, err = self.setup("goose", "--governance", "off")
         self.assertEqual(code, 0, out + err)
+        # The same values in single quotes, each with a comment after it.
+        config.write_text("\n".join(re.sub(r"^(\s*(?:uri|Authorization): )\"?(.*?)\"?(?:\s+#.*)?$", r"\1'\2'  # it's mine", line)
+                                    for line in lines) + "\n")
+        self.assertEqual(config.read_text().count("'  # it's mine"), 2, config.read_text())
+        code, out, err = self.setup("goose", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+
+    def test_a_ledger_record_that_is_not_text_is_a_failure_not_a_crash(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / cli.agent_setup.LEDGER_RECORD).write_bytes(b"\xff\xfe")
+            with self.assertRaisesRegex(OSError, "can't be read as JSON"):
+                cli.agent_setup.ledger_record(Path(folder))
 
     def test_a_hook_kept_elsewhere_is_refused_before_any_write(self) -> None:
         # MEZMO_GOVERNANCE_HOOK runs a script setup does not install: without the Ledger files beside it, that

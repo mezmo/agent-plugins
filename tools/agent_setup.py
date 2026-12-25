@@ -240,12 +240,10 @@ def ledger_record(folder: Path) -> Dict[str, str]:
     """{file name: hash of what setup wrote}, or {} when setup wrote none there. Raises OSError for one it can't
     read: an unknown record proves no file is setup's."""
     try:
-        text = (folder / LEDGER_RECORD).read_text(encoding="utf-8")
+        data = json.loads((folder / LEDGER_RECORD).read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
-    try:
-        data = json.loads(text)
-    except ValueError as error:
+    except ValueError as error:  # not JSON, or not UTF-8
         raise OSError(f"{folder / LEDGER_RECORD} can't be read as JSON ({error})") from error
     if not isinstance(data, dict) or not all(isinstance(v, str) for v in data.values()):
         raise OSError(f"{folder / LEDGER_RECORD} is not the record setup writes")

@@ -422,6 +422,10 @@ def _yaml_item(line: str) -> bool:
     return line.lstrip(" ").startswith(("- ", "-\n")) or line.strip() == "-"
 
 
+# A quoted value and the comment after it, if any.
+YAML_QUOTED = re.compile(r"""("(?:[^"\\]|\\.)*"|'(?:[^']|'')*')(?:\s+#.*)?""")
+
+
 def _yaml_scalar(value: str) -> str:
     value = value.strip()
     if value.startswith('"'):
@@ -430,8 +434,9 @@ def _yaml_scalar(value: str) -> str:
         except ValueError:
             return value
         return str(found) if re.fullmatch(r"(\s+#.*)?", value[end:]) else value
-    if value.startswith("'") and value.endswith("'") and len(value) > 1:
-        return value[1:-1].replace("''", "'")
+    if value.startswith("'"):
+        quoted = YAML_QUOTED.fullmatch(value)
+        return quoted.group(1)[1:-1].replace("''", "'") if quoted else value
     return re.sub(r"\s+#.*$", "", value)
 
 
@@ -565,6 +570,9 @@ def _yaml_bare(value: str) -> str:
     value = value.strip()
     if value.startswith("#"):
         return ""
+    quoted = YAML_QUOTED.fullmatch(value)
+    if quoted:
+        return quoted.group(1)
     return value if value.startswith(("'", '"')) else re.sub(r"\s+#.*$", "", value)
 
 

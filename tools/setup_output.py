@@ -169,6 +169,10 @@ def stop_json(stop: Stop, command: str) -> dict:
     }
 
 
+# How mezmo_settings.admin_request starts its line when the person can't fix the failure with a new token.
+ADMIN_ONLY = "Only a Mezmo admin can fix this: "
+
+
 class Capture(io.TextIOBase):
     """sys.stdout or sys.stderr under run_json and run_text: text goes on to TARGET, each line masked whole, and
     the stops and FAIL lines are kept."""
@@ -178,6 +182,7 @@ class Capture(io.TextIOBase):
         self.target = target
         self.stops: List[Stop] = []
         self.fails: List[str] = []
+        self.asks: List[str] = []  # what an admin must do, from admin_request's lines
         self.partial = ""
         self.head = ""  # the open line's start that flush_partial already wrote, masked; read for a FAIL
 
@@ -192,6 +197,7 @@ class Capture(io.TextIOBase):
         if lines:
             lines[0], self.head = self.head + lines[0], ""
         self.fails.extend(line[len("FAIL  "):] for line in lines if line.startswith("FAIL  "))
+        self.asks.extend(line[len(ADMIN_ONLY):] for line in lines if line.startswith(ADMIN_ONLY))
         return len(text)
 
     def flush(self) -> None:
@@ -263,6 +269,9 @@ def run_json(command: str, handler: Callable[[], int], default: Stop, extra: Opt
         stop = capture.stops[0]
     else:
         stop = default._replace(failed="; ".join(capture.fails) or default.failed)
+    asks = capture.asks + err_capture.asks
+    if asks and stop.who == WHO_YOU:
+        stop = stop._replace(need=f"an admin to act: {asks[0].partition('. ')[0]}", who=WHO_ADMIN)
     print(json.dumps({**stop_json(stop, command), **more}), flush=True)
     return code
 
