@@ -151,7 +151,7 @@ def readable_url(url: str) -> Optional[ParseResult]:
 
 def shown_url(url: str) -> str:
     parsed = readable_url(url)
-    if parsed is None:
+    if parsed is None or not parsed.hostname:  # With no host, the path may hold a user name and password.
         return "(a URL that cannot be read)"
     return f"{parsed.scheme}://{parsed.hostname or ''}{f':{parsed.port}' if parsed.port else ''}{parsed.path}"
 
@@ -224,12 +224,16 @@ class OldServer(SetupError):
         self.detail = detail
 
 
-def connect_agent(api_url: str, key: str, send: Http = http, host: str = "") -> None:
+def connect_agent(api_url: str, key: str, send: Http = http, host: str = "",
+                  agent: Tuple[str, str] = ("Codex", "codex")) -> None:
     """Register the agent for the personal access token and run the test call (mezmo_settings.connect_agent).
+    agent is its (label, Runtime Name): `setup <agent>` passes the one it sets up.
     Raises SetupError, saying what failed and who can fix it, unless Mezmo Governance answered the test call:
     OldServer for a server that predates agents for the token, and AdminNeeded, with a message for an admin naming
     host's account, when only an admin can fix it."""
     import mezmo_governance_hook
+
+    conflicts = []  # Registrations Mezmo answered 409: the token already runs an agent, this one or another.
 
     def sender(token: str) -> mezmo_settings.JsonSend:
         def call(method: str, url: str, payload: Optional[dict]) -> Tuple[int, dict]:
@@ -237,6 +241,11 @@ def connect_agent(api_url: str, key: str, send: Http = http, host: str = "") -> 
                 status, body = send(method, url, token, None if payload is None else json.dumps(payload).encode())
             except SetupError as error:
                 raise OSError(str(error)) from error
+            if status == 409 and url.endswith(mezmo_settings.AGENT_PATH):
+                conflicts.append(url)
+            elif method == "POST" and status in (200, 201) and url.endswith(mezmo_settings.AGENT_PATH):
+                # Said at once: it stays registered if a later step fails.
+                print(f"ok    Mezmo registered {agent[0]} for this token")
             # Every reply loses the key it was sent with, as the hooks' replies do: setup prints a reply's code and
             # ids, and a server may echo the personal access token or the admin key in any of them.
             return status, mezmo_governance_hook.without_key(body, mezmo_settings.authorization(token)) if isinstance(body, dict) else {}
@@ -248,14 +257,17 @@ def connect_agent(api_url: str, key: str, send: Http = http, host: str = "") -> 
         "tool_name": "mcp__mezmo_setup__test_call", "tool_input": {},
     })
     # sender(admin) only runs for MEZMO_EXPERIMENTAL=admin-default-policy (mezmo_settings.default_policy_bridge).
-    identity = mezmo_settings.agent_identity("Codex", mezmo_governance_hook.AGENT)
-    result = mezmo_settings.connect_agent(sender(key), api_url, probe, mezmo_governance_hook.AGENT, identity, sender)
+    identity = mezmo_settings.agent_identity(*agent)
+    result = mezmo_settings.connect_agent(sender(key), api_url, probe, agent[1], identity, sender)
     if result.old_server:
         raise OldServer(result.detail)
     if not result.ok:
         lines = mezmo_settings.admin_request(result, mezmo_settings.scope_label(host) if host else api_url, identity)
         raise AdminNeeded(result.detail, lines) if lines else SetupError(result.detail)
     print(f"ok    {result.detail}")
+    if conflicts:
+        print(f"warn  every agent that uses this token shares one policy. If another agent than {agent[0]} registered"
+              f" the token first, that agent's policy decides {agent[0]}'s tool calls too", file=sys.stderr)
 
 
 def key_account(api_url: str, key: str, kind: str, send: Http = http) -> str:
@@ -1419,7 +1431,11 @@ def grant_problem() -> Optional[str]:
 
 def remove() -> int:
     config = mezmo_settings.read_config() or {}
-    # With config.json unreadable or gone, the keys are still where this machine keeps them.
+    problem = mezmo_settings.removal_problem(config)
+    if problem:
+        print(f"FAIL  {problem}.", file=sys.stderr)
+        return 1
+    # With config.json gone, the keys are still where this machine keeps them.
     store = config.get("key_store") if config.get("key_store") in mezmo_settings.KEY_STORES else mezmo_settings.best_store()
     try:
         host: Optional[str] = mezmo_settings.api_host(current_mcp_url())

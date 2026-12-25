@@ -28,7 +28,6 @@ import sys
 import threading
 from pathlib import Path
 from typing import Any, Mapping, Optional
-from urllib.parse import urlsplit
 
 # The files beside this one: Python puts a script's own folder first only without PYTHONSAFEPATH.
 if str(Path(__file__).resolve().parent) not in sys.path:
@@ -97,29 +96,15 @@ def mcp_url(agent: Optional[str] = None) -> str:
     return given or recorded
 
 
-def host_key(url: str) -> str:
-    """The API host keys and switches are saved under for an MCP URL, as setup saves them
-    (mezmo_settings.api_host): a port the URL spells out is kept. Raises SettingsError for a bad MCP URL."""
-    return mezmo_settings.api_host(url)
-
-
-def api_host_key(url: str) -> str:
-    """host_key for a URL already on the API host, such as the governance URL a hook resolved."""
-    return urlsplit(url).netloc.rpartition("@")[2].lower()
-
-
-def scope(agent: Optional[str] = None, url: Optional[str] = None) -> str:
-    """The key scope of this hook's environment, or of the API URL `url` when given: the key goes with the host
-    it is sent to. With neither, it is the host of run_mcp_url, so the governance switch and the Ledger send of one
-    hook run agree. Raises SettingsError as mcp_url does, or for a bad MCP URL."""
-    if url:
-        return mezmo_settings.key_scope(api_host_key(url))
-    return mezmo_settings.key_scope(host_key(mcp_url(agent) if agent else run_mcp_url()))
+def scope(agent: Optional[str] = None) -> str:
+    """The key scope of this hook run's environment (run_mcp_url), or of AGENT's when given (the doctor): the
+    key goes with the host it is sent to. Raises SettingsError as mcp_url does, or for a bad MCP URL."""
+    return mezmo_settings.key_scope(mezmo_settings.api_host(mcp_url(agent) if agent else run_mcp_url()))
 
 
 def governance_on(agent: Optional[str] = None) -> bool:
-    """Whether setup turned governance on for this environment. An unreadable config.json is on: it fails closed
-    (governance_on_for(None))."""
+    """Whether setup turned governance on for this environment, read as scope reads it: the switch and the
+    destination come from one read. An unreadable config.json is on: it fails closed (governance_on_for(None))."""
     try:
         host: Optional[str] = scope(agent)
     except mezmo_settings.SettingsError:
@@ -149,11 +134,11 @@ def governance_url() -> str:
     return mezmo_settings.api_base(run_mcp_url()) + mezmo_settings.GOVERNANCE_PATH
 
 
-def governance_authorization(agent: Optional[str] = None, url: Optional[str] = None) -> str:
-    """The Authorization value of the key setup recorded for governance: for `url`, the authorize URL the hook
-    sends it to, when given. Raises SettingsError, naming the cause and never the key, when it is not saved or
-    can't be read: the hook then blocks the call."""
-    found = mezmo_settings.governance_key(scope(agent, url))
+def governance_authorization(agent: Optional[str] = None) -> str:
+    """The Authorization value of the key setup recorded for governance, for the host governance_url sends it
+    to. Raises SettingsError, naming the cause and never the key, when it is not saved or can't be read: the
+    hook then blocks the call."""
+    found = mezmo_settings.governance_key(scope(agent))
     if found.problem or not found.key.value:
         raise mezmo_settings.SettingsError(found.problem or "no key is saved for Mezmo Governance; run setup again")
     return mezmo_settings.authorization(found.key.value)
@@ -179,9 +164,9 @@ def ledger_config() -> Optional[Any]:
     if not mezmo_settings.ledger_enabled():
         return None
     try:
-        # One read of the MCP URL for both: the key goes with the host it is sent to.
+        # run_mcp_url reads once, so the key goes with the host it is sent to.
         url = mezmo_settings.api_base(run_mcp_url()) + mezmo_settings.LEDGER_PATH
-        key = mezmo_settings.api_key(scope(url=url)).value
+        key = mezmo_settings.api_key(scope()).value
     except mezmo_settings.SettingsError:
         return None
     if not key or not (key.isascii() and key.isprintable()):
@@ -254,6 +239,7 @@ def ledger_event(hook_input: Mapping[str, Any], kind: str, *, response: Any = NO
     governed = governing() if decided is None else decided
     # Codex's module reads both at call time: the name, and whether governance decided the call, which Codex
     # reads from its own settings.
+    own = mezmo_ledger_hook.LEDGER_APPLICATION, mezmo_ledger_hook.governance_configured
     mezmo_ledger_hook.LEDGER_APPLICATION = application(mezmo_ledger_hook.AGENT)
     mezmo_ledger_hook.governance_configured = lambda: governed
     event_input = dict(hook_input)
@@ -270,6 +256,7 @@ def ledger_event(hook_input: Mapping[str, Any], kind: str, *, response: Any = NO
             config=config, decided=governed, hook_input=event_input, kind=kind, outcome=outcome, reason=reason,
         )
     finally:
+        mezmo_ledger_hook.LEDGER_APPLICATION, mezmo_ledger_hook.governance_configured = own
         mezmo_ledger_hook.call_identity = made
         mezmo_ledger_hook.resolve_target, mezmo_ledger_hook.call_intent = resolve, intent
 

@@ -459,6 +459,13 @@ def copilot_dir() -> Path:
     return env_dir("COPILOT_HOME", home() / ".copilot")
 
 
+def goose_root() -> Optional[Path]:
+    """GOOSE_PATH_ROOT when it names an absolute folder, else None: Goose then keeps its config.yaml under
+    <root>/config, and setup's MCP entry (agent_mcp) and goose_disabled read it there."""
+    root = os.environ.get("GOOSE_PATH_ROOT")
+    return Path(os.path.expanduser(root)) if root and Path(os.path.expanduser(root)).is_absolute() else None
+
+
 def goose_dir() -> Path:
     return env_dir("GOOSE_PATH_ROOT", home()) / ".agents" / "plugins" / "mezmo-governance"
 
@@ -612,7 +619,8 @@ def url_secret(url: str) -> bool:
         parsed = urlsplit(url.strip())
     except ValueError:
         return True
-    return "@" in parsed.netloc or "?" in url or "#" in url
+    # "@" anywhere: with a slash missing (https:/user:key@host), the user and password are in the path.
+    return "@" in parsed.netloc + parsed.path or "?" in url or "#" in url
 
 
 def url_origin(url: str) -> str:
@@ -642,7 +650,7 @@ def url_problem(url: str) -> Optional[str]:
 
 def shown_url(url: str) -> str:
     parsed = readable_url(url)
-    if parsed is None:
+    if parsed is None or not parsed.hostname:  # With no host, the path may hold a user name and password.
         return UNREADABLE_SHOWN
     port = f":{parsed.port}" if parsed.port else ""
     return f"{parsed.scheme}://{parsed.hostname or ''}{port}{parsed.path}"
@@ -655,9 +663,90 @@ def shown_url(url: str) -> str:
 OWN_SETUP = ("claude-code", "codex")
 
 
+def reads_saved_settings(agent: str) -> bool:
+    """Whether the agent's hook reads what `setup <agent>` saved, not the shell variables: the Ledger adapter is
+    beside its hook, and the hook's own rule holds: neither variable is set and ~/.mezmo/config.json is there."""
+    import agent_setup
+    import mezmo_agent_ledger
+
+    folder = agent_setup.hook_folder(agent) if agent in agent_setup.AGENTS else None
+    if folder is None or not (folder / "mezmo_agent_ledger.py").is_file():
+        return False
+    # The one rule (tools/mezmo_agent_ledger.py saved_settings): one variable set means the hook reads both, and
+    # only an agent whose own setup ran (its agent_mcp_urls entry) reads the saved settings.
+    return mezmo_agent_ledger.saved_settings(agent)
+
+
+def missing_ledger_files(agent: str) -> list:
+    """The files `setup <agent>` copies beside the hook that are gone while another is still there: the hook imports
+    them together. [] when all are there, or none: setup never ran."""
+    import agent_setup
+
+    folder = agent_setup.hook_folder(agent) if agent in agent_setup.AGENTS else None
+    names = [source.name for source in agent_setup.LEDGER_SOURCES] if folder else []
+    missing = [name for name in names if not (folder / name).is_file()]
+    return missing if len(missing) < len(names) else []
+
+
+def saved_governance_problem(agent: str) -> Optional[str]:
+    """Why AGENT's hook, following the saved settings, blocks every call (mezmo_agent_ledger.governance_problem):
+    the same key the hook would send, resolved the same way. None when it would send one, or governance is off."""
+    import mezmo_agent_ledger
+
+    # The hooks' "ignoring config.json" warning would repeat here: the caller's line says it.
+    with contextlib.redirect_stderr(io.StringIO()):
+        return mezmo_agent_ledger.governance_problem(agent)
+
+
+def saved_config_unreadable() -> bool:
+    """Whether ~/.mezmo/config.json is there but can't be read, which the hooks that follow it fail closed on."""
+    # The hooks' "ignoring config.json" warning would repeat here: the caller's line says it once.
+    with contextlib.redirect_stderr(io.StringIO()):
+        config = codex_settings.read_config()
+    return bool(config and config.get("unreadable"))
+
+
+def unkeyed(report: Report, names: list, subject: str) -> None:
+    """Mark NAMES' hooks as lacking the key they run with outside a smoke, by the FAIL line SUBJECT: finish() voids
+    the pass of each one's smoke on it, whatever --check shows."""
+    report.unkeyed = list(dict.fromkeys([*report.unkeyed, *names]))
+    report.unkeyed_ids.append(check_id(report.group, subject))
+
+
 def check_settings(report: Report, agents: tuple = ()) -> bool:
     """The shell variables the other agents read. Unset is a failure only when one of those is installed."""
-    readers = [agent.name for agent in agents if agent.readme not in OWN_SETUP and shutil.which(agent.binary)]
+    present = [agent for agent in agents if agent.readme not in OWN_SETUP and shutil.which(agent.binary)]
+    saved, readers = [], []
+    for agent in present:
+        missing = missing_ledger_files(agent.readme)
+        if missing:
+            report.line("FAIL", f"{agent.name} Ledger files", f"{', '.join(missing)} missing beside its hook, so it does"
+                        " not follow the settings setup saved", f"run ./mezmo-governance setup {agent.readme} again",
+                        stops=False)
+            unkeyed(report, [agent.name], f"{agent.name} Ledger files")
+            continue
+        try:
+            (saved if reads_saved_settings(agent.readme) else readers).append(agent.name)
+        except Unknown as error:
+            # Its own config can't be parsed: that agent's FAIL; the report goes on for every other.
+            report.line("FAIL", f"{agent.name} settings", f"can't tell which Mezmo settings it reads: {error}",
+                        "fix the file, then run the doctor again", stops=False)
+    if saved and saved_config_unreadable():
+        # Their hooks fail closed on it, as ledger.ts and mezmo_agent_ledger.py do: every call is blocked.
+        report.line("FAIL", "saved settings", f"{shown(codex_settings.config_path())} can't be read, so"
+                    f" {', '.join(saved)} {'blocks' if len(saved) == 1 else 'block'} every call",
+                    "fix or delete it, then run ./mezmo-governance setup <agent> again", stops=False)
+        # Their smokes give the hook a key of its own: finish() voids such a smoke's pass on this FAIL, as for an
+        # unset variable, also in a run --check filters to the smoke (round 13).
+        unkeyed(report, saved, "saved settings")
+    elif saved:
+        # The key the hook would send, resolved as the hook does: governance on with none to send blocks every call.
+        for agent in present:
+            problem = saved_governance_problem(agent.readme) if agent.name in saved else None
+            if problem:
+                report.line("FAIL", f"{agent.name} saved settings", f"{problem}, so {agent.name} blocks every call",
+                            f"run ./mezmo-governance setup {agent.readme} again", stops=False)
+                unkeyed(report, [agent.name], f"{agent.name} saved settings")
     ready = True
     for name, fix in (
         ("MEZMO_GOVERNANCE_URL", f"export MEZMO_GOVERNANCE_URL={DEFAULT_URL}"),
@@ -675,10 +764,11 @@ def check_settings(report: Report, agents: tuple = ()) -> bool:
             if readers:
                 report.line("FAIL", name, f"not set, and {', '.join(readers)} read it", f"{fix}. {note}")
                 # Their smokes give the hook a key this shell lacks: finish() voids such a smoke's pass on this FAIL.
-                report.unkeyed = readers
-                report.unkeyed_ids.append(check_id(report.group, name))
+                unkeyed(report, readers, name)
             else:
-                report.line("info", name, "not set; no agent here reads it, so the check below is skipped", f"{fix} for one that does. {note}")
+                also = f"; {', '.join(saved)} {'reads' if len(saved) == 1 else 'read'} the settings setup saved" if saved else ""
+                report.line("info", name, f"not set; no agent here reads it, so the check below is skipped{also}",
+                            f"{fix} for one that does. {note}")
             ready = False
             continue
         if name == "MEZMO_GOVERNANCE_URL":
@@ -687,8 +777,7 @@ def check_settings(report: Report, agents: tuple = ()) -> bool:
                 report.line("FAIL", name, f"{shown_url(value)} {problem}", f"use {DEFAULT_URL}")
                 if readers:
                     # Their smokes point the hook at a URL of their own, not this one: void such a pass too.
-                    report.unkeyed = readers
-                    report.unkeyed_ids.append(check_id(report.group, name))
+                    unkeyed(report, readers, name)
                 ready = False
             else:
                 local = " (local mock)" if local_url(value) else ""
@@ -1031,7 +1120,7 @@ def claude_ledger(report: Report, state: MezmoSetup) -> bool:
         report.line("skip", "Claude Code ledger", "off: Mezmo is not set up")
         return False
     if not state.ledger:
-        report.line("ok", "Claude Code ledger", "off: /mezmo:setup turned it off")
+        report.line("ok", "Claude Code ledger", "off: turn it on with /mezmo:setup ledger")
         return False
     # The personal access token, else the governance service token: the ledger hook sends either (sd:14195).
     key = codex_settings.api_key(state.host or "").value or ""
@@ -1749,11 +1838,11 @@ def check_copilot(report: Report, version: Optional[tuple]) -> Optional[list]:
     event = {"sessionId": "doctor", "timestamp": 0, "cwd": ".", "toolName": "bash", "toolArgs": '{"command":"echo hi"}'}
     smokes = []
     installed = False
+    for problem in hooks_off("copilot"):
+        report.line("FAIL", "Copilot hooks", f"{problem}, {UNGOVERNED}", "remove disableAllHooks")
     for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
         data = as_dict(read_json(path))
         hooks = as_dict(data.get("hooks"))
-        if data.get("disableAllHooks") is True:
-            report.line("FAIL", "Copilot hooks", f"{shown(path)} sets disableAllHooks, {UNGOVERNED}", "remove disableAllHooks")
         if mezmo_handlers(hooks.get("PreToolUse"), "bash"):
             installed = True
             report.line(
@@ -1824,10 +1913,30 @@ def check_goose(report: Report, version: Optional[tuple]) -> Optional[list]:
     return [Smoke("Goose", folder / HOOK_FILE, event)]
 
 
+def hooks_off(agent: str) -> list:
+    """Where the agent's own config turns its hooks off, installed yet or not: [] for an agent with no such switch."""
+    if agent == "copilot":
+        folder = copilot_dir() / "hooks"
+        return [f"{shown(path)} sets disableAllHooks" for path in (sorted(folder.glob("*.json")) if folder.is_dir() else [])
+                if as_dict(read_json(path)).get("disableAllHooks") is True]
+    if agent == "goose":
+        return goose_disabled(goose_dir())
+    if agent == "droid":
+        # Droid 0.244.0 lays hooks.json over the hooks in settings.json.
+        settings, config = droid_dir() / "settings.json", droid_dir() / "hooks.json"
+        ours, theirs = as_dict(read_json(config)), as_dict(as_dict(read_json(settings)).get("hooks"))
+        where = config if "hooksDisabled" in ours else settings
+        return [f"hooksDisabled turns every hook off in {shown(where)}"] if {**theirs, **ours}.get("hooksDisabled") is True else []
+    if agent == "antigravity":
+        path = antigravity_dir() / "hooks.json"
+        return [f'the {name} hook in {shown(path)} has "enabled": false' for name, spec, _ in antigravity_hooks(read_json(path))
+                if spec.get("enabled") is False]
+    return []
+
+
 def goose_disabled(folder: Path) -> list:
     """Where Goose 1.54.0 turns the plugin off (crates/goose/src/plugins/discovery.rs)."""
-    root = os.environ.get("GOOSE_PATH_ROOT")
-    root = Path(root) if root and Path(root).is_absolute() else None
+    root = goose_root()
     settings = (root or home()) / ".config" / "goose" / "settings.json"
     config = root / "config" / "config.yaml" if root else env_dir("XDG_CONFIG_HOME", home() / ".config") / "goose" / "config.yaml"
     found = []
@@ -1840,33 +1949,71 @@ def goose_disabled(folder: Path) -> list:
 
 def yaml_plugin_off(text: str, keys: set) -> bool:
     """Whether the `plugins:` map of a Goose config.yaml has `enabled: false` under one of the keys."""
-    block = re.search(r"^plugins:[ \t]*\n((?:[ \t]+.*(?:\n|$)|[ \t]*\n)*)", text, re.M)
-    lines = block.group(1).splitlines() if block else []
+    block = re.search(r"^(?:plugins|'plugins'|\"plugins\"):((?:[ \t].*)?(?:\n(?:[ \t}#].*)?)*)", text, re.M)
+    off = r"""(['"]?)\benabled\1:[ \t]*(?:false|False|FALSE)\b"""
+    # Without its comments: a # after a space or at the start of a line, outside quotes.
+    comment = r"""((?<!\w)(?:"[^"]*"|'[^']*'))|(?:^|(?<=\s))#.*"""
+    lines = [re.sub(comment, r"\1", line) for line in block.group(1).splitlines()] if block else []
+    for key in keys:
+        braces = re.search(r"""(?:^[ \t]+|[{,]\s*)(['"]?)""" + re.escape(key) + r"\1:\s*\{([^{}]*)\}", "\n".join(lines), re.M)
+        if braces:
+            return re.search(off, braces.group(2)) is not None
     for number, line in enumerate(lines):
         match = re.match(r"^([ \t]+)(['\"]?)(.+?)\2:(?:[ \t]+(.*))?$", line)
         if not match or match.group(3) not in keys:
             continue
-        if match.group(4):
-            return re.search(r"\benabled:[ \t]*false\b", match.group(4)) is not None
         for inner in lines[number + 1:]:
             if inner.strip() and len(inner) - len(inner.lstrip()) <= len(match.group(1)):
                 break
-            if re.match(r"^[ \t]+enabled:[ \t]*false\b", inner):
+            if re.match(r"[ \t]+" + off, inner):
                 return True
     return False
 
 
+# The variables OpenCode 2.x's background service has: it starts on its own, not from the shell that runs opencode,
+# so a variable that shell exports is not there (opencode/README.md). These the login session gives every process.
+OPENCODE_SERVICE_VARIABLES = ("HOME", "LOGNAME", "PATH", "SHELL", "TMPDIR", "USER")
+
+
+def opencode_value(value: object) -> object:
+    """VALUE, an OpenCode config string, with each {env:NAME} as the background service substitutes it: the
+    variable's value when the service has it, else empty. Any other value as it is."""
+    if not isinstance(value, str):
+        return value
+    return re.sub(r"\{env:([^}]+)\}", lambda match: os.environ.get(match.group(1), "")
+                  if match.group(1) in OPENCODE_SERVICE_VARIABLES else "", value)
+
+
+def opencode_file(value: object, config: Path) -> Optional[Path]:
+    """The file an OpenCode {file:...} value names, read as OpenCode 2.x reads it (config variables): {env:NAME}
+    first, as its service has it (opencode_value), then a leading ~/ from the home folder, and a relative path from
+    config's folder. None for any other value. A path checked as written misses ~/.config/mezmo/governance-key, as
+    opencode/README.md writes it."""
+    if not isinstance(value, str):
+        return None
+    text = str(opencode_value(value.strip()))
+    reference = re.fullmatch(r"\{file:([^}]+)\}", text)
+    if not reference:
+        return None
+    named = reference.group(1)
+    named = str(home() / named[2:]) if named.startswith("~/") else named
+    return Path(os.path.abspath(os.path.join(config.parent, named)))
+
+
 def opencode_option(report: Report, options: dict, name: str) -> None:
-    value = options.get(name)
+    raw = options.get(name)
+    # As the background service reads it: an {env:NAME} the shell exports is empty there (round 23).
+    value = opencode_value(raw)
+    config = opencode_dir() / "opencode.json"
     if not isinstance(value, str) or not value.strip():
+        why = " ({env:} names a variable it lacks)" if isinstance(raw, str) and raw.strip() else ""
         report.line(
-            "FAIL", "OpenCode options", f"no {name}; the background service does not see your shell, so every call is blocked",
-            "add it under options, as in opencode/README.md",
+            "FAIL", "OpenCode options", f"no {name}; the background service does not see your shell{why}, so every"
+            " call is blocked", "add it under options, as in opencode/README.md",
         )
         return
-    reference = re.fullmatch(r"\{file:(.+)\}", value.strip())
-    if reference:
-        path = Path(os.path.expanduser(reference.group(1)))
+    path = opencode_file(value, config)
+    if path is not None:
         if not (read_text(path) or "").strip():
             report.line(
                 "FAIL", "OpenCode options", f"{name} names {shown(path)}, which is missing or empty, so every call is blocked",
@@ -1960,8 +2107,8 @@ def check_droid(report: Report, version: Optional[tuple]) -> Optional[list]:
     if not found:
         return None
     where = path if "PreToolUse" in config else settings
-    if hooks.get("hooksDisabled") is True:
-        report.line("FAIL", "Droid hooks", f"hooksDisabled turns every hook off, {UNGOVERNED}", f"remove it from {shown(where)}")
+    for problem in hooks_off("droid"):
+        report.line("FAIL", "Droid hooks", f"{problem}, {UNGOVERNED}", "remove hooksDisabled")
     event = {
         "hook_event_name": "PreToolUse",
         "session_id": "doctor",
@@ -2135,9 +2282,9 @@ def check_antigravity(report: Report, version: Optional[tuple]) -> Optional[list
         report.line("FAIL", "Antigravity CLI hooks", f"Antigravity drops {shown(path)} because {problem}, {UNGOVERNED}", "fix the file as in antigravity/README.md")
     event = {"conversationId": "doctor", "stepIdx": 1, "toolCall": {"name": "run_command", "args": {"CommandLine": "echo hi"}}}
     smokes = []
+    for off in hooks_off("antigravity"):
+        report.line("FAIL", "Antigravity CLI hooks", f"{off}, {UNGOVERNED}", "remove it")
     for name, spec, command in found:
-        if spec.get("enabled") is False:
-            report.line("FAIL", "Antigravity CLI hooks", f'the {name} hook has "enabled": false, {UNGOVERNED}', f"remove it from {shown(path)}")
         report.line("ok", "Antigravity CLI hook", f"PreToolUse hook {name} in {shown(path)}")
         fail_closed(report, "Antigravity CLI hook", True, "Antigravity blocks the tool when a hook fails", "antigravity/hooks.example.json")
         smokes.append(Smoke("Antigravity CLI", hook_path(command), event, ("PreToolUse",)))

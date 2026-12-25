@@ -383,7 +383,7 @@ class EveryRequestFollowsTheMcpUrlTests(unittest.TestCase):
 
 USER_ID = "64f1c2e5a1b2c3d4e5f6a7b8"
 BASE = "https://api.example.test"
-PROBE = {"decision_id": "d-1", "items": []}
+PROBE = {"decision_id": "d-1", "request_id": "claude_code:s:t", "origin": {"kind": "claude_code_hook"}, "items": []}
 
 
 class FakeMezmo:

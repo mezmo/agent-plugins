@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ast
+import contextlib
+import io
 import json
 import os
 import re
@@ -33,6 +35,8 @@ ENOAGENT = {
     "message": "no agent is registered for these credentials",
 }
 Answer = Union[tuple, Callable[[dict], tuple]]
+# The agents `setup <agent>` sets up (tools/agent_setup.py AGENTS).
+SET_UP_AGENTS = ("cursor", "copilot", "antigravity", "opencode", "windsurf", "goose", "droid", "pi")
 # The shell settings a run never inherits: each one the doctor reads or redacts.
 SHELL_SETTINGS = ("MEZMO_GOVERNANCE_", "MEZMO_LEDGER_", "MEZMO_MCP_", "MEZMO_CODEX_", "MEZMO_SERVICE_KEY", "MEZMO_ACCOUNT")
 CONFIG_OVERRIDES = {
@@ -166,7 +170,12 @@ class DoctorTestCase(unittest.TestCase):
         """~/.mezmo as Mezmo setup leaves it, keys in the file store for the stub's API host (or host)."""
         folder = self.home / ".mezmo"
         folder.mkdir(mode=0o700, exist_ok=True)
-        (folder / "config.json").write_text(json.dumps({"governance": governance, "ledger": ledger, "key_store": "file"}))
+        # setup <agent> records the MCP URL for each agent it set up; only those follow the saved settings.
+        url = f"https://{host.replace('api.', 'mcp.', 1)}/mcp" if host else self.stub.mcp_url
+        urls = {agent: url for agent in SET_UP_AGENTS}
+        (folder / "config.json").write_text(
+            json.dumps({"governance": governance, "ledger": ledger, "key_store": "file", "agent_mcp_urls": urls})
+        )
         support_settings.save_key(folder, "pat", pat, host or self.stub.api_host)
         support_settings.save_key(folder, "governance", governance_key, host or self.stub.api_host)
 
@@ -176,6 +185,11 @@ class DoctorTestCase(unittest.TestCase):
         text = content if isinstance(content, str) else json.dumps(content)
         path.write_text(text)
         return path
+
+    def copy_ledger(self, folder: str) -> None:
+        """The Ledger files `setup <agent>` copies beside the agent's hook."""
+        for source in ("tools/mezmo_agent_ledger.py", "codex/mezmo_ledger_hook.py", "codex/mezmo_settings.py"):
+            shutil.copy(REPO / source, self.home / folder)
 
     def copy_hook(self, adapter: str, relative: str, name: str = "mezmo_governance_hook.py") -> Path:
         path = self.home / relative
@@ -196,7 +210,7 @@ class DoctorTestCase(unittest.TestCase):
         }
         base.update(
             {
-                "HOME": str(self.home),
+                "HOME": str(self.home), "USERPROFILE": str(self.home),
                 "PATH": f"{self.bin}:/usr/bin:/bin",
                 "NO_PROXY": "*",
                 "MEZMO_GOVERNANCE_URL": self.stub.url,
@@ -241,6 +255,11 @@ class DoctorTestCase(unittest.TestCase):
         return line
 
 
+def check_id_of(group: str, subject: str) -> str:
+    """The --check id doctor gives a line (doctor.check_id)."""
+    return f"{group}." + re.sub(r"[^a-z0-9]+", "-", subject.lower()).strip("-")
+
+
 class SettingsTests(DoctorTestCase):
     def test_missing_settings_fail_only_where_an_agent_reads_them(self) -> None:
         # No agent here reads the variables: the Claude Code and Codex plugins use their own setup.
@@ -257,6 +276,118 @@ class SettingsTests(DoctorTestCase):
         self.assertStatus(result, "Mezmo", "skip")
         self.assertEqual(self.stub.requests, [])
 
+    def test_an_agent_set_up_by_setup_reads_no_variable(self) -> None:
+        # setup cursor put the Ledger adapter beside the hook and saved settings: the hook reads those.
+        self.agent("cursor-agent", "2026.10.14")
+        self.set_up_mezmo()
+        self.copy_hook("cursor", ".cursor/hooks/mezmo_governance_hook.py")
+        self.copy_ledger(".cursor/hooks")
+        result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
+        line = self.assertStatus(result, "MEZMO_GOVERNANCE_URL", "info")
+        self.assertIn("Cursor reads the settings setup saved", line)
+
+    def test_a_ledger_file_missing_beside_the_hook_fails(self) -> None:
+        # The hook can't import the Ledger adapter without the files setup copied with it, so it reads the variables
+        # and blocks every call, while the doctor said Cursor reads the saved settings.
+        for name in ("mezmo_agent_ledger.py", "mezmo_ledger_hook.py", "mezmo_settings.py"):
+            with self.subTest(missing=name):
+                self.setUp()
+                self.agent("cursor-agent", "2026.10.14")
+                self.set_up_mezmo()
+                self.copy_hook("cursor", ".cursor/hooks/mezmo_governance_hook.py")
+                self.copy_ledger(".cursor/hooks")
+                (self.home / ".cursor/hooks" / name).unlink()
+                result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(name, self.assertStatus(result, "Cursor Ledger files", "FAIL"))
+                self.assertIn("setup cursor", result.stdout)
+                self.assertNotIn("reads the settings setup saved", result.stdout)
+
+    def test_a_saved_setup_with_no_key_to_send_fails_as_the_hook_blocks(self) -> None:
+        # Governance on and no personal access token saved: Droid's hook blocks every call, naming the missing
+        # token (tools/test_agent_ledger.py test_a_missing_saved_key_blocks_when_governance_is_on). The doctor
+        # resolves the key the same way and fails with the hook's words, never an ok (sd:13342 round 10).
+        self.agent("droid", "0.244.0")
+        self.copy_hook("droid", ".factory/hooks/mezmo_governance_hook.py")
+        self.copy_ledger(".factory/hooks")
+        self.set_up_mezmo(governance=True, pat=None, governance_key=None)
+        result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
+        line = self.assertStatus(result, "Droid saved settings", "FAIL")
+        self.assertIn("no personal access token is saved", line)
+        self.assertIn("blocks every call", line)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        sys.path.insert(0, str(REPO / "tools"))
+        sys.path.insert(0, str(REPO / "codex"))
+        import mezmo_agent_ledger
+        import mezmo_settings
+
+        env = {key: value for key, value in os.environ.items() if not key.startswith("MEZMO_")}
+        with mock.patch.dict(os.environ, {**env, "HOME": str(self.home), "USERPROFILE": str(self.home)}, clear=True), \
+                contextlib.redirect_stderr(io.StringIO()):
+            mezmo_settings._cached_key.cache_clear()
+            with self.assertRaises(mezmo_settings.SettingsError) as hook:
+                mezmo_agent_ledger.governance_authorization("droid")
+        self.assertIn(str(hook.exception), line)
+        self.assertNotIn(CANARY, result.stdout)
+        # With the token saved, the same setup passes this check.
+        self.set_up_mezmo(governance=True)
+        result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
+        self.assertFalse(self.lines(result, "Droid saved settings"), result.stdout)
+
+    def test_a_smoke_filtered_run_fails_on_the_saved_settings_it_runs_with(self) -> None:
+        # Round 13: `--check smoke.droid-smoke` passed while settings.droid-saved-settings FAILed: the smoke gives
+        # the hook a key of its own, and the hook Droid runs blocks every call. Missing key, unreadable config.
+        for case in ("missing key", "unreadable config"):
+            with self.subTest(case=case):
+                self.setUp()
+                self.agent("droid", "0.244.0")
+                command = 'python3 "$HOME/.factory/hooks/mezmo_governance_hook.py" || exit 2'
+                self.write(".factory/hooks.json",
+                           {"PreToolUse": [{"hooks": [{"type": "command", "command": command}]}]})
+                self.copy_hook("droid", ".factory/hooks/mezmo_governance_hook.py")
+                self.copy_ledger(".factory/hooks")
+                self.set_up_mezmo(governance=True, pat=None, governance_key=None)
+                if case == "unreadable config":
+                    (self.home / ".mezmo" / "config.json").write_text("{")
+                full = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
+                subject = "Droid saved settings" if case == "missing key" else "saved settings"
+                self.assertStatus(full, subject, "FAIL")
+                result = self.doctor("--check", "smoke.droid-smoke", MEZMO_GOVERNANCE_URL=None,
+                                     MEZMO_GOVERNANCE_TOKEN=None)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(check_id_of("settings", subject), result.stdout)
+
+    def test_an_agent_another_setup_left_alone_reads_the_variables(self) -> None:
+        # setup copilot ran, setup cursor never did: Cursor's hook reads the variables, as before setup, so their
+        # absence is Cursor's failure, and so for OpenCode's plugin (sd:13342 round 7).
+        self.agent("cursor-agent", "2026.10.14")
+        self.agent("opencode", "opencode v2.5.1")
+        shutil.copytree(REPO / "opencode", self.home / ".config/opencode/mezmo-governance")
+        self.set_up_mezmo()
+        config = self.home / ".mezmo" / "config.json"
+        saved = json.loads(config.read_text())
+        config.write_text(json.dumps({**saved, "agent_mcp_urls": {"copilot": saved["agent_mcp_urls"]["copilot"]}}))
+        self.copy_hook("cursor", ".cursor/hooks/mezmo_governance_hook.py")
+        self.copy_ledger(".cursor/hooks")
+        self.write(".config/opencode/opencode.json", {"plugins": [{"package": "./mezmo-governance"}]})
+        result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
+        line = self.assertStatus(result, "MEZMO_GOVERNANCE_URL", "FAIL")
+        self.assertIn("Cursor", line)
+        self.assertIn("OpenCode", line)
+        self.assertNotIn("follows the settings setup saved", result.stdout)
+
+    def test_one_variable_set_means_the_hook_reads_both(self) -> None:
+        # The hook reads the variables once either is set (mezmo_agent_ledger.saved_settings): the missing token
+        # is a failure, not saved settings.
+        self.agent("cursor-agent", "2026.10.14")
+        self.set_up_mezmo()
+        self.copy_hook("cursor", ".cursor/hooks/mezmo_governance_hook.py")
+        self.copy_ledger(".cursor/hooks")
+        result = self.doctor(MEZMO_GOVERNANCE_URL=self.stub.url, MEZMO_GOVERNANCE_TOKEN=None)
+        line = self.assertStatus(result, "MEZMO_GOVERNANCE_TOKEN", "FAIL")
+        self.assertIn("Cursor read it", line)
+        self.assertNotIn("reads the settings setup saved", result.stdout)
+
     def test_http_is_refused_except_for_a_local_mock(self) -> None:
         cases = [
             ("http://api.example.test/governance/workflow/authorize", "FAIL"),
@@ -272,6 +403,19 @@ class SettingsTests(DoctorTestCase):
                 result = self.doctor(MEZMO_GOVERNANCE_URL=url)
                 self.assertStatus(result, "MEZMO_GOVERNANCE_URL", status)
                 self.assertNotIn("Traceback", result.stderr)
+
+    def test_no_message_shows_a_password_from_a_mistyped_url(self) -> None:
+        # With a slash missing the user and password are in the path; a value that is no URL can hold anything.
+        sys.path.insert(0, str(DOCTOR.parent))
+        import doctor
+        import mezmo_setup
+
+        for shown in (doctor.shown_url, doctor.codex_settings.shown_url, mezmo_setup.shown_url):
+            for url in ("https:/user:CANARY@api.example.test/x", "user:CANARY@api.example.test/x",
+                        str({"url": "https://user:CANARY@api.example.test/x"})):
+                with self.subTest(shown=shown.__module__, url=url):
+                    self.assertNotIn("CANARY", shown(url))
+            self.assertEqual(shown("https://user:CANARY@api.example.test/x?k=CANARY"), "https://api.example.test/x")
 
     def test_a_url_that_cannot_be_read_is_named_not_raised(self) -> None:
         # sd:12822: urlparse raises ValueError on an unclosed IPv6 bracket, and .port on a bad port.
@@ -556,7 +700,7 @@ def isolated_report(checks: tuple = (), as_json: bool = True) -> Any:
     home = tempfile.mkdtemp()
     try:
         shell = {key: value for key, value in os.environ.items() if not key.startswith(SHELL_SETTINGS)}
-        with mock.patch.dict(os.environ, {**shell, "HOME": home}, clear=True):
+        with mock.patch.dict(os.environ, {**shell, "HOME": home, "USERPROFILE": home}, clear=True):
             return doctor.Report(checks, as_json=as_json)
     finally:
         shutil.rmtree(home)
@@ -1002,7 +1146,7 @@ class ClaudeCodeTests(DoctorTestCase):
             ({}, {}, (404, {}), "FAIL", "HTTP 404, not 202"),
             # False == 0 in Python; only the number 0 says the ledger took the key.
             ({}, {}, (202, {"accepted": False}), "FAIL", "HTTP 202, not 202 with accepted 0"),
-            ({"ledger": False}, {}, None, "ok", "off: /mezmo:setup turned it off"),
+            ({"ledger": False}, {}, None, "ok", "off: turn it on with /mezmo:setup ledger"),
             ({"pat": None, "governance_key": None}, {}, None, "warn",
              "no personal access token or governance service token is saved for"),
             # A governance service token alone runs the ledger too (sd:14195).
@@ -2391,6 +2535,18 @@ class OtherHookAgentTests(DoctorTestCase):
             (".config/goose/settings.json", json.dumps({"disabledPlugins": ["mezmo-governance"]}), "disabledPlugins"),
             (".config/goose/config.yaml", f"GOOSE_MODE: auto\nplugins:\n  {folder}:\n    enabled: false\n  /other:\n    enabled: true\n", "enabled: false"),
             (".config/goose/config.yaml", f"plugins:\n  '{folder}': {{enabled: false}}\n", "enabled: false"),
+            # Quoted keys, and the spellings YAML gives false.
+            (".config/goose/config.yaml", f"'plugins':\n  {folder}:\n    \"enabled\": false\n", "enabled: false"),
+            (".config/goose/config.yaml", f"plugins:\n  {folder}: {{'enabled': False}}\n", "enabled: false"),
+            # The whole map in braces, on one line or more.
+            (".config/goose/config.yaml", f"plugins: {{{folder}: {{enabled: false}}}}\n", "enabled: false"),
+            (".config/goose/config.yaml", f"plugins: {{'/other': {{enabled: true}}, \"{folder}\": {{\"enabled\": false}}}}\n", "enabled: false"),
+            (".config/goose/config.yaml", f"plugins: {{\n  {folder}: {{\n    enabled: false\n  }}\n}}\n", "enabled: false"),
+            (".config/goose/config.yaml", f"plugins:\n  {folder}: {{\n    enabled: false\n  }}\n", "enabled: false"),
+            # A comment after the map's key, after the plugin's, or on its own line changes nothing in YAML.
+            (".config/goose/config.yaml", f"plugins: # mine\n  {folder}:\n    enabled: false\n", "enabled: false"),
+            (".config/goose/config.yaml", f"plugins:\n  {folder}: # mine\n    enabled: false\n", "enabled: false"),
+            (".config/goose/config.yaml", f"plugins:\n# mine\n  {folder}:\n  # off\n    enabled: false\n", "enabled: false"),
         ]
         for relative, text, words in cases:
             with self.subTest(text=text):
@@ -2401,8 +2557,21 @@ class OtherHookAgentTests(DoctorTestCase):
 
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertTrue(any(line.startswith("FAIL") and words in line for line in self.lines(result, "Goose plugin")), result.stdout)
-        self.write(".config/goose/config.yaml", f"plugins:\n  {folder}:\n    enabled: true\n  /other:\n    enabled: false\n")
+        self.write(".config/goose/config.yaml",
+                   f"plugins: # mine\n  {folder}: # enabled: false\n    # enabled: false\n    enabled: true\n  /other:\n    enabled: false\n")
         self.assertEqual(self.doctor().returncode, 0)
+        self.write(".config/goose/config.yaml",
+                   f"plugins: {{{folder}: {{enabled: true}}, /other: {{enabled: false}}}}\nother: {{{folder}: {{enabled: false}}}}\n")
+        self.assertEqual(self.doctor().returncode, 0)
+        # Braces in a comment are no setting; a # inside quotes starts no comment.
+        for text, code in (
+            (f"plugins:\n  {folder}: # was: {{{folder}: {{enabled: false}}}}\n    enabled: true\n", 0),
+            (f"plugins: {{ # {{{folder}: {{enabled: false}}}}\n  {folder}: {{enabled: true}}\n}}\n", 0),
+            (f"plugins: {{'/a #1': {{enabled: true}}, {folder}: {{enabled: false}}}}\n", 1),
+        ):
+            with self.subTest(text=text):
+                self.write(".config/goose/config.yaml", text)
+                self.assertEqual(self.doctor().returncode, code)
 
     def test_goose_incomplete_install_fails(self) -> None:
         self.agent("goose", " 1.54.0")
@@ -2432,6 +2601,40 @@ class TypeScriptAgentTests(DoctorTestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertStatus(result, "OpenCode plugin", "ok")
         self.assertEqual([line[:4] for line in self.lines(result, "OpenCode options")], ["ok  ", "ok  "])
+
+    def test_opencode_key_file_named_as_opencode_reads_it_passes(self) -> None:
+        # sd:13342 round 18: OpenCode reads {file:} after {env:NAME}, and a relative path from opencode.json's
+        # folder; the doctor read both from where it ran, found no file and failed a working setup.
+        self.agent("opencode", "opencode v2.0.25")
+        self.opencode_folder()
+        self.write(".config/mezmo/governance-key", CANARY + "\n")
+        for token in ("{file:{env:HOME}/.config/mezmo/governance-key}", "{file:../mezmo/governance-key}"):
+            with self.subTest(token=token):
+                options = {"MEZMO_GOVERNANCE_URL": "https://api.example.test/governance/workflow/authorize",
+                           "MEZMO_GOVERNANCE_TOKEN": token}
+                self.write(".config/opencode/opencode.json",
+                           {"plugins": [{"package": "./mezmo-governance", "options": options}]})
+                result = self.doctor()
+                self.assertEqual([line[:4] for line in self.lines(result, "OpenCode options")], ["ok  ", "ok  "],
+                                 result.stdout)
+
+    def test_opencode_options_from_shell_variables_fail_as_the_service_reads_them(self) -> None:
+        # sd:13342 round 23: OpenCode 2.x's background service starts on its own, without the shell's exports
+        # (opencode/README.md), so {env:NAME} for such a variable is empty there and the plugin blocks every call.
+        # The doctor read the shell's value and said the option was set.
+        self.agent("opencode", "opencode v2.5.1")
+        self.opencode_folder()
+        self.write("keys/service", CANARY + "\n")
+        for token in ("{env:MY_SERVICE_TOKEN}", "{file:{env:MY_KEYS}/service}"):
+            with self.subTest(token=token):
+                options = {"MEZMO_GOVERNANCE_URL": "https://api.example.test/governance/workflow/authorize",
+                           "MEZMO_GOVERNANCE_TOKEN": token}
+                self.write(".config/opencode/opencode.json",
+                           {"plugins": [{"package": "./mezmo-governance", "options": options}]})
+                result = self.doctor(MY_SERVICE_TOKEN=CANARY, MY_KEYS=str(self.home / "keys"))
+                self.assertEqual([line[:4] for line in self.lines(result, "OpenCode options")], ["ok  ", "FAIL"],
+                                 result.stdout)
+                self.assertNotIn(CANARY, result.stdout + result.stderr)
 
     def test_opencode_2_problems_fail(self) -> None:
         self.agent("opencode", "opencode v2.0.25")

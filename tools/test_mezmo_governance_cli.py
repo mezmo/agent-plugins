@@ -436,6 +436,37 @@ class InstallTests(CliTestCase):
         self.assertEqual(self.cli("uninstall", "codex").returncode, 0)
         self.assertEqual(json.loads(path.read_text()), ORIGINALS["codex"]["codex/hooks.json"])
 
+    def test_install_adds_the_ending_events_to_a_pre_call_only_install(self) -> None:
+        # main's install wrote only the pre-call entry; install must add the Ledger's ending events, not stop there.
+        for agent, relative, keep in (("cursor", "home/.cursor/hooks.json", None),
+                                      ("antigravity", "home/.gemini/config/hooks.json", "mezmo-governance")):
+            with self.subTest(agent=agent):
+                self.assertEqual(self.cli("install", agent).returncode, 0)
+                path = self.tmp / relative
+                config = json.loads(path.read_text())
+                full = json.loads(path.read_text())
+                if keep is None:
+                    config["hooks"] = {"preToolUse": config["hooks"]["preToolUse"]}
+                else:
+                    config[keep] = {"PreToolUse": config[keep]["PreToolUse"]}
+                path.write_text(json.dumps(config, indent=2))
+                result = self.cli("install", agent)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(json.loads(path.read_text()), full, result.stdout)
+
+    def test_install_refuses_a_hook_event_that_is_not_a_list(self) -> None:
+        # Cursor with only the pre-call hook, as an older release left it: the merge dropped the person's own command.
+        ours = json.loads((REPO / "cursor/hooks.example.json").read_text())["hooks"]["preToolUse"]
+        path = self.tmp / "home/.cursor/hooks.json"
+        self.write({"home/.cursor/hooks.json": {"version": 1, "hooks": {
+            "preToolUse": ours, "postToolUse": {"command": "save-my-audit"}}}})
+        before = path.read_text()
+        result = self.cli("install", "cursor")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("postToolUse is not a list", result.stdout + result.stderr)
+        self.assertEqual(path.read_text(), before)
+        self.assertFalse((self.tmp / "home/.cursor/hooks/mezmo_governance_hook.py").exists())
+
     def test_cursor_uninstall_keeps_a_hooks_json_the_user_had(self) -> None:
         # Cursor's own hooks.json can hold only its version; install cannot tell that file from one it wrote.
         self.write({"home/.cursor/hooks.json": {"version": 1}})
@@ -955,6 +986,20 @@ class InstallTests(CliTestCase):
         (entry,) = json.loads((self.tmp / "xdg/opencode/opencode.json").read_text())["plugins"]
         self.assertEqual(sorted(entry["options"]), ["MEZMO_GOVERNANCE_TOKEN", "MEZMO_GOVERNANCE_URL"])
 
+    def test_the_smoke_reads_opencode_options_as_opencode_does(self) -> None:
+        # sd:13342 round 18: OpenCode reads {env:NAME} before {file:...}; the smoke read {file:{env:HOME}/...}
+        # as written, found no such file and failed a setup that works.
+        key = self.tmp / "home/.config/mezmo/governance-key"
+        key.parent.mkdir(parents=True, exist_ok=True)
+        key.write_text(CANARY + "\n")
+        url = "https://api.example.test/governance/workflow/authorize"
+        own = {"package": "./mezmo-governance", "options": {
+            "MEZMO_GOVERNANCE_URL": url, "MEZMO_GOVERNANCE_TOKEN": "{file:{env:HOME}/.config/mezmo/governance-key}"}}
+        self.write({"xdg/opencode/opencode.json": {"plugins": [own]}})
+        with mock.patch.dict(os.environ, {"HOME": self.env["HOME"], "XDG_CONFIG_HOME": self.env["XDG_CONFIG_HOME"]}):
+            options = cli.plugin_options("opencode", {}, True)
+        self.assertEqual(options, {"MEZMO_GOVERNANCE_URL": url, "MEZMO_GOVERNANCE_TOKEN": CANARY})
+
     def test_opencode_1_is_refused(self) -> None:
         self.fake("opencode", "1.19.0")
         result = self.cli("install", "opencode")
@@ -1452,7 +1497,9 @@ class CommandTests(CliTestCase):
                       [(check["id"], check["status"]) for check in answer["checks"]])
 
     def test_setup_is_for_codex_and_runs_its_setup_script(self) -> None:
-        for args in (("setup",), ("setup", "cursor"), ("setup", "codex", "cursor"), ("setup", "codex", "--force")):
+        # Cursor and the other agents have their own setup (test_agent_setup.py); Gemini CLI has none.
+        for args in (("setup",), ("setup", "gemini-cli"), ("setup", "codex", "cursor"), ("setup", "codex", "--force"),
+                     ("setup", "cursor", "--force")):
             with self.subTest(args=args):
                 result = self.cli(*args)
                 self.assertEqual(result.returncode, 2, result.stdout)
@@ -2122,10 +2169,14 @@ class LiveSmokeTests(CliTestCase):
                 self.assertIn("only follow a URL Mezmo setup derives", str(raised.exception))
         # Checking only other agents, a URL they accept is fine, and no stand-in home is made.
         url = "https://api.mezmo.com/governance/workflow/authorize?response_type=poll"
-        with mock.patch.dict(os.environ, {"MEZMO_GOVERNANCE_URL": url, "MEZMO_GOVERNANCE_TOKEN": CANARY}):
+        user = {"MEZMO_GOVERNANCE_URL": url, "MEZMO_GOVERNANCE_TOKEN": CANARY, "HOME": str(self.tmp / "user-home")}
+        with mock.patch.dict(os.environ, user):
             env = cli.live_env(self.tmp / "scratch", ["cursor"])
             self.assertEqual(env["MEZMO_GOVERNANCE_URL"], url)
             self.assertFalse((self.tmp / "scratch" / "home").exists())
+            # Their Ledger reads ~/.mezmo: the smoke's home holds no settings, so it records nothing real.
+            self.assertNotEqual(env["HOME"], os.environ.get("HOME"))
+            self.assertFalse((Path(env["HOME"]) / ".mezmo").exists())
             for names in (["cursor", "codex"], ["claude-code"], None):
                 with self.subTest(names=names), self.assertRaises(cli.Failure):
                     cli.live_env(self.tmp / "scratch", names)

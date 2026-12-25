@@ -46,7 +46,7 @@ import uuid
 import warnings
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
 from urllib.parse import parse_qs, quote, urlencode, urlsplit, urlunsplit
 
 try:
@@ -430,6 +430,26 @@ def with_governance_decided(config: dict, host: str) -> dict:
     return config if governance_decided(config, host) is not None else with_governance(config, host, False)
 
 
+def other_agents(config: Optional[dict]) -> list:
+    """The agents `setup <agent>` set up from this config.json (tools/mezmo_agent_ledger.py RECORDED_URLS). Their
+    hooks block every tool call once it is gone."""
+    urls = (config or {}).get("agent_mcp_urls")
+    return sorted(urls) if isinstance(urls, dict) else []
+
+
+def removal_problem(config: Optional[dict]) -> Optional[str]:
+    """Why config.json can't be deleted yet, or None."""
+    if (config or {}).get("unreadable"):
+        return (f"{config_path()} can't be read, and it names the key store and the agents set up from it."
+                " Fix the file, then run this again. Nothing was removed")
+    agents = other_agents(config)
+    if not agents:
+        return None
+    return (f"other agents are set up from {config_path()} and block every tool call without it: {', '.join(agents)}."
+            f" In your agent-plugins checkout, run `./mezmo-governance uninstall {' '.join(agents)}` first."
+            " Nothing was removed")
+
+
 def write_config(data: dict) -> None:
     private_dir()
     write_private(config_path(), json.dumps(data, indent=2, sort_keys=True) + "\n")
@@ -661,12 +681,15 @@ def is_loopback(host: Optional[str]) -> bool:
 
 
 def shown_url(url: str) -> str:
-    """url for a message: scheme://host[:port]/path, never a user name, password, query or fragment."""
+    """url for a message: scheme://host[:port]/path, never a user name, password, query or fragment. With no host,
+    as when a slash is missing (https:/user:key@host), the path may hold them, so none of it is shown."""
     try:
         parts = urlsplit(url.strip())
-        return urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))
+        if parts.netloc:
+            return urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))
     except ValueError:
-        return "(a URL that can't be read)"
+        pass
+    return "(a URL that can't be read)"
 
 
 def api_base(url: str) -> str:
@@ -1355,6 +1378,21 @@ def agent_identity(label: str, runtime: str, app: str = "") -> Tuple[str, str]:
     return f"{app or label} for {user} on {host}"[:128], instance_id(runtime, app)
 
 
+# The origin.kind each agent's own client sends (docs/protocol.md), where it is not <runtime>_hook.
+ORIGIN_KINDS = {
+    "pi": "pi_extension", "opencode": "opencode_plugin", "langchain": "langchain_middleware",
+    "openai_agents": "openai_agents_guardrail", "mastra": "mastra_hooks",
+    "claude_agent_sdk": "claude_agent_sdk_hooks", "strands": "strands_middleware",
+}
+
+
+def probe_from(probe: dict, runtime: str) -> dict:
+    """probe, a test call one hook built, as RUNTIME's own client names itself: register and setup <agent> build it
+    with Codex's hook."""
+    return {**probe, "request_id": f"{runtime}:{probe['request_id'].partition(':')[2]}",
+            "origin": {**probe["origin"], "kind": ORIGIN_KINDS.get(runtime, f"{runtime}_hook")}}
+
+
 def connect_agent(send: JsonSend, base: str, probe: dict, runtime: str, identity: Tuple[str, str],
                   admin: Optional[Callable[[str], JsonSend]] = None) -> AgentCheck:
     """Register the agent for the personal access token send uses, with no policy_id so the account's default policy
@@ -1370,6 +1408,7 @@ def connect_agent(send: JsonSend, base: str, probe: dict, runtime: str, identity
         experimental_preflight()
     except SettingsError as error:
         return AgentCheck(False, f"{error}; nothing was sent")
+    probe = probe_from(probe, runtime)
     name, instance_id = identity
     user_id = _own_user_id(send, base)
     if isinstance(user_id, AgentCheck):
@@ -1735,6 +1774,46 @@ def delete_key(store: str, kind: str, host: str) -> bool:
         return True
     except (OSError, subprocess.SubprocessError) as error:
         raise SettingsError(str(error) or type(error).__name__) from error
+
+
+# --- a session's state (the Codex hooks, and the hooks setup <agent> installs) --------------------
+
+
+def state_dir() -> Path:
+    """MEZMO_GOVERNANCE_STATE_DIR, else the governance hook's DEFAULT_STATE_DIR, else the folder of
+    the hook's agent: one agent's session never reads another agent's investigation."""
+    configured = os.environ.get("MEZMO_GOVERNANCE_STATE_DIR")
+    if configured:
+        return Path(configured).expanduser()
+    import mezmo_governance_hook
+
+    found = getattr(mezmo_governance_hook, "DEFAULT_STATE_DIR", None)
+    return found or Path.home() / ".mezmo" / "governance" / f"{mezmo_governance_hook.AGENT}-sessions"
+
+
+def session_state_path(session_id: str) -> Path:
+    return state_dir() / (re.sub(r"[^A-Za-z0-9_.-]", "_", session_id)[:128] + ".json")
+
+
+def _session_state(*, hook_input: Mapping[str, Any]) -> Dict[str, Any]:
+    """This session's state, or {} when there is none or it can't be read. Never raises."""
+    state: Any = {}
+    session_id = hook_input.get("session_id")
+    if isinstance(session_id, str) and session_id.strip():
+        try:
+            state = json.loads(session_state_path(session_id.strip()).read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 - a state that cannot be read is no state
+            state = {}
+    return state if isinstance(state, dict) else {}
+
+
+def held_investigation(state: Mapping[str, Any]) -> Optional[str]:
+    """The id of the investigation the session state holds, or None."""
+    investigation = state.get("investigation")
+    investigation_id = investigation.get("investigation_id") if isinstance(investigation, dict) else None
+    if isinstance(investigation_id, str) and investigation_id.strip():
+        return investigation_id.strip()
+    return None
 
 
 # --- Codex's setup launcher ----------------------------------------------------------------------

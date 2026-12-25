@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -17,6 +18,35 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import setup_output as so  # noqa: E402
 
 README = Path(__file__).resolve().parent.parent / "README.md"
+
+
+# Each key the hooks send the Ledger, by the setup_output.LEDGER_SENDS description that covers it.
+LEDGER_FIELDS = {
+    "arguments": "arguments", "output": "output", "message": "message",
+    "actor": "ids", "call_id": "ids", "decision_id": "ids", "entry_key": "ids", "request_id": "ids",
+    "session_id": "ids", "incident_key": "ids", "references": "ids",
+    "access": "tool", "entity_id": "tool", "entity_type": "tool", "event": "tool", "target": "tool",
+    "tool_name": "tool", "tool_namespace": "tool", "duration_ms": "tool", "exit_status": "tool",
+    "agent": "agent", "application": "agent", "internal": "agent", "intent_source": "agent", "extra": "agent",
+}
+
+# What the notice must say of each kind, written out here: read from LEDGER_SENDS, a wrong sentence there would pass.
+SAID = {
+    "arguments": "the full arguments of every tool call, not only Bash and MCP",
+    "output": "its output only for the tools setup lists (the Mezmo MCP by default)",
+    "message": "the tool name and the first 80 characters of its command",
+    "ids": "the session and call ids",
+    "tool": "the tool, what it reads or writes, and whether and how it ended",
+    "agent": "the agent and plugin names",
+}
+
+
+class SecretsCase(unittest.TestCase):
+    def setUp(self) -> None:
+        # A secret one test keeps would be masked in every later test's text.
+        patcher = mock.patch.object(so, "SECRETS", set())
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
 
 class StopTests(unittest.TestCase):
@@ -43,7 +73,7 @@ class StopTests(unittest.TestCase):
         self.assertLessEqual(len(first), len("FAIL  signup: ") + 300)
 
 
-class NextStepTests(unittest.TestCase):
+class NextStepTests(SecretsCase):
     """A next step is a command to paste: printed whole, never cut or changed, or not printed at all."""
 
     def outputs(self, step: str) -> tuple:
@@ -79,6 +109,58 @@ class NoticeTests(unittest.TestCase):
         self.assertIn("output only for the tools setup lists", text)
         self.assertNotIn("arguments and output cut", text)
 
+
+    def test_setup_agent_names_what_that_agent_sends_the_ledger(self) -> None:
+        # setup <agent> turns the Ledger on, and the agent's hook sends every call's arguments and the listed
+        # tools' output: the notice says so for that agent, from the keys its events carry (round 11).
+        import agent_setup
+        import test_agent_ledger
+
+        cases = json.loads(test_agent_ledger.FIXTURE.read_text(encoding="utf-8"))
+        for agent in agent_setup.AGENTS:
+            label = agent_setup.LABELS[agent]
+            text = " ".join(so.agent_notice(label, f"./mezmo-governance setup {agent} --ledger off").split())
+            with self.subTest(agent=agent):
+                self.assertNotIn("Ledger (Claude Code, Codex)", text)
+                self.assertIn(f"Ledger ({label})", text)
+                # Whole on its own line: pasted in two parts, it ran setup with the Ledger on.
+                self.assertIn(f"./mezmo-governance setup {agent} --ledger off",
+                              [line.strip() for line in so.agent_notice(label, f"./mezmo-governance setup {agent} --ledger off").splitlines()])
+                sent: set = set()
+                for case in cases:
+                    event = test_agent_ledger.python_event({**case["input"], "agent": agent})
+                    sent |= set(event) | set(event["extra"])
+                self.assertTrue({"arguments", "output", "message", "session_id"} <= sent, sent)
+                self.assertEqual(sent - set(LEDGER_FIELDS), set())
+                for key in sent:
+                    self.assertIn(SAID[LEDGER_FIELDS[key]], text, key)
+
+    def test_a_failure_an_admin_must_fix_names_the_admin(self) -> None:
+        # setup <agent> and Codex's setup both print admin_request's lines on stderr (codex/mezmo_settings.py).
+        import agent_setup  # noqa: F401 - puts codex/ on sys.path
+        import mezmo_settings
+
+        check = mezmo_settings.AgentCheck(False, "no default policy", mezmo_settings.ASK_DEFAULT_POLICY)
+        asked = mezmo_settings.admin_request(check, "mezmo.example.test", ("cursor", "id"))
+
+        def handler(lines: list) -> int:
+            print("\n".join(["FAIL  no default policy", *lines]), file=sys.stderr)
+            return 1
+
+        for lines, who in ((asked, so.WHO_ADMIN), ([], so.WHO_YOU)):
+            with self.subTest(who=who):
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    so.run_json("setup cursor", lambda: handler(lines), so.Stop("x", "the cause fixed", so.WHO_YOU, "again"))
+                stop = json.loads(out.getvalue())
+                self.assertEqual((stop["who"], stop["failed"], stop["nextStep"]), (who, "no default policy", "again"))
+                self.assertEqual("a default policy for agents" in stop["needs"], bool(lines), stop)
+
+    def test_setup_agent_prints_its_own_notice(self) -> None:
+        out = io.StringIO()
+        so.emit_notice(out, "Cursor", "./mezmo-governance setup cursor --ledger off")
+        self.assertIn("Ledger (Cursor)", out.getvalue())
+        self.assertNotIn("Claude Code, Codex)", out.getvalue())
 
 RUN_JSON = """
 import subprocess, sys
@@ -159,7 +241,7 @@ class CommandLineTests(unittest.TestCase):
             self.assertIsNotNone(command_problem(bad, anywhere=True), bad)
 
 
-class SecretTests(unittest.TestCase):
+class SecretTests(SecretsCase):
     def test_a_kept_secret_is_masked_before_any_cut(self) -> None:
         secret = "so-canary-91be4c7d"
         so.keep_secret(secret)
@@ -204,7 +286,7 @@ class SecretTests(unittest.TestCase):
         self.assertEqual(found, [])
 
 
-class RunJsonTests(unittest.TestCase):
+class RunJsonTests(SecretsCase):
     def run_json(self, mode: str) -> tuple:
         result = subprocess.run([sys.executable, "-c", RUN_JSON, str(Path(so.__file__).parent), mode],
                                 capture_output=True, text=True, timeout=60, check=False)
@@ -310,6 +392,104 @@ class RunJsonTests(unittest.TestCase):
             "ok": True, "command": "x",
             "checks": [{"id": "mezmo.key", "detail": "saw ***", "n": 1, "ok": True}],
         })
+
+
+PROMPT = r"""
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import setup_output as so
+class Stdin:
+    # A read marks the stream it waits on, so the test sees what was shown before it.
+    def readline(self, *_):
+        os.write(int(sys.argv[3]), b"<read>\n")
+        return "y\n"
+sys.stdin = Stdin()
+def handler():
+    print("plan  one step")
+    answer = input("Replace it? [y/N]: ")
+    print(f"ok    answered {answer}")
+    return 0
+if sys.argv[2] == "json":
+    sys.exit(so.run_json("x", handler, so.Stop("x failed", "fixed")))
+sys.exit(so.run_text(handler))
+"""
+
+
+SPLIT = r"""
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import setup_output as so
+secret = sys.argv[2]
+so.keep_secret(secret)
+def handler(at):
+    def run():
+        for stream in (sys.stdout, sys.stderr):
+            stream.write("x " + secret[:at])
+            stream.flush()
+            stream.write(secret[at:] + " y\n")
+            stream.flush()
+        print("FAIL  stderr " + secret + " reason", file=sys.stderr)
+        return 1
+    return run
+for at in range(len(secret) + 1):
+    so.run_text(handler(at))
+    so.run_json("x", handler(at), so.Stop("x failed", "fixed"))
+"""
+
+
+class PromptTests(SecretsCase):
+    """A question shows before setup waits for its answer, with or without --json (sd:13342)."""
+
+    def run_prompt(self, mode: str, fd: int) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-c", PROMPT, str(Path(so.__file__).parent), mode, str(fd)],
+                              capture_output=True, text=True, timeout=60, check=False)
+
+    def test_a_prompt_shows_before_the_answer_is_read(self) -> None:
+        result = self.run_prompt("text", 1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("plan  one step\nReplace it? [y/N]: <read>\n", result.stdout)
+        self.assertIn("ok    answered y\n", result.stdout)
+
+    def test_with_json_a_prompt_shows_on_stderr_and_stdout_stays_one_object(self) -> None:
+        result = self.run_prompt("json", 2)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Replace it? [y/N]: <read>\n", result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"ok": True, "command": "x"})
+
+    def test_a_secret_split_at_any_offset_by_a_flush_is_never_shown(self) -> None:
+        # A flush between two writes that split a kept secret: no part of it reaches stdout or stderr, with or
+        # without --json (sd:13342 round 5).
+        secret = "sts_fake-split-secret-0005"
+        result = subprocess.run([sys.executable, "-c", SPLIT, str(Path(so.__file__).parent), secret],
+                                capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        shown = result.stdout + result.stderr
+        for size in range(so.MIN_SECRET, len(secret) + 1):
+            for start in range(0, len(secret) - size + 1):
+                self.assertNotIn(secret[start:start + size], shown)
+        self.assertEqual(shown.count("x *** y"), 4 * (len(secret) + 1), shown)
+        # Under --json the FAIL written to stderr is the reason in the object, masked.
+        objects = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+        self.assertEqual({o["failed"] for o in objects}, {"stderr *** reason"})
+
+    def test_a_flushed_line_is_still_masked_and_read_for_its_fail(self) -> None:
+        out = io.StringIO()
+        capture = so.Capture(out)
+        so.keep_secret("sts_fake-prompt-secret-0001")
+        capture.write("FAIL  token sts_fake-prompt-secret-0001 ")
+        capture.flush()
+        capture.write("refused\n")
+        self.assertNotIn("sts_fake-prompt-secret-0001", out.getvalue())
+        self.assertEqual(out.getvalue(), "FAIL  token *** refused\n")
+        self.assertEqual(capture.fails, ["token sts_fake-prompt-secret-0001 refused"])
+
+    def test_a_last_line_flushed_with_no_newline_is_read_for_its_fail(self) -> None:
+        out = io.StringIO()
+        capture = so.Capture(out)
+        capture.write("FAIL  no answer")
+        capture.flush()
+        capture.close_line()
+        self.assertEqual((out.getvalue(), capture.fails), ("FAIL  no answer\n", ["no answer"]))
 
 
 if __name__ == "__main__":

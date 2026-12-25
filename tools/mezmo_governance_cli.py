@@ -34,6 +34,7 @@ import doctor  # noqa: E402
 import mock_governance  # noqa: E402
 import policy_rules  # noqa: E402
 import setup_output  # noqa: E402
+import agent_setup  # noqa: E402
 from doctor import HOOK_FILE, LAUNCHER, REPO, as_dict, as_list, read_json, shown  # noqa: E402
 from policy_rules import safe  # noqa: E402
 
@@ -111,6 +112,14 @@ Commands:
                            access token and whether to turn governance on, check them, and save them
                            (keys in the OS key store); --status, --remove, --no-ledger, --mcp-url URL,
                            --governance on|off and the key-file options go to it as they are
+  setup <agent> [option...]
+                           set up Mezmo for cursor, copilot, antigravity, windsurf, goose or droid:
+                           ask for the personal access token at a hidden prompt, check it,
+                           register the agent if you turn governance on, then save the token in the OS
+                           key store, turn the Ledger on, install the hook and write the Mezmo MCP entry,
+                           which names MEZMO_MCP_TOKEN, never the token; --preview lists each write
+                           and writes nothing; --governance on|off; --mcp-url URL; --ledger on|off
+                           or --no-ledger (else the saved Ledger switch stays, on when none is saved)
   register <agent>         register one agent in Mezmo for the personal access token in
                            MEZMO_GOVERNANCE_TOKEN, then send Mezmo one test call; each agent needs a token
                            of its own. Not for claude-code and codex, whose setup registers them.
@@ -265,6 +274,14 @@ def load_object(path: Path) -> dict:
         return {}
     if not isinstance(data, dict):
         raise doctor.Unknown(f"{shown(path)} is not a JSON object")
+    if not isinstance(data.get("hooks", {}), dict):
+        # The merge could not add to it, and setup would find out after it saved the token.
+        raise doctor.Unknown(f"{shown(path)}: hooks is not a JSON object")
+    # json.loads keeps the last of two equal keys, and the rewrite would drop the others: refuse such a file.
+    try:
+        json.loads(doctor.read_text(path) or "{}", object_pairs_hook=doctor.codex_settings.no_duplicate_keys)
+    except ValueError as error:
+        raise doctor.Unknown(f"{shown(path)}: {error}; nothing was changed") from error
     return data
 
 
@@ -355,7 +372,8 @@ def runs_hook(handler: Any, field: str, heads: frozenset) -> bool:
 
 
 def merged(config: dict, example: dict, field: str) -> dict:
-    """The config plus the example's entries for each event that lacks them."""
+    """The config plus the example's entries for each event that lacks them. Raises Unknown for an event that is
+    no list: the entries would replace what it holds."""
     result = json.loads(json.dumps(config))
     for key, value in example.items():
         if key != "hooks":
@@ -363,6 +381,8 @@ def merged(config: dict, example: dict, field: str) -> dict:
     hooks = result.setdefault("hooks", {})
     for event, groups in example["hooks"].items():
         if not doctor.mezmo_handlers(hooks.get(event), field):
+            if not isinstance(hooks.get(event) or [], list):
+                raise doctor.Unknown(f"hooks.{event} is not a list; make it one or remove it")
             hooks[event] = as_list(hooks.get(event)) + groups
     return result
 
@@ -421,6 +441,10 @@ def merge_steps(path: Path, example: dict, events: tuple, field: str = "command"
     hooks = as_dict(load_object(path).get("hooks"))
     if all(doctor.mezmo_handlers(hooks.get(event), field) for event in events):
         return []
+    try:
+        merged(load_object(path), example, field)  # While planning: a refusal then changes nothing.
+    except doctor.Unknown as error:
+        raise doctor.Unknown(f"{shown(path)}: {error}") from error
     return [Step(f"add the Mezmo hook entries to {shown(path)}", (path,), lambda: write_json(path, merged(load_object(path), example, field)))]
 
 
@@ -545,7 +569,8 @@ def file_hook_agent(
         data = example(adapter, "hooks.example.json", folder(), home_folder())
         if ledger:
             return steps + ledger_steps(data, folder() / "hooks.json")
-        return steps + merge_steps(folder() / "hooks.json", data, events)
+        # Every event the example names: an older install that ran only the pre-call one gains the endings.
+        return steps + merge_steps(folder() / "hooks.json", data, tuple(as_dict(data.get("hooks"))))
 
     def uninstall() -> list:
         path = folder() / "hooks.json"
@@ -833,7 +858,9 @@ def pi() -> Installer:
     def install() -> list:
         if installed():
             return []
-        return [Step(f"pi install {shown(source)}", (settings(),), lambda: run_cli(need("pi"), "install", str(source)))]
+        # Found while planning, so a dry run, and setup pi before its first write, refuse a missing Pi.
+        binary = need("pi")
+        return [Step(f"pi install {shown(source)}", (settings(),), lambda: run_cli(binary, "install", str(source)))]
 
     def uninstall() -> list:
         if source not in doctor.pi_packages():
@@ -960,8 +987,6 @@ def antigravity() -> Installer:
     def install() -> list:
         path, script = paths()
         source = REPO / "antigravity" / HOOK_FILE
-        if installed():
-            return hook_refresh(source, script)
         config = load_object(path)
         problem = doctor.antigravity_problem(config)
         if problem:
@@ -969,6 +994,8 @@ def antigravity() -> Installer:
                 f"Antigravity CLI drops {shown(path)} whole, and runs none of its hooks, because {problem}."
                 " Nothing changed. Fix the file as in antigravity/README.md, then run this command again"
             )
+        if installed():
+            return hook_refresh(source, script) + missing_events(path)
         if name in config:
             raise Failure(
                 f"{shown(path)} already has a hook named {name}, and it does not run {HOOK_FILE}."
@@ -980,6 +1007,26 @@ def antigravity() -> Installer:
             write_json(path, {**load_object(path), **data})
 
         return [hook_copy(source, script), Step(f"add the Mezmo hook entries to {shown(path)}", (path,), add)]
+
+    def missing_events(path: Path) -> list:
+        """A step to add the events the example's named hook has and an older install of it lacks (its endings)."""
+        config = load_object(path)
+        for name, spec in example("antigravity", "hooks.example.json", doctor.antigravity_dir(), home_folder()).items():
+            ours = as_dict(config.get(name))
+            present = doctor.go_fields(ours)  # Antigravity reads keys in any case: a second spelling replaces the first.
+            lacking = {event: value for event, value in spec.items()
+                       if not doctor.antigravity_hooks({name: {"PreToolUse": present.get(event.lower())}})}
+            if lacking and doctor.antigravity_hooks({name: ours}):
+                def add(name: str = name, lacking: dict = lacking) -> None:
+                    current = load_object(path)
+                    hook = as_dict(current.get(name))
+                    for event, value in lacking.items():
+                        key = next((key for key in reversed(hook) if key.lower() == event.lower()), event)
+                        hook = {**hook, key: as_list(hook.get(key)) + value}
+                    write_json(path, {**current, name: hook})
+
+                return [Step(f"add the Mezmo hook's missing events to {shown(path)}", (path,), add)]
+        return []
 
     def without(config: dict) -> dict:
         """The config with each handler that runs the hook taken out, and each named hook that held only those."""
@@ -1060,12 +1107,63 @@ def installed_at(name: str) -> Optional[str]:
         return "unknown"
 
 
-def change(verb: str, names: list, dry_run: bool) -> int:
+def ledger_removal(name: str) -> list:
+    """Delete the Ledger files `setup <agent>` copied beside the agent's hook; keep, and name, one it did not
+    write or that changed since."""
+    folder = agent_setup.hook_folder(name) if name in agent_setup.AGENTS else None
+    if folder is None:
+        return []
+    try:
+        mine, kept = agent_setup.ledger_files_to_delete(name)
+    except OSError as error:
+        raise Failure(f"could not tell which Ledger files setup wrote: {error}; nothing changed") from error
+    for path in kept:
+        print(f"keep  {shown(path)}: setup {name} did not write it, or it changed since", flush=True)
+    return [step for path in mine for step in hook_removal(path, folder)]
+
+
+def settings_removal(name: str) -> list:
+    """The last step of an uninstall: take the agent out of the settings setup saved. None if it isn't in them."""
+    settings = agent_setup.mezmo_settings
+    if name not in settings.other_agents(settings.read_config()):
+        return []
+
+    def run() -> None:
+        left = installed_at(name)
+        if left:  # Without its settings, a hook or extension still there blocks every call.
+            raise Failure(f"still installed at {left}, which uninstall did not remove, so its settings stay. Remove that")
+        agent_setup.forget(name)
+
+    return [Step(f"take {name} out of {shown(settings.config_path())}, once nothing of it is installed", (), run)]
+
+
+def ledger_refresh(name: str) -> list:
+    """A step to bring the Ledger copies setup NAME wrote up to this repository's, as the hook is: none before setup."""
+    folder = agent_setup.hook_folder(name) if name in agent_setup.AGENTS else None
+    if folder is None or not (folder / agent_setup.LEDGER_RECORD).is_file():
+        return []
+    if all((folder / source.name).is_file() and not differs(folder / source.name, source.read_bytes())
+           for source in agent_setup.LEDGER_SOURCES):
+        return []
+    return [Step(f"update the Ledger copies in {shown(folder)}", (), lambda: agent_setup.copy_ledger_files(name))]
+
+
+def mcp_note(verb: str, name: str) -> None:
+    """After an uninstall, name the Mezmo MCP entry setup wrote, which stays: the agent still sends its token there."""
+    path = agent_setup.agent_mcp.left_entry(name) if verb == "uninstall" else None
+    if path:
+        print(f"note  {name}: the mezmo MCP entry stays in {shown(path)}; delete it there to cut the agent off from the"
+              " Mezmo MCP", flush=True)
+
+
+def change(verb: str, names: list, dry_run: bool, hints: bool = True) -> int:
+    """Install or uninstall each agent's hook. hints prints the closing next steps: setup prints its own."""
     failed = False
     for name in names:
         installer = INSTALLERS[name]
         try:
-            steps = installer.install() if verb == "install" else installer.uninstall()
+            steps = (installer.install() + ledger_refresh(name) if verb == "install"
+                     else ledger_removal(name) + installer.uninstall() + settings_removal(name))
         except (doctor.Unknown, Failure) as error:
             print(f"FAIL  {name}: {error}", flush=True)
             failed = True
@@ -1073,6 +1171,7 @@ def change(verb: str, names: list, dry_run: bool) -> int:
         if not steps:
             state = "already installed" if verb == "install" else "not installed"
             print(f"ok    {name}: {state}, nothing to change", flush=True)
+            mcp_note(verb, name)
             continue
         print(f"{'plan' if dry_run else verb:<4}  {name}:", flush=True)
         saved: set = set()
@@ -1092,9 +1191,12 @@ def change(verb: str, names: list, dry_run: bool) -> int:
             print(f"FAIL  {name}: {error}; run the same command again to finish", flush=True)
             failed = True
             continue
-        if verb == "install" and installer.next:
+        mcp_note(verb, name)
+        if verb == "install" and installer.next and hints:
+            # Not under setup <agent>: an install's next step sets the variables or options setup leaves out,
+            # and OpenCode's puts the token on a command line.
             print(f"      next: {installer.next}", flush=True)
-    if verb == "install":
+    if verb == "install" and hints:
         print(
             "Next: export MEZMO_GOVERNANCE_URL and MEZMO_GOVERNANCE_TOKEN in the shell that starts the agent,"
             f" then run {LAUNCHER} doctor and {LAUNCHER} smoke.",
@@ -1261,14 +1363,20 @@ def plugin_options(name: str, env: dict, live: bool) -> dict:
     options = {**as_dict(as_dict(entry).get("options")), **{key: env[key] for key in forced if key in env}}
 
     def read(match: re.Match) -> str:
-        path = Path(os.path.expanduser(match.group(1)))
-        text = doctor.read_text(path if path.is_absolute() else config.parent / path)
+        path = doctor.opencode_file(match.group(0), config)
+        text = doctor.read_text(path) if path is not None else None
         if text is None:
             raise Failure(f"{shown(config)} names {{file:{match.group(1)}}}, which is missing")
         # A file read here holds a key, as setup writes it: a reply that echoes it is masked from every line.
         return setup_output.keep_secret(text.strip()) or ""
 
-    return {key: re.sub(r"\{file:([^}]+)\}", read, value) if isinstance(value, str) else value for key, value in options.items()}
+    def resolved(value: str) -> str:
+        # As OpenCode's service reads it: {env:NAME} first (doctor.opencode_value), then each {file:...}
+        # (doctor.opencode_file).
+        value = str(doctor.opencode_value(value))
+        return re.sub(r"\{file:([^}]+)\}", read, value)
+
+    return {key: resolved(value) if isinstance(value, str) else value for key, value in options.items()}
 
 
 def live_env(scratch: Path, names: Optional[list] = None) -> dict:
@@ -1285,6 +1393,12 @@ def live_env(scratch: Path, names: Optional[list] = None) -> dict:
             raise Failure(f"set {name} in this shell, as for the hooks")
     if names is None or any(name in doctor.OWN_SETUP for name in names):
         env.update(stand_in(scratch, env["MEZMO_GOVERNANCE_URL"].strip(), env["MEZMO_GOVERNANCE_TOKEN"].strip()))
+    else:
+        # The other hooks read the variables for governance, but their Ledger reads ~/.mezmo (setup <agent>):
+        # a home with no settings keeps the smoke calls out of the real Ledger.
+        empty = scratch / "no-ledger-home"
+        empty.mkdir(parents=True, exist_ok=True)
+        env["HOME"] = str(empty)
     if not (env.get("MEZMO_GOVERNANCE_TIMEOUT_SECONDS") or "").strip():
         # A call held for approval then reports pending after 15 s, not 590.
         env["MEZMO_GOVERNANCE_TIMEOUT_SECONDS"] = "15"
@@ -2331,7 +2445,8 @@ FLAGS = {
 def setup_args(args: list) -> list:
     """The options after `setup codex`, checked against SETUP_OPTIONS. Raises Usage."""
     if not args or args[0] != "codex":
-        raise Usage(f"setup: only codex has a setup command: {command_line('setup', 'codex')}")
+        raise Usage(f"setup: codex, {', '.join(agent_setup.ready_agents())} have a setup command:"
+                    f" {command_line('setup', 'codex')}")
     options = args[1:]
     i = 0
     while i < len(options):
@@ -2400,7 +2515,7 @@ def main(argv: Optional[list] = None) -> int:
     # The command as given, for a stop's next step: parsing below takes options out of args.
     given = list(args)
     again = command_line(verb, *given)
-    if verb == "setup":
+    if verb == "setup" and not (given[:1] and given[0] in agent_setup.AGENTS):
         # Ctrl-C ends setup's child too, whose finally block deletes the key files: what is saved is unknown,
         # so the retry is built as for a failure with no FAIL line, a deleted file named as FILE.
         again = setup_line(given[1:], "--keep-key" in given)
@@ -2410,7 +2525,21 @@ def main(argv: Optional[list] = None) -> int:
     try:
         if verb == "doctor":
             args, checks = doctor_checks(args)
-        if verb == "setup":
+        if verb == "setup" and args[:1] and args[0] in agent_setup.AGENTS:
+            # setup <agent> for the agents other than Codex and Claude Code: tools/agent_setup.py.
+            if args[0] in agent_setup.LATER:
+                raise Usage(f"setup {args[0]} is not available yet: {agent_setup.LATER[args[0]]}, so every call"
+                            " would block; it comes in a following change. Until then set it up as its README"
+                            " says; nothing was changed")
+            flags, chosen = args[1:], args[:1]
+            try:
+                parsed_setup = agent_setup.parse(flags)
+            except ValueError as error:
+                raise Usage(str(error)) from error
+            # As setup codex does: the retry line is built from argv, so refuse a URL holding a secret first.
+            # Setup reads MEZMO_MCP_URL too, and its next steps name the URL in use.
+            url_inputs(parsed_setup.mcp_url, "--mcp-url", (agent_setup.mezmo_settings.MCP_URL_ENV,))
+        elif verb == "setup":
             # The options go to codex/mezmo_setup.py as they are, values and all.
             flags, chosen = setup_args(args), ["codex"]
         elif verb == "policy":
@@ -2444,18 +2573,26 @@ def main(argv: Optional[list] = None) -> int:
         print(file=sys.stderr)
         print(HELP, end="", file=sys.stderr)
         return 2
-    if verb in ("install", "setup"):
+    if verb == "setup" and chosen and chosen[0] in agent_setup.AGENTS:
+        # On stderr, so --json stdout stays one object: what this agent's hook sends, before setup turns it on.
+        setup_output.emit_notice(label=agent_setup.LABELS[chosen[0]], ledger_off=agent_setup.command(
+            chosen[0], parsed_setup._replace(ledger=False)))
+    elif verb in ("install", "setup"):
         setup_output.emit_notice()  # on stderr, so --json stdout stays one object
     if verb == "policy":
         command, handler = f"policy {parsed[0]}", lambda: policy(*parsed)
     elif verb == "register":
         command, handler = verb, lambda: run_register(*registering)
     else:
-        command = "setup codex" if verb == "setup" else verb
+        command = f"setup {chosen[0]}" if verb == "setup" else verb
         handler = lambda: run_verb(verb, chosen, flags, checks, extra if as_json else None)  # noqa: E731
     if as_json:
         # Progress goes to stderr: stdout is one object, the stop or ok, whatever the command prints.
-        return run_json(command, handler, json_default(verb, given), again, extra)
+        default = json_default(verb, given)
+        if verb == "setup" and chosen != ["codex"]:
+            default = setup_output.Stop(f"{command} failed; its FAIL line is on stderr", "the cause the FAIL line names"
+                                        " fixed", setup_output.WHO_YOU, again)
+        return run_json(command, handler, default, again, extra)
     return setup_output.run_text(handler)
 
 
@@ -2554,6 +2691,8 @@ def setup_stop(output: str, flags: Sequence[str] = ()) -> setup_output.Stop:
 def run_verb(verb: str, chosen: list, flags: list, checks: Sequence[str] = (), extra: Optional[dict] = None) -> int:
     if verb in ("agents", "status"):
         return agents(chosen, extra)
+    if verb == "setup" and chosen != ["codex"]:
+        return agent_setup.run(chosen[0], flags, lambda dry_run: change("install", chosen, dry_run, hints=False))
     if verb == "setup":
         return setup_codex(flags, extra is not None)
     if verb == "doctor":

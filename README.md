@@ -223,7 +223,8 @@ stops and says what to ask an admin for. Running it again is safe: it passes
 only when Mezmo shows that the token runs this agent.
 
 A personal access token runs one agent, for good: `register` stops when the
-token already runs another one, so Cursor and Goose need a token each. Mezmo
+token already runs another one, so with `register`, Cursor and Goose need a
+token each. [`setup <agent>`](#setup-agent) shares one token instead. Mezmo
 refuses policy changes from a token that runs an agent, but the token still
 has its other permissions, and a governed agent can read it. Where that is
 too much, such as an app on a server, use a service account and register the
@@ -584,6 +585,64 @@ checkout where it is. The
 libraries (LangChain, OpenAI Agents SDK, Claude Agent SDK, Strands and Mastra) are set
 up in app code; `install` points to their READMEs.
 
+#### setup <agent>
+
+`./mezmo-governance setup <agent>` sets up Mezmo for `cursor`, `copilot`,
+`antigravity`, `windsurf`, `goose` or `droid`, as `setup codex` does for
+Codex. It asks for the personal access token at a hidden prompt and checks
+it. It stops if the agent's own config turns its hooks off. When you turn
+governance on, it registers the agent and sends a test call. Only once every check passes does it write: the token in the OS key
+store, `~/.mezmo/config.json`, the Ledger files beside the hook, the hook
+(as `install` does), then the Mezmo MCP entry. The MCP entry names
+`MEZMO_MCP_TOKEN` (for another environment, a variable named for its host),
+never the token; setup prints how to set that variable from the key store.
+
+- `--preview` lists each write and writes nothing.
+- `--governance on|off` sets the switch for the environment. It is shared
+  with Claude Code and Codex, so `off` needs `--mcp-url`.
+- `--mcp-url URL` names the environment. Without it or `MEZMO_MCP_URL`,
+  setup reuses the one it recorded for the agent, else production.
+- `--ledger on|off` (or `--no-ledger`) sets the Ledger switch; without
+  it the saved switch stays, on when none is saved.
+
+Every agent set up for an environment sends the same saved token, and Mezmo
+runs one agent per token. So they all get the policy of the agent that
+registered the token first, and setup warns when the token already has one.
+To give an agent its own policy, run `register <agent>` with another token,
+then set `MEZMO_GOVERNANCE_URL` and `MEZMO_GOVERNANCE_TOKEN` where that agent
+starts.
+
+With `MEZMO_GOVERNANCE_URL` or `MEZMO_GOVERNANCE_TOKEN` set, a hook keeps
+to those variables, as before setup; setup stops if only one of them is set,
+as the hook would block every call. It also stops if `MEZMO_MCP_URL` and
+`--mcp-url` name two environments, as the hook follows the variable.
+`uninstall <agent>` also deletes the
+Ledger files setup copied, and keeps one it did not write or that changed
+since. It leaves the Mezmo MCP entry and names its file: delete the entry
+there to cut the agent off from the Mezmo MCP. Uninstall these agents before `/mezmo:remove` or `setup codex
+--remove`, which delete the settings they share and stop until you do. If a
+hook or extension you installed by hand is still there, `uninstall` names it
+and keeps that agent's settings, as it would block every call without them.
+
+What each agent gets:
+
+| Agent | `setup` name | Governance | Ledger start | Ledger ending | Mezmo MCP entry |
+| --- | --- | --- | --- | --- | --- |
+| Cursor | `cursor` | yes | yes | tool hooks: yes; shell and MCP hooks: no | yes |
+| GitHub Copilot | `copilot` | yes | yes | with `tool_use_id`: yes; without (Copilot CLI): no | yes |
+| Antigravity CLI | `antigravity` | yes | yes | yes | no: it reads an MCP header from neither a file nor the environment |
+| Goose | `goose` | yes | yes | yes | yes |
+| Windsurf | `windsurf` | yes | yes | no | yes |
+| Droid | `droid` | yes | yes | no | yes |
+| Gemini CLI | none | variables only | no | no | no |
+| OpenCode, Pi | not available yet | | | | |
+
+A Ledger ending pairs with its start only by the call id the agent gives
+both hooks. Without one, telling the call from another identical one would
+be a guess, so the hook records the start and sends no ending. `setup
+opencode` and `setup pi` stop and change nothing: the plugins in this
+version can't read the settings setup saves.
+
 #### doctor
 
 `doctor [agent...]` (`python3 tools/doctor.py` runs the same check for all agents) checks the settings, that Mezmo
@@ -823,6 +882,10 @@ Not every plugin sends only that, and not only to the Governance service:
   and `update_plan`, not only Bash and MCP calls. Turn it off with
   `./mezmo-governance setup codex --no-ledger`. See
   [codex/README.md](codex/README.md#ledger).
+- After `setup <agent>`, that agent's hook sends the Ledger Codex's record
+  for each call, named `mezmo-<agent>-plugin`, with output only for the
+  tools setup lists. A record it can't send is dropped, not saved for retry.
+  [`setup <agent>`](#setup-agent) lists which agents send an ending.
 - Antigravity CLI sends its built-in tools' arguments as it gets them,
   including the model's `toolAction` and `toolSummary` notes. For every call,
   MCP calls too, the first of those that is set also goes as

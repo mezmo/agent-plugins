@@ -113,24 +113,14 @@ def governance_off() -> bool:
 
 def ledger_record(event: Mapping[str, Any], kind: str, **details: Any) -> None:
     """Record the call in the Mezmo Ledger. Never raises: the Ledger never blocks a tool call."""
-    if mezmo_agent_ledger is None:
-        return
-    try:
+    if mezmo_agent_ledger is not None:
         mezmo_agent_ledger.record(event, kind, **details)
-    except Exception:
-        return
-
-
-# The authorize URL this run resolved from saved settings. Setup can save another MCP URL during an approval wait,
-# so the POST, every poll and the key each sends keep to the environment the run started with.
-_RESOLVED_URL: list = []
 
 
 def authorize_url() -> str:
     if saved_settings():
-        if not _RESOLVED_URL:
-            _RESOLVED_URL.append(mezmo_agent_ledger.governance_url())
-        return _RESOLVED_URL[0]
+        # Read once per run (run_mcp_url): the POST, every poll and the key keep to one environment.
+        return mezmo_agent_ledger.governance_url()
     return required_string(
         os.environ.get("MEZMO_GOVERNANCE_URL"),
         "MEZMO_GOVERNANCE_URL",
@@ -162,7 +152,7 @@ def status_url(decision_id: str, base: str | None = None) -> str:
 def authorization_header() -> str:
     if saved_settings():
         # The key saved for the host the request goes to.
-        return mezmo_agent_ledger.governance_authorization(url=authorize_url())
+        return mezmo_agent_ledger.governance_authorization()
     key = required_string(
         os.environ.get("MEZMO_GOVERNANCE_TOKEN"),
         "MEZMO_GOVERNANCE_TOKEN",
@@ -1111,8 +1101,6 @@ def handle_event(
     clock: Clock = time.monotonic,
     sleep: Sleeper = time.sleep,
 ) -> dict[str, Any] | None:
-    # One event, one environment: its own authorize URL, resolved on first use.
-    _RESOLVED_URL.clear()
     event_name = event.get("event")
     if event_name == "PreToolUse":
         try:
