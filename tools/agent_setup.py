@@ -412,7 +412,7 @@ def check_opencode_account(agent: str, config: dict, base: str, host: str, token
     saved token and the Ledger switch are shared. The switch is one for every host: turning_on starts OpenCode's
     records at its own host too, so its saved token there is the one checked. Raises SetupError, SettingsError or
     OSError."""
-    url = mezmo_agent_ledger.recorded_url(config, "opencode")
+    url, kind = mezmo_agent_ledger.recorded_url(config, "opencode"), mezmo_settings.PAT
     if agent != "opencode" and not same_environment(url, host, True):
         if not turning_on or url is None:
             return  # OpenCode was not set up here, so it sends no Ledger record with this token.
@@ -420,9 +420,10 @@ def check_opencode_account(agent: str, config: dict, base: str, host: str, token
             base, host = mezmo_settings.api_base(url), mezmo_settings.api_host(url)
         except mezmo_settings.SettingsError:
             return  # OpenCode can't read it either, so it sends nothing.
-        token = bare_token(mezmo_settings.saved_key(mezmo_settings.PAT, host).value or "")
+        # The key its Ledger sends (ledger.ts savedKey): the service token when no personal one is saved.
+        kind, token = mezmo_settings.api_key_kind(host), bare_token(mezmo_settings.api_key(host).value or "")
         if not token:
-            return  # No token saved there: it sends no Ledger record.
+            return  # Neither saved there, or it can't be read: it sends no Ledger record.
         setup_output.keep_secret(token)
     try:
         path, data = agent_mcp.json_config("opencode")
@@ -442,7 +443,11 @@ def check_opencode_account(agent: str, config: dict, base: str, host: str, token
         if found == token:
             continue
         try:
-            mezmo_setup.same_account(base, token, mezmo_setup.check_key(found), send)
+            if kind == mezmo_settings.PAT:
+                mezmo_setup.same_account(base, token, mezmo_setup.check_key(found), send)
+            elif mezmo_setup.key_account(base, token, kind, send) != \
+                    mezmo_setup.key_account(base, mezmo_setup.check_key(found), kind, send):
+                raise mezmo_setup.SetupError("it and the service token saved for its Ledger are in two accounts")
         except mezmo_setup.SetupError as error:
             raise mezmo_setup.SetupError(
                 f"OpenCode's plugin options in {path} send Mezmo Governance their own token: {error}. Remove"

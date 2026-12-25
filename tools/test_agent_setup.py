@@ -428,6 +428,34 @@ class SetupTests(unittest.TestCase):
                 else:
                     same.assert_not_called()
 
+    def test_the_account_check_reads_the_service_token_the_ledger_falls_back_to(self) -> None:
+        # With no personal access token saved at its host, OpenCode's Ledger sends the saved service token.
+        self.patch(cli, "INSTALLERS", {**cli.INSTALLERS, "cursor": cli.Installer(lambda: None, list, list, "")})
+        path = self.home / MCP_FILES["opencode"]
+        for theirs, refused in (("beta", True), ("alpha", False)):
+            with self.subTest(theirs=theirs):
+                mezmo_settings._cached_key.cache_clear()
+                shutil.rmtree(self.home)
+                path.parent.mkdir(parents=True)
+                self.save({"key_store": mezmo_settings.KEY_FILE, "ledger": False,
+                           "agent_mcp_urls": {"opencode": "https://mcp.dev.example.test/mcp"}}, FAKE_TOKEN)
+                kept = self.key_file().with_name(f"api.dev.example.test.{mezmo_settings.GOVERNANCE}")
+                kept.write_text("sts_fake-saved-service-0011\n")
+                kept.chmod(0o600)
+                path.write_text(json.dumps({"plugins": [{"package": "./mezmo-governance", "options": {
+                    "MEZMO_GOVERNANCE_URL": "https://api.dev.example.test/governance/workflow/authorize",
+                    "MEZMO_GOVERNANCE_TOKEN": "sts_fake-service-token-0009"}}]}))
+                accounts = {"sts_fake-saved-service-0011": "alpha", "sts_fake-service-token-0009": theirs}
+                asked = mock.Mock(side_effect=lambda url, key, kind, send: accounts[key])
+                self.patch(mezmo_setup, "key_account", asked)
+                held = tree(self.home)
+                code, out, err = self.setup("cursor", "--governance", "off", "--ledger", "on")
+                self.assertEqual(code, 1 if refused else 0, out + err)
+                self.assertEqual({call.args[2] for call in asked.call_args_list}, {mezmo_settings.GOVERNANCE})
+                self.assertNotIn("sts_fake", out + err)
+                if refused:
+                    self.assertEqual(tree(self.home), held)
+
     def test_opencodes_own_token_goes_to_no_other_host(self) -> None:
         # The account check sends the token it asks about: OpenCode's production token must not go to the host
         # another agent is set up for, though OpenCode was recorded there.
