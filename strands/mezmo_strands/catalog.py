@@ -54,7 +54,7 @@ def _inventory(agent, tool_namespace):
         if not isinstance(tool, MCPAgentTool):
             continue
         name = _name(tool.tool_name)
-        namespace = _name(tool_namespace(name))
+        namespace = _name(tool_namespace(name, tool))
         if namespace in owners and owners[namespace] is not tool.mcp_client:
             raise ValueError(
                 "Multiple MCP servers share a policy namespace; set distinct tool_namespaces before syncing"

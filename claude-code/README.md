@@ -278,8 +278,11 @@ don't need it. Until then the hook lets every call through and sends nothing to 
 
 It runs on a personal access token or a Mezmo service key; see
 [Which token governance uses](#which-token-governance-uses). With a personal access token,
-setup registers an agent for that token, named for your user and machine, with no policy, so
-Mezmo applies the account's default policy; the Codex plugin and a rerun reuse it. Setup then
+setup registers an agent for that token, named for Claude Code, your user and machine, with no policy, so
+Mezmo applies the account's default policy; a rerun reuses it. Mezmo runs one agent per token, and the Codex
+plugin shares this token, so both run as the agent registered first, with its name, Runtime Name
+(`claude_code` or `codex`) and policy. A new token given to either plugin moves both to a new agent;
+the old one stays until an admin deactivates it. Setup then
 sends a test call and turns governance on only if Mezmo answers it. When it can't, it keeps
 governance off and says what failed and who can fix it: an admin sets a default policy, grants
 the token `agent:write` and `service_account:read`, or deactivates another agent with your
@@ -452,6 +455,29 @@ calls, the hook counts it and adds a `blocked_by_auto_mode` line with the classi
 the audit log, and `/mezmo` shows the count. Governance doesn't hear about these blocks. With
 [ledger](#ledger) sending on, each one goes to the ledger service as `agent.tool_call.not_run`.
 
+With the ledger on, auto mode blocks four Mezmo MCP calls unless you allow them:
+`open_investigation`, `add_investigation_finding`, `close_investigation` and
+`reopen_investigation`. The ledger hook [adds the session](#numbered-calls) to these calls, and auto
+mode can't review an input a hook changed. `/mezmo:investigate` allows them until your next
+message. To allow them all the time, `claude -p` runs included, add this to
+`~/.claude/settings.json`:
+
+```json
+{
+  "permissions": {
+    "allow": [
+      "mcp__plugin_mezmo_mezmo__open_investigation",
+      "mcp__plugin_mezmo_mezmo__add_investigation_finding",
+      "mcp__plugin_mezmo_mezmo__close_investigation",
+      "mcp__plugin_mezmo_mezmo__reopen_investigation"
+    ]
+  }
+}
+```
+
+If you added the Mezmo MCP server yourself, use its name instead, as in
+`mcp__mezmo__open_investigation`. Mezmo Governance still checks a call you allow.
+
 ## Ledger
 
 The ledger keeps a record of the tool calls Claude Code makes: Mezmo gets one record when each
@@ -617,11 +643,11 @@ session id), and on a finding turns the numbers Claude cites in `cites` into tho
 `calls`, and adds `via_call_id`, the finding call's own `call_id`. The tools hide these fields from
 Claude, and the hook replaces any Claude sends. A number the session didn't give, or one cited
 twice, denies the call with a reason. If the hook fails, the call goes out as Claude wrote it, and
-the tool refuses `cites` with its own message. The hook allows the four calls it rewrites: without
-an allow, auto mode refuses a call whose input a hook changed. Your deny and ask rules still apply
-to them, and Mezmo Governance still decides. The call's ledger end and its line in the governance
-audit log keep the ids of the call as it was approved. After `/compact`, the hook lists the last 40
-numbered calls for Claude again, so Claude can cite an earlier call without running it again.
+the tool refuses `cites` with its own message. The hook never approves these four calls: your own
+permissions decide, and Mezmo Governance still does too. In [auto mode](#auto-mode) they need an
+allow rule. The call's ledger end and its line in the governance audit log keep the ids of the call
+as it was approved. After `/compact`, the hook lists the last 40 numbered calls for Claude again, so
+Claude can cite an earlier call without running it again.
 
 ### References
 
@@ -820,6 +846,7 @@ environment by setting `MEZMO_MCP_URL` in the managed settings' `env`, which win
 | The `mezmo` MCP server fails to connect | No personal access token is saved for the server's environment, or Mezmo rejected it. Run `/mezmo:setup`, then `/reload-plugins` |
 | The Mezmo MCP tools aren't available right after setup | The session started before setup. Run `/reload-plugins`, or start a new session |
 | `/mezmo:investigate` says the investigation tools are not enabled | The `mezmo` MCP server is connected, but the investigation tools are not on in your account's region yet. A new token doesn't change that |
+| Auto mode blocks an investigation call because "a hook changed this call's input" | Allow the four calls the [ledger](#ledger) adds the session to, as in [Auto mode](#auto-mode). You don't need to turn the plugin off |
 | Telemetry checks pass, but nothing shows up in Mezmo | Start a new session, make sure a pipeline has an OpenTelemetry source, and give metrics a minute |
 | Telemetry setup reports conflicting settings | Your settings already send OpenTelemetry somewhere else. Claude Code only exports to one endpoint |
 

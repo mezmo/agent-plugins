@@ -90,12 +90,15 @@ deny. `--port` sets the port (default 8787).
    | --- | --- |
    | Agent Name | `Claude Code on my-laptop` |
    | Description | `Claude Code with the Mezmo plugin` |
-   | Runtime Name | `claude-code`, the adapter folder name |
+   | Runtime Name | `claude_code`, the adapter folder name in snake_case |
    | Version | `2.1.300`, from `claude --version` |
    | Instance ID | `claude-code-my-laptop`, unique per machine |
 
-   The plugins send none of these fields; Mezmo knows the agent by its
-   service account's token.
+   `./mezmo-governance register <agent>` does this step for you with a
+   personal access token, and Claude Code's and Codex's setup do it for
+   theirs: see [Register an agent](#register-an-agent). Steps 2 and 3 are
+   then not needed, as the agent gets the account's default policy.
+   No tool call carries these fields; Mezmo knows the agent by its token.
    `./mezmo-governance doctor` prints these values for each agent on your
    `PATH`.
 2. Give the agent a service account: the form asks for one next. Create one
@@ -195,6 +198,37 @@ belong to no agent. `./mezmo-governance doctor --probe` sends Mezmo the
 test call `doctor:probe` and tells you. Claude Code and Codex differ: their
 governance setup registers an agent for your personal access token and
 turns governance on only once its test call passes.
+
+For every other agent, `register` does the same. Create a personal access
+token for that agent alone, with `access_token:read` (to find your user id),
+`agent:write`, `service_account:read` and `workflow:read` (to check, when you
+register again, which agent the token runs), export it with the URL the
+plugin uses, and run:
+
+```bash
+export MEZMO_GOVERNANCE_URL="https://api.mezmo.com/governance/workflow/authorize"
+export MEZMO_GOVERNANCE_TOKEN="<personal access token>"
+./mezmo-governance register cursor
+./mezmo-governance register langchain --name billing-agent
+```
+
+It sends Mezmo the agent's name, its Runtime Name (`cursor`, `gemini_cli`,
+`langchain`) and an Instance ID, and then one test call. The Instance
+ID is a UUID made from the Runtime Name, your user name and the machine's own
+id (its host name where it has none, as in many containers), so each client on
+each machine has its own, and registering again gives the same one. The
+libraries (`langchain`, `openai-agents`, `claude-agent-sdk`, `mastra`,
+`strands`) need `--name`, the app's name, which is part of the UUID too: two
+apps on one machine are two agents, and `Billing` and `billing` are one. The agent gets the account's default policy; with none, `register`
+stops and says what to ask an admin for. Running it again is safe: it passes
+only when Mezmo shows that the token runs this agent.
+
+A personal access token runs one agent, for good: `register` stops when the
+token already runs another one, so Cursor and Goose need a token each. Mezmo
+refuses policy changes from a token that runs an agent, but the token still
+has its other permissions, and a governed agent can read it. Where that is
+too much, such as an app on a server, use a service account and register the
+agent by hand:
 
 In the console, open Governance in [Mezmo](https://app.mezmo.com) and add
 the agent there, as in step 1 above. Through the API, an administrator
@@ -309,7 +343,7 @@ covers its shell tool and its read tool. Mezmo picks the policy from the
 token's service account, and every agent here may send the same token. So
 when Mezmo has one agent, every installed agent gets its policy. With several,
 an installed agent maps to the Mezmo agents whose Runtime Name is its adapter
-folder name, such as `claude-code`; pass `--agent <name or agent_id>` to use one
+folder name in snake_case, such as `claude_code` (`claude-code` matches too); pass `--agent <name or agent_id>` to use one
 Mezmo agent's policy for all of them. A rule covers a tool when its tool and
 tool space conditions (`eq`, `neq`, `in`, `nin`, or none) match the tool in
 the agent's space and it checks no arguments. Mezmo decides from every
@@ -461,7 +495,7 @@ and the write is still replaced, unseen (see [SECURITY.md](SECURITY.md)).
 ### The mezmo-governance command
 
 `./mezmo-governance help` lists the commands: `agents`, `install`,
-`uninstall`, `setup`, `doctor`, `mock`, `smoke` and `policy`. It needs Python 3.9 or later, and
+`uninstall`, `setup`, `register`, `doctor`, `mock`, `smoke` and `policy`. It needs Python 3.9 or later, and
 Node 22.18+ for the OpenCode and Pi smoke tests.
 
 Every stop prints what failed, what is needed, who can give it and the
@@ -754,6 +788,10 @@ Not every plugin sends only that, and not only to the Governance service:
   span. With `trace_payloads=True` the span also carries the full arguments
   and up to 8,000 characters of the result. The span goes wherever the app's
   OpenTelemetry exporter sends it; see [langchain/README.md](langchain/README.md).
+- `./mezmo-governance register`, and governance setup in Claude Code and Codex,
+  send Mezmo the agent's name, which holds your user name and host name, its
+  Runtime Name and Instance ID, and your Mezmo user id. The Instance ID is a
+  hash: the machine id in it is never sent.
 - Where the agent gives a reason for a call, it goes to Mezmo as
   `tool_call_intent`, which approvers see: Bash's `description` in Claude
   Code and the Claude Agent SDK, `run_shell_command`'s `description` in
