@@ -1203,6 +1203,14 @@ def ledger_refresh(name: str) -> list:
     return [Step(f"update the Ledger copies in {shown(folder)}", (), lambda: agent_setup.copy_ledger_files(name))]
 
 
+def mcp_note(verb: str, name: str) -> None:
+    """After an uninstall, name the Mezmo MCP entry setup wrote, which stays: the agent still sends its token there."""
+    path = agent_setup.agent_mcp.left_entry(name) if verb == "uninstall" else None
+    if path:
+        print(f"note  {name}: the mezmo MCP entry stays in {shown(path)}; delete it there to cut the agent off from the"
+              " Mezmo MCP", flush=True)
+
+
 def change(verb: str, names: list, dry_run: bool, hints: bool = True) -> int:
     """Install or uninstall each agent's hook. hints prints the closing next steps: setup prints its own."""
     failed = False
@@ -1218,6 +1226,7 @@ def change(verb: str, names: list, dry_run: bool, hints: bool = True) -> int:
         if not steps:
             state = "already installed" if verb == "install" else "not installed"
             print(f"ok    {name}: {state}, nothing to change", flush=True)
+            mcp_note(verb, name)
             continue
         print(f"{'plan' if dry_run else verb:<4}  {name}:", flush=True)
         saved: set = set()
@@ -1237,6 +1246,7 @@ def change(verb: str, names: list, dry_run: bool, hints: bool = True) -> int:
             print(f"FAIL  {name}: {error}; run the same command again to finish", flush=True)
             failed = True
             continue
+        mcp_note(verb, name)
         if verb == "install" and installer.next and hints:
             # Not under setup <agent>: an install's next step sets the variables or options setup leaves out,
             # and OpenCode's puts the token on a command line.

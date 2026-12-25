@@ -2563,6 +2563,15 @@ class OtherHookAgentTests(DoctorTestCase):
         self.write(".config/goose/config.yaml",
                    f"plugins: {{{folder}: {{enabled: true}}, /other: {{enabled: false}}}}\nother: {{{folder}: {{enabled: false}}}}\n")
         self.assertEqual(self.doctor().returncode, 0)
+        # Braces in a comment are no setting; a # inside quotes starts no comment.
+        for text, code in (
+            (f"plugins:\n  {folder}: # was: {{{folder}: {{enabled: false}}}}\n    enabled: true\n", 0),
+            (f"plugins: {{ # {{{folder}: {{enabled: false}}}}\n  {folder}: {{enabled: true}}\n}}\n", 0),
+            (f"plugins: {{'/a #1': {{enabled: true}}, {folder}: {{enabled: false}}}}\n", 1),
+        ):
+            with self.subTest(text=text):
+                self.write(".config/goose/config.yaml", text)
+                self.assertEqual(self.doctor().returncode, code)
 
     def test_goose_incomplete_install_fails(self) -> None:
         self.agent("goose", " 1.54.0")

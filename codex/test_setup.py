@@ -1619,6 +1619,8 @@ class OneKeyGovernanceTests(NonInteractiveCase):
         self.assertEqual(code, 0, text)
         self.assertNotIn(admin, text)
         self.assertIn("[experimental: admin-default-policy]", text)
+        # Once, for the registration: reading the agent list registers nothing.
+        self.assertEqual(text.count("Mezmo registered Codex for this token"), 1, text)
         self.assertEqual([(method, path, key) for method, path, key, _ in self.sent if key == admin], [
             ("GET", "/v3/governance/agent", admin), ("GET", "/v3/governance/policy", admin),
             ("POST", "/v3/governance/policy", admin), ("PUT", "/v3/governance/agent/a-1", admin),

@@ -243,7 +243,7 @@ def connect_agent(api_url: str, key: str, send: Http = http, host: str = "",
                 raise OSError(str(error)) from error
             if status == 409 and url.endswith(mezmo_settings.AGENT_PATH):
                 conflicts.append(url)
-            elif status in (200, 201) and url.endswith(mezmo_settings.AGENT_PATH):
+            elif method == "POST" and status in (200, 201) and url.endswith(mezmo_settings.AGENT_PATH):
                 # Said at once: it stays registered if a later step fails.
                 print(f"ok    Mezmo registered {agent[0]} for this token")
             # Every reply loses the key it was sent with, as the hooks' replies do: setup prints a reply's code and
