@@ -1431,6 +1431,10 @@ def grant_problem() -> Optional[str]:
 
 def remove() -> int:
     config = mezmo_settings.read_config() or {}
+    problem = mezmo_settings.removal_problem(config)
+    if problem:
+        print(f"FAIL  {problem}.", file=sys.stderr)
+        return 1
     # With config.json unreadable or gone, the keys are still where this machine keeps them.
     store = config.get("key_store") if config.get("key_store") in mezmo_settings.KEY_STORES else mezmo_settings.best_store()
     try:

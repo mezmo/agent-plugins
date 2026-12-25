@@ -1566,6 +1566,66 @@ class SetupTests(unittest.TestCase):
                 self.assertIn("Nothing was saved or changed on this computer", err)
                 self.assertEqual(tree(self.home), before)
 
+    def test_uninstall_forgets_the_agent_so_the_settings_can_be_removed(self) -> None:
+        # Codex's --remove and /mezmo:remove stop while config.json names an agent: uninstall takes it out.
+        for agent in ("cursor", "droid"):
+            self.save({"key_store": "file"} if agent == "cursor" else self.config(), FAKE_TOKEN)
+            code, out, err = self.setup(agent, "--governance", "off")
+            self.assertEqual(code, 0, out + err)
+        self.assertEqual(mezmo_settings.other_agents(self.config()), ["cursor", "droid"])
+        before = self.config()
+        with contextlib.redirect_stdout(io.StringIO()) as shown:
+            self.assertEqual(cli.main(["uninstall", "cursor", "--dry-run"]), 0, shown.getvalue())
+            self.assertEqual(self.config(), before)
+            self.assertEqual(cli.main(["uninstall", "cursor"]), 0, shown.getvalue())
+        self.assertEqual(self.config(), {**before, "agent_mcp_urls": {"droid": before["agent_mcp_urls"]["droid"]}})
+        # The hook was already deleted by hand: the record still goes.
+        shutil.rmtree(self.home / ".factory")
+        with contextlib.redirect_stdout(io.StringIO()) as shown:
+            self.assertEqual(cli.main(["uninstall", "droid"]), 0, shown.getvalue())
+        self.assertEqual(mezmo_settings.other_agents(self.config()), [])
+
+    def test_one_governance_variable_alone_stops_setup_before_any_write(self) -> None:
+        # The hook keeps to the variables once either is set, so it blocks every call with the other one missing,
+        # governance on or off, while setup said it was done.
+        names = ("MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN")
+        values = {names[0]: "https://api.mezmo.com/governance/workflow/authorize", names[1]: "sts_fake"}
+        self.save({"key_store": "file"}, FAKE_TOKEN)
+        before = tree(self.home)
+        for name, other in (names, names[::-1]):
+            with self.subTest(only=name), mock.patch.dict(os.environ, {name: values[name], other: " "}):
+                code, out, err = self.setup("cursor", "--governance", "off")
+                self.assertEqual(code, 1, out + err)
+                self.assertIn(f"{name} is set and {other} is not", err)
+                self.assertIn("Nothing was saved", err)
+                self.assertNotIn("sts_fake", out + err)
+                self.assertEqual(tree(self.home), before)
+        with mock.patch.dict(os.environ, values):
+            code, out, err = self.setup("cursor", "--governance", "off")
+            self.assertEqual(code, 0, out + err)
+
+    def test_one_governance_variable_alone_does_not_stop_setup_opencode(self) -> None:
+        # OpenCode's service sees none of the shell's variables, so its plugin follows the saved settings.
+        self.patch(cli.doctor, "binary_version", lambda path: (2, 5, 1))
+        self.save({"key_store": "file"}, FAKE_TOKEN)
+        with mock.patch.dict(os.environ, {"MEZMO_GOVERNANCE_TOKEN": "sts_fake"}):
+            code, out, err = self.setup("opencode", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+
+    def test_an_antigravity_event_in_another_case_is_not_added_again(self) -> None:
+        # Antigravity reads its keys in any case, so a second PostToolUse replaced the person's own handlers.
+        self.save({"key_store": "file"}, FAKE_TOKEN)
+        code, out, err = self.setup("antigravity", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+        path = self.home / ".gemini/config/hooks.json"
+        config = {name: {("postToolUse" if event == "PostToolUse" else event): value for event, value in spec.items()}
+                  for name, spec in json.loads(path.read_text()).items()}
+        self.assertIn("postToolUse", json.dumps(config))
+        path.write_text(json.dumps(config))
+        with contextlib.redirect_stdout(io.StringIO()) as shown:
+            self.assertEqual(cli.main(["install", "antigravity"]), 0, shown.getvalue())
+        self.assertEqual(json.loads(path.read_text()), config)
+
     def test_a_malformed_file_beside_the_hook_stops_setup_before_any_write(self) -> None:
         # Setup reads these after it installs, to see whether the agent's hooks are off: broken JSON there stopped it
         # with the token and settings saved and no MCP entry.

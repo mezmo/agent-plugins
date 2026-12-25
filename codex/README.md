@@ -235,7 +235,9 @@ Claude Code plugin. The hooks read a token from the store on each call (about
 only. A store they cannot read gives a warning and counts as no token, so with
 governance on the call is denied.
 
-`--remove` deletes this environment's tokens and `config.json`. If the store
+`--remove` deletes this environment's tokens and `config.json`. It stops
+first if `setup <agent>` set up other agents from that file, which would then
+block every call, and prints the command to uninstall them. If the store
 refuses a delete, it says so, exits 1 and keeps `config.json`, so running it
 again still knows where the tokens are.
 
