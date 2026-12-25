@@ -294,7 +294,7 @@ class SetupTests(unittest.TestCase):
 
     def test_opencode_options_token_must_be_the_ledger_tokens_account(self) -> None:
         # Kept plugin options send governance with their own token, the Ledger gets the saved one: two accounts would
-        # split this agent's tool calls, as for a saved service token (sd:14195). With the Ledger off nothing splits.
+        # split this agent's tool calls, as for a saved service token (sd:14195). A kept token with the Ledger off adds none.
         self.patch(cli, "INSTALLERS", {**cli.INSTALLERS, "opencode": cli.Installer(lambda: None, list, list, "")})
         same = mock.Mock(side_effect=mezmo_setup.SetupError("the two tokens are in two accounts"))
         self.patch(mezmo_setup, "same_account", same)
@@ -317,6 +317,39 @@ class SetupTests(unittest.TestCase):
                     self.assertEqual(same.call_args.args[1:3], (FAKE_TOKEN, "sts_fake-service-token-0009"))
                     self.assertIn("in two accounts", err)
                     self.assertIn("MEZMO_GOVERNANCE_TOKEN", err)
+                    self.assertEqual(tree(self.home), before)
+
+    def test_any_agents_setup_checks_opencodes_own_token(self) -> None:
+        # The saved token and the Ledger switch are shared: another agent's setup that replaces the token, or turns
+        # the Ledger on, splits OpenCode's calls just the same. A new token is checked with the Ledger off too: it
+        # is saved before the switch, and a later run can turn the Ledger on.
+        stand_in = cli.Installer(lambda: None, list, list, "")
+        self.patch(cli, "INSTALLERS", {**cli.INSTALLERS, "opencode": stand_in, "cursor": stand_in})
+        same = mock.Mock(side_effect=mezmo_setup.SetupError("the two tokens are in two accounts"))
+        self.patch(mezmo_setup, "same_account", same)
+        path = self.home / MCP_FILES["opencode"]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        elsewhere = "https://mcp.mezmo.com/mcp"
+        for agent, saved, ledger, recorded, refused in (
+                ("cursor", None, "on", self.url, True), ("cursor", FAKE_TOKEN, "on", self.url, True),
+                ("cursor", None, "off", self.url, True), ("opencode", None, "off", self.url, True),
+                ("cursor", FAKE_TOKEN, "off", self.url, False), ("cursor", None, "on", elsewhere, False),
+                ("cursor", None, "on", None, False)):
+            with self.subTest(agent=agent, saved=bool(saved), ledger=ledger, recorded=recorded):
+                mezmo_settings._cached_key.cache_clear()
+                shutil.rmtree(self.home)
+                path.parent.mkdir(parents=True)
+                urls = {"opencode": recorded} if recorded else {}
+                self.save({"key_store": mezmo_settings.KEY_FILE, "agent_mcp_urls": urls}, saved)
+                path.write_text(json.dumps({"plugins": [{"package": "./mezmo-governance", "options": {
+                    "MEZMO_GOVERNANCE_URL": f"http://{self.host}/governance/workflow/authorize",
+                    "MEZMO_GOVERNANCE_TOKEN": "sts_fake-service-token-0009"}}]}))
+                before = tree(self.home)
+                self.typed[:] = [] if saved else [FAKE_TOKEN]
+                code, out, err = self.setup(agent, "--governance", "off", "--ledger", ledger)
+                self.assertEqual(code, 1 if refused else 0, out + err)
+                if refused:
+                    self.assertIn("in two accounts", err)
                     self.assertEqual(tree(self.home), before)
 
     def test_opencode_options_with_no_usable_token_are_refused(self) -> None:

@@ -403,12 +403,23 @@ def opencode_kept_options(path: Path, data: dict) -> List[dict]:
     return kept
 
 
-def check_opencode_account(base: str, token: str, send: Callable) -> None:
-    """Kept plugin options send Governance with their own token, while the Ledger gets the saved one: both must be in
-    one account, as check_governance_key asks of a saved service token. Raises SetupError, SettingsError or OSError."""
-    path, data = agent_mcp.json_config("opencode")
+def check_opencode_account(agent: str, config: dict, base: str, host: str, token: str, send: Callable) -> None:
+    """Kept plugin options send OpenCode's Governance with their own token, while its Ledger gets the saved one: both
+    must be in one account, as check_governance_key asks of a saved service token. Every agent's setup asks, as the
+    saved token and the Ledger switch are shared. Raises SetupError, SettingsError or OSError."""
+    if agent != "opencode" and not same_environment(
+            mezmo_agent_ledger.recorded_url(config, "opencode"), host, True):
+        return  # OpenCode was not set up here, so it sends no Ledger record with this token.
+    try:
+        path, data = agent_mcp.json_config("opencode")
+    except mezmo_settings.SettingsError:
+        if agent == "opencode":
+            raise
+        return  # OpenCode can't read it either, and another agent's setup need not wait for that.
     for options in opencode_kept_options(path, data):
         value = doctor.opencode_value(options.get("MEZMO_GOVERNANCE_TOKEN"))
+        if opencode_token_problem(value, path):
+            continue  # No token: OpenCode blocks every call. Its own setup refused before this.
         named = doctor.opencode_file(value, path)
         found = bare_token(named.read_text() if named else str(value))
         setup_output.keep_secret(found)
@@ -569,8 +580,7 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
         else:
             mezmo_setup.check_ledger(base + mezmo_settings.LEDGER_PATH, token, send)
             print(f"ok    the Ledger took the personal access token for {host}")
-        if agent == "opencode" and not ledger_off:
-            check_opencode_account(base, token, send)
+            check_opencode_account(agent, config, base, host, token, send)
         governance = options.governance
         if governance is None:
             governance = was_on or (interactive and ask_yes(
