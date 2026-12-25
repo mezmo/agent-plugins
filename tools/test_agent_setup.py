@@ -223,7 +223,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(code, 0, out + err)
         text = " ".join(err.split())
         self.assertIn("Ledger (Cursor)", text)
-        self.assertIn("setup cursor --ledger off", text)
+        self.assertIn(f"setup cursor --mcp-url {self.url} --governance off --ledger off", text)
         self.assertNotIn("Ledger (Claude Code, Codex)", text)
 
     def test_a_comment_after_gooses_header_keeps_the_entry_setups(self) -> None:
@@ -1607,6 +1607,8 @@ class SetupTests(unittest.TestCase):
     def test_the_test_call_names_the_agent_set_up(self) -> None:
         # Setup and register build it with Codex's hook: Mezmo got a codex_hook call from Cursor. The table in
         # docs/protocol.md says what each agent's own plugin sends.
+        # The test call writes a session: the hook read its default folder from HOME when it was first imported.
+        os.environ["MEZMO_GOVERNANCE_STATE_DIR"] = str(self.scratch / "sessions")
         rows = re.findall(r"^\| [^|]+ \| `(\w+)`,[^|]* \| `(\w+)` \|", (cli.REPO / "docs/protocol.md").read_text(), re.M)
         runtimes = [agent.namespace for agent in cli.AGENTS.values()] + [name for _, name in cli.SDK_RUNTIMES.values()]
         self.assertEqual(sorted(name for name, _ in rows), sorted(runtimes))
