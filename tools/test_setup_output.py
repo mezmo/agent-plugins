@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -27,6 +28,16 @@ LEDGER_FIELDS = {
     "access": "tool", "entity_id": "tool", "entity_type": "tool", "event": "tool", "target": "tool",
     "tool_name": "tool", "tool_namespace": "tool", "duration_ms": "tool", "exit_status": "tool",
     "agent": "agent", "application": "agent", "internal": "agent", "intent_source": "agent", "extra": "agent",
+}
+
+# What the notice must say of each kind, written out here: read from LEDGER_SENDS, a wrong sentence there would pass.
+SAID = {
+    "arguments": "the full arguments of every tool call, not only Bash and MCP",
+    "output": "its output only for the tools setup lists (the Mezmo MCP by default)",
+    "message": "the tool name and the first 80 characters of its command",
+    "ids": "the session and call ids",
+    "tool": "the tool, what it reads or writes, and whether and how it ended",
+    "agent": "the agent and plugin names",
 }
 
 
@@ -112,7 +123,28 @@ class NoticeTests(unittest.TestCase):
                 self.assertTrue({"arguments", "output", "message", "session_id"} <= sent, sent)
                 self.assertEqual(sent - set(LEDGER_FIELDS), set())
                 for key in sent:
-                    self.assertIn(so.LEDGER_SENDS[LEDGER_FIELDS[key]], text, key)
+                    self.assertIn(SAID[LEDGER_FIELDS[key]], text, key)
+
+    def test_a_failure_an_admin_must_fix_names_the_admin(self) -> None:
+        # setup <agent> and Codex's setup both print admin_request's lines on stderr (codex/mezmo_settings.py).
+        import agent_setup  # noqa: F401 - puts codex/ on sys.path
+        import mezmo_settings
+
+        check = mezmo_settings.AgentCheck(False, "no default policy", mezmo_settings.ASK_DEFAULT_POLICY)
+        asked = mezmo_settings.admin_request(check, "mezmo.example.test", ("cursor", "id"))
+
+        def handler(lines: list) -> int:
+            print("\n".join(["FAIL  no default policy", *lines]), file=sys.stderr)
+            return 1
+
+        for lines, who in ((asked, so.WHO_ADMIN), ([], so.WHO_YOU)):
+            with self.subTest(who=who):
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    so.run_json("setup cursor", lambda: handler(lines), so.Stop("x", "the cause fixed", so.WHO_YOU, "again"))
+                stop = json.loads(out.getvalue())
+                self.assertEqual((stop["who"], stop["failed"], stop["nextStep"]), (who, "no default policy", "again"))
+                self.assertEqual("a default policy for agents" in stop["needs"], bool(lines), stop)
 
     def test_setup_agent_prints_its_own_notice(self) -> None:
         out = io.StringIO()
