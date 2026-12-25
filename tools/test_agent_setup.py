@@ -456,6 +456,29 @@ class SetupTests(unittest.TestCase):
                 if refused:
                     self.assertEqual(tree(self.home), held)
 
+    def test_the_account_check_asks_for_a_personal_token_as_one(self) -> None:
+        # The README gives an agent its own personal access token: asked about as a service token, one that sees
+        # more than one account was refused, and the message named the wrong kind of token.
+        self.patch(cli, "INSTALLERS", {**cli.INSTALLERS, "opencode": cli.Installer(lambda: None, list, list, "")})
+        path = self.home / MCP_FILES["opencode"]
+        path.parent.mkdir(parents=True)
+        for theirs, refused in (("alpha", False), ("beta", True)):
+            with self.subTest(theirs=theirs):
+                self.save({"key_store": mezmo_settings.KEY_FILE}, FAKE_TOKEN)
+                path.write_text(json.dumps({"plugins": [{"package": "./mezmo-governance", "options": {
+                    "MEZMO_GOVERNANCE_URL": f"http://{self.host}/governance/workflow/authorize",
+                    "MEZMO_GOVERNANCE_TOKEN": "sta_fake-own-token-0012"}}]}))
+                asked = mock.Mock(side_effect=lambda url, key, kind, send: theirs if key.startswith("sta_fake-own")
+                                  else "alpha")
+                self.patch(mezmo_setup, "key_account", asked)
+                before = tree(self.home)
+                code, out, err = self.setup("opencode", "--governance", "off", "--ledger", "on")
+                self.assertEqual(code, 1 if refused else 0, out + err)
+                self.assertEqual({call.args[2] for call in asked.call_args_list}, {mezmo_settings.PAT})
+                if refused:
+                    self.assertIn("two accounts", err)
+                    self.assertEqual(tree(self.home), before)
+
     def test_the_account_check_reads_the_token_saved_with_the_default_port(self) -> None:
         # Keys are saved under the host as written, so :443 has its own: OpenCode's Ledger sends that one, and the
         # check took Cursor's, which matched OpenCode's option, and passed.

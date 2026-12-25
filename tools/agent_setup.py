@@ -458,12 +458,15 @@ def check_opencode_account(agent: str, config: dict, base: str, host: str, token
         setup_output.keep_secret(found)
         if found == token:
             continue
+        # README.md gives an agent its own personal access token, which Mezmo finds the account of another way.
+        own = mezmo_settings.PAT if found.startswith("sta_") else mezmo_settings.GOVERNANCE
         try:
-            if kind == mezmo_settings.PAT:
+            if (kind, own) == (mezmo_settings.PAT, mezmo_settings.GOVERNANCE):
                 mezmo_setup.same_account(base, token, mezmo_setup.check_key(found), send)
             elif mezmo_setup.key_account(base, token, kind, send) != \
-                    mezmo_setup.key_account(base, mezmo_setup.check_key(found), kind, send):
-                raise mezmo_setup.SetupError("it and the service token saved for its Ledger are in two accounts")
+                    mezmo_setup.key_account(base, mezmo_setup.check_key(found), own, send):
+                raise mezmo_setup.SetupError(
+                    f"it and the {mezmo_setup.KEY_NAME[kind]} saved for its Ledger are in two accounts")
         except mezmo_setup.SetupError as error:
             raise mezmo_setup.SetupError(
                 f"OpenCode's plugin options in {path} send Mezmo Governance their own token: {error}. Remove"
