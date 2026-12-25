@@ -127,6 +127,10 @@ function firstLine(text: string): string {
 
 function sortedJson(value: unknown): string {
   return JSON.stringify(value, (_key, item) => {
+    // An Error's own fields are not enumerable: it would render as "{}".
+    if (item instanceof Error) {
+      return { message: item.message, name: item.name };
+    }
     if (item && typeof item === "object" && !Array.isArray(item)) {
       return Object.fromEntries(Object.keys(item).sort().map((key) => [key, (item as Record<string, unknown>)[key]]));
     }

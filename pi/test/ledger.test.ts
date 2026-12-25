@@ -182,6 +182,15 @@ test("record sends no output for a call that gave none", async () => {
   }
 });
 
+test("a kept output that is or holds an Error keeps its name and message", () => {
+  const error = new TypeError("no such file");
+  const shown = '{"message":"no such file","name":"TypeError"}';
+  for (const [response, output] of [[error, shown], [{ cause: error }, `{"cause":${shown}}`]]) {
+    const event = ledgerEvent({ ...CALL, kind: "failed", response, keepOutputFor: ["read"] }) as { extra: Record<string, unknown> };
+    assert.equal(event.extra.output, output);
+  }
+});
+
 test("record sends nothing with the Ledger off, no settings or no key", async () => {
   const { server, port, seen } = await standIn(202);
   try {
