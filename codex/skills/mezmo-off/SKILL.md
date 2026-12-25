@@ -7,8 +7,7 @@ description: Turn Mezmo Governance off for the Mezmo environment Codex uses, or 
 
 Only the person may take protection away. Never run these commands yourself, inside or outside the
 sandbox, and never edit `~/.mezmo` or Codex's `config.toml` to the same effect. The sandbox can't
-write `~/.mezmo/config.json` anyway, and without a terminal setup refuses the change and saves
-nothing.
+write `~/.mezmo/config.json` anyway, but outside it setup asks nothing before it saves.
 
 Unless the user already said, ask which one: governance (the default) or the ledger. Then ask them
 to run the command in their own terminal, outside Codex:
