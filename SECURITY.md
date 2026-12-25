@@ -54,7 +54,9 @@ Known limits, not vulnerabilities:
 - The token sits in the agent's environment or settings, or, for the Claude
   Code and Codex plugins, in the system key store or a file under
   `~/.mezmo/keys`, so a governed agent that can read it can call Mezmo with
-  it. Give the agent's service account
+  it. A personal access token used with `./mezmo register` keeps
+  its other permissions; Mezmo refuses only its policy changes once it runs
+  an agent. Give a service account
   no write access to policies or agents, and keep `MEZMO_GOVERNANCE_ADMIN_KEY`,
   which `./mezmo policy` uses, out of the agents' environment.
 - With a `MEZMO_EXPERIMENTAL` flag, setup and `policy apply` assign a
@@ -95,7 +97,11 @@ has the details and these exceptions:
 - Claude Code's opt-in telemetry and once-per-session ingestion key check.
 - The LangChain middleware's OpenTelemetry span.
 - Strands' ledger, when you enable it: tool identity, timestamps, the
-  linked policy decision and outcomes, not inputs or output. Its
+  linked policy decision and outcomes. Arguments go only with
+  `record_arguments`, and results only for the tools in `keep_output_for`.
+  Calls to Mezmo's own MCP server, when you pass its client, go with both.
+  What the agent writes in an investigation goes only with `record_steps`.
+  Later calls carry the ids of Mezmo Insights and Memory records it read. Its
   `sync_catalog` sends the names, descriptions and input schemas of your MCP
   tools to `/v3/governance/catalog`, not call arguments. Its governance
   check sends each call's arguments, as the other plugins do.

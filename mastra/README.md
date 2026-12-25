@@ -24,6 +24,20 @@ export MEZMO_GOVERNANCE_URL="https://api.mezmo.com/governance/workflow/authorize
 export MEZMO_GOVERNANCE_TOKEN="<service account token>"
 ```
 
+An admin can register the app's agent for a service account, with a policy, as
+in [Register an agent](../README.md#register-an-agent), so the app does not
+depend on any one person's account. For local development only, a personal
+access token made for this app alone can register it instead, once, from the
+repository root, with that token exported:
+
+```bash
+./mezmo register mastra --name <app>
+```
+
+`<app>` is the app's name, and tells it from your other apps on this machine.
+A personal access token stops working when its owner revokes it, and then the app's governed
+tool calls are blocked.
+
 ```typescript
 import { Agent } from "@mastra/core/agent";
 import { mezmoGovernanceHooks } from "./mezmo-governance.ts";

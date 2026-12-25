@@ -486,3 +486,26 @@ because the hook got neither the URL nor the token (see [copilot/](../copilot/RE
 LangChain, the OpenAI Agents SDK and the Python Claude Agent SDK,
 [examples/check.sh](../examples/) runs a real agent and fails if the gate lets
 the wrong tool run.
+
+### Claude Code's investigation calls
+
+The Claude Code ledger hook changes the input of `open_investigation`,
+`add_investigation_finding`, `close_investigation` and `reopen_investigation`
+calls, and never approves one. Checked on 2026-12-22 with Claude Code 2.1.340,
+`claude -p`, a stand-in Mezmo MCP server and a stand-in ledger. The run opened
+an investigation, made one call and cited it in a finding:
+
+| Mode | Tools allowed | Someone to answer prompts | Result |
+| --- | --- | --- | --- |
+| Manual | no | yes | prompts for each call, then runs with the session and the cited call |
+| Manual | no | no | refused, as any MCP tool is |
+| Manual | by a rule | yes | runs with both, no prompt for the investigation calls |
+| Auto | by a rule | yes or no | runs with both, no prompt |
+| Auto | by a skill's `allowed-tools` | no | runs with both, no prompt |
+| Auto | no | yes or no | blocked: auto mode can't review an input a hook changed |
+
+With governance on too, against `tools/mock_governance.py`, a policy deny
+blocked the finding even with a rule allowing the tool.
+
+Not checked: `close_investigation` and `reopen_investigation`, which take the
+same path, an interactive terminal session, and Mezmo's own server.

@@ -55,7 +55,10 @@ unchanged.
 
 The Claude Code and Codex plugins differ: they send the personal access token
 their setup saved, for which setup registers an agent with no policy, so Mezmo
-applies the account's default policy.
+applies the account's default policy. `./mezmo register <agent>`
+does the same for the other plugins, with the token in
+`MEZMO_GOVERNANCE_TOKEN`: `POST /v3/governance/agent` with `name`,
+`runtime_name`, `instance_id` and `user_id`.
 
 ## Authorize request
 
@@ -92,6 +95,8 @@ Rules:
   runtime's session, conversation, or thread id. Optional `investigation_id`
   is the Mezmo investigation the session holds; the Claude Code and Codex
   plugins send it while the session holds one and leave it out otherwise.
+  The Strands plugin does the same, or sends the `investigation_id` it was set
+  up with.
   Mezmo answers HTTP 400 to any other `scope` field, and to an
   `investigation_id` that is not a 24-character hex id.
 - `origin.kind` names the plugin. `origin.reason` is the event name. Optional
@@ -264,7 +269,7 @@ The table lists the pieces before `#<digest>`.
 | OpenAI Agents SDK | `openai_agents`, `RunConfig.group_id`, the run's trace id, or one random id per `MezmoGovernance` instance; `call_id`, or a random id when it is missing | `openai_agents_guardrail` | `openai_agents`, the MCP server's `name`, or the SDK tool namespace |
 | Mastra | `mastra`, `threadId` or workflow `runId`, `toolCallId` or a random id when it is missing | `mastra_hooks` | `mastra` |
 | Claude Agent SDK | `claude_agent_sdk`, `session_id`, `tool_use_id` or a random id when it is missing | `claude_agent_sdk_hooks` | `claude_agent_sdk`, or MCP server from `mcp__<server>__<tool>` |
-| Strands | `strands`, a `strands-<random>` session id, `<toolUseId>:<random>`: each execution attempt gets a new id, so a retry opens a new decision | `strands_middleware` | `strands`, or the namespace you map the tool to in `tool_namespaces` |
+| Strands | `strands`, a `strands-<random>` session id, `<toolUseId>:<random>`: each execution attempt gets a new id, so a retry opens a new decision | `strands_middleware` | `strands`, `mezmo` for the tools of the client passed as `mezmo_mcp`, or the namespace you map the tool to in `tool_namespaces` |
 
 MCP tool names of the form `mcp__<server>__<tool>` split into namespace
 `<server>` and name `<tool>`. Arguments are never rewritten.

@@ -664,7 +664,7 @@ class GetStartedTests(unittest.TestCase):
         codex = (self.REPO / "codex" / "mezmo_setup.py").read_text(encoding="utf-8")
         self.assertIn("mezmo_settings.ask_hidden(", codex)
         source = (ROOT / "scripts" / "mezmo_settings.py").read_text(encoding="utf-8")
-        self.assertIn('request = {"name": name, "instance_id": instance_id}', source)
+        self.assertIn('request = {"name": name, "runtime_name": runtime, "instance_id": instance_id}', source)
         self.assertNotIn('request["policy_id"]', source)
 
 
@@ -725,6 +725,20 @@ class CredentialDocsTests(unittest.TestCase):
                       self.flat(ROOT.parent / "codex" / "skills" / "mezmo-setup" / "SKILL.md"))
         self.assertIn("`Governance for <host> sends: the personal access token`",
                       self.flat(ROOT / "skills" / "test" / "SKILL.md"))
+
+
+class RemoveSkillTests(unittest.TestCase):
+    def test_it_pre_approves_only_the_commands_it_runs(self) -> None:
+        _, front, body = (ROOT / "skills" / "remove" / "SKILL.md").read_text(encoding="utf-8").split("---\n", 2)
+        allowed = [line.strip()[2:] for line in front.splitlines() if line.strip().startswith("- ")]
+        script = 'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/'
+        self.assertEqual(allowed, [
+            f'Bash({script}mezmo_setup.py" remove*)',
+            f'Bash({script}claude_code_otel.py" remove*)',
+            f'Bash({script}claude_code_otel.py" status)',
+        ])
+        ran = set(re.findall(r'scripts/(\w+\.py)" (\w+)', body))
+        self.assertEqual(ran, set(re.findall(r'scripts/(\w+\.py)" (\w+)', front)))
 
 
 class InvestigateSkillTests(unittest.TestCase):

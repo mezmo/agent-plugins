@@ -1,4 +1,5 @@
 import asyncio
+import atexit
 import importlib.util
 import json
 import threading
@@ -17,7 +18,12 @@ from strands.plugins import Plugin
 from strands.tools.mcp import MCPAgentTool
 from mcp.types import Tool as MCPTool
 
-from mezmo_strands import CatalogSyncError, MezmoStrands
+from mezmo_strands import CatalogSyncError, MezmoStrands, outbox
+
+
+def setUpModule():
+    # These tests' servers are gone when the process ends, so there is nobody to send kept events to.
+    atexit.unregister(outbox.flush_at_exit)
 
 
 class OneCall(Model):
@@ -49,15 +55,18 @@ class OneCall(Model):
 
 
 @contextmanager
-def server(verdict="allow", audit_status=202, audit_body=None, catalog_status=202, denied_pairs=()):
-    requests = []
+def server(verdict="allow", audit_status=202, audit_body=None, catalog_status=202, denied_pairs=(), audit_replies=()):
+    """``audit_replies`` are (status, body, headers) for the first Ledger requests, before ``audit_status``."""
+    requests, first_replies = [], list(audit_replies)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
-        def reply(self, status, content):
+        def reply(self, status, content, headers=None):
             self.send_response(status)
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
             self.send_header("Content-Type", "application/json")
             if status == 302:
                 self.send_header("Location", "/must-not-follow")
@@ -68,7 +77,7 @@ def server(verdict="allow", audit_status=202, audit_body=None, catalog_status=20
             data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.append((self.command, self.path, self.headers.get("Authorization"), data))
             if self.path == "/v1/audit/events":
-                self.reply(audit_status, audit_body or {})
+                self.reply(*(first_replies.pop(0) if first_replies else (audit_status, audit_body or {})))
                 return
             if self.path == "/v3/governance/catalog":
                 self.reply(catalog_status, {})
@@ -178,12 +187,23 @@ class PluginTest(unittest.TestCase):
         records = self.audit(requests)
         self.assertEqual([r["event"] for r in records], ["agent.tool_call.started", "agent.tool_call.ran"])
         self.assertEqual([r["investigation_id"] for r in records], ["a" * 24] * 2)
+        # Mezmo refuses Ledger events from an application name it does not know.
+        self.assertEqual({r["application"]["name"] for r in records}, {"mezmo-strands-plugin"})
         self.assertFalse(any("incident_key" in r["extra"] for r in records))
         self.assertEqual({r["extra"]["call_id"] for r in records}, {payload["decision_id"]})
         self.assertEqual({r["extra"]["decision_id"] for r in records}, {payload["decision_id"]})
         self.assertNotIn("private tool output", json.dumps(records))
         self.assertNotIn("rewritten", json.dumps(records))
         self.assertTrue(all(q[2] == "Token ledger-key" for q in requests[1:]))
+
+    def test_governance_scope_names_the_investigation_only_when_one_is_set(self):
+        for options in ({"investigation_id": "a" * 24}, {}):
+            with self.subTest(options=options):
+                runs, requests = self.run_agent(**options)
+                self.assertEqual(runs, ["sandbox"])
+                scope = requests[0][3]["scope"]
+                # The whole scope: a null investigation_id is not the same as none.
+                self.assertEqual(scope, {"kind": "single", "session_id": scope["session_id"], **options})
 
     def test_prior_wrapper_replacement_is_the_call_governed_and_recorded(self):
         for verdict, expected_runs, expected_outcomes in (
@@ -341,8 +361,21 @@ class PluginTest(unittest.TestCase):
             asyncio.run(plugin.sync_catalog(agent))
         wire.call_tool_async.assert_not_awaited()
 
+    def test_mcp_url_variable_selects_the_deployment(self):
+        for url, base in (
+            (None, "https://api.mezmo.com"),
+            ("https://mcp.use.dev.mezmo.it/mcp", "https://api.use.dev.mezmo.it"),
+            ("https://mcp.logs.example.com/mcp", "https://api.logs.example.com"),
+            ("https://mcp.logs.example.com:8443/mcp", "https://api.logs.example.com:8443"),
+        ):
+            env = {"MEZMO_PERSONAL_ACCESS_TOKEN": "test", **({"MEZMO_MCP_URL": url} if url else {})}
+            with self.subTest(url=url), patch.dict("os.environ", env, clear=True):
+                self.assertEqual(MezmoStrands.from_env(ledger=True)._base, base)
+
     def test_configuration_fails_early(self):
         for endpoint in ("https://example.net/mcp", "http://mcp.use.dev.mezmo.it/mcp",
+                         "http://mcp.logs.example.com/mcp", "https://mcp.example/mcp",
+                         "https://mcp..example.com/mcp", "https://api.mezmo.com/mcp",
                          "https://mcp.mezmo.com/mcp?token=secret", "https://x@mcp.mezmo.com/mcp"):
             with self.subTest(endpoint=endpoint), self.assertRaises(ValueError):
                 MezmoStrands(mcp_url=endpoint, ledger_token="test")

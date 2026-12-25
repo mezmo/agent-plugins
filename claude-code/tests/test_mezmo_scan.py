@@ -22,7 +22,7 @@ import mezmo_env  # noqa: E402,F401  (puts scripts/ on sys.path and isolates HOM
 import mezmo_scan as scan  # noqa: E402
 import mezmo_setup as setup  # noqa: E402
 
-SECRETS = ("sk-live-0d1e2a3d4b5e6e7f", "TOPSECRETBEARER", "hunter2-password", "AKIAEXAMPLESECRETKEY")
+SECRETS = ("sk_test_EXAMPLE", "YOUR_BEARER_TOKEN", "YOUR_PASSWORD", "AKIAEXAMPLE")
 # What the scan may run, written out here, not read from the module: widening ALLOWED_COMMANDS fails this test.
 READ_ONLY = {
     "kubectl config current-context",
@@ -98,13 +98,13 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual((docker["status"], docker["running"], docker["containers"]), ("found", 2, ["api", "db"]))
 
     def test_a_failed_command_is_an_error_with_its_exit_code_never_its_output(self) -> None:
-        leak = "echo 'Cannot connect: token=hunter2-password' >&2\necho hunter2-password\nexit 1\n"
+        leak = "echo 'Cannot connect: token=YOUR_PASSWORD' >&2\necho YOUR_PASSWORD\nexit 1\n"
         self.machine.tool("docker", leak)
         result = self.machine.scan()
         docker = result["scan"]["docker"]
         self.assertEqual(docker["status"], "error")
         self.assertIn("exited 1", docker["detail"])
-        self.assertNotIn("hunter2-password", json.dumps(result) + scan.summary(result))
+        self.assertNotIn("YOUR_PASSWORD", json.dumps(result) + scan.summary(result))
 
     def test_missing_tools_are_reported_absent_and_the_scan_still_succeeds(self) -> None:
         result = self.machine.scan()
@@ -149,14 +149,14 @@ class ProbeTests(unittest.TestCase):
             [default]
             region = us-east-1
             [profile dev]
-            aws_secret_access_key = AKIAEXAMPLESECRETKEY
+            aws_secret_access_key = AKIAEXAMPLE
             [sso-session corp]
             """, home=True)
-        self.machine.file(".aws/credentials", "[leaked]\naws_secret_access_key = AKIAEXAMPLESECRETKEY\n", home=True)
+        self.machine.file(".aws/credentials", "[leaked]\naws_secret_access_key = AKIAEXAMPLE\n", home=True)
         self.machine.file(".config/gcloud/configurations/config_default", "[core]\naccount = me@example.test\n",
                           home=True)
         self.machine.file(".config/gcloud/configurations/config_staging", "", home=True)
-        self.machine.file(".azure/azureProfile.json", '{"subscriptions": [{"name": "hunter2-password"}]}', home=True)
+        self.machine.file(".azure/azureProfile.json", '{"subscriptions": [{"name": "YOUR_PASSWORD"}]}', home=True)
         read = []
         real = scan.read_text
         with patch.object(scan, "read_text", side_effect=lambda path: read.append(path.name) or real(path)):
@@ -183,8 +183,8 @@ class ProbeTests(unittest.TestCase):
             exporters:
               otlphttp:
                 headers:
-                  authorization: Bearer TOPSECRETBEARER
-                  api_key: sk-live-0d1e2a3d4b5e6e7f
+                  authorization: Bearer YOUR_BEARER_TOKEN
+                  api_key: sk_test_EXAMPLE
             service:
               pipelines:
                 logs:
@@ -198,7 +198,7 @@ class ProbeTests(unittest.TestCase):
             type = "kubernetes_logs"
             [sinks.out]
             type = "http"
-            auth.password = "hunter2-password"
+            auth.password = "YOUR_PASSWORD"
             """)
         m.file("etc/fluent-bit/fluent-bit.conf", """\
             [INPUT]
@@ -208,13 +208,13 @@ class ProbeTests(unittest.TestCase):
                 Name   systemd
             [OUTPUT]
                 Name   http
-                Http_Passwd hunter2-password
+                Http_Passwd YOUR_PASSWORD
             """)
         m.file("opt/homebrew/etc/vector/vector.yaml", """\
             sources:
               my_journal:
                 type: journald
-                password: hunter2-password
+                password: YOUR_PASSWORD
               demo:
                 type: "demo_logs"
             sinks:

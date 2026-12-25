@@ -66,8 +66,18 @@ cp goose/hooks/hooks.json ~/.agents/plugins/mezmo-governance/hooks/
 
 ```bash
 export MEZMO_GOVERNANCE_URL="https://api.mezmo.com/governance/workflow/authorize"
-export MEZMO_GOVERNANCE_TOKEN="<service account token>"
+export MEZMO_GOVERNANCE_TOKEN="<personal access token>"
 ```
+
+   Then register the agent once, from the repository root, in the same shell:
+
+```bash
+./mezmo register goose
+```
+
+   Use a personal access token made for Goose alone. With a service
+   account token, an admin registers the agent instead. See
+   [Register an agent](../README.md#register-an-agent).
 
    Hook commands inherit Goose's environment. They run with `sh -c`, and
    Goose sets `PLUGIN_ROOT` to the plugin folder.

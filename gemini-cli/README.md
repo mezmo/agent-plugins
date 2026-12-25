@@ -82,8 +82,18 @@ cp gemini-cli/mezmo_governance_hook.py ~/.gemini/hooks/
 
 ```bash
 export MEZMO_GOVERNANCE_URL="https://api.mezmo.com/governance/workflow/authorize"
-export MEZMO_GOVERNANCE_TOKEN="<service account token>"
+export MEZMO_GOVERNANCE_TOKEN="<personal access token>"
 ```
+
+   Then register the agent once, from the repository root, in the same shell:
+
+```bash
+./mezmo register gemini-cli
+```
+
+   Use a personal access token made for Gemini CLI alone. With a service
+   account token, an admin registers the agent instead. See
+   [Register an agent](../README.md#register-an-agent).
 
 4. Run `/hooks panel` and check that both hooks are listed and enabled. Gemini
    CLI warns about a project hook whose name or command changed until you

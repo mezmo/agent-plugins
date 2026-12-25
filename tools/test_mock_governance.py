@@ -230,6 +230,7 @@ class SetupAgainstTheMockTests(unittest.TestCase):
             registered = [agent for agent in state["agents"] if agent.get("instance_id")]
             self.assertEqual(len(registered), 1)
             self.assertEqual(registered[0]["user_id"], mock_governance.USER_ID)
+            self.assertEqual(registered[0]["runtime_name"], "codex")
             # The hook sends the personal access token, and the mock denies Bash.
             hook = subprocess.run([sys.executable, str(CODEX_HOOK)], input=json.dumps(event("Bash", "w1")), env=env,
                                   capture_output=True, text=True, timeout=60)
