@@ -210,7 +210,7 @@ class DoctorTestCase(unittest.TestCase):
         }
         base.update(
             {
-                "HOME": str(self.home),
+                "HOME": str(self.home), "USERPROFILE": str(self.home),
                 "PATH": f"{self.bin}:/usr/bin:/bin",
                 "NO_PROXY": "*",
                 "MEZMO_GOVERNANCE_URL": self.stub.url,
@@ -322,7 +322,7 @@ class SettingsTests(DoctorTestCase):
         import mezmo_settings
 
         env = {key: value for key, value in os.environ.items() if not key.startswith("MEZMO_")}
-        with mock.patch.dict(os.environ, {**env, "HOME": str(self.home)}, clear=True), \
+        with mock.patch.dict(os.environ, {**env, "HOME": str(self.home), "USERPROFILE": str(self.home)}, clear=True), \
                 contextlib.redirect_stderr(io.StringIO()):
             mezmo_settings._cached_key.cache_clear()
             with self.assertRaises(mezmo_settings.SettingsError) as hook:
@@ -700,7 +700,7 @@ def isolated_report(checks: tuple = (), as_json: bool = True) -> Any:
     home = tempfile.mkdtemp()
     try:
         shell = {key: value for key, value in os.environ.items() if not key.startswith(SHELL_SETTINGS)}
-        with mock.patch.dict(os.environ, {**shell, "HOME": home}, clear=True):
+        with mock.patch.dict(os.environ, {**shell, "HOME": home, "USERPROFILE": home}, clear=True):
             return doctor.Report(checks, as_json=as_json)
     finally:
         shutil.rmtree(home)
@@ -2535,6 +2535,10 @@ class OtherHookAgentTests(DoctorTestCase):
             (".config/goose/settings.json", json.dumps({"disabledPlugins": ["mezmo-governance"]}), "disabledPlugins"),
             (".config/goose/config.yaml", f"GOOSE_MODE: auto\nplugins:\n  {folder}:\n    enabled: false\n  /other:\n    enabled: true\n", "enabled: false"),
             (".config/goose/config.yaml", f"plugins:\n  '{folder}': {{enabled: false}}\n", "enabled: false"),
+            # A comment after the map's key, after the plugin's, or on its own line changes nothing in YAML.
+            (".config/goose/config.yaml", f"plugins: # mine\n  {folder}:\n    enabled: false\n", "enabled: false"),
+            (".config/goose/config.yaml", f"plugins:\n  {folder}: # mine\n    enabled: false\n", "enabled: false"),
+            (".config/goose/config.yaml", f"plugins:\n# mine\n  {folder}:\n  # off\n    enabled: false\n", "enabled: false"),
         ]
         for relative, text, words in cases:
             with self.subTest(text=text):
@@ -2545,7 +2549,8 @@ class OtherHookAgentTests(DoctorTestCase):
 
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertTrue(any(line.startswith("FAIL") and words in line for line in self.lines(result, "Goose plugin")), result.stdout)
-        self.write(".config/goose/config.yaml", f"plugins:\n  {folder}:\n    enabled: true\n  /other:\n    enabled: false\n")
+        self.write(".config/goose/config.yaml",
+                   f"plugins: # mine\n  {folder}: # enabled: false\n    # enabled: false\n    enabled: true\n  /other:\n    enabled: false\n")
         self.assertEqual(self.doctor().returncode, 0)
 
     def test_goose_incomplete_install_fails(self) -> None:

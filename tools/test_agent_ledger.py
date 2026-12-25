@@ -209,7 +209,7 @@ class AgentLedgerTests(unittest.TestCase):
     def run_hook(self, hook: Path, argv: list, event: dict, env: Optional[dict] = None) -> subprocess.CompletedProcess:
         base = {key: value for key, value in os.environ.items() if not key.startswith("MEZMO_")}
         base.update({
-            "HOME": str(self.home),
+            "HOME": str(self.home), "USERPROFILE": str(self.home),
             "MEZMO_MCP_URL": f"http://{self.host}/mcp",
             "MEZMO_GOVERNANCE_AUDIT_LOG": str(self.scratch / "audit.jsonl"),
             "MEZMO_GOVERNANCE_TIMEOUT_SECONDS": "10",
@@ -343,7 +343,7 @@ class AgentLedgerTests(unittest.TestCase):
         env = {key: value for key, value in os.environ.items() if not key.startswith("MEZMO_")}
         result = subprocess.run(
             [sys.executable, "-c", probe], cwd=folder, input=json.dumps(event), capture_output=True, text=True,
-            env={**env, "HOME": str(self.home), "MEZMO_MCP_URL": f"http://{self.host}/mcp"}, timeout=60, check=False)
+            env={**env, "HOME": str(self.home), "USERPROFILE": str(self.home), "MEZMO_MCP_URL": f"http://{self.host}/mcp"}, timeout=60, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), ["write", "checkout/prod", "run_shell_command",
                                                      f"gemini_cli.run_shell_command: {KUBECTL_WRITE}"])
@@ -431,7 +431,7 @@ class AgentLedgerTests(unittest.TestCase):
                 env = {key: value for key, value in os.environ.items() if not key.startswith("MEZMO_")}
                 result = subprocess.run(
                     [sys.executable, "-c", probe, str(hook), str(config), moved, *pre_argv], cwd=hook.parent,
-                    input=json.dumps(pre), capture_output=True, text=True, env={**env, "HOME": str(self.home)},
+                    input=json.dumps(pre), capture_output=True, text=True, env={**env, "HOME": str(self.home), "USERPROFILE": str(self.home)},
                     timeout=60, check=False)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(config.read_text(), moved)
@@ -700,7 +700,7 @@ class AgentLedgerTests(unittest.TestCase):
                 folder = self.install(agent).parent
                 result = subprocess.run(
                     [sys.executable, "-c", "import mezmo_ledger_hook"], cwd=folder, capture_output=True, text=True,
-                    env={**os.environ, "HOME": str(self.home)}, timeout=60, check=False)
+                    env={**os.environ, "HOME": str(self.home), "USERPROFILE": str(self.home)}, timeout=60, check=False)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_without_the_adapter_the_hook_is_unchanged(self) -> None:
@@ -824,7 +824,7 @@ class LedgerPairTests(unittest.TestCase):
         # test may have done with the developer's own home: name every folder it writes or reads outright.
         state = home / ".mezmo" / "governance"
         patcher = mock.patch.dict(os.environ, {
-            "HOME": str(home), "MEZMO_GOVERNANCE_STATE_DIR": str(state),
+            "HOME": str(home), "USERPROFILE": str(home), "MEZMO_GOVERNANCE_STATE_DIR": str(state),
             "MEZMO_GOVERNANCE_AUDIT_LOG": str(state / "audit.jsonl"),
             "MEZMO_LEDGER_SPOOL": str(home / ".mezmo" / "ledger-spool.jsonl")})
         patcher.start()

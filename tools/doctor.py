@@ -1949,13 +1949,13 @@ def goose_disabled(folder: Path) -> list:
 
 def yaml_plugin_off(text: str, keys: set) -> bool:
     """Whether the `plugins:` map of a Goose config.yaml has `enabled: false` under one of the keys."""
-    block = re.search(r"^plugins:[ \t]*\n((?:[ \t]+.*(?:\n|$)|[ \t]*\n)*)", text, re.M)
-    lines = block.group(1).splitlines() if block else []
+    block = re.search(r"^plugins:(?:[ \t]+#.*|[ \t]*)\n((?:[ \t]+.*(?:\n|$)|#.*(?:\n|$)|[ \t]*\n)*)", text, re.M)
+    lines = [line for line in block.group(1).splitlines() if not line.lstrip().startswith("#")] if block else []
     for number, line in enumerate(lines):
         match = re.match(r"^([ \t]+)(['\"]?)(.+?)\2:(?:[ \t]+(.*))?$", line)
         if not match or match.group(3) not in keys:
             continue
-        if match.group(4):
+        if match.group(4) and not match.group(4).startswith("#"):
             return re.search(r"\benabled:[ \t]*false\b", match.group(4)) is not None
         for inner in lines[number + 1:]:
             if inner.strip() and len(inner) - len(inner.lstrip()) <= len(match.group(1)):
