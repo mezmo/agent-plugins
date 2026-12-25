@@ -382,6 +382,46 @@ def same_environment(url: object, host: str, mcp: bool) -> bool:
     return mezmo_settings.governance_host(found) == mezmo_settings.governance_host(host)
 
 
+def opencode_kept_options(path: Path, data: dict) -> List[dict]:
+    """The options of each mezmo-governance entry in OpenCode's config that stay after setup and take over from the
+    saved settings: given, whatever the value. The plugin then reads the options, an {env:} the service lacks as "",
+    and the client blocks that (ledger.ts variablesSet; doctor.opencode_governance_options)."""
+    import mezmo_governance_cli as cli  # here: it imports this module
+
+    key_file = doctor.env_dir("XDG_CONFIG_HOME", doctor.home() / ".config") / "mezmo" / "governance-key"
+    plugins = data.get("plugins")
+    kept = []
+    for item in plugins if isinstance(plugins, list) else []:
+        options = item.get("options") if isinstance(item, dict) else None
+        package = item.get("package") if isinstance(item, dict) else None
+        if not isinstance(options, dict) or not isinstance(package, str) or Path(package).name != "mezmo-governance":
+            continue
+        # install drops its own two options when their key file is gone (install_options); what it keeps stays.
+        options = cli.install_options(options, key_file, path)
+        if doctor.opencode_governance_options(options):
+            kept.append(options)
+    return kept
+
+
+def check_opencode_account(base: str, token: str, send: Callable) -> None:
+    """Kept plugin options send Governance with their own token, while the Ledger gets the saved one: both must be in
+    one account, as check_governance_key asks of a saved service token. Raises SetupError, SettingsError or OSError."""
+    path, data = agent_mcp.json_config("opencode")
+    for options in opencode_kept_options(path, data):
+        value = doctor.opencode_value(options.get("MEZMO_GOVERNANCE_TOKEN"))
+        named = doctor.opencode_file(value, path)
+        found = bare_token(named.read_text() if named else str(value))
+        setup_output.keep_secret(found)
+        if found == token:
+            continue
+        try:
+            mezmo_setup.same_account(base, token, mezmo_setup.check_key(found), send)
+        except mezmo_setup.SetupError as error:
+            raise mezmo_setup.SetupError(
+                f"OpenCode's plugin options in {path} send Mezmo Governance their own token: {error}. Remove"
+                " MEZMO_GOVERNANCE_URL and MEZMO_GOVERNANCE_TOKEN from those options, then run setup again") from error
+
+
 def opencode_split(url: str, host: str, store: Optional[str]) -> Optional[str]:
     """Why setup opencode would move OpenCode's Governance and Ledger to host but leave a part of it in another
     environment, or None. Two parts setup does not move (round 17): the mezmo MCP entry, which it writes only for a
@@ -399,24 +439,10 @@ def opencode_split(url: str, host: str, store: Optional[str]) -> Optional[str]:
                 f" setup can't move it to {shown}: it writes that entry only for a token in a key file. Change the"
                 f" entry's url to {shown} and its header's variable to {agent_mcp.token_env(url)}, or remove the"
                 " entry, then run setup again")
-    import mezmo_governance_cli as cli  # here: it imports this module
-
-    key_file = doctor.env_dir("XDG_CONFIG_HOME", doctor.home() / ".config") / "mezmo" / "governance-key"
-    plugins = data.get("plugins")
-    for item in plugins if isinstance(plugins, list) else []:
-        options = item.get("options") if isinstance(item, dict) else None
-        package = item.get("package") if isinstance(item, dict) else None
-        if not isinstance(options, dict) or not isinstance(package, str) or Path(package).name != "mezmo-governance":
-            continue
-        # install drops its own two options when their key file is gone (install_options); what it keeps stays.
-        options = cli.install_options(options, key_file, path)
+    for options in opencode_kept_options(path, data):
         # As the plugin gets them: {env:NAME} as OpenCode's service has it, which lacks the shell's exports.
         governance = doctor.opencode_value(options.get("MEZMO_GOVERNANCE_URL"))
         token = doctor.opencode_value(options.get("MEZMO_GOVERNANCE_TOKEN"))
-        # Given, whatever the value: the plugin then reads the options, an {env:} the service lacks as "", and the
-        # client blocks that (ledger.ts variablesSet; doctor.opencode_governance_options).
-        if not doctor.opencode_governance_options(options):
-            continue
         # Either option set takes over from the saved settings (ledger.ts variablesSet), so the plugin then needs
         # both, and a token file OpenCode can read (sd:14503): else it blocks every call after setup said ok.
         missing = opencode_token_problem(token, path)
@@ -543,6 +569,8 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
         else:
             mezmo_setup.check_ledger(base + mezmo_settings.LEDGER_PATH, token, send)
             print(f"ok    the Ledger took the personal access token for {host}")
+        if agent == "opencode" and not ledger_off:
+            check_opencode_account(base, token, send)
         governance = options.governance
         if governance is None:
             governance = was_on or (interactive and ask_yes(

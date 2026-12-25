@@ -292,12 +292,40 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual(tree(self.home), before)
                 self.assertNotIn(FAKE_TOKEN, out + err)
 
+    def test_opencode_options_token_must_be_the_ledger_tokens_account(self) -> None:
+        # Kept plugin options send governance with their own token, the Ledger gets the saved one: two accounts would
+        # split this agent's tool calls, as for a saved service token (sd:14195). With the Ledger off nothing splits.
+        self.patch(cli, "INSTALLERS", {**cli.INSTALLERS, "opencode": cli.Installer(lambda: None, list, list, "")})
+        same = mock.Mock(side_effect=mezmo_setup.SetupError("the two tokens are in two accounts"))
+        self.patch(mezmo_setup, "same_account", same)
+        path = self.home / MCP_FILES["opencode"]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        (self.home / "service").write_text("Token sts_fake-service-token-0009\n")
+        for token, ledger, checked in (("{file:~/service}", "on", True), ("sts_fake-service-token-0009", "on", True),
+                                       (FAKE_TOKEN, "on", False), ("{file:~/service}", "off", False)):
+            with self.subTest(token=token, ledger=ledger):
+                same.reset_mock()
+                self.save({"key_store": mezmo_settings.KEY_FILE}, FAKE_TOKEN)
+                path.write_text(json.dumps({"plugins": [{"package": "./mezmo-governance", "options": {
+                    "MEZMO_GOVERNANCE_URL": f"http://{self.host}/governance/workflow/authorize",
+                    "MEZMO_GOVERNANCE_TOKEN": token}}]}))
+                before = tree(self.home)
+                code, out, err = self.setup("opencode", "--governance", "off", "--ledger", ledger)
+                self.assertEqual(code, 1 if checked else 0, out + err)
+                self.assertEqual(same.call_count, 1 if checked else 0)
+                if checked:
+                    self.assertEqual(same.call_args.args[1:3], (FAKE_TOKEN, "sts_fake-service-token-0009"))
+                    self.assertIn("in two accounts", err)
+                    self.assertIn("MEZMO_GOVERNANCE_TOKEN", err)
+                    self.assertEqual(tree(self.home), before)
+
     def test_opencode_options_with_no_usable_token_are_refused(self) -> None:
         # sd:14503: options that set either variable take over from the saved settings (ledger.ts variablesSet),
         # so options with no usable token left the plugin blocking every call after a setup that said ok. Unless
         # install drops them (install's own key file gone), setup refuses before any write.
         stand_in = cli.Installer(lambda: None, list, list, "")
         governance = "GOVERNANCE"  # this run's own environment, filled in below
+        self.patch(mezmo_setup, "same_account", mock.Mock(return_value="alpha"))
         cases = {
             "URL alone": ({"MEZMO_GOVERNANCE_URL": governance}, False),
             "token alone": ({"MEZMO_GOVERNANCE_TOKEN": "sts_fake-option-token-0008"}, False),
