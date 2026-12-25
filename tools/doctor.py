@@ -619,7 +619,8 @@ def url_secret(url: str) -> bool:
         parsed = urlsplit(url.strip())
     except ValueError:
         return True
-    return "@" in parsed.netloc or "?" in url or "#" in url
+    # "@" anywhere: with a slash missing (https:/user:key@host), the user and password are in the path.
+    return "@" in parsed.netloc + parsed.path or "?" in url or "#" in url
 
 
 def url_origin(url: str) -> str:

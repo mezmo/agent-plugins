@@ -22,6 +22,8 @@ import hashlib
 import io
 import json
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -91,7 +93,9 @@ def parse(args: List[str]) -> Options:
         if "=" in name and name.startswith("--"):
             name, value = name.split("=", 1)
         if name not in OPTIONS:
-            raise ValueError(f"setup: unknown option {name}; it takes {', '.join(OPTIONS)}")
+            # Only a plain option name is quoted back: anything else may be a URL or a token given without its option.
+            what = f"unknown option {name}" if re.fullmatch(r"--[a-z-]+", name) else "an argument it does not know"
+            raise ValueError(f"setup: {what}; it takes {', '.join(OPTIONS)}")
         if name in seen:
             # Setup would read the last one, while a retry line quotes each: one never checked could hold a secret.
             raise ValueError(f"setup: give {name} once")
@@ -146,7 +150,7 @@ def recorded(agent: Optional[str]) -> Optional[str]:
 
 def off_command(agent: str, url: str) -> str:
     """The command that turns governance off in URL's environment, which it names: never another's."""
-    return f"./mezmo-governance setup {agent} --mcp-url {mezmo_settings.shown_url(url)} --governance off"
+    return f"./mezmo-governance setup {agent} --mcp-url {shlex.quote(mezmo_settings.shown_url(url))} --governance off"
 
 
 def planned(agent: str, url: str, host: str, platform: Optional[str] = None) -> List[Tuple[str, str]]:

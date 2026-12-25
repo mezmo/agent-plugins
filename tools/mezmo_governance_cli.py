@@ -1035,8 +1035,6 @@ def antigravity() -> Installer:
     def install() -> list:
         path, script = paths()
         source = REPO / "antigravity" / HOOK_FILE
-        if installed():
-            return hook_refresh(source, script) + missing_events(path)
         config = load_object(path)
         problem = doctor.antigravity_problem(config)
         if problem:
@@ -1044,6 +1042,8 @@ def antigravity() -> Installer:
                 f"Antigravity CLI drops {shown(path)} whole, and runs none of its hooks, because {problem}."
                 " Nothing changed. Fix the file as in antigravity/README.md, then run this command again"
             )
+        if installed():
+            return hook_refresh(source, script) + missing_events(path)
         if name in config:
             raise Failure(
                 f"{shown(path)} already has a hook named {name}, and it does not run {HOOK_FILE}."
