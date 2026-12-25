@@ -438,6 +438,18 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
               f" the variable, here and where {label} starts, then run setup {agent} again. Nothing was saved.",
               file=sys.stderr)
         return 1
+    exported = os.environ.get(mezmo_settings.MCP_URL_ENV, "").strip()
+    try:
+        elsewhere = mezmo_settings.api_host(exported) if exported else host
+    except mezmo_settings.SettingsError:
+        elsewhere = "no Mezmo API"
+    if elsewhere != host:
+        # The hook follows the variable before what setup records (mezmo_agent_ledger.mcp_url): it would act on the
+        # variable's environment, where governance may be off, whatever setup turned on here.
+        print(f"FAIL  {mezmo_settings.MCP_URL_ENV} points {label}'s hook at {elsewhere}, and --mcp-url at {host}. Unset"
+              f" the variable, here and where {label} starts, or set it to the same URL, then run setup {agent} again."
+              " Nothing was saved.", file=sys.stderr)
+        return 1
     unset = [name for name in mezmo_agent_ledger.ENV_NAMES if not os.environ.get(name, "").strip()]
     if len(unset) == 1:
         # The hook keeps to the variables once either is set, so it would block every call, governance on or off.
@@ -463,6 +475,8 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
         if mezmo_settings.keeps_outside_default():
             print(f"warn  {mezmo_settings.KEEP_OUTPUT_WARNING}", file=sys.stderr)
     try:
+        # Before any request, as Codex's setup does: found later, the token was already sent.
+        mezmo_settings.experimental_preflight()
         token, kept = read_token(host, ask, ask_hidden, interactive)
         setup_output.keep_secret(token)
         if ledger_off and kept:

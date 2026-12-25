@@ -635,6 +635,9 @@ def _yaml_renamed(lines: List[str], variable: str, url_key: str) -> List[str]:
         return renamed
     items = _yaml_bare(keys.value)
     if items.startswith("["):
+        if "]" not in items:
+            raise SettingsError("setup can't read the env_keys of Goose's mezmo entry: its closing ] is not on the same"
+                                " line; nothing was changed")
         kept = items[1:].split("]", 1)[0].split(",")
         if any(_yaml_scalar(part) == old for part in kept):
             line = lines[keys.key]
