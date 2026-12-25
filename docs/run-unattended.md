@@ -21,6 +21,7 @@ From a clone of this repository at the version you want:
 claude plugin marketplace add "$PWD"
 claude plugin install mezmo@mezmo
 python3 claude-code/scripts/mezmo_setup.py save-key --kind governance --key-file <path> --delete-key-file
+python3 claude-code/scripts/mezmo_setup.py set --ledger on
 claude -p "..."
 
 # Codex
@@ -52,8 +53,13 @@ nothing.
 
 ## 4. Check the first run
 
-Ask the Mezmo MCP tool `list_ledger_entries` for the run's `session_id`. No
-entries means the hooks did not run.
+Have the run make one call that is always recorded, such as a shell command.
+Then ask the Mezmo MCP tool `list_ledger_entries` for the run's `session_id`.
+
+No entry doesn't say why. Either the hooks did not run (for Codex, check their
+trust as in step 3), or they ran and the send failed. Records that can't be sent
+wait in a retry file under `~/.mezmo`, and a later run sends them, so keep that
+folder if you need them.
 
 ## Add Mezmo Governance
 
