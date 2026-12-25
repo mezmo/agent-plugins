@@ -223,7 +223,8 @@ stops and says what to ask an admin for. Running it again is safe: it passes
 only when Mezmo shows that the token runs this agent.
 
 A personal access token runs one agent, for good: `register` stops when the
-token already runs another one, so Cursor and Goose need a token each. Mezmo
+token already runs another one, so with `register`, Cursor and Goose need a
+token each. [`setup <agent>`](#setup-agent) shares one token instead. Mezmo
 refuses policy changes from a token that runs an agent, but the token still
 has its other permissions, and a governed agent can read it. Where that is
 too much, such as an app on a server, use a service account and register the
@@ -603,6 +604,13 @@ never the token; setup prints how to set that variable from the key store.
   setup reuses the one it recorded for the agent, else production.
 - `--ledger on|off` (or `--no-ledger`) sets the Ledger switch; without
   it the saved switch stays, on when none is saved.
+
+Every agent set up for an environment sends the same saved token, and Mezmo
+runs one agent per token. So they all get the policy of the agent that
+registered the token first, and setup warns when the token already has one.
+To give an agent its own policy, run `register <agent>` with another token,
+then set `MEZMO_GOVERNANCE_URL` and `MEZMO_GOVERNANCE_TOKEN` where that agent
+starts.
 
 With `MEZMO_GOVERNANCE_URL` or `MEZMO_GOVERNANCE_TOKEN` set, a hook keeps
 to those variables, as before setup. `uninstall <agent>` also deletes the

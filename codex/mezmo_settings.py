@@ -661,12 +661,15 @@ def is_loopback(host: Optional[str]) -> bool:
 
 
 def shown_url(url: str) -> str:
-    """url for a message: scheme://host[:port]/path, never a user name, password, query or fragment."""
+    """url for a message: scheme://host[:port]/path, never a user name, password, query or fragment. With no host,
+    as when a slash is missing (https:/user:key@host), the path may hold them, so none of it is shown."""
     try:
         parts = urlsplit(url.strip())
-        return urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))
+        if parts.netloc:
+            return urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))
     except ValueError:
-        return "(a URL that can't be read)"
+        pass
+    return "(a URL that can't be read)"
 
 
 def api_base(url: str) -> str:

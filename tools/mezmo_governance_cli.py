@@ -372,7 +372,8 @@ def runs_hook(handler: Any, field: str, heads: frozenset) -> bool:
 
 
 def merged(config: dict, example: dict, field: str) -> dict:
-    """The config plus the example's entries for each event that lacks them."""
+    """The config plus the example's entries for each event that lacks them. Raises Unknown for an event that is
+    no list: the entries would replace what it holds."""
     result = json.loads(json.dumps(config))
     for key, value in example.items():
         if key != "hooks":
@@ -380,6 +381,8 @@ def merged(config: dict, example: dict, field: str) -> dict:
     hooks = result.setdefault("hooks", {})
     for event, groups in example["hooks"].items():
         if not doctor.mezmo_handlers(hooks.get(event), field):
+            if not isinstance(hooks.get(event) or [], list):
+                raise doctor.Unknown(f"hooks.{event} is not a list; make it one or remove it")
             hooks[event] = as_list(hooks.get(event)) + groups
     return result
 
@@ -438,6 +441,10 @@ def merge_steps(path: Path, example: dict, events: tuple, field: str = "command"
     hooks = as_dict(load_object(path).get("hooks"))
     if all(doctor.mezmo_handlers(hooks.get(event), field) for event in events):
         return []
+    try:
+        merged(load_object(path), example, field)  # While planning: a refusal then changes nothing.
+    except doctor.Unknown as error:
+        raise doctor.Unknown(f"{shown(path)}: {error}") from error
     return [Step(f"add the Mezmo hook entries to {shown(path)}", (path,), lambda: write_json(path, merged(load_object(path), example, field)))]
 
 

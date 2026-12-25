@@ -151,7 +151,7 @@ def readable_url(url: str) -> Optional[ParseResult]:
 
 def shown_url(url: str) -> str:
     parsed = readable_url(url)
-    if parsed is None:
+    if parsed is None or not parsed.hostname:  # With no host, the path may hold a user name and password.
         return "(a URL that cannot be read)"
     return f"{parsed.scheme}://{parsed.hostname or ''}{f':{parsed.port}' if parsed.port else ''}{parsed.path}"
 
@@ -233,12 +233,16 @@ def connect_agent(api_url: str, key: str, send: Http = http, host: str = "",
     host's account, when only an admin can fix it."""
     import mezmo_governance_hook
 
+    conflicts = []  # Registrations Mezmo answered 409: the token already runs an agent, this one or another.
+
     def sender(token: str) -> mezmo_settings.JsonSend:
         def call(method: str, url: str, payload: Optional[dict]) -> Tuple[int, dict]:
             try:
                 status, body = send(method, url, token, None if payload is None else json.dumps(payload).encode())
             except SetupError as error:
                 raise OSError(str(error)) from error
+            if status == 409 and url.endswith(mezmo_settings.AGENT_PATH):
+                conflicts.append(url)
             # Every reply loses the key it was sent with, as the hooks' replies do: setup prints a reply's code and
             # ids, and a server may echo the personal access token or the admin key in any of them.
             return status, mezmo_governance_hook.without_key(body, mezmo_settings.authorization(token)) if isinstance(body, dict) else {}
@@ -258,6 +262,9 @@ def connect_agent(api_url: str, key: str, send: Http = http, host: str = "",
         lines = mezmo_settings.admin_request(result, mezmo_settings.scope_label(host) if host else api_url, identity)
         raise AdminNeeded(result.detail, lines) if lines else SetupError(result.detail)
     print(f"ok    {result.detail}")
+    if conflicts:
+        print(f"warn  every agent that uses this token shares one policy. If another agent than {agent[0]} registered"
+              f" the token first, that agent's policy decides {agent[0]}'s tool calls too", file=sys.stderr)
 
 
 def key_account(api_url: str, key: str, kind: str, send: Http = http) -> str:

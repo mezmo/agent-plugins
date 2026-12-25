@@ -650,7 +650,7 @@ def url_problem(url: str) -> Optional[str]:
 
 def shown_url(url: str) -> str:
     parsed = readable_url(url)
-    if parsed is None:
+    if parsed is None or not parsed.hostname:  # With no host, the path may hold a user name and password.
         return UNREADABLE_SHOWN
     port = f":{parsed.port}" if parsed.port else ""
     return f"{parsed.scheme}://{parsed.hostname or ''}{port}{parsed.path}"
