@@ -459,6 +459,8 @@ class SetupTests(unittest.TestCase):
                                      "MEZMO_GOVERNANCE_TOKEN": "{file:~/keys/missing}"}, False),
             "custom file empty": ({"MEZMO_GOVERNANCE_URL": governance,
                                    "MEZMO_GOVERNANCE_TOKEN": "{file:~/keys/empty}"}, False),
+            "file not text": ({"MEZMO_GOVERNANCE_URL": governance,
+                               "MEZMO_GOVERNANCE_TOKEN": "{file:~/keys/binary}"}, False),
             "custom file there": ({"MEZMO_GOVERNANCE_URL": governance,
                                    "MEZMO_GOVERNANCE_TOKEN": "{file:~/keys/service}"}, True),
             "install's file missing": ({"MEZMO_GOVERNANCE_URL": governance,
@@ -488,6 +490,7 @@ class SetupTests(unittest.TestCase):
                 self.save({"key_store": mezmo_settings.KEY_FILE})
                 (self.home / "keys").mkdir()
                 (self.home / "keys" / "empty").write_text("")
+                (self.home / "keys" / "binary").write_bytes(b"\xff\xfe")
                 (self.home / "keys" / "service").write_text("sts_fake-service-token-0009\n")
                 (self.home / "keys" / "url").write_text(f"http://{self.host}/governance/workflow/authorize\n")
                 path = self.home / MCP_FILES["opencode"]

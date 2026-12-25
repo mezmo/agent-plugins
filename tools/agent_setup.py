@@ -437,7 +437,7 @@ def check_opencode_account(agent: str, config: dict, base: str, host: str, token
         if not same_environment(opencode_url(options, path), host, False):
             continue  # Another host's token: the check would send it to this one.
         named = doctor.opencode_file(value, path)
-        found = bare_token(named.read_text() if named else str(value))
+        found = bare_token(named.read_text(encoding="utf-8") if named else str(value))
         setup_output.keep_secret(found)
         if found == token:
             continue
@@ -495,7 +495,7 @@ def opencode_url(options: dict, config: Path) -> object:
     if named is None:
         return value
     try:
-        return named.read_text().strip()
+        return named.read_text(encoding="utf-8").strip()
     except (OSError, ValueError):
         return ""
 
@@ -515,9 +515,11 @@ def opencode_token_problem(token: Any, config: Path) -> Optional[str]:
     if named is None:
         return None
     try:
-        text = named.read_text()
+        text = named.read_text(encoding="utf-8")
     except OSError as error:
         return f"its {{file:}} {named} can't be read ({error.strerror or error})"
+    except ValueError:
+        return f"its {{file:}} {named} is not UTF-8 text"
     return None if text.strip() else f"its {{file:}} {named} is empty"
 
 
