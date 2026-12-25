@@ -138,6 +138,52 @@ test("a Ledger failure never blocks the call or holds it past the wait", async (
   }
 });
 
+test("a secret-tool lookup that times out gives way to no other token", async (t) => {
+  // It read as "no token saved": the Ledger, and governance with no kind chosen, then sent the other one.
+  const names = ["HOME", "PATH", "MEZMO_MCP_URL", "MEZMO_GOVERNANCE_URL", "MEZMO_GOVERNANCE_TOKEN"];
+  const before = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  t.after(() => {
+    for (const [name, value] of Object.entries(before)) {
+      if (value === undefined) {
+        delete process.env[name];
+      } else {
+        process.env[name] = value;
+      }
+    }
+  });
+  delete process.env.MEZMO_GOVERNANCE_URL;
+  delete process.env.MEZMO_GOVERNANCE_TOKEN;
+  const host = "api.example.test";
+  process.env.MEZMO_MCP_URL = "https://mcp.example.test/mcp";
+  // The stand-in outlives the wait for one token, and finds the other.
+  for (const slow of ["pat", "governance"]) {
+    const home = await mkdtemp(join(tmpdir(), "mezmo-keyring-"));
+    const bin = join(home, "bin");
+    await mkdir(join(home, ".mezmo"), { mode: 0o700 });
+    await mkdir(bin);
+    await writeFile(
+      join(bin, "secret-tool"),
+      `#!/bin/sh\ncase "$*" in *" ${slow}") exec sleep 5;; esac\necho sts_fake-other-0001\n`,
+    );
+    await chmod(join(bin, "secret-tool"), 0o755);
+    const config = {
+      ledger: true,
+      key_store: "secret-tool",
+      governance: { [host]: true },
+      agent_mcp_urls: { opencode: process.env.MEZMO_MCP_URL },
+    };
+    await writeFile(join(home, ".mezmo", "config.json"), JSON.stringify(config));
+    process.env.HOME = home;
+    process.env.PATH = `${bin}:${before.PATH ?? ""}`;
+    if (slow === "pat") {
+      assert.equal(await ledgerTarget("opencode"), null);
+    } else {
+      const governance = await savedGovernance(undefined, "opencode");
+      assert.match(String(governance && "problem" in governance && governance.problem), /couldn't be read/);
+    }
+  }
+});
+
 test("a token setup swaps in is sent at once, from a key file or the keychain (sd:14498)", async (t) => {
   // The key cache kept the old token for up to a minute: after setup saved account B's token, a running plugin
   // sent the Ledger and Governance calls under account A. setup saves the key, then replaces config.json.

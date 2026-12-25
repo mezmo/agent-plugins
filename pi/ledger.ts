@@ -716,6 +716,10 @@ async function readKey(store: string, kind: string, host: string): Promise<KeyRe
   if (store === "secret-tool") {
     // secret-tool exits 1 both for "not found" and for a locked keyring: none, as in mezmo_settings.read_key.
     const found = await run("secret-tool", ["lookup", "service", "mezmo", "account", `${host} ${kind}`]);
+    if (found.status === -1) {
+      // It never answered: no start, or killed at the timeout.
+      return { key: null, problem: "the secret-tool store couldn't be read: secret-tool gave no answer" };
+    }
     return found.status === 0 ? { key: found.out, problem: null } : NONE;
   }
   return store === "file" ? keyFile(join(settingsDir(), "keys", `${host.replaceAll(":", "_")}.${kind}`)) : NONE;
