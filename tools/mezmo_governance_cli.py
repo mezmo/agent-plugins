@@ -1013,7 +1013,8 @@ def antigravity() -> Installer:
         config = load_object(path)
         for name, spec in example("antigravity", "hooks.example.json", doctor.antigravity_dir(), home_folder()).items():
             ours = as_dict(config.get(name))
-            lacking = {event: value for event, value in spec.items() if event not in ours}
+            present = doctor.go_fields(ours)  # Antigravity reads keys in any case: a second spelling replaces the first.
+            lacking = {event: value for event, value in spec.items() if event.lower() not in present}
             if lacking and doctor.antigravity_hooks({name: ours}):
                 def add(name: str = name, lacking: dict = lacking) -> None:
                     current = load_object(path)
@@ -1116,6 +1117,14 @@ def ledger_removal(name: str) -> list:
     return [step for path in mine for step in hook_removal(path, folder)]
 
 
+def settings_removal(name: str) -> list:
+    """The last step of an uninstall: take the agent out of the settings setup saved. None if it isn't in them."""
+    settings = agent_setup.mezmo_settings
+    if name not in settings.other_agents(settings.read_config()):
+        return []
+    return [Step(f"take {name} out of {shown(settings.config_path())}", (), lambda: agent_setup.forget(name))]
+
+
 def ledger_refresh(name: str) -> list:
     """A step to bring the Ledger copies setup NAME wrote up to this repository's, as the hook is: none before setup."""
     folder = agent_setup.hook_folder(name) if name in agent_setup.AGENTS else None
@@ -1134,7 +1143,7 @@ def change(verb: str, names: list, dry_run: bool, hints: bool = True) -> int:
         installer = INSTALLERS[name]
         try:
             steps = (installer.install() + ledger_refresh(name) if verb == "install"
-                     else ledger_removal(name) + installer.uninstall())
+                     else ledger_removal(name) + installer.uninstall() + settings_removal(name))
         except (doctor.Unknown, Failure) as error:
             print(f"FAIL  {name}: {error}", flush=True)
             failed = True

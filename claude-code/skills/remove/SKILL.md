@@ -28,6 +28,10 @@ removes `MEZMO_MCP_URL` from the user's settings.
 Tokens saved for other environments and accounts stay: running `/mezmo:remove` in a directory
 pointed at one (or naming the account) deletes those tokens too.
 
+If it exits 1 because other agents, such as Cursor, are set up from that file, nothing was removed.
+Show the user the uninstall command it prints, and don't delete the file by hand: those agents
+would then block every tool call.
+
 ## Only this directory's environment
 
 ```bash

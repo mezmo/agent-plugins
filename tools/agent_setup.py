@@ -315,6 +315,15 @@ def copy_ledger_files(agent: str) -> List[Path]:
     return written
 
 
+def forget(agent: str) -> None:
+    """Take agent out of config.json: Codex's --remove and /mezmo:remove stop while an agent is in it."""
+    config = mezmo_settings.read_config() or {}
+    if agent in mezmo_settings.other_agents(config):
+        urls = config[mezmo_agent_ledger.RECORDED_URLS]
+        mezmo_settings.write_config({**config, mezmo_agent_ledger.RECORDED_URLS: {
+            name: url for name, url in urls.items() if name != agent}})
+
+
 def ledger_files_to_delete(agent: str) -> Tuple[List[Path], List[Path]]:
     """(the Ledger copies uninstall may delete, with the record last; the files it keeps, not setup's)."""
     folder = hook_folder(agent)
@@ -427,6 +436,14 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
         # That script gets no Ledger files, so it would read none of these settings and block every call.
         print(f"FAIL  MEZMO_GOVERNANCE_HOOK points {label} at {moved}, and setup installs its hook in {folder}. Unset"
               f" the variable, here and where {label} starts, then run setup {agent} again. Nothing was saved.",
+              file=sys.stderr)
+        return 1
+    unset = [name for name in mezmo_agent_ledger.ENV_NAMES if not os.environ.get(name, "").strip()]
+    if len(unset) == 1:
+        # The hook keeps to the variables once either is set, so it would block every call, governance on or off.
+        alone = next(name for name in mezmo_agent_ledger.ENV_NAMES if name not in unset)
+        print(f"FAIL  {alone} is set and {unset[0]} is not, so {label}'s hook would block every tool call. Unset"
+              f" {alone}, here and where {label} starts, or set both, then run setup {agent} again. Nothing was saved.",
               file=sys.stderr)
         return 1
     refusal = later_refusal(agent, url, install)

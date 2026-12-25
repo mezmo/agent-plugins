@@ -998,6 +998,10 @@ def remove(here: bool, cwd: pathlib.Path) -> int:
         print(f"ok    {'removed' if changed else 'no'} MEZMO_MCP_URL or MEZMO_ACCOUNT in {local_settings_path(cwd)}"
               + (", MEZMO_ACCOUNT left empty to name none" if leftover else ""))
         return 0
+    problem = ms.removal_problem(ms.read_config())
+    if problem:
+        print(f"FAIL  {problem}.", file=sys.stderr)
+        return 1
     # With config.json unreadable or gone, the keys are still where this machine keeps them.
     store = ms.key_store() or ms.best_store()
     try:

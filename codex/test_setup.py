@@ -653,6 +653,24 @@ class NonInteractiveTests(NonInteractiveCase):
         self.assertFalse((self.dir / "config.json").exists())
         self.assertNotIn("[mcp_servers.mezmo]", self.codex_config())
 
+    def test_remove_stops_while_another_agent_uses_the_settings(self) -> None:
+        # Cursor's hook, set up from the same config.json, blocks every tool call once the file is gone.
+        self.assertEqual(self.main("--key-file", str(self.key_file()), "--delete-key-file")[0], 0)
+        path = self.dir / "config.json"
+        config = json.loads(path.read_text())
+        urls = {"droid": "https://mcp.mezmo.com/mcp", "cursor": "https://mcp.mezmo.com/mcp"}
+        path.write_text(json.dumps({**config, "agent_mcp_urls": urls}))
+        saved, codex = path.read_text(), self.codex_config()
+        code, text = self.main("--remove")
+        self.assertEqual(code, 1, text)
+        self.assertIn("uninstall cursor droid", text)
+        self.assertIn("Nothing was removed", text)
+        self.assertEqual((path.read_text(), self.codex_config()), (saved, codex))
+        self.assertIsNotNone(mezmo_settings.saved_key(mezmo_settings.PAT, PRODUCTION_HOST).value)
+        path.write_text(json.dumps(config))
+        self.assertEqual(self.main("--remove")[0], 0)
+        self.assertFalse(path.exists())
+
     def test_production_writes_the_mezmo_mcp_server_and_keeps_the_rest_of_config_toml(self) -> None:
         self.codex.mkdir()
         before = 'model = "x"\n\n[mcp_servers.other]\nurl = "https://other.example.test/mcp"\n'

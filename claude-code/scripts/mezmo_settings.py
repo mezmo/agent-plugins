@@ -430,6 +430,23 @@ def with_governance_decided(config: dict, host: str) -> dict:
     return config if governance_decided(config, host) is not None else with_governance(config, host, False)
 
 
+def other_agents(config: Optional[dict]) -> list:
+    """The agents `setup <agent>` set up from this config.json (tools/mezmo_agent_ledger.py RECORDED_URLS). Their
+    hooks block every tool call once it is gone."""
+    urls = (config or {}).get("agent_mcp_urls")
+    return sorted(urls) if isinstance(urls, dict) else []
+
+
+def removal_problem(config: Optional[dict]) -> Optional[str]:
+    """Why config.json can't be deleted yet, or None."""
+    agents = other_agents(config)
+    if not agents:
+        return None
+    return (f"other agents are set up from {config_path()} and block every tool call without it: {', '.join(agents)}."
+            f" In your agent-plugins checkout, run `./mezmo-governance uninstall {' '.join(agents)}` first."
+            " Nothing was removed")
+
+
 def write_config(data: dict) -> None:
     private_dir()
     write_private(config_path(), json.dumps(data, indent=2, sort_keys=True) + "\n")
