@@ -426,9 +426,10 @@ def _yaml_scalar(value: str) -> str:
     value = value.strip()
     if value.startswith('"'):
         try:
-            return str(json.loads(value))
+            found, end = json.JSONDecoder().raw_decode(value)
         except ValueError:
             return value
+        return str(found) if re.fullmatch(r"(\s+#.*)?", value[end:]) else value
     if value.startswith("'") and value.endswith("'") and len(value) > 1:
         return value[1:-1].replace("''", "'")
     return re.sub(r"\s+#.*$", "", value)

@@ -196,6 +196,35 @@ class SetupTests(unittest.TestCase):
         self.assertIn("setup cursor --ledger off", text)
         self.assertNotIn("Ledger (Claude Code, Codex)", text)
 
+    def test_a_comment_after_gooses_header_keeps_the_entry_setups(self) -> None:
+        # A comment after the quoted header made setup read the entry as the person's own and refuse it.
+        self.save({"key_store": "file"}, FAKE_TOKEN)
+        code, out, err = self.setup("goose", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+        config = self.home / MCP_FILES["goose"]
+        lines = config.read_text().splitlines()
+        self.assertEqual(sum("Authorization:" in line for line in lines), 1)
+        config.write_text("\n".join(line + "  # mine" if "Authorization:" in line else line for line in lines) + "\n")
+        code, out, err = self.setup("goose", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+
+    def test_a_hook_kept_elsewhere_is_refused_before_any_write(self) -> None:
+        # MEZMO_GOVERNANCE_HOOK runs a script setup does not install: without the Ledger files beside it, that
+        # hook reads no saved setting and blocks every call after a setup that said ok.
+        self.save({"key_store": "file"}, FAKE_TOKEN)
+        before = tree(self.home)
+        elsewhere = self.home / "custom" / cli.HOOK_FILE
+        with mock.patch.dict(os.environ, {"MEZMO_GOVERNANCE_HOOK": str(elsewhere)}):
+            code, out, err = self.setup("cursor", "--governance", "off")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn(str(elsewhere), err)
+        self.assertIn("Nothing was saved", err)
+        self.assertEqual(tree(self.home), before)
+        installed = self.home / HOOK_FOLDERS["cursor"] / cli.HOOK_FILE
+        with mock.patch.dict(os.environ, {"MEZMO_GOVERNANCE_HOOK": str(installed)}):
+            code, out, err = self.setup("cursor", "--governance", "off")
+        self.assertEqual(code, 0, out + err)
+
     def test_setup_goose_writes_the_mcp_entry_under_the_configured_goose_root(self) -> None:
         # Round 14 (sd:14418): with GOOSE_PATH_ROOT set, install goose put the plugin under that root and the doctor
         # read config.yaml there, but setup goose wrote the MCP entry under ~/.config/goose, which Goose never reads.
@@ -1338,6 +1367,8 @@ class SetupTests(unittest.TestCase):
         # As `register <agent>` does: policies are matched by Runtime Name, so Cursor registered as codex gets none.
         # Both paths: governance turned on now, and already on, where the kept token's agent is checked again.
         self.patch(mezmo_settings, "instance_id", lambda runtime, app="": f"id of {runtime}")
+        # The test call writes a session: the hook read its default folder from HOME when it was first imported.
+        os.environ["MEZMO_GOVERNANCE_STATE_DIR"] = str(self.scratch / "sessions")
         for name in HOOK_FOLDERS:
             for path in ("turned on", "already on"):
                 with self.subTest(agent=name, governance=path):
