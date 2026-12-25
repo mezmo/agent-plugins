@@ -340,6 +340,11 @@ def stale_manual_copy(agent: str) -> Optional[Path]:
     return None
 
 
+def hooks_off_message(agent: str, off: List[str]) -> str:
+    return (f"{'; '.join(off)}, {doctor.UNGOVERNED} and is not recorded. Remove that, then run"
+            f" setup {agent} again")
+
+
 def registered_as(agent: str) -> Tuple[str, str]:
     """The (label, Runtime Name) Mezmo registers agent under, as `register <agent>` does."""
     return next((known.name, known.namespace) for known in doctor.AGENTS if known.readme == agent)
@@ -652,9 +657,11 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
             governance = True
         if governance or not ledger_off:
             try:
-                doctor.hooks_off(agent)  # Read again after the install, for its answer: a file it can't read stops here.
+                off = doctor.hooks_off(agent)
             except doctor.Unknown as error:
                 raise mezmo_setup.SetupError(f"{error}. Fix that file, then run setup {agent} again") from error
+            if off and not turn_off:  # Turning governance off for every agent never waits for this one's hooks.
+                raise mezmo_setup.SetupError(hooks_off_message(agent, off))
         if governance and not was_on:
             mezmo_setup.connect_agent(base, token, send, host, registered_as(agent))
         elif was_on and not turn_off:
@@ -664,10 +671,11 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
         print(f"FAIL  {error.detail}, and `setup {agent}` sends only the personal access token."
               f" `{off_command(agent, url)}` sets {label} up with governance off"
               f"{' there, for every agent' if was_on else ''}; or ask Mezmo to upgrade the server."
-              " Nothing was saved or changed.", file=sys.stderr)
+              " Nothing was saved or changed on this computer.", file=sys.stderr)
         return 1
     except (mezmo_setup.SetupError, mezmo_settings.SettingsError, OSError) as error:
-        print(f"FAIL  {error}. Nothing was saved or changed.", file=sys.stderr)
+        # "on this computer": Mezmo may have registered the agent already (mezmo_setup.connect_agent says so).
+        print(f"FAIL  {error}. Nothing was saved or changed on this computer.", file=sys.stderr)
         for line in getattr(error, "lines", []) or []:
             print(line, file=sys.stderr)
         return 1
@@ -731,10 +739,9 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
         return 1
     if install(False):
         code = 1
-    for problem in doctor.hooks_off(agent) if governance or ledger_on else []:
-        # Saved all the same: the settings are shared, and this agent was ungoverned before too.
-        print(f"FAIL  {problem}, {doctor.UNGOVERNED} and is not recorded. Remove that, then run setup {agent} again",
-              file=sys.stderr)
+    off = doctor.hooks_off(agent) if governance or ledger_on else []
+    if off:
+        print(f"FAIL  {hooks_off_message(agent, off)}", file=sys.stderr)
         code = 1
     mcp = agent_mcp.mcp_agent(agent)
     auth, why = (agent_mcp.opencode_auth(host, fresh["key_store"]) if agent == "opencode" else (None, None))
