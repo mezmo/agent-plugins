@@ -1002,7 +1002,7 @@ def remove(here: bool, cwd: pathlib.Path) -> int:
     if problem:
         print(f"FAIL  {problem}.", file=sys.stderr)
         return 1
-    # With config.json unreadable or gone, the keys are still where this machine keeps them.
+    # With config.json gone, the keys are still where this machine keeps them.
     store = ms.key_store() or ms.best_store()
     try:
         host: Optional[str] = ms.key_scope(ms.api_host(url), current_account(None, cwd))

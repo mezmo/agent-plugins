@@ -2538,6 +2538,11 @@ class OtherHookAgentTests(DoctorTestCase):
             # Quoted keys, and the spellings YAML gives false.
             (".config/goose/config.yaml", f"'plugins':\n  {folder}:\n    \"enabled\": false\n", "enabled: false"),
             (".config/goose/config.yaml", f"plugins:\n  {folder}: {{'enabled': False}}\n", "enabled: false"),
+            # The whole map in braces, on one line or more.
+            (".config/goose/config.yaml", f"plugins: {{{folder}: {{enabled: false}}}}\n", "enabled: false"),
+            (".config/goose/config.yaml", f"plugins: {{'/other': {{enabled: true}}, \"{folder}\": {{\"enabled\": false}}}}\n", "enabled: false"),
+            (".config/goose/config.yaml", f"plugins: {{\n  {folder}: {{\n    enabled: false\n  }}\n}}\n", "enabled: false"),
+            (".config/goose/config.yaml", f"plugins:\n  {folder}: {{\n    enabled: false\n  }}\n", "enabled: false"),
             # A comment after the map's key, after the plugin's, or on its own line changes nothing in YAML.
             (".config/goose/config.yaml", f"plugins: # mine\n  {folder}:\n    enabled: false\n", "enabled: false"),
             (".config/goose/config.yaml", f"plugins:\n  {folder}: # mine\n    enabled: false\n", "enabled: false"),
@@ -2554,6 +2559,9 @@ class OtherHookAgentTests(DoctorTestCase):
                 self.assertTrue(any(line.startswith("FAIL") and words in line for line in self.lines(result, "Goose plugin")), result.stdout)
         self.write(".config/goose/config.yaml",
                    f"plugins: # mine\n  {folder}: # enabled: false\n    # enabled: false\n    enabled: true\n  /other:\n    enabled: false\n")
+        self.assertEqual(self.doctor().returncode, 0)
+        self.write(".config/goose/config.yaml",
+                   f"plugins: {{{folder}: {{enabled: true}}, /other: {{enabled: false}}}}\nother: {{{folder}: {{enabled: false}}}}\n")
         self.assertEqual(self.doctor().returncode, 0)
 
     def test_goose_incomplete_install_fails(self) -> None:

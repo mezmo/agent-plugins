@@ -439,6 +439,9 @@ def other_agents(config: Optional[dict]) -> list:
 
 def removal_problem(config: Optional[dict]) -> Optional[str]:
     """Why config.json can't be deleted yet, or None."""
+    if (config or {}).get("unreadable"):
+        return (f"{config_path()} can't be read, and it names the key store and the agents set up from it."
+                " Fix the file, then run this again. Nothing was removed")
     agents = other_agents(config)
     if not agents:
         return None
