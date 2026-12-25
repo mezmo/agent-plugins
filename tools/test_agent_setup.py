@@ -934,6 +934,32 @@ class SetupTests(unittest.TestCase):
                     if conflict:
                         self.assertIn("that agent's policy", warned[0])
 
+    def test_a_failure_after_mezmo_registered_the_agent_says_it_did(self) -> None:
+        # Setup said "Nothing was saved or changed", while the token already ran the new agent in Mezmo.
+        self.patch(mezmo_settings, "instance_id", lambda runtime, app="": f"id of {runtime}")
+        os.environ["MEZMO_GOVERNANCE_STATE_DIR"] = str(self.scratch / "sessions")
+        for registered, answer in ((201, 503), (201, None), (503, 503)):
+            with self.subTest(registered=registered, answer=answer):
+                shutil.rmtree(self.home, True)
+                self.save({"key_store": "file"}, FAKE_TOKEN)
+
+                def send(method: str, url: str, token: str, body: Optional[bytes] = None) -> tuple:
+                    if url.endswith(mezmo_settings.AGENT_PATH):
+                        return registered, {}
+                    if mezmo_settings.GOVERNANCE_PATH in url:
+                        if answer is None:
+                            raise mezmo_setup.SetupError("no answer")
+                        return answer, {}
+                    return (202, {"accepted": 0}) if url.endswith(mezmo_settings.LEDGER_PATH) else (200, {})
+
+                self.patch(mezmo_setup, "http", send)
+                before = tree(self.home)
+                code, out, err = self.setup("goose", "--governance", "on")
+                self.assertEqual(code, 1, out + err)
+                self.assertEqual("ok    Mezmo registered Goose for this token" in out, registered == 201, out + err)
+                self.assertIn("Nothing was saved or changed on this computer", err)
+                self.assertEqual(tree(self.home), before)
+
     def test_a_malformed_file_beside_the_hook_stops_setup_before_any_write(self) -> None:
         # Setup reads these after it installs, to see whether the agent's hooks are off: broken JSON there stopped it
         # with the token and settings saved and no MCP entry.
@@ -959,8 +985,10 @@ class SetupTests(unittest.TestCase):
     def test_hooks_the_agent_turned_off_fail_setup(self) -> None:
         # The agent then runs no hook at all, while setup said governance is on. Both ways round: turned off before
         # the first setup (Antigravity's switch is in the hook's own entry, so only after it), and after it.
-        self.patch(mezmo_setup, "connect_agent", mock.Mock(return_value=None))
-        self.patch(cli.agent_setup, "check_governance_key", mock.Mock(return_value=None))
+        # It stops before Mezmo registers the token's agent, which can't be undone, and before any write.
+        connect = mock.Mock(return_value=None)
+        self.patch(mezmo_setup, "connect_agent", connect)
+        self.patch(cli.agent_setup, "check_governance_key", connect)
         for agent, file, change in (
                 ("droid", ".factory/hooks.json", lambda data: {**data, "hooksDisabled": True}),
                 ("droid", ".factory/settings.json", lambda data: {**data, "hooks": {"hooksDisabled": True}}),
@@ -979,10 +1007,20 @@ class SetupTests(unittest.TestCase):
                     path = self.home / file
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_text(json.dumps(change(json.loads(path.read_text()) if path.is_file() else {})))
+                    before = tree(self.home)
+                    connect.reset_mock()
                     code, out, err = self.setup(agent, "--governance", "on")
                     self.assertEqual(code, 1, out + err)
                     self.assertIn("every tool call runs ungoverned", err)
                     self.assertIn(path.name, err)
+                    self.assertIn("Nothing was saved or changed", err)
+                    connect.assert_not_called()
+                    self.assertEqual(tree(self.home), before)
+                    if not first:
+                        # Governance is one switch for every agent there: turning it off never waits for this one.
+                        code, out, err = self.setup(agent, "--governance", "off")
+                        self.assertEqual(code, 1, out + err)
+                        self.assertIs(self.config()["governance"][self.host], False)
                     # Turning both off stays possible: no hook is needed for that.
                     code, out, err = self.setup(agent, "--governance", "off", "--ledger", "off")
                     self.assertEqual(code, 0, out + err)
@@ -1294,7 +1332,7 @@ class SetupTests(unittest.TestCase):
                 saved_key = self.key_file().read_text().strip()
                 self.assertEqual(code, exit_code, f"exit {code} key {saved_key}: {out + err}")
                 if exit_code:
-                    self.assertIn("Nothing was saved or changed.", err)
+                    self.assertIn("Nothing was saved or changed on this computer.", err)
                     self.assertEqual(tree(self.home), before)
                     self.assertNotIn(str(new), out + err)
                     continue

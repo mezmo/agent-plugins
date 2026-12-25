@@ -243,6 +243,9 @@ def connect_agent(api_url: str, key: str, send: Http = http, host: str = "",
                 raise OSError(str(error)) from error
             if status == 409 and url.endswith(mezmo_settings.AGENT_PATH):
                 conflicts.append(url)
+            elif status in (200, 201) and url.endswith(mezmo_settings.AGENT_PATH):
+                # Said at once: it stays registered if a later step fails.
+                print(f"ok    Mezmo registered {agent[0]} for this token")
             # Every reply loses the key it was sent with, as the hooks' replies do: setup prints a reply's code and
             # ids, and a server may echo the personal access token or the admin key in any of them.
             return status, mezmo_governance_hook.without_key(body, mezmo_settings.authorization(token)) if isinstance(body, dict) else {}

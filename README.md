@@ -590,8 +590,8 @@ up in app code; `install` points to their READMEs.
 `./mezmo-governance setup <agent>` sets up Mezmo for `cursor`, `copilot`,
 `antigravity`, `windsurf`, `goose` or `droid`, as `setup codex` does for
 Codex. It asks for the personal access token at a hidden prompt and checks
-it. When you turn governance on, it registers the agent and sends a test
-call. Only once every check passes does it write: the token in the OS key
+it. It stops if the agent's own config turns its hooks off. When you turn
+governance on, it registers the agent and sends a test call. Only once every check passes does it write: the token in the OS key
 store, `~/.mezmo/config.json`, the Ledger files beside the hook, the hook
 (as `install` does), then the Mezmo MCP entry. The MCP entry names
 `MEZMO_MCP_TOKEN` (for another environment, a variable named for its host),

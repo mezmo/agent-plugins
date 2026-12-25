@@ -186,6 +186,11 @@ class DoctorTestCase(unittest.TestCase):
         path.write_text(text)
         return path
 
+    def copy_ledger(self, folder: str) -> None:
+        """The Ledger files `setup <agent>` copies beside the agent's hook."""
+        for source in ("tools/mezmo_agent_ledger.py", "codex/mezmo_ledger_hook.py", "codex/mezmo_settings.py"):
+            shutil.copy(REPO / source, self.home / folder)
+
     def copy_hook(self, adapter: str, relative: str, name: str = "mezmo_governance_hook.py") -> Path:
         path = self.home / relative
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -276,10 +281,27 @@ class SettingsTests(DoctorTestCase):
         self.agent("cursor-agent", "2026.10.14")
         self.set_up_mezmo()
         self.copy_hook("cursor", ".cursor/hooks/mezmo_governance_hook.py")
-        self.copy_hook("tools", ".cursor/hooks/mezmo_agent_ledger.py", "mezmo_agent_ledger.py")
+        self.copy_ledger(".cursor/hooks")
         result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
         line = self.assertStatus(result, "MEZMO_GOVERNANCE_URL", "info")
         self.assertIn("Cursor reads the settings setup saved", line)
+
+    def test_a_ledger_file_missing_beside_the_hook_fails(self) -> None:
+        # The hook can't import the Ledger adapter without the files setup copied with it, so it reads the variables
+        # and blocks every call, while the doctor said Cursor reads the saved settings.
+        for name in ("mezmo_agent_ledger.py", "mezmo_ledger_hook.py", "mezmo_settings.py"):
+            with self.subTest(missing=name):
+                self.setUp()
+                self.agent("cursor-agent", "2026.10.14")
+                self.set_up_mezmo()
+                self.copy_hook("cursor", ".cursor/hooks/mezmo_governance_hook.py")
+                self.copy_ledger(".cursor/hooks")
+                (self.home / ".cursor/hooks" / name).unlink()
+                result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(name, self.assertStatus(result, "Cursor Ledger files", "FAIL"))
+                self.assertIn("setup cursor", result.stdout)
+                self.assertNotIn("reads the settings setup saved", result.stdout)
 
     def test_a_saved_setup_with_no_key_to_send_fails_as_the_hook_blocks(self) -> None:
         # Governance on and no personal access token saved: Droid's hook blocks every call, naming the missing
@@ -287,7 +309,7 @@ class SettingsTests(DoctorTestCase):
         # resolves the key the same way and fails with the hook's words, never an ok (sd:13342 round 10).
         self.agent("droid", "0.244.0")
         self.copy_hook("droid", ".factory/hooks/mezmo_governance_hook.py")
-        self.copy_hook("tools", ".factory/hooks/mezmo_agent_ledger.py", "mezmo_agent_ledger.py")
+        self.copy_ledger(".factory/hooks")
         self.set_up_mezmo(governance=True, pat=None, governance_key=None)
         result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
         line = self.assertStatus(result, "Droid saved settings", "FAIL")
@@ -323,7 +345,7 @@ class SettingsTests(DoctorTestCase):
                 self.write(".factory/hooks.json",
                            {"PreToolUse": [{"hooks": [{"type": "command", "command": command}]}]})
                 self.copy_hook("droid", ".factory/hooks/mezmo_governance_hook.py")
-                self.copy_hook("tools", ".factory/hooks/mezmo_agent_ledger.py", "mezmo_agent_ledger.py")
+                self.copy_ledger(".factory/hooks")
                 self.set_up_mezmo(governance=True, pat=None, governance_key=None)
                 if case == "unreadable config":
                     (self.home / ".mezmo" / "config.json").write_text("{")
@@ -346,7 +368,7 @@ class SettingsTests(DoctorTestCase):
         saved = json.loads(config.read_text())
         config.write_text(json.dumps({**saved, "agent_mcp_urls": {"copilot": saved["agent_mcp_urls"]["copilot"]}}))
         self.copy_hook("cursor", ".cursor/hooks/mezmo_governance_hook.py")
-        self.copy_hook("tools", ".cursor/hooks/mezmo_agent_ledger.py", "mezmo_agent_ledger.py")
+        self.copy_ledger(".cursor/hooks")
         self.write(".config/opencode/opencode.json", {"plugins": [{"package": "./mezmo-governance"}]})
         result = self.doctor(MEZMO_GOVERNANCE_URL=None, MEZMO_GOVERNANCE_TOKEN=None)
         line = self.assertStatus(result, "MEZMO_GOVERNANCE_URL", "FAIL")
@@ -360,7 +382,7 @@ class SettingsTests(DoctorTestCase):
         self.agent("cursor-agent", "2026.10.14")
         self.set_up_mezmo()
         self.copy_hook("cursor", ".cursor/hooks/mezmo_governance_hook.py")
-        self.copy_hook("tools", ".cursor/hooks/mezmo_agent_ledger.py", "mezmo_agent_ledger.py")
+        self.copy_ledger(".cursor/hooks")
         result = self.doctor(MEZMO_GOVERNANCE_URL=self.stub.url, MEZMO_GOVERNANCE_TOKEN=None)
         line = self.assertStatus(result, "MEZMO_GOVERNANCE_TOKEN", "FAIL")
         self.assertIn("Cursor read it", line)

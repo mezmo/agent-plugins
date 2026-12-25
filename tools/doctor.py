@@ -677,6 +677,17 @@ def reads_saved_settings(agent: str) -> bool:
     return mezmo_agent_ledger.saved_settings(agent)
 
 
+def missing_ledger_files(agent: str) -> list:
+    """The files `setup <agent>` copies beside the hook that are gone while another is still there: the hook imports
+    them together. [] when all are there, or none: setup never ran."""
+    import agent_setup
+
+    folder = agent_setup.hook_folder(agent) if agent in agent_setup.AGENTS else None
+    names = [source.name for source in agent_setup.LEDGER_SOURCES] if folder else []
+    missing = [name for name in names if not (folder / name).is_file()]
+    return missing if len(missing) < len(names) else []
+
+
 def saved_governance_problem(agent: str) -> Optional[str]:
     """Why AGENT's hook, following the saved settings, blocks every call (mezmo_agent_ledger.governance_problem):
     the same key the hook would send, resolved the same way. None when it would send one, or governance is off."""
@@ -707,6 +718,13 @@ def check_settings(report: Report, agents: tuple = ()) -> bool:
     present = [agent for agent in agents if agent.readme not in OWN_SETUP and shutil.which(agent.binary)]
     saved, readers = [], []
     for agent in present:
+        missing = missing_ledger_files(agent.readme)
+        if missing:
+            report.line("FAIL", f"{agent.name} Ledger files", f"{', '.join(missing)} missing beside its hook, so it does"
+                        " not follow the settings setup saved", f"run ./mezmo-governance setup {agent.readme} again",
+                        stops=False)
+            unkeyed(report, [agent.name], f"{agent.name} Ledger files")
+            continue
         try:
             (saved if reads_saved_settings(agent.readme) else readers).append(agent.name)
         except Unknown as error:
