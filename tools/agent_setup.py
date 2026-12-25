@@ -529,6 +529,11 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
         return 1
     if install(False):
         code = 1
+    for problem in doctor.hooks_off(agent) if governance or ledger_on else []:
+        # Saved all the same: the settings are shared, and this agent was ungoverned before too.
+        print(f"FAIL  {problem}, {doctor.UNGOVERNED} and is not recorded. Remove that, then run setup {agent} again",
+              file=sys.stderr)
+        code = 1
     mcp = agent_mcp.mcp_agent(agent)
     if mcp is None:
         print(f"note  no Mezmo MCP entry for {label}: {agent_mcp.NO_MCP[agent]}")
