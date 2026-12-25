@@ -640,6 +640,11 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
             print(f"warn  Mezmo Governance stays on for {host}: it is one switch for every agent there."
                   f" `{off_command(agent, url)}` turns it off there, for every agent")
             governance = True
+        if governance or not ledger_off:
+            try:
+                doctor.hooks_off(agent)  # Read again after the install, for its answer: a file it can't read stops here.
+            except doctor.Unknown as error:
+                raise mezmo_setup.SetupError(f"{error}. Fix that file, then run setup {agent} again") from error
         if governance and not was_on:
             mezmo_setup.connect_agent(base, token, send, host, registered_as(agent))
         elif was_on and not turn_off:

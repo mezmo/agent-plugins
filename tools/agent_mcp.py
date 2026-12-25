@@ -512,6 +512,8 @@ def _yaml_servers(path: Path, text: str, key: str) -> _YamlServers:
             if mezmo is not None and mezmo[1] == -1:
                 mezmo = (mezmo[0], i)
             if _yaml_scalar(match.group(2)) == "mezmo":
+                if mezmo is not None:
+                    raise refuse
                 mezmo = (i, -1)
     if mezmo is not None and mezmo[1] == -1:
         mezmo = (mezmo[0], end)

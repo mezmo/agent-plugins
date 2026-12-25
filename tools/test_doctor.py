@@ -382,6 +382,19 @@ class SettingsTests(DoctorTestCase):
                 self.assertStatus(result, "MEZMO_GOVERNANCE_URL", status)
                 self.assertNotIn("Traceback", result.stderr)
 
+    def test_no_message_shows_a_password_from_a_mistyped_url(self) -> None:
+        # With a slash missing the user and password are in the path; a value that is no URL can hold anything.
+        sys.path.insert(0, str(DOCTOR.parent))
+        import doctor
+        import mezmo_setup
+
+        for shown in (doctor.shown_url, doctor.codex_settings.shown_url, mezmo_setup.shown_url):
+            for url in ("https:/user:CANARY@api.example.test/x", "user:CANARY@api.example.test/x",
+                        str({"url": "https://user:CANARY@api.example.test/x"})):
+                with self.subTest(shown=shown.__module__, url=url):
+                    self.assertNotIn("CANARY", shown(url))
+            self.assertEqual(shown("https://user:CANARY@api.example.test/x?k=CANARY"), "https://api.example.test/x")
+
     def test_a_url_that_cannot_be_read_is_named_not_raised(self) -> None:
         # sd:12822: urlparse raises ValueError on an unclosed IPv6 bracket, and .port on a bad port.
         sys.path.insert(0, str(DOCTOR.parent))

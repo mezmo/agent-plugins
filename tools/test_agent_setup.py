@@ -20,7 +20,7 @@ import re
 import shlex
 import unittest
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 from unittest import mock
 
 TOOLS = Path(__file__).resolve().parent
@@ -1464,6 +1464,56 @@ class SetupTests(unittest.TestCase):
                     self.assertEqual(connect.call_args.args[3:5],
                                      (agent.namespace, mezmo_settings.agent_identity(agent.name, agent.namespace)))
 
+    def test_a_token_that_already_runs_an_agent_warns_that_the_policy_is_shared(self) -> None:
+        # Mezmo answers 409 for a token that runs an agent, and decides every call sent with it by that agent's
+        # policy: setup goose with Cursor's token said only ok. Both paths: governance turned on now, and already on.
+        self.patch(mezmo_settings, "instance_id", lambda runtime, app="": f"id of {runtime}")
+        os.environ["MEZMO_GOVERNANCE_STATE_DIR"] = str(self.scratch / "sessions")
+
+        def mezmo(conflict: bool) -> Callable:
+            def send(method: str, url: str, token: str, body: Optional[bytes] = None) -> tuple:
+                if url.endswith(mezmo_settings.AGENT_PATH):
+                    return (409 if conflict else 201), {}
+                if mezmo_settings.GOVERNANCE_PATH in url:
+                    return 200, {"approved": True}
+                return (202, {"accepted": 0}) if url.endswith(mezmo_settings.LEDGER_PATH) else (200, {})
+            return send
+
+        for conflict in (True, False):
+            for on in (False, True):
+                with self.subTest(conflict=conflict, already_on=on):
+                    shutil.rmtree(self.home, True)
+                    self.save({"key_store": "file", "governance": {self.host: on}}, FAKE_TOKEN)
+                    self.patch(mezmo_setup, "http", mezmo(conflict))
+                    code, out, err = self.setup("goose", "--governance", "on")
+                    self.assertEqual(code, 0, out + err)
+                    warned = [line for line in err.splitlines() if line.startswith("warn  ") and "Goose" in line]
+                    self.assertEqual(len(warned), 1 if conflict else 0, out + err)
+                    if conflict:
+                        self.assertIn("that agent's policy", warned[0])
+
+    def test_a_malformed_file_beside_the_hook_stops_setup_before_any_write(self) -> None:
+        # Setup reads these after it installs, to see whether the agent's hooks are off: broken JSON there stopped it
+        # with the token and settings saved and no MCP entry.
+        self.patch(mezmo_setup, "connect_agent", mock.Mock(return_value=None))
+        for agent, file in (("copilot", ".copilot/hooks/other.json"), ("goose", ".config/goose/settings.json")):
+            with self.subTest(agent=agent):
+                shutil.rmtree(self.home, True)
+                path = self.home / file
+                path.parent.mkdir(parents=True)
+                path.write_text("{broken")
+                before = tree(self.home)
+                self.typed.append(FAKE_TOKEN)
+                code, out, err = self.setup(agent, "--governance", "on")
+                self.assertEqual(code, 1, out + err)
+                self.assertIn(path.name, err)
+                self.assertIn("Nothing was saved or changed", err)
+                self.assertEqual(tree(self.home), before)
+                # With both off no hook is needed, so the file doesn't matter.
+                self.typed[:] = [FAKE_TOKEN]
+                code, out, err = self.setup(agent, "--governance", "off", "--ledger", "off")
+                self.assertEqual(code, 0, out + err)
+
     def test_hooks_the_agent_turned_off_fail_setup(self) -> None:
         # The agent then runs no hook at all, while setup said governance is on. Both ways round: turned off before
         # the first setup (Antigravity's switch is in the hook's own entry, so only after it), and after it.
@@ -2427,6 +2477,18 @@ class McpEntryTests(unittest.TestCase):
         path.write_text(path.read_text().replace(line + "\n", f"{line}\n{indent}  # the person's note\n"))
         self.assertEqual(mcp.set_agent_mcp("goose", "https://mcp.dev.example.test/mcp"), path)
         self.assertIn(f"{indent}  # the person's note\n", path.read_text())
+
+    def test_a_goose_config_with_two_mezmo_entries_is_not_rewritten(self) -> None:
+        # Only the second was updated, and the first, which may hold a token, stayed.
+        path = self.home / MCP_FILES["goose"]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.assertEqual(cli.agent_setup.agent_mcp.set_agent_mcp("goose", self.URL), path)
+        head, entry = path.read_text().split("\n", 1)
+        text = f"{head}\n{entry}{entry}"
+        path.write_text(text)
+        with self.assertRaisesRegex(cli.agent_setup.agent_mcp.SettingsError, "nothing was changed"):
+            cli.agent_setup.agent_mcp.set_agent_mcp("goose", "https://mcp.dev.example.test/mcp")
+        self.assertEqual(path.read_text(), text)
 
     def test_a_config_naming_a_key_twice_is_not_rewritten(self) -> None:
         # json.loads keeps the last of two keys: a rewrite would drop the first and what it holds.

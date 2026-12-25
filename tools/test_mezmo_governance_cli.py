@@ -454,6 +454,19 @@ class InstallTests(CliTestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(json.loads(path.read_text()), full, result.stdout)
 
+    def test_install_refuses_a_hook_event_that_is_not_a_list(self) -> None:
+        # Cursor with only the pre-call hook, as an older release left it: the merge dropped the person's own command.
+        ours = json.loads((REPO / "cursor/hooks.example.json").read_text())["hooks"]["preToolUse"]
+        path = self.tmp / "home/.cursor/hooks.json"
+        self.write({"home/.cursor/hooks.json": {"version": 1, "hooks": {
+            "preToolUse": ours, "postToolUse": {"command": "save-my-audit"}}}})
+        before = path.read_text()
+        result = self.cli("install", "cursor")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("postToolUse is not a list", result.stdout + result.stderr)
+        self.assertEqual(path.read_text(), before)
+        self.assertFalse((self.tmp / "home/.cursor/hooks/mezmo_governance_hook.py").exists())
+
     def test_cursor_uninstall_keeps_a_hooks_json_the_user_had(self) -> None:
         # Cursor's own hooks.json can hold only its version; install cannot tell that file from one it wrote.
         self.write({"home/.cursor/hooks.json": {"version": 1}})
