@@ -1951,7 +1951,9 @@ def yaml_plugin_off(text: str, keys: set) -> bool:
     """Whether the `plugins:` map of a Goose config.yaml has `enabled: false` under one of the keys."""
     block = re.search(r"^(?:plugins|'plugins'|\"plugins\"):((?:[ \t].*)?(?:\n(?:[ \t}#].*)?)*)", text, re.M)
     off = r"""(['"]?)\benabled\1:[ \t]*(?:false|False|FALSE)\b"""
-    lines = [line for line in block.group(1).splitlines() if not line.lstrip().startswith("#")] if block else []
+    # Without its comments: a # after a space or at the start of a line, outside quotes.
+    comment = r"""((?<!\w)(?:"[^"]*"|'[^']*'))|(?:^|(?<=\s))#.*"""
+    lines = [re.sub(comment, r"\1", line) for line in block.group(1).splitlines()] if block else []
     for key in keys:
         braces = re.search(r"""(?:^[ \t]+|[{,]\s*)(['"]?)""" + re.escape(key) + r"\1:\s*\{([^{}]*)\}", "\n".join(lines), re.M)
         if braces:

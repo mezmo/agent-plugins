@@ -979,6 +979,25 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(cli.main(["uninstall", "droid"]), 0, shown.getvalue())
         self.assertEqual(mezmo_settings.other_agents(self.config()), [])
 
+    def test_uninstall_names_the_mcp_entry_it_leaves(self) -> None:
+        # It said nothing, and the agent went on sending the token to the Mezmo MCP.
+        for agent in ("cursor", "goose"):
+            with self.subTest(agent=agent):
+                self.save({"key_store": "file"}, FAKE_TOKEN)
+                code, out, err = self.setup(agent, "--governance", "off")
+                self.assertEqual(code, 0, out + err)
+                path = cli.agent_setup.agent_mcp.config_path(cli.agent_setup.agent_mcp.mcp_agent(agent))
+                before = path.read_text()
+                for _ in range(2):  # The second finds nothing installed, and the entry is still there.
+                    with contextlib.redirect_stdout(io.StringIO()) as shown:
+                        self.assertEqual(cli.main(["uninstall", agent]), 0, shown.getvalue())
+                    self.assertIn(f"note  {agent}: the mezmo MCP entry stays in {cli.shown(path)}", shown.getvalue())
+                self.assertEqual(path.read_text(), before)
+                path.unlink()
+                with contextlib.redirect_stdout(io.StringIO()) as shown:
+                    self.assertEqual(cli.main(["uninstall", agent]), 0, shown.getvalue())
+                self.assertNotIn("MCP entry", shown.getvalue())
+
     def test_uninstall_keeps_the_settings_of_an_agent_it_leaves_installed(self) -> None:
         # A Pi extension copied by hand, which uninstall doesn't delete, blocked every call without its saved URL.
         config = {"key_store": "file", "agent_mcp_urls": {"pi": self.url}}

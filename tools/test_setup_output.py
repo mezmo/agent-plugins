@@ -115,7 +115,9 @@ class NoticeTests(unittest.TestCase):
             with self.subTest(agent=agent):
                 self.assertNotIn("Ledger (Claude Code, Codex)", text)
                 self.assertIn(f"Ledger ({label})", text)
-                self.assertIn(f"setup {agent} --ledger off", text)
+                # Whole on its own line: pasted in two parts, it ran setup with the Ledger on.
+                self.assertIn(f"./mezmo-governance setup {agent} --ledger off",
+                              [line.strip() for line in so.agent_notice(agent, label).splitlines()])
                 sent: set = set()
                 for case in cases:
                     event = test_agent_ledger.python_event({**case["input"], "agent": agent})
@@ -472,6 +474,14 @@ class PromptTests(unittest.TestCase):
         self.assertNotIn("sts_fake-prompt-secret-0001", out.getvalue())
         self.assertEqual(out.getvalue(), "FAIL  token *** refused\n")
         self.assertEqual(capture.fails, ["token sts_fake-prompt-secret-0001 refused"])
+
+    def test_a_last_line_flushed_with_no_newline_is_read_for_its_fail(self) -> None:
+        out = io.StringIO()
+        capture = so.Capture(out)
+        capture.write("FAIL  no answer")
+        capture.flush()
+        capture.close_line()
+        self.assertEqual((out.getvalue(), capture.fails), ("FAIL  no answer\n", ["no answer"]))
 
 
 if __name__ == "__main__":

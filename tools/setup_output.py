@@ -65,12 +65,13 @@ def agent_notice(agent: str, label: str) -> str:
         " arguments go to Mezmo, which decides whether the call may run.",
         f"Ledger ({label}): this setup turns it on unless it is saved off, so each {label} tool call goes to the"
         f" Mezmo Ledger with {'; '.join(LEDGER_SENDS.values())}. Arguments and output are cut at 4,096 characters"
-        f" each. To keep it off, run `./mezmo-governance setup {agent} --ledger off`: one switch for every agent,"
-        " Claude Code and Codex included.",
+        " each. To keep it off, for every agent, Claude Code and Codex included, run this instead:",
     )
     lines = ["Before this changes anything, what leaves this machine and why",
              '(the README\'s "What leaves your machine" has the detail):']
     lines += [textwrap.fill(bullet, 76, initial_indent="- ", subsequent_indent="  ") for bullet in bullets]
+    # A command to paste: whole on its own line, never wrapped.
+    lines.append(f"    ./mezmo-governance setup {agent} --ledger off")
     lines.append("Keep secrets out of tool arguments: Mezmo sees every argument.")
     return "\n".join(lines)
 
@@ -220,7 +221,7 @@ class Capture(io.TextIOBase):
 
     def close_line(self) -> None:
         """Write a last line that had no newline."""
-        if self.partial:
+        if self.partial or self.head:
             self.write("\n")
 
 

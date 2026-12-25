@@ -44,7 +44,7 @@ class McpAgent(NamedTuple):
     servers: Tuple[str, ...]  # the keys down to the map of server names to entries
     url_key: str
     entry: dict  # the entry for an MCP URL, with "{url}" where the URL goes
-    yaml: bool = False  # a YAML config: yaml_set and yaml_remove edit its text in place
+    yaml: bool = False  # a YAML config: yaml_set edits its text in place
 
     @property
     def auth(self) -> str:
@@ -291,6 +291,22 @@ def new_text(name: str, url: str) -> Tuple[Path, Optional[str]]:
     if servers.get("mezmo") == entry:
         return path, None
     return path, _json_text(_with_servers(data, agent.servers, {**servers, "mezmo": entry}))
+
+
+def left_entry(name: str) -> Optional[Path]:
+    """The file that holds the mezmo entry setup wrote for the agent, which uninstall leaves; None without one."""
+    agent = mcp_agent(name)
+    if agent is None:
+        return None
+    path = config_path(agent)
+    try:
+        if agent.yaml:
+            owned = _yaml_owned(agent, _yaml_servers(path, _read_yaml(path), agent.servers[0]))
+        else:
+            owned = _owned(agent, _servers(read_json_config(path, agent.servers), agent.servers).get("mezmo"))
+    except SettingsError:
+        return None  # Setup writes no file it can't read.
+    return path if owned else None
 
 
 def set_agent_mcp(name: str, url: str) -> Optional[Path]:
