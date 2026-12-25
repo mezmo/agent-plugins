@@ -588,7 +588,7 @@ up in app code; `install` points to their READMEs.
 #### setup <agent>
 
 `./mezmo-governance setup <agent>` sets up Mezmo for `cursor`, `copilot`,
-`antigravity`, `windsurf`, `goose` or `droid`, as `setup codex` does for
+`antigravity`, `opencode`, `windsurf`, `goose`, `droid` or `pi`, as `setup codex` does for
 Codex. It asks for the personal access token at a hidden prompt and checks
 it. It stops if the agent's own config turns its hooks off. When you turn
 governance on, it registers the agent and sends a test call. Only once every check passes does it write: the token in the OS key
@@ -635,13 +635,12 @@ What each agent gets:
 | Windsurf | `windsurf` | yes | yes | no | yes |
 | Droid | `droid` | yes | yes | no | yes |
 | Gemini CLI | none | variables only | no | no | no |
-| OpenCode, Pi | not available yet | | | | |
+| OpenCode | `opencode` | yes | yes | yes | yes, only for a token in a key file |
+| Pi | `pi` | yes | yes | yes | no: Pi has no MCP client |
 
 A Ledger ending pairs with its start only by the call id the agent gives
 both hooks. Without one, telling the call from another identical one would
-be a guess, so the hook records the start and sends no ending. `setup
-opencode` and `setup pi` stop and change nothing: the plugins in this
-version can't read the settings setup saves.
+be a guess, so the hook records the start and sends no ending.
 
 #### doctor
 

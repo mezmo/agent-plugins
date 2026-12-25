@@ -1,0 +1,118 @@
+[
+  {
+    "name": "a write names its deployment and namespace",
+    "command": "kubectl delete deployment checkout -n prod",
+    "target": "checkout/prod",
+    "access": "write"
+  },
+  {
+    "name": "a read names its deployment and namespace",
+    "command": "kubectl get deploy checkout -n prod",
+    "target": "checkout/prod",
+    "access": "read"
+  },
+  {
+    "name": "a write after a read wins",
+    "command": "kubectl get pods; kubectl delete deploy checkout",
+    "target": "checkout/prod",
+    "access": "write"
+  },
+  {
+    "name": "a read never lends its service to a write",
+    "command": "kubectl get deploy payments -n prod; kubectl delete pod x",
+    "target": "unknown",
+    "access": "write"
+  },
+  {
+    "name": "a namespace that is not a plain name",
+    "command": "kubectl delete deploy checkout -n 'Bad Name'",
+    "target": "unknown",
+    "access": "write"
+  },
+  {
+    "name": "not kubectl",
+    "command": "ls -la /tmp",
+    "target": "unknown",
+    "access": "read"
+  },
+  {
+    "name": "quoted kubectl is one word",
+    "command": "echo 'kubectl delete deploy checkout'",
+    "target": "unknown",
+    "access": "read"
+  },
+  {
+    "name": "a read-only rollout",
+    "command": "kubectl rollout status deploy/checkout -n staging",
+    "target": "checkout/staging",
+    "access": "read"
+  },
+  {
+    "name": "a file name falls back to the demo target",
+    "command": "kubectl -n prod apply -f checkout.yaml",
+    "target": "checkout/prod",
+    "access": "write"
+  },
+  {
+    "name": "a comment is dropped, quotes kept",
+    "command": "kubectl get deploy checkout # it's fine",
+    "target": "checkout/prod",
+    "access": "read"
+  },
+  {
+    "name": "an unclosed quote",
+    "command": "kubectl delete deploy checkout -n 'prod",
+    "target": "unknown",
+    "access": "write"
+  },
+  {
+    "name": "a service type sits between kind and name",
+    "command": "kubectl create service clusterip payments -n dev",
+    "target": "payments/dev",
+    "access": "write"
+  },
+  {
+    "name": "logs -f follows",
+    "command": "kubectl logs -f checkout-abc -n prod",
+    "target": "checkout/prod",
+    "access": "read"
+  },
+  {
+    "name": "a backslash-newline joins lines",
+    "command": "kubectl delete \\\n deploy checkout",
+    "target": "checkout/prod",
+    "access": "write"
+  },
+  {
+    "name": "an escaped quote inside double quotes",
+    "command": "kubectl delete deploy \"check\\\"out\"",
+    "target": "unknown",
+    "access": "write"
+  },
+  {
+    "name": "a path, global flags and &&",
+    "command": "/usr/local/bin/kubectl --context=x delete deploy/checkout --namespace=qa && echo done",
+    "target": "checkout/qa",
+    "access": "write"
+  },
+  {
+    "name": "a name is stripped as Python's strip() does",
+    "command": "kubectl delete deploy payments\u001c -n dev",
+    "target": "payments/dev",
+    "access": "write"
+  },
+  {
+    "name": "a long command keeps its quotes",
+    "command": "kubectl delete deploy checkout -n 'prod'",
+    "pad": 100001,
+    "target": "unknown",
+    "access": "write"
+  },
+  {
+    "name": "a long command still reads",
+    "command": "kubectl delete deploy checkout -n prod",
+    "pad": 100001,
+    "target": "checkout/prod",
+    "access": "write"
+  }
+]

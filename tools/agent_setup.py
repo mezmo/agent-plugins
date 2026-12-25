@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""`./mezmo-governance setup <agent>` for Cursor, Copilot, Antigravity, Windsurf, Goose and Droid.
+"""`./mezmo-governance setup <agent>` for Cursor, Copilot, Antigravity, OpenCode, Windsurf, Goose, Droid and Pi.
 
 One run asks for the personal access token at a hidden prompt, checks it with the Ledger, and, when the person turns
 Mezmo Governance on, registers the agent and sends a test call (Codex setup's connect_agent). Only once every check
@@ -28,7 +28,8 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
+from urllib.parse import urlsplit
 
 TOOLS = Path(__file__).resolve().parent
 REPO = TOOLS.parent
@@ -53,20 +54,10 @@ LEDGER_SOURCES = (
     REPO / "codex" / "mezmo_ledger_hook.py",
     REPO / "codex" / "mezmo_settings.py",
 )
-# setup pi and setup opencode wait for the plugins that read the settings setup saves (PR2, sd:14733): on this
-# version they would read none, so every call would block with "MEZMO_GOVERNANCE_URL is required". The launcher
-# refuses them, writes nothing, and its help leaves them out.
-LATER = {
-    "pi": "the Pi extension in this version can't read the settings setup saves",
-    "opencode": "the OpenCode plugin in this version can't read the settings setup saves",
-}
-
-
-def ready_agents() -> List[str]:
-    """The agents setup <agent> sets up now: AGENTS but those it refuses for now (LATER)."""
-    return [agent for agent in AGENTS if agent not in LATER]
-
-
+# These two record in the Ledger and read the saved governance setting through their own ledger.ts.
+TS_PLUGINS = {"opencode": "the OpenCode plugin", "pi": "the Pi extension"}
+# The files of the Pi extension a copy made by hand (pi/README.md) needs from this release.
+PI_FILES = ("mezmo-governance.ts", "client.ts", "ledger.ts")
 OPTIONS = {"--preview": False, "--governance": True, "--mcp-url": True, "--ledger": True, "--no-ledger": False}
 
 
@@ -188,9 +179,11 @@ def planned(agent: str, url: str, host: str, platform: Optional[str] = None) -> 
                  for source in LEDGER_SOURCES]
     mcp = agent_mcp.mcp_agent(agent)
     if mcp is not None:
+        header = (f"naming {agent_mcp.token_env(url)}" if agent != "opencode" else
+                  "naming the key file setup saves, only when the key store is a file; never the token")
         rows.append((str(agent_mcp.config_path(mcp)),
-                     f"the mezmo MCP server, {mezmo_settings.shown_url(url)}, its header naming"
-                     f" {agent_mcp.token_env(url)}; never the token"))
+                     f"the mezmo MCP server, {mezmo_settings.shown_url(url)}, its header {header}"
+                     + ("; never the token" if agent != "opencode" else "")))
     return rows
 
 
@@ -345,6 +338,24 @@ def ledger_files_to_delete(agent: str) -> Tuple[List[Path], List[Path]]:
     return mine, kept
 
 
+def stale_manual_copy(agent: str) -> Optional[Path]:
+    """A Pi extension copied by hand (pi/README.md) whose files are not this release's, or None: an older
+    mezmo-governance.ts never loads ledger.ts, so copying ledger.ts alone records nothing. `pi install` of this
+    folder and install opencode, which refreshes every file, bring them themselves."""
+    if agent != "pi":
+        return None
+    folder = doctor.pi_dir() / "extensions" / "mezmo-governance"
+    if not folder.is_dir():
+        return None
+    for name in PI_FILES:
+        try:
+            if (folder / name).read_bytes() != (REPO / "pi" / name).read_bytes():
+                return folder
+        except OSError:
+            return folder
+    return None
+
+
 def hooks_off_message(agent: str, off: List[str]) -> str:
     return (f"{'; '.join(off)}, {doctor.UNGOVERNED} and is not recorded. Remove that, then run"
             f" setup {agent} again")
@@ -382,7 +393,177 @@ def check_governance_key(agent: str, base: str, host: str, token: str, send: Cal
     print(f"ok    both tokens are account {mezmo_setup.same_account(base, token, now.key.value, send)}")
 
 
-def later_refusal(agent: str, url: str, install: Callable[[bool], int]) -> Optional[str]:
+def same_environment(url: object, host: str, mcp: bool) -> bool:
+    """Whether url, an MCP URL (mcp) or a Governance URL, leads to the Mezmo API host. False for one that can't be
+    read."""
+    if not isinstance(url, str) or not url.strip():
+        return False
+    try:
+        found = mezmo_settings.api_host(url) if mcp else urlsplit(url.strip()).netloc.rpartition("@")[2]
+    except (ValueError, mezmo_settings.SettingsError):
+        return False
+    return mezmo_settings.governance_host(found) == mezmo_settings.governance_host(host)
+
+
+def opencode_kept_options(path: Path, data: dict) -> List[dict]:
+    """The options of each mezmo-governance entry in OpenCode's config that stay after setup and take over from the
+    saved settings: given, whatever the value. The plugin then reads the options, an {env:} the service lacks as "",
+    and the client blocks that (ledger.ts variablesSet; doctor.opencode_governance_options)."""
+    import mezmo_governance_cli as cli  # here: it imports this module
+
+    key_file = doctor.env_dir("XDG_CONFIG_HOME", doctor.home() / ".config") / "mezmo" / "governance-key"
+    plugins = data.get("plugins")
+    kept = []
+    for item in plugins if isinstance(plugins, list) else []:
+        options = item.get("options") if isinstance(item, dict) else None
+        package = item.get("package") if isinstance(item, dict) else None
+        if not isinstance(options, dict) or not isinstance(package, str) or Path(package).name != "mezmo-governance":
+            continue
+        # install drops its own two options when their key file is gone (install_options); what it keeps stays.
+        options = cli.install_options(options, key_file, path)
+        if doctor.opencode_governance_options(options):
+            kept.append(options)
+    return kept
+
+
+def check_opencode_account(agent: str, config: dict, base: str, host: str, token: str, send: Callable,
+                           turning_on: bool = False) -> None:
+    """Kept plugin options send OpenCode's Governance with their own token, while its Ledger gets the saved one: both
+    must be in one account, as check_governance_key asks of a saved service token. Every agent's setup asks, as the
+    saved token and the Ledger switch are shared. The switch is one for every host: turning_on starts OpenCode's
+    records at its own host too, so its saved token there is the one checked. Raises SetupError, SettingsError or
+    OSError."""
+    url, kind = mezmo_agent_ledger.recorded_url(config, "opencode"), mezmo_settings.PAT
+    try:
+        # As written, default port and all: that is the host its key is saved under.
+        theirs = mezmo_settings.api_host(url) if url is not None else None
+    except mezmo_settings.SettingsError:
+        theirs = None  # OpenCode can't read it either, so it sends nothing.
+    if agent != "opencode" and theirs != host:
+        if not turning_on or url is None or theirs is None:
+            return  # OpenCode was not set up here, so it sends no Ledger record with this token.
+        base, host = mezmo_settings.api_base(url), theirs
+        # The key its Ledger sends (ledger.ts savedKey): the service token when no personal one is saved.
+        kind, token = mezmo_settings.api_key_kind(host), bare_token(mezmo_settings.api_key(host).value or "")
+        if not token:
+            return  # Neither saved there, or it can't be read: it sends no Ledger record.
+        setup_output.keep_secret(token)
+    try:
+        path, data = agent_mcp.json_config("opencode")
+    except mezmo_settings.SettingsError:
+        if agent == "opencode":
+            raise
+        return  # OpenCode can't read it either, and another agent's setup need not wait for that.
+    for options in opencode_kept_options(path, data):
+        value = doctor.opencode_value(options.get("MEZMO_GOVERNANCE_TOKEN"))
+        if opencode_token_problem(value, path):
+            continue  # No token: OpenCode blocks every call. Its own setup refused before this.
+        if not same_environment(opencode_url(options, path), host, False):
+            continue  # Another host's token: the check would send it to this one.
+        named = doctor.opencode_file(value, path)
+        found = bare_token(named.read_text(encoding="utf-8") if named else str(value))
+        setup_output.keep_secret(found)
+        if found == token:
+            continue
+        # README.md gives an agent its own personal access token, which Mezmo finds the account of another way.
+        own = mezmo_settings.PAT if found.startswith("sta_") else mezmo_settings.GOVERNANCE
+        try:
+            if (kind, own) == (mezmo_settings.PAT, mezmo_settings.GOVERNANCE):
+                mezmo_setup.same_account(base, token, mezmo_setup.check_key(found), send)
+            elif mezmo_setup.key_account(base, token, kind, send) != \
+                    mezmo_setup.key_account(base, mezmo_setup.check_key(found), own, send):
+                raise mezmo_setup.SetupError(
+                    f"it and the {mezmo_setup.KEY_NAME[kind]} saved for its Ledger are in two accounts")
+        except mezmo_setup.SetupError as error:
+            raise mezmo_setup.SetupError(
+                f"OpenCode's plugin options in {path} send Mezmo Governance their own token: {error}. Remove"
+                " MEZMO_GOVERNANCE_URL and MEZMO_GOVERNANCE_TOKEN from those options, then run setup again") from error
+
+
+def opencode_split(url: str, host: str, store: Optional[str]) -> Optional[str]:
+    """Why setup opencode would move OpenCode's Governance and Ledger to host but leave a part of it in another
+    environment, or None. Two parts setup does not move (round 17): the mezmo MCP entry, which it writes only for a
+    token in a key file, and plugin options naming a Governance URL, which take over from the saved settings."""
+    try:
+        path, data = agent_mcp.json_config("opencode")
+        entry = agent_mcp.entry_url("opencode")
+    except mezmo_settings.SettingsError as error:
+        return f"OpenCode's config can't be read: {error}"
+    shown = mezmo_settings.shown_url(url)
+    if store != mezmo_settings.KEY_FILE and entry is not None and not same_environment(entry, host, True):
+        # With the token in the Keychain or keyring setup writes no entry (agent_mcp.opencode_auth), and with no
+        # store named it can't tell which it will be: the entry would stay where it is.
+        return (f"OpenCode's mezmo MCP entry in {path} connects to {mezmo_settings.shown_url(str(entry))}, and"
+                f" setup can't move it to {shown}: it writes that entry only for a token in a key file. Change the"
+                f" entry's url to {shown} and its header's variable to {agent_mcp.token_env(url)}, or remove the"
+                " entry, then run setup again")
+    for options in opencode_kept_options(path, data):
+        # As the plugin gets them: {env:NAME} as OpenCode's service has it, which lacks the shell's exports.
+        governance = opencode_url(options, path)
+        token = doctor.opencode_value(options.get("MEZMO_GOVERNANCE_TOKEN"))
+        # Either option set takes over from the saved settings (ledger.ts variablesSet), so the plugin then needs
+        # both, and a token file OpenCode can read (sd:14503): else it blocks every call after setup said ok.
+        missing = opencode_token_problem(token, path)
+        if not option_set(governance) or missing:
+            lacks = ("MEZMO_GOVERNANCE_URL, which is unset, a {file:} that can't be read, or names an {env:} variable OpenCode's service lacks"
+                     if not option_set(governance) else f"a usable token: {missing}")
+            return (f"OpenCode's mezmo-governance plugin entry in {path} sets plugin options that take over from"
+                    f" what setup saves, but it lacks {lacks}, so OpenCode would block every call. Remove"
+                    " MEZMO_GOVERNANCE_URL and MEZMO_GOVERNANCE_TOKEN from that entry's options, or set both,"
+                    " then run setup again")
+        try:
+            # The rule the plugin applies on every call (opencode/mezmo-governance/client.ts authorizeUrl).
+            doctor.hook.refuse_exposed_token(str(governance).strip(), "")
+        except (ValueError, doctor.hook.HookContractError) as error:
+            return (f"OpenCode's plugin options in {path} hold a Governance URL OpenCode would refuse on every call:"
+                    f" {error if isinstance(error, doctor.hook.HookContractError) else 'it is not a valid URL'}."
+                    " Remove MEZMO_GOVERNANCE_URL and MEZMO_GOVERNANCE_TOKEN from those options, or fix the URL, then"
+                    " run setup again")
+        if not same_environment(governance, host, False):
+            return (f"OpenCode's plugin options in {path} send Mezmo Governance to"
+                    f" {mezmo_settings.shown_url(str(governance))}, and they take over from what setup saves for"
+                    f" {shown}. Remove MEZMO_GOVERNANCE_URL and MEZMO_GOVERNANCE_TOKEN from those options, or"
+                    " run setup for that environment, then run setup again")
+    return None
+
+
+def opencode_url(options: dict, config: Path) -> object:
+    """The Governance URL option as OpenCode's plugin gets it: a {file:} as its text, "" when it can't be read."""
+    value = doctor.opencode_value(options.get("MEZMO_GOVERNANCE_URL"))
+    named = doctor.opencode_file(value, config)
+    if named is None:
+        return value
+    try:
+        return named.read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        return ""
+
+
+def option_set(value: Any) -> bool:
+    """Whether OpenCode's plugin reads VALUE as set (ledger.ts variablesSet): a non-blank string or a number."""
+    return (isinstance(value, str) or (isinstance(value, (int, float)) and not isinstance(value, bool))) \
+        and str(value).strip() != ""
+
+
+def opencode_token_problem(token: Any, config: Path) -> Optional[str]:
+    """Why the token option gives OpenCode no token, or None: unset, or a {file:} (as OpenCode reads it,
+    doctor.opencode_file) that is missing, unreadable or blank. A failed read is no token, never a pass."""
+    if not option_set(token):
+        return "MEZMO_GOVERNANCE_TOKEN is not set, or names an {env:} variable OpenCode's service lacks"
+    named = doctor.opencode_file(token, config)
+    if named is None:
+        return None
+    try:
+        text = named.read_text(encoding="utf-8")
+    except OSError as error:
+        return f"its {{file:}} {named} can't be read ({error.strerror or error})"
+    except ValueError:
+        return f"its {{file:}} {named} is not UTF-8 text"
+    return None if text.strip() else f"its {{file:}} {named} is empty"
+
+
+def later_refusal(agent: str, url: str, host: str, config: dict, install: Callable[[bool], int],
+                  platform: Optional[str]) -> Optional[str]:
     """Why a later write of setup <agent> would refuse, or None. Every check comes before the first write: a
     refusal after config.json names the environment would leave the hook governed and recorded there, though
     the command failed. The install plans its steps (install(True) writes nothing) and the MCP entry's new text is
@@ -395,8 +576,18 @@ def later_refusal(agent: str, url: str, install: Callable[[bool], int]) -> Optio
         return f"the hook can't be installed: {'; '.join(lines) or 'install refused'}"
     if agent_mcp.mcp_agent(agent) is None:
         return None
+    store = config.get("key_store") if config.get("key_store") in mezmo_settings.KEY_STORES else None
+    if agent == "opencode":
+        split = opencode_split(url, host, store)
+        if split is not None:
+            return split
+    if agent == "opencode" and store not in (None, mezmo_settings.KEY_FILE):
+        # No OpenCode entry is written for a token outside a key file (agent_mcp.opencode_auth), and a store
+        # config.json names never falls back to one (mezmo_setup.store_key). With none named, a keyring that
+        # does not answer falls back to a key file, so the entry may be written: it is checked.
+        return None
     try:
-        agent_mcp.new_text(agent, url)
+        agent_mcp.new_text(agent, url, agent_mcp.file_auth(host) if agent == "opencode" else None)
     except (mezmo_settings.SettingsError, OSError) as error:
         return f"the Mezmo MCP can't be set up: {error}"
     return None
@@ -445,7 +636,9 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
               f" the variable, here and where {label} starts, then run setup {agent} again. Nothing was saved.",
               file=sys.stderr)
         return 1
-    exported = os.environ.get(mezmo_settings.MCP_URL_ENV, "").strip()
+    with doctor.plugin_environment(agent):  # As the plugin sees them: OpenCode's service has none of the shell's.
+        unset = [name for name in mezmo_agent_ledger.ENV_NAMES if not os.environ.get(name, "").strip()]
+        exported = os.environ.get(mezmo_settings.MCP_URL_ENV, "").strip()
     try:
         elsewhere = mezmo_settings.api_host(exported) if exported else host
     except mezmo_settings.SettingsError:
@@ -457,7 +650,6 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
               f" the variable, here and where {label} starts, or set it to the same URL, then run setup {agent} again."
               " Nothing was saved.", file=sys.stderr)
         return 1
-    unset = [name for name in mezmo_agent_ledger.ENV_NAMES if not os.environ.get(name, "").strip()]
     if len(unset) == 1:
         # The hook keeps to the variables once either is set, so it would block every call, governance on or off.
         alone = next(name for name in mezmo_agent_ledger.ENV_NAMES if name not in unset)
@@ -465,7 +657,7 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
               f" {alone}, here and where {label} starts, or set both, then run setup {agent} again. Nothing was saved.",
               file=sys.stderr)
         return 1
-    refusal = later_refusal(agent, url, install)
+    refusal = later_refusal(agent, url, host, config, install, platform)
     if refusal is not None:
         print(f"FAIL  {refusal}. Nothing was saved or changed.", file=sys.stderr)
         return 1
@@ -494,6 +686,8 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
         else:
             mezmo_setup.check_ledger(base + mezmo_settings.LEDGER_PATH, token, send)
             print(f"ok    the Ledger took the personal access token for {host}")
+            check_opencode_account(agent, config, base, host, token, send,
+                                   turning_on=config.get("ledger") is False and not ledger_off)
         governance = options.governance
         if governance is None:
             governance = was_on or (interactive and ask_yes(
@@ -594,11 +788,19 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
         print(f"FAIL  {hooks_off_message(agent, off)}", file=sys.stderr)
         code = 1
     mcp = agent_mcp.mcp_agent(agent)
+    auth, why = (agent_mcp.opencode_auth(host, fresh["key_store"]) if agent == "opencode" else (None, None))
     if mcp is None:
         print(f"note  no Mezmo MCP entry for {label}: {agent_mcp.NO_MCP[agent]}")
+    elif why is not None:
+        print(f"note  no Mezmo MCP entry for {label}: {why}.")
+        print(f"      To add it yourself, start OpenCode with `opencode run --standalone` from a shell where"
+              f" {agent_mcp.token_env(url)} is set, and add this under mcp.servers in {agent_mcp.config_path(mcp)}:")
+        print(f"      \"mezmo\": {json.dumps(agent_mcp.refreshed(mcp, None, mezmo_settings.shown_url(url)))}")
+        for line in agent_mcp.token_lines(host, fresh["key_store"], agent_mcp.token_env(url)):
+            print(f"      {line}")
     else:
         try:
-            changed = agent_mcp.set_agent_mcp(agent, url)
+            changed = agent_mcp.set_agent_mcp(agent, url, auth)
         except (mezmo_settings.SettingsError, OSError) as error:
             print(f"FAIL  the Mezmo MCP was not set up: {error}", file=sys.stderr)
             code = 1
@@ -606,8 +808,21 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
             where = agent_mcp.config_path(mcp)
             print(f"ok    {label} {'now connects' if changed else 'already connects'} to the Mezmo MCP at"
                   f" {mezmo_settings.shown_url(url)} ({where})")
-            for line in agent_mcp.token_lines(host, fresh["key_store"], agent_mcp.token_env(url)):
+            if auth is not None:
+                print(f"note  its header reads the token from the key file setup saved, which OpenCode's"
+                      f" background service reads too; no {agent_mcp.token_env(url)} is needed")
+            for line in ([] if auth is not None else
+                         agent_mcp.token_lines(host, fresh["key_store"], agent_mcp.token_env(url))):
                 print(f"next: {line}" if line.startswith("Set ") else f"      {line}")
+    stale = stale_manual_copy(agent)
+    if stale is not None:
+        print(f"next: copy {', '.join('pi/' + name for name in PI_FILES)} into {stale} again: the Pi extension"
+              " copied there by hand is an older one, which neither records in the Ledger nor reads the saved"
+              " settings, and setup does not change a copy made by hand")
+    elif agent in TS_PLUGINS:
+        print(f"note  {TS_PLUGINS[agent]} records in the Ledger with the saved token and follows the saved"
+              " governance setting; a MEZMO_GOVERNANCE_URL or MEZMO_GOVERNANCE_TOKEN set where it starts takes"
+              " over, as for the other hooks")
     if url != mezmo_settings.PRODUCTION_MCP_URL:
         print(f"note  the hooks follow {mezmo_settings.shown_url(url)}, saved in {mezmo_settings.config_path()}, also"
               f" where {label} starts with no shell variables; a {mezmo_settings.MCP_URL_ENV} set there takes over")

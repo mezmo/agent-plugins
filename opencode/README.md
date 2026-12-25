@@ -90,7 +90,7 @@ Or copy both into `.opencode/plugins/` of a project. OpenCode loads every
 earlier install left `plugins/client.ts` behind, delete it. Do not copy
 `index.ts` there: it would load the plugin a second time.
 
-Then:
+Then (`./mezmo-governance setup opencode` handles 2.x only):
 
 ```bash
 export MEZMO_GOVERNANCE_URL="https://api.mezmo.com/governance/workflow/authorize"

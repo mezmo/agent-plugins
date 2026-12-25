@@ -9,7 +9,33 @@ import {
   callIdentity,
   resultPreview,
   splitToolName,
+  withSettings,
 } from "./client.ts";
+
+// The Mezmo Ledger, once ./mezmo-governance setup pi saved a key. Loaded on its own: a copy without
+// ledger.ts still governs every call, and only records nothing.
+type Ledger = typeof import("./ledger.ts");
+const ledger: Promise<Ledger | null> = import("./ledger.ts").catch(() => null);
+
+async function recordCall(...args: Parameters<Ledger["recordCall"]>): Promise<void> {
+  try {
+    await (await ledger)?.recordCall(...args);
+  } catch {
+    // A Ledger failure never blocks a tool call.
+  }
+}
+
+// Governance from what `./mezmo-governance setup pi` saved, or null to read MEZMO_GOVERNANCE_URL and
+// MEZMO_GOVERNANCE_TOKEN as before: either is set, setup saved nothing, or ledger.ts is missing.
+type SavedGovernance = NonNullable<Awaited<ReturnType<Ledger["savedGovernance"]>>>;
+
+async function savedGovernance(): Promise<SavedGovernance | null> {
+  try {
+    return (await (await ledger)?.savedGovernance(undefined, AGENT)) ?? null;
+  } catch {
+    return null;
+  }
+}
 
 type SessionManager = {
   getSessionId?: () => string | undefined | null;
@@ -69,13 +95,35 @@ function shellCommandField(toolName: string): string | undefined {
 
 export default function mezmoGovernance(pi: ExtensionAPI) {
   const approved = new Map<string, string>();
+  // The calls that ran with governance off in the saved settings, with the arguments their start was recorded
+  // with: their Ledger events carry no decision, and the ending joins the start even if a later extension
+  // changed the arguments.
+  const ungoverned = new Map<string, string>();
 
   pi.on("tool_call", async (event, ctx) => {
     ctx.ui?.setStatus?.("mezmo-governance", "Checking Mezmo Governance");
+    const session = sessionId(ctx);
     try {
+      const saved = await savedGovernance();
+      if (saved && !saved.on) {
+        // Setup saved governance off for this environment: the call runs, and the Ledger records it.
+        if (ungoverned.size >= MAX_PENDING) {
+          ungoverned.delete(ungoverned.keys().next().value as string);
+        }
+        // A copy, never argumentsObject: with governance off a call is never blocked for its arguments' shape.
+        const started = JSON.stringify(event.input ?? {});
+        ungoverned.set(event.toolCallId, started);
+        await recordCall("started", session, event.toolCallId, event.toolName, JSON.parse(started), {
+          governed: false,
+        });
+        return undefined;
+      }
+      if (saved && "problem" in saved) {
+        throw new Error(saved.problem);
+      }
       const args = argumentsObject(event.input);
       const payload = approvalPayload({
-        sessionId: sessionId(ctx),
+        sessionId: session,
         toolCallId: event.toolCallId,
         toolName: event.toolName,
         arguments: args,
@@ -84,9 +132,16 @@ export default function mezmoGovernance(pi: ExtensionAPI) {
         // On Windows bash may be a shell the parser would misread, so the call goes whole there.
         splitShellCommand: process.platform !== "win32",
       });
-      const decision = await authorize(payload);
+      const decision = saved
+        ? await withSettings({ MEZMO_GOVERNANCE_URL: saved.url, MEZMO_GOVERNANCE_TOKEN: saved.token }, () =>
+          authorize(payload))
+        : await authorize(payload);
       if (!decision.approved) {
         const detail = decision.reason || "Policy denied the call.";
+        await recordCall("not_run", session, event.toolCallId, event.toolName, args, {
+          outcome: "denied",
+          reason: decision.reason,
+        });
         return {
           block: true,
           reason: `Mezmo Governance denied this exact tool call: ${detail}`,
@@ -96,9 +151,14 @@ export default function mezmoGovernance(pi: ExtensionAPI) {
         approved.delete(approved.keys().next().value as string);
       }
       approved.set(event.toolCallId, JSON.stringify(args));
+      await recordCall("started", session, event.toolCallId, event.toolName, args);
       return undefined;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      await recordCall("not_run", session, event.toolCallId, event.toolName, event.input, {
+        outcome: "blocked",
+        reason: message,
+      });
       return {
         block: true,
         reason: `Mezmo Governance could not authorize this exact tool call, so Pi blocked it: ${message}`,
@@ -111,12 +171,19 @@ export default function mezmoGovernance(pi: ExtensionAPI) {
   pi.on("tool_result", async (event, ctx) => {
     try {
       const tool = splitToolName(event.toolName);
-      const approvedArgs = approved.get(event.toolCallId);
+      const ungovernedArgs = ungoverned.get(event.toolCallId);
+      ungoverned.delete(event.toolCallId);
+      const governed = ungovernedArgs === undefined;
+      const approvedArgs = approved.get(event.toolCallId) ?? ungovernedArgs;
       approved.delete(event.toolCallId);
       const changed = approvedArgs !== undefined && approvedArgs !== JSON.stringify(event.input ?? {});
       // The identity covers the arguments: use the approved ones to join the decision.
       const args = approvedArgs !== undefined ? JSON.parse(approvedArgs) : (event.input ?? {});
       const identity = callIdentity(sessionId(ctx), event.toolCallId, event.toolName, args);
+      await recordCall(event.isError ? "failed" : "ran", sessionId(ctx), event.toolCallId, event.toolName, args, {
+        response: event.structuredContent ?? event.content ?? null,
+        ...(governed ? {} : { governed: false }),
+      });
       await appendAudit({
         ts: new Date().toISOString(),
         agent: AGENT,
