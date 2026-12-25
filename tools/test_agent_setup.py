@@ -381,6 +381,41 @@ class SetupTests(unittest.TestCase):
                     self.assertIn("in two accounts", err)
                     self.assertEqual(tree(self.home), before)
 
+    def test_turning_the_ledger_on_from_another_host_checks_opencodes_account(self) -> None:
+        # The switch is one for every host: setting up Cursor elsewhere also starts OpenCode's Ledger, whose token
+        # must be in the account OpenCode's own governance token is in. Asked at OpenCode's host, with its tokens.
+        stand_in = cli.Installer(lambda: None, list, list, "")
+        self.patch(cli, "INSTALLERS", {**cli.INSTALLERS, "cursor": stand_in})
+        same = mock.Mock(side_effect=mezmo_setup.SetupError("the two tokens are in two accounts"))
+        self.patch(mezmo_setup, "same_account", same)
+        path = self.home / MCP_FILES["opencode"]
+        for before, ledger, key, refused in ((False, "on", True, True), (True, "on", True, False),
+                                             (False, "off", True, False), (False, "on", False, False)):
+            with self.subTest(before=before, ledger=ledger, key=key):
+                mezmo_settings._cached_key.cache_clear()
+                shutil.rmtree(self.home)
+                path.parent.mkdir(parents=True)
+                self.save({"key_store": mezmo_settings.KEY_FILE, "ledger": before,
+                           "agent_mcp_urls": {"opencode": "https://mcp.dev.example.test/mcp"}}, FAKE_TOKEN)
+                if key:
+                    kept = self.key_file().with_name("api.dev.example.test.pat")
+                    kept.write_text("fake-opencode-ledger-token-0010\n")
+                    kept.chmod(0o600)
+                path.write_text(json.dumps({"plugins": [{"package": "./mezmo-governance", "options": {
+                    "MEZMO_GOVERNANCE_URL": "https://api.dev.example.test/governance/workflow/authorize",
+                    "MEZMO_GOVERNANCE_TOKEN": "sts_fake-service-token-0009"}}]}))
+                held = tree(self.home)
+                same.reset_mock()
+                code, out, err = self.setup("cursor", "--governance", "off", "--ledger", ledger)
+                self.assertEqual(code, 1 if refused else 0, out + err)
+                if refused:
+                    self.assertIn("in two accounts", err)
+                    self.assertEqual(tree(self.home), held)
+                    self.assertEqual(same.call_args.args[:2],
+                                     ("https://api.dev.example.test", "fake-opencode-ledger-token-0010"))
+                else:
+                    same.assert_not_called()
+
     def test_opencodes_own_token_goes_to_no_other_host(self) -> None:
         # The account check sends the token it asks about: OpenCode's production token must not go to the host
         # another agent is set up for, though OpenCode was recorded there.
@@ -422,6 +457,10 @@ class SetupTests(unittest.TestCase):
                                              "MEZMO_GOVERNANCE_TOKEN": "{env:MY_SERVICE_TOKEN}"}, False),
             "file under a shell variable": ({"MEZMO_GOVERNANCE_URL": governance,
                                              "MEZMO_GOVERNANCE_TOKEN": "{file:{env:MY_KEYS}/service}"}, False),
+            "URL from a file": ({"MEZMO_GOVERNANCE_URL": "{file:~/keys/url}",
+                                 "MEZMO_GOVERNANCE_TOKEN": "{file:~/keys/service}"}, True),
+            "URL file missing": ({"MEZMO_GOVERNANCE_URL": "{file:~/keys/missing}",
+                                  "MEZMO_GOVERNANCE_TOKEN": "{file:~/keys/service}"}, False),
             "file under HOME": ({"MEZMO_GOVERNANCE_URL": governance,
                                  "MEZMO_GOVERNANCE_TOKEN": "{file:{env:HOME}/keys/service}"}, True),
         }
@@ -438,6 +477,7 @@ class SetupTests(unittest.TestCase):
                 (self.home / "keys").mkdir()
                 (self.home / "keys" / "empty").write_text("")
                 (self.home / "keys" / "service").write_text("sts_fake-service-token-0009\n")
+                (self.home / "keys" / "url").write_text(f"http://{self.host}/governance/workflow/authorize\n")
                 path = self.home / MCP_FILES["opencode"]
                 path.parent.mkdir(parents=True, exist_ok=True)
                 options = {name: value.replace(governance, f"http://{self.host}/governance/workflow/authorize")

@@ -407,13 +407,25 @@ def opencode_kept_options(path: Path, data: dict) -> List[dict]:
     return kept
 
 
-def check_opencode_account(agent: str, config: dict, base: str, host: str, token: str, send: Callable) -> None:
+def check_opencode_account(agent: str, config: dict, base: str, host: str, token: str, send: Callable,
+                           turning_on: bool = False) -> None:
     """Kept plugin options send OpenCode's Governance with their own token, while its Ledger gets the saved one: both
     must be in one account, as check_governance_key asks of a saved service token. Every agent's setup asks, as the
-    saved token and the Ledger switch are shared. Raises SetupError, SettingsError or OSError."""
-    if agent != "opencode" and not same_environment(
-            mezmo_agent_ledger.recorded_url(config, "opencode"), host, True):
-        return  # OpenCode was not set up here, so it sends no Ledger record with this token.
+    saved token and the Ledger switch are shared. The switch is one for every host: turning_on starts OpenCode's
+    records at its own host too, so its saved token there is the one checked. Raises SetupError, SettingsError or
+    OSError."""
+    url = mezmo_agent_ledger.recorded_url(config, "opencode")
+    if agent != "opencode" and not same_environment(url, host, True):
+        if not turning_on or url is None:
+            return  # OpenCode was not set up here, so it sends no Ledger record with this token.
+        try:
+            base, host = mezmo_settings.api_base(url), mezmo_settings.api_host(url)
+        except mezmo_settings.SettingsError:
+            return  # OpenCode can't read it either, so it sends nothing.
+        token = bare_token(mezmo_settings.saved_key(mezmo_settings.PAT, host).value or "")
+        if not token:
+            return  # No token saved there: it sends no Ledger record.
+        setup_output.keep_secret(token)
     try:
         path, data = agent_mcp.json_config("opencode")
     except mezmo_settings.SettingsError:
@@ -424,7 +436,7 @@ def check_opencode_account(agent: str, config: dict, base: str, host: str, token
         value = doctor.opencode_value(options.get("MEZMO_GOVERNANCE_TOKEN"))
         if opencode_token_problem(value, path):
             continue  # No token: OpenCode blocks every call. Its own setup refused before this.
-        if not same_environment(doctor.opencode_value(options.get("MEZMO_GOVERNANCE_URL")), host, False):
+        if not same_environment(opencode_url(options, path), host, False):
             continue  # Another host's token: the check would send it to this one.
         named = doctor.opencode_file(value, path)
         found = bare_token(named.read_text() if named else str(value))
@@ -458,13 +470,13 @@ def opencode_split(url: str, host: str, store: Optional[str]) -> Optional[str]:
                 " entry, then run setup again")
     for options in opencode_kept_options(path, data):
         # As the plugin gets them: {env:NAME} as OpenCode's service has it, which lacks the shell's exports.
-        governance = doctor.opencode_value(options.get("MEZMO_GOVERNANCE_URL"))
+        governance = opencode_url(options, path)
         token = doctor.opencode_value(options.get("MEZMO_GOVERNANCE_TOKEN"))
         # Either option set takes over from the saved settings (ledger.ts variablesSet), so the plugin then needs
         # both, and a token file OpenCode can read (sd:14503): else it blocks every call after setup said ok.
         missing = opencode_token_problem(token, path)
         if not option_set(governance) or missing:
-            lacks = ("MEZMO_GOVERNANCE_URL, which is unset or names an {env:} variable OpenCode's service lacks"
+            lacks = ("MEZMO_GOVERNANCE_URL, which is unset, a {file:} that can't be read, or names an {env:} variable OpenCode's service lacks"
                      if not option_set(governance) else f"a usable token: {missing}")
             return (f"OpenCode's mezmo-governance plugin entry in {path} sets plugin options that take over from"
                     f" what setup saves, but it lacks {lacks}, so OpenCode would block every call. Remove"
@@ -476,6 +488,18 @@ def opencode_split(url: str, host: str, store: Optional[str]) -> Optional[str]:
                     f" {shown}. Remove MEZMO_GOVERNANCE_URL and MEZMO_GOVERNANCE_TOKEN from those options, or"
                     " run setup for that environment, then run setup again")
     return None
+
+
+def opencode_url(options: dict, config: Path) -> object:
+    """The Governance URL option as OpenCode's plugin gets it: a {file:} as its text, "" when it can't be read."""
+    value = doctor.opencode_value(options.get("MEZMO_GOVERNANCE_URL"))
+    named = doctor.opencode_file(value, config)
+    if named is None:
+        return value
+    try:
+        return named.read_text().strip()
+    except (OSError, ValueError):
+        return ""
 
 
 def option_set(value: Any) -> bool:
@@ -593,7 +617,8 @@ def run(agent: str, args: List[str], install: Callable[[bool], int], *,
         else:
             mezmo_setup.check_ledger(base + mezmo_settings.LEDGER_PATH, token, send)
             print(f"ok    the Ledger took the personal access token for {host}")
-            check_opencode_account(agent, config, base, host, token, send)
+            check_opencode_account(agent, config, base, host, token, send,
+                                   turning_on=config.get("ledger") is False and not ledger_off)
         governance = options.governance
         if governance is None:
             governance = was_on or (interactive and ask_yes(
