@@ -963,7 +963,7 @@ class LedgerKeyFixtureTests(unittest.TestCase):
                         path = keys / f"{fixture['host'].replace(':', '_')}.{kind}"
                         path.write_text(fixture["values"][kind] + "\n")
                         path.chmod(int(mode, 8))
-                env = {"HOME": str(home), "MEZMO_MCP_URL": fixture["mcpUrl"]}
+                env = {"HOME": str(home), "USERPROFILE": str(home), "MEZMO_MCP_URL": fixture["mcpUrl"]}
                 with mock.patch.dict(os.environ, env), mock.patch.object(mezmo_settings, "warn", lambda *_: None):
                     mezmo_settings._cached_key.cache_clear()
                     host = mezmo_settings.api_host(fixture["mcpUrl"])

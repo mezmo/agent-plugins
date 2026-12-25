@@ -580,7 +580,8 @@ export function ledgerEvent(call: LedgerCall, timestamp: string = new Date().toI
   } else if (kind === "failed" || kind === "ran") {
     const keep = call.keepOutputFor ?? DEFAULT_KEEP_OUTPUT_FOR;
     if (keepsOutput(namespace, name, call.toolName, namespace === agent, keep)) {
-      if ("response" in call) {
+      // No result is left out, as the Python hooks do: the Ledger would keep it as the output "null".
+      if (call.response !== undefined && call.response !== null) {
         extra.output = ledgerJson(call.response);
       }
       line = firstLine(outputText(call.response));

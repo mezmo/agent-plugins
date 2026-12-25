@@ -165,6 +165,23 @@ test("record sends the event with the saved key and the saved keep_output_for", 
   }
 });
 
+test("record sends no output for a call that gave none", async () => {
+  const { server, port, seen } = await standIn(202);
+  try {
+    const home = await savedSettings(port, { ledger: true, key_store: "file", keep_output_for: ["read"] });
+    for (const response of [null, undefined]) {
+      await withHome(home, port, () => record({ ...CALL, response }));
+    }
+    assert.equal(seen.length, 2);
+    for (const { body } of seen) {
+      const [event] = body as Record<string, Record<string, unknown>>[];
+      assert.equal("output" in event.extra, false);
+    }
+  } finally {
+    server.close();
+  }
+});
+
 test("record sends nothing with the Ledger off, no settings or no key", async () => {
   const { server, port, seen } = await standIn(202);
   try {
