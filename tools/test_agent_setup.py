@@ -880,6 +880,8 @@ class SetupTests(unittest.TestCase):
         # As `register <agent>` does: policies are matched by Runtime Name, so Cursor registered as codex gets none.
         # Both paths: governance turned on now, and already on, where the kept token's agent is checked again.
         self.patch(mezmo_settings, "instance_id", lambda runtime, app="": f"id of {runtime}")
+        # The test call writes a session: the hook read its default folder from HOME when it was first imported.
+        os.environ["MEZMO_GOVERNANCE_STATE_DIR"] = str(self.scratch / "sessions")
         for name in HOOK_FOLDERS:
             for path in ("turned on", "already on"):
                 with self.subTest(agent=name, governance=path):
