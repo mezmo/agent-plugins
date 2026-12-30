@@ -24,6 +24,7 @@ from unittest.mock import patch
 from urllib.parse import urlparse
 
 import mezmo_governance_hook as hook
+import mezmo_inventory
 import mezmo_settings
 import support_settings
 
@@ -31,6 +32,7 @@ import support_settings
 # HOME and CODEX_HOME for it.
 _SETTINGS_HOME = tempfile.TemporaryDirectory()
 mezmo_settings.settings_dir = lambda: Path(_SETTINGS_HOME.name) / ".mezmo"
+mezmo_inventory.database_path = lambda: Path(_SETTINGS_HOME.name) / ".mezmo" / "inventory.db"
 CODEX_HOME = Path(_SETTINGS_HOME.name) / ".codex"
 # Governance on, with the service token sts_test saved for api.example.test; the ledger off.
 support_settings.set_up(mezmo_settings.settings_dir(), CODEX_HOME)
@@ -720,9 +722,13 @@ class HookConfigTests(unittest.TestCase):
                 self.assertEqual(stop["command"], ledger_command)
                 self.assertEqual(set(stop), {"command", "statusMessage", "timeout", "type"})
                 self.assertEqual(stop["timeout"], 15)
-            # SessionStart runs only the ledger, after a compaction: it lists the numbered calls again.
+            # SessionStart runs the ledger after a compaction, to list the numbered calls again. The inventory comes
+            # after it, so the ledger's entry keeps its place, and with it the trust Codex gave it.
             with self.subTest(config=name, event="SessionStart"):
-                (group,) = config.pop("SessionStart")
+                group, inventory = config.pop("SessionStart")
+                self.assertEqual(inventory["matcher"], "startup|resume")
+                self.assertEqual([handler["command"] for handler in inventory["hooks"]],
+                                 [ledger_command.replace('mezmo_ledger_hook.py"', 'mezmo_inventory.py" codex')])
                 self.assertEqual(group["matcher"], "compact")
                 (start,) = group["hooks"]
                 self.assertEqual(start["command"], ledger_command)
@@ -1054,6 +1060,8 @@ SHARED_DEFINITIONS = (
     "Decision",
     "required_string",
     "parse_object",
+    "normalized_tool_name",
+    "item_tool_name",
     "call_digest",
     "MAX_REQUEST_ID_CHARACTERS",
     "bounded_request_id",
@@ -1096,6 +1104,8 @@ CLAUDE_CODE_SHARED_DEFINITIONS = (
     "MAX_RESULT_PREVIEW_CHARACTERS",
     "HookContractError",
     "required_string",
+    "normalized_tool_name",
+    "item_tool_name",
     "call_digest",
     "MAX_REQUEST_ID_CHARACTERS",
     "bounded_request_id",

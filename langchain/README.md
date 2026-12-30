@@ -179,6 +179,31 @@ arguments as JSON) and `tool.result` (up to 8,000 characters of the result),
 and the app's exporter sends them wherever it points. With only
 `opentelemetry-api` installed the spans are no-ops.
 
+## MCP inventory
+
+Give the middleware the name you registered the app with, and it sends Mezmo the app's MCP servers and the tools each
+one lists, in the background: nothing waits for it, and a failure changes nothing.
+
+```python
+middleware = MezmoGovernanceMiddleware(app_name="billing", mcp_servers=connections)
+
+outcome = await middleware.sync_inventory(connections)  # or when you choose; outcome["result"]: "sent", ...
+```
+
+**Don't leave the name out.** Without `app_name` or `MEZMO_GOVERNANCE_APP_NAME`, the inventory isn't sent and nothing
+says so: tool calls are still checked, but Mezmo shows the app with no MCP servers. The name must be the one you
+registered. To see why nothing arrives, call `await middleware.sync_inventory(connections)` yourself: its
+outcome has the `reason`, or the HTTP `status` when Mezmo refused it (404: no agent is registered under that name).
+
+`mcp_servers` is a `MultiServerMCPClient`, or the `connections` one takes. Streamable HTTP servers are asked for their tools. It never starts a server. A call to one of these tools then tells Mezmo the server and the digest of the tool's
+definition, when exactly one server has a tool of that name.
+`MEZMO_GOVERNANCE_APP_NAME` can give the name instead, and `MEZMO_INVENTORY_SYNC=off` stops the background sync. What is
+sent, and what never is: [docs/protocol.md](../docs/protocol.md#mcp-inventory).
+
+The middleware can't tell an MCP tool from another, so its calls stay in namespace `langchain`, while the inventory
+names servers as `connections` does. A tool named `mcp__<server>__<tool>` is sent in a
+[normalized form](../docs/protocol.md#mcp-tool-names).
+
 ## Troubleshooting
 
 `doctor` does not check this library: its setup lives in app code. The

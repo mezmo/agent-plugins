@@ -1,7 +1,7 @@
 {
   "name": "mezmo-governance",
   "description": "Govern Droid's tool calls with your Mezmo policies, so they're allowed, blocked or sent for approval before they run.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "author": {
     "name": "Mezmo"
   },

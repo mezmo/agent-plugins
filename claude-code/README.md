@@ -24,6 +24,7 @@ sends nothing to Anthropic or to anyone else.
 | [Mezmo MCP](#mezmo-mcp) | Setup saves a personal access token | `https://mcp.mezmo.com/mcp` | The calls Claude makes to the `mezmo` server's tools, with their arguments, and your personal access token |
 | [Ledger](#ledger) | Setup saves a personal access token. `/mezmo:setup ledger` turns it off | `https://api.mezmo.com/v1/audit/events` | A record when each tool call starts and one when it ends: the session id, the tool's name, and whether it ran. For Bash and MCP calls, their arguments, exit status and duration, and their output only for the tools you list (by default, the `mezmo` server's). For other tools, such as Read or WebFetch, only the file path, search path, URL host, description or subagent type, never file contents, patterns, prompts or results. Arguments and output are cut at 4,096 characters and are not redacted. In an [investigation](#investigations), also what Claude writes between its calls, up to 2,000 characters each |
 | [Governance](#governance) | You turn it on with `/mezmo:setup governance` | `https://api.mezmo.com/governance/workflow/authorize` | Each Bash command, split into its parts, and each MCP tool call with its arguments, before it runs, and the token setup recorded for governance: the personal access token or a governance service token |
+| [MCP inventory](#mcp-inventory) | Governance is on; `MEZMO_INVENTORY_SYNC=off` turns it off | `https://api.mezmo.com/v3/governance/agent/<instance id>/inventory` | Your MCP servers' names, addresses and packages, and each tool's name, description, schemas and annotations. No header, key, environment value or call argument |
 | [Telemetry](#telemetry) | You turn it on with `/mezmo:setup telemetry` | `https://logs.mezmo.com/otel` | Claude Code's own OpenTelemetry metrics, events and traces, sent by Claude Code from the settings setup writes. Prompt text, response text and tool details only if you opt in |
 | Setup and `/mezmo:test` | You run them | The Mezmo API | Checks that record nothing: an empty batch to the ledger, and a status read of a made-up governance decision |
 | [Status display](#the-status-display-mod) | This session or your user settings send telemetry to Mezmo | `https://logs.mezmo.com/otel/v1/logs` | Once per session, `{}` with your ingestion key, to check that Mezmo accepts the key. Mezmo publishes nothing from it |
@@ -182,6 +183,7 @@ them.
 | `/mezmo:test` | Checks your tokens and shows what's set up and where it sends |
 | `/mezmo:remove [mezmo\|here\|telemetry\|all]` | Undoes setup. Uninstalling the plugin doesn't |
 | `/mezmo:governance-off` | Turns governance off when it blocks every call, `/mezmo:setup` included. See [Fail behavior](#fail-behavior) |
+| `/mezmo:sync` | Sends Mezmo this agent's [MCP servers and tools](#mcp-inventory) now, and prints what it found. It starts each `stdio` server once to read its tools |
 | `/mezmo:investigate <incident>` | Opens or joins the incident's Mezmo [investigation](#investigations) and records findings on it, citing the tool calls that show them |
 | `/mezmo` | Shows this session's status right away, without a Claude turn |
 
@@ -827,6 +829,29 @@ them. An administrator can install the plugin on each machine with `extraKnownMa
 `enabledPlugins` (`"mezmo@mezmo": true`) in managed settings, and pin every session to one Mezmo
 environment by setting `MEZMO_MCP_URL` in the managed settings' `env`, which wins over the user's.
 "My organization" in `/mezmo:setup telemetry` writes a managed-settings file for telemetry.
+
+## MCP inventory
+
+With governance on, the plugin sends Mezmo this agent's MCP servers and the tools each one lists: when a session
+starts, when setup turns governance on, and when you type `/mezmo:sync`. The first works in a process of its own, so
+Claude Code never waits, and a failure changes nothing. The other two print what they found.
+
+It reads the servers from `~/.claude.json`, managed settings, your plugins and the project's `.mcp.json`, and contacts
+a project's server only if you approved it in Claude Code. It asks Streamable HTTP servers for their
+tools. Setup and `/mezmo:sync` also start every `stdio` server as configured, with your permissions, read its tools and stop it.
+A session does that a minute after it starts, only for one whose tools it doesn't have yet or whose command changed.
+A server with a `headersHelper` is asked after running that command, as Claude Code runs it; one from a project or a
+local configuration only once you have trusted the folder.
+An MCP call then tells Mezmo which of these servers it uses and the digest of its tool's definition. A server that needs a sign-in
+is reported without its tools. Connectors
+you added on claude.ai are not in those files, so they are missing, and so are the servers another plugin names in its
+manifest instead of a `.mcp.json`.
+
+`MEZMO_INVENTORY_SYNC=off` turns it off. What is sent, and what never is:
+[docs/protocol.md](../docs/protocol.md#mcp-inventory).
+
+**Rules after an update to 0.16.0:** MCP tool names are sent in a [normalized form](../docs/protocol.md#mcp-tool-names): a rule that names a tool as an
+earlier release sent it (`pods.list`) must be changed to the normalized name (`pods_list`), or it stops matching. Change such rules first.
 
 ## Troubleshooting
 

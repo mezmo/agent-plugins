@@ -151,6 +151,22 @@ a shell the parser would misread, such as PowerShell or cmd. A non-bash shell
 on macOS or Linux, such as fish, isn't detected. `powershell` calls always go
 whole.
 
+## MCP inventory
+
+When a session starts, the extension sends Mezmo the MCP servers in Pi's `mcp.json`, in a trusted project's
+`.pi/mcp.json` and from other extensions, with the tools each one lists. The sync runs in the background inside Pi: nothing waits for it, and a failure changes
+nothing. It asks Streamable HTTP servers only, with the headers your configuration gives them. A `stdio` server is
+reported without being started, and one that needs a sign-in, or a header made by a `!command`, without its tools.
+
+An MCP call then tells Mezmo which of these servers it uses and the digest of its tool's definition.
+
+`MEZMO_INVENTORY_SYNC=off` turns it off. What is sent, and what never is:
+[docs/protocol.md](../docs/protocol.md#mcp-inventory).
+
+MCP tool names are sent in a [normalized form](../docs/protocol.md#mcp-tool-names): a rule that names a tool as an
+earlier release sent it (`pods.list`) must be changed to the normalized name (`pods_list`), or it stops matching.
+Pi itself turns `-` in a tool name into `_`, so a rule for `get-item` must name `get_item`.
+
 ## Troubleshooting
 
 `doctor` does not check this library: its setup lives in app code. The

@@ -182,6 +182,28 @@ function serverNamespace(name: string): string {
   return name;
 }
 
+// The name Mezmo knows an MCP tool by, the same for every agent: Aura's rule. A character that is not a letter, a digit,
+// "_" or "-" becomes "_", then "_" goes from both ends, "tool_" goes before nothing or a digit, and 64 bytes are kept.
+export function normalizedToolName(name: string): string {
+  const letters = name.replace(/[^\p{Alphabetic}\p{N}_-]/gu, "_");
+  let start = 0;
+  let end = letters.length;
+  while (start < end && letters[start] === "_") {
+    start += 1;
+  }
+  while (end > start && letters[end - 1] === "_") {
+    end -= 1;
+  }
+  const kept = letters.slice(start, end);
+  const bytes = Buffer.from(kept === "" || /^[0-9]/.test(kept) ? `tool_${kept}` : kept, "utf8");
+  let size = Math.min(bytes.length, 64);
+  // A byte 10xxxxxx continues a character: step back so the cut falls before one.
+  while (size < bytes.length && (bytes[size] & 0xc0) === 0x80) {
+    size -= 1;
+  }
+  return bytes.toString("utf8", 0, size);
+}
+
 export function splitToolName(toolName: string): { namespace: string; name: string } {
   if (toolName.startsWith("mcp__")) {
     // The server ends at the first "__"; the tool's own name may hold more.
@@ -799,7 +821,8 @@ export function approvalPayload(params: {
     {
       id: 0,
       tool_namespace: tool.namespace,
-      tool_name: tool.name,
+      // Only an MCP tool's name changes, and only here: the ids and local records keep the host's.
+      tool_name: tool.namespace === AGENT ? tool.name : normalizedToolName(tool.name),
       arguments: isShell ? dropPartFields(params.arguments) : params.arguments,
     },
   ];

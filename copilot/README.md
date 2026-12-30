@@ -52,7 +52,7 @@ Run these steps from the repository root.
 
 ```bash
 mkdir -p ~/.copilot/hooks
-cp copilot/mezmo_governance_hook.py ~/.copilot/hooks/
+cp copilot/mezmo_governance_hook.py copilot/mezmo_inventory.py ~/.copilot/hooks/
 ```
 
 2. Copy [hooks.example.json](hooks.example.json) to
@@ -75,6 +75,8 @@ export MEZMO_GOVERNANCE_TOKEN="<personal access token>"
 ./mezmo-governance register copilot
 ```
 
+   It ends by sending Mezmo the agent's MCP servers and tools, and starts each
+   `stdio` server once to read them: see [MCP inventory](#mcp-inventory).
    Use a personal access token made for Copilot CLI alone. With a service
    account token, an admin registers the agent instead. See
    [Register an agent](../README.md#register-an-agent).
@@ -298,6 +300,29 @@ send none ([optional item field](../docs/protocol.md#optional-item-field)).
 A failure event, or a `toolResult.resultType` other than `success`, is
 recorded as `failed`. The audit log keeps up to 2000 characters of each tool result, which can hold
 secrets; the hook creates it readable by you alone (file 0600, folder 0700).
+
+## MCP inventory
+
+When a session starts, `mezmo_inventory.py` sends Mezmo the MCP servers in `~/.copilot/mcp-config.json` and, in a trusted folder, the project's files
+and the tools each one lists. It works in a process of its own, so Copilot never waits for it, and a failure
+changes nothing. It asks Streamable HTTP servers for their tools, and a minute later starts each `stdio` server whose tools it
+doesn't have yet, or whose command changed, reads its tools and stops it. Copilot doesn't tell the hook which server a tool is from, so the inventory names servers as the configuration does,
+and the calls stay in namespace `copilot`. To run it now and see the result, from the repository root, with
+`MEZMO_GOVERNANCE_URL` and `MEZMO_GOVERNANCE_TOKEN` exported:
+
+```bash
+./mezmo-governance sync copilot
+```
+
+That one starts every `stdio` server at once, as configured, with your permissions, reads its tools and
+stops it.
+
+Without this repository, `python3 ~/.copilot/hooks/mezmo_inventory.py copilot --now` does the same.
+
+`MEZMO_INVENTORY_SYNC=off` turns it off. What is sent, and what never is:
+[docs/protocol.md](../docs/protocol.md#mcp-inventory).
+
+Copilot gives the hook no server for a tool, so its tool names are sent as Copilot writes them.
 
 ## Troubleshooting
 

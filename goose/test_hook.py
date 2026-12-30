@@ -566,6 +566,10 @@ class HookConfigTests(unittest.TestCase):
 
     def test_plugin_hooks_register_every_event_and_block_on_failure(self) -> None:
         config = self.load("hooks/hooks.json")["hooks"]
+        (start,) = config.pop("SessionStart")
+        (inventory,) = start["hooks"]
+        self.assertEqual(inventory["command"], 'python3 "${PLUGIN_ROOT}/mezmo_inventory.py" goose || true')
+        self.assertNotIn("on_failure", inventory)
 
         self.assertEqual(
             set(config), {"PreToolUse", "PostToolUse", "PostToolUseFailure"}

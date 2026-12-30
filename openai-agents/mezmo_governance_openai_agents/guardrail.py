@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from typing import Any
 
 from agents import (
@@ -23,7 +23,9 @@ from agents import (
 )
 from agents.tracing import get_current_trace
 
+from mezmo_governance_openai_agents import mezmo_inventory
 from mezmo_governance_openai_agents.client import (
+    AGENT,
     GovernanceError,
     HttpJson,
     approval_payload,
@@ -91,6 +93,7 @@ class MezmoGovernance:
             Awaitable[tuple[int, dict[str, Any]]],
         ]
         | None = None,
+        app_name: str | None = None,
     ) -> None:
         # Explicit arguments win over MEZMO_GOVERNANCE_URL and
         # MEZMO_GOVERNANCE_TOKEN, which are read per call when these are None.
@@ -101,6 +104,10 @@ class MezmoGovernance:
         # the model made a call. Its answer goes to Mezmo as tool_call_intent.
         self.intent_provider = intent_provider
         self.http = http
+        # The name the app is registered with. With it, govern() also sends Mezmo the agents' MCP servers and tools.
+        self.app_name = app_name
+        # The servers the last sync found, for the calls to their tools.
+        self._known: mezmo_inventory.Known = {}
         # Session for runs without a group_id or a trace: one per instance.
         self.session_id = f"openai-agents-{uuid.uuid4()}"
 
@@ -137,20 +144,46 @@ class MezmoGovernance:
         GovernanceError for a local tool kind or a hosted MCP server the SDK
         cannot guard, so it never runs ungated. Call it after the agent's tools
         are final.
+
+        When the app's name is known, from ``app_name`` or MEZMO_GOVERNANCE_APP_NAME, it also starts
+        ``sync_inventory`` in the background.
         """
-        self._govern(agent, set())
+        seen: dict[int, Agent[Any]] = {}
+        self._govern(agent, seen)
+        mezmo_inventory.start_app_sync(
+            lambda: inventory_servers(seen.values()), AGENT, self.app_name, self.endpoint, self.access_key,
+            known=self._known,
+        )
         return agent
 
-    def _govern(self, agent: Agent[Any], seen: set[int]) -> None:
+    async def sync_inventory(self, agent: Agent[Any], *, force: bool = False) -> dict[str, Any]:
+        """Send Mezmo the MCP servers of ``agent``, and of the agents behind it, with the tools each one lists.
+
+        A connected server is asked through its own session. One that isn't is asked only over
+        Streamable HTTP: nothing is ever started. Never raises: the outcome's ``result`` says
+        what happened, such as ``sent`` or ``unchanged``.
+        """
+        seen: dict[int, Agent[Any]] = {}
+        try:
+            self._govern(agent, seen, attach_guardrails=False)
+        except GovernanceError as error:
+            return {"result": "failed", "reason": str(error)}
+        return await mezmo_inventory.sync_app(
+            lambda: inventory_servers(seen.values()), AGENT, self.app_name, self.endpoint, self.access_key,
+            force=force, known=self._known,
+        )
+
+    def _govern(self, agent: Agent[Any], seen: dict[int, Agent[Any]], attach_guardrails: bool = True) -> None:
         if id(agent) in seen:
             return
-        seen.add(id(agent))
+        seen[id(agent)] = agent
         for tool in agent.tools:
             if isinstance(tool, FunctionTool):
-                attach(tool, self.guardrail)
+                if attach_guardrails:
+                    attach(tool, self.guardrail)
                 nested = agent_behind_tool(tool)
                 if nested is not None:
-                    self._govern(nested, seen)
+                    self._govern(nested, seen, attach_guardrails)
                 continue
             if isinstance(tool, HOSTED_TOOLS):
                 continue
@@ -164,7 +197,8 @@ class MezmoGovernance:
                 )
             raise GovernanceError(f"{ungated}; remove it or gate it with needs_approval")
         for server in agent.mcp_servers:
-            attach(server, lambda: self.guardrail(namespace=server.name))
+            if attach_guardrails:
+                attach(server, lambda: self.guardrail(namespace=server.name))
         for handoff in agent.handoffs:
             target = handoff if isinstance(handoff, Agent) else handoff_agent(handoff)
             if target is None:
@@ -172,7 +206,7 @@ class MezmoGovernance:
                     f"cannot find the agent behind handoff {handoff.agent_name!r}; "
                     "build it with handoff() so its tools can be gated"
                 )
-            self._govern(target, seen)
+            self._govern(target, seen, attach_guardrails)
 
     def _payload(self, data: ToolInputGuardrailData, namespace: str | None) -> dict[str, Any]:
         context = data.context
@@ -185,7 +219,7 @@ class MezmoGovernance:
         if tool_namespace:
             # One named like the agent would make its tools pass as built-ins.
             tool_namespace = server_namespace(str(tool_namespace))
-        return approval_payload(
+        payload = approval_payload(
             session_id=session_id,
             tool_call_id=tool_call_id,
             tool_name=str(context.tool_name),
@@ -193,7 +227,11 @@ class MezmoGovernance:
             matched_pattern=self.matched_pattern,
             intent=intent,
             tool_namespace=tool_namespace,
+            mcp_tool=namespace is not None,
         )
+        [item] = payload["items"]
+        item.update(mezmo_inventory.call_fields(self._known, namespace, item["tool_name"]))
+        return payload
 
     def _transport(self) -> HttpJson:
         if self.http is not None:
@@ -209,6 +247,26 @@ class MezmoGovernance:
             return await httpx_json(method, url, payload_body, timeout, access_key=access_key)
 
         return http
+
+
+def inventory_servers(agents: Any) -> Iterator[dict[str, Any]]:
+    """The agents' MCP servers as mezmo_inventory takes them, named as the guardrail's tool_namespace names them."""
+    for agent in agents:
+        for server in agent.mcp_servers:
+            params = getattr(server, "params", None)
+            if params is not None and not isinstance(params, Mapping):
+                # StdioServerParameters, an object.
+                params = {key: getattr(params, key, None) for key in ("command", "args", "env")}
+            legacy = "Sse" in type(server).__name__
+            entry = mezmo_inventory.configured_server(server.name, params, untyped_url="sse" if legacy else "streamable_http")
+            if params is None:
+                # A server class of the app's own: nothing says how it is reached.
+                entry = {"name": server.name, "evidence": "config"}
+            yield {
+                **entry,
+                "session": getattr(server, "session", None),
+                "hello": getattr(server, "server_initialize_result", None),
+            }
 
 
 def attach(owner: Any, make: Callable[[], ToolInputGuardrail[Any]]) -> None:

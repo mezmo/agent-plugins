@@ -255,6 +255,34 @@ the strictest answer wins, and a deny on the first part denies the whole call.
 The `Bash` tool runs bash on every OS, Git Bash on Windows, so commands split
 there too.
 
+## MCP inventory
+
+Give the hooks the name you registered the app with, and it sends Mezmo the app's MCP servers and the tools each
+one lists, in the background: nothing waits for it, and a failure changes nothing.
+
+```python
+hooks = mezmo_governance_hooks(app_name="billing", mcp_servers=mcp_servers)
+outcome = await sync_inventory(mcp_servers, app_name="billing")  # or when you choose
+```
+
+```ts
+const hooks = createMezmoGovernanceHooks({ appName: "billing", mcpServers });
+const outcome = await syncInventory(mcpServers, { appName: "billing" }); // or when you choose
+```
+
+**Don't leave the name out.** Without `app_name` (`appName` in TypeScript) or `MEZMO_GOVERNANCE_APP_NAME`, the inventory isn't sent and nothing
+says so: tool calls are still checked, but Mezmo shows the app with no MCP servers. The name must be the one you
+registered. To see why nothing arrives, call `sync_inventory` (`syncInventory`) yourself: its
+outcome has the `reason`, or the HTTP `status` when Mezmo refused it (404: no agent is registered under that name).
+
+The servers are the ones you give the SDK's options. Streamable HTTP servers and in-process servers are asked for
+their tools. It never starts a server. An MCP call then tells Mezmo which of these servers it uses and the digest of its tool's definition.
+`MEZMO_GOVERNANCE_APP_NAME` can give the name instead, and `MEZMO_INVENTORY_SYNC=off` stops the background sync. What is
+sent, and what never is: [docs/protocol.md](../docs/protocol.md#mcp-inventory).
+
+MCP tool names are sent in a [normalized form](../docs/protocol.md#mcp-tool-names): a rule that names a tool as an
+earlier release sent it (`pods.list`) must be changed to the normalized name (`pods_list`), or it stops matching.
+
 ## Troubleshooting
 
 `doctor` does not check this library: its setup lives in app code. The

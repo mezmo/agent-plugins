@@ -44,7 +44,7 @@ Mezmo needs Codex 0.174.0 or later (`brew upgrade --cask codex` or
 5. Setup ends with "Quit Codex completely and start it again to use the Mezmo MCP":
    the app, the IDE extension and every `codex`, since Codex reads the variable setup
    puts in its `.env` only when it starts. Then run `/hooks`, and trust all
-   six Mezmo hooks. After each plugin update, run `/hooks` again and trust the
+   seven Mezmo hooks. After each plugin update, run `/hooks` again and trust the
    Mezmo hooks: Codex skips a plugin hook whose plugin files changed since you
    approved it.
 6. Ask Codex to investigate an incident, such as "investigate PagerDuty
@@ -54,7 +54,7 @@ Mezmo needs Codex 0.174.0 or later (`brew upgrade --cask codex` or
 
 Codex picks a plugin's skill when your request matches it. To name one
 yourself, type `$` and pick it, or run `/skills`: Codex lists them as
-`mezmo:mezmo-setup` and `mezmo:mezmo-investigate`. For the [file install](#install), which has no skills, see
+`mezmo:mezmo-setup`, `mezmo:mezmo-sync` and `mezmo:mezmo-investigate`. For the [file install](#install), which has no skills, see
 [Setup](#setup) and [Incident investigations](#incident-investigations).
 
 ## Setup
@@ -375,14 +375,14 @@ Run them from the repository root. With `CODEX_HOME` set, use `$CODEX_HOME`
 for `~/.codex`.
 
 1. Copy both hook scripts, the governance hook and the ledger hook, the
-   settings loader both hooks import, and the setup command with its key-file,
-   MCP and scan helpers:
+   settings loader both hooks import, the inventory script, and the setup command
+   with its key-file, MCP and scan helpers:
 
 ```bash
 mkdir -p ~/.codex/hooks
 cp codex/mezmo_governance_hook.py codex/mezmo_ledger_hook.py \
   codex/mezmo_settings.py codex/mezmo_setup.py codex/mezmo_key_file.py codex/mezmo_mcp_headers.py \
-  codex/mezmo_scan.py ~/.codex/hooks/
+  codex/mezmo_scan.py codex/mezmo_inventory.py ~/.codex/hooks/
 ```
 
 2. Merge [hooks.example.json](hooks.example.json) into `~/.codex/hooks.json`, or
@@ -400,10 +400,10 @@ cp codex/mezmo_governance_hook.py codex/mezmo_ledger_hook.py \
 
 3. Run `python3 ~/.codex/hooks/mezmo_setup.py` ([Setup](#setup)).
 
-4. Start Codex, run `/hooks`, and trust all six Mezmo hook entries: the
+4. Start Codex, run `/hooks`, and trust all seven Mezmo hook entries: the
    governance hook and the ledger hook, each for `PreToolUse` and for
    `PostToolUse`, and the ledger hook for `Stop` and for `SessionStart` after
-   a compaction. Until you trust them, Codex skips them and every tool runs
+   a compaction, and the [inventory](#mcp-inventory) for `SessionStart`. Until you trust them, Codex skips them and every tool runs
    ungoverned. Do not wait for a warning: Codex 0.163.0 gave none for the
    native plugin. Trust them again after each edit to the entries. Then run
    `./mezmo-governance doctor codex`: it fails while the governance
@@ -434,7 +434,7 @@ codex plugin add mezmo@mezmo
 
 Then start Codex and ask it to "set up Mezmo", or run
 `./mezmo-governance setup codex` from a clone; both save the same settings.
-Then trust all six hooks in `/hooks`. Until you do, Codex skips them without
+Then trust all seven hooks in `/hooks`. Until you do, Codex skips them without
 a warning and every tool runs ungoverned (0.163.0). After each plugin update,
 run `/hooks` again and trust the Mezmo hooks: Codex skips a plugin hook whose
 plugin files changed since you approved it. Use the plugin or the file
@@ -451,7 +451,7 @@ governance hook runs the whole time:
 
 1. `codex plugin marketplace upgrade mezmo`, then
    `codex plugin add mezmo@mezmo`.
-2. Start `codex`, run `/hooks`, and trust all five hooks of `mezmo@mezmo`.
+2. Start `codex`, run `/hooks`, and trust all seven hooks of `mezmo@mezmo`.
    From then until you remove the old plugin, every Mezmo hook runs twice.
 3. `codex plugin remove mezmo-governance@mezmo`.
 4. Ask Codex to "set up Mezmo", and run the command it gives you. Your saved
@@ -460,8 +460,8 @@ governance hook runs the whole time:
 
 `./mezmo-governance doctor codex` warns while the old plugin is installed.
 
-A version without the ledger hook registered two hook entries; this one
-registers six. What follows about trust was read from the Codex 0.167.0
+A version without the ledger hook registered two hook entries, and one
+without the inventory six; this one registers seven. What follows about trust was read from the Codex 0.167.0
 source.
 
 - File install: run `./mezmo-governance install codex` again, then trust the
@@ -475,7 +475,7 @@ source.
 - Native plugin: after any plugin update, Codex treats every hook of the
   plugin as changed, the governance hooks included. Each hook then fails with
   `plugin contents changed; hook approval required` and Codex runs the tool
-  ungoverned, until you approve all six again in `/hooks`. Approve them
+  ungoverned, until you approve all seven again in `/hooks`. Approve them
   right after each update, then run `./mezmo-governance doctor codex`.
 - Setup from an earlier version turned on only the ledger reads on the
   `mezmo` MCP server. Run setup again, with `--keep-key` to keep the saved
@@ -920,6 +920,29 @@ inside it. While the ledger is off, it writes nothing there. The
 ledger hook reads and deletes a call's file when the call ends, for
 `duration_ms`. A call that never reports back leaves its file, so the ledger
 hook also deletes any file there older than 7 days.
+
+## MCP inventory
+
+When a session starts, `mezmo_inventory.py` sends Mezmo the MCP servers in `~/.codex/config.toml` and, in a trusted project, its `.codex/config.toml`
+and the tools each one lists. It works in a process of its own, so Codex never waits for it, and a failure
+changes nothing. It asks Streamable HTTP servers for their tools, and a minute later starts each `stdio` server whose tools it
+doesn't have yet, or whose command changed, reads its tools and stops it. An MCP call then tells Mezmo which of these servers it uses and the digest of its tool's definition. Setup ends with the full sync below when governance is on. Codex skips the hook until you trust it in `/hooks`. To run it now and see the result:
+
+```bash
+~/.mezmo/bin/mezmo-setup --sync
+```
+
+That one starts every `stdio` server at once, as configured, with your permissions, reads its tools and
+stops it. Run it from a project's folder to include that project's servers. It changes no setting. The plugin's
+`mezmo-sync` skill tells you the same command and explains what it prints, and from this repository
+`./mezmo-governance sync codex` does the same.
+
+`MEZMO_INVENTORY_SYNC=off` turns it off. What is sent, and what never is:
+[docs/protocol.md](../docs/protocol.md#mcp-inventory).
+
+MCP tool names are sent in a [normalized form](../docs/protocol.md#mcp-tool-names): a rule that names a tool as an
+earlier release sent it (`pods.list`) must be changed to the normalized name (`pods_list`), or it stops matching.
+Codex itself turns `-` in a tool name into `_` before the hook sees it, so a rule for `get-item` must name `get_item`.
 
 ## Troubleshooting
 

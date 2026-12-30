@@ -639,6 +639,9 @@ class HookConfigTests(unittest.TestCase):
         hooks = config["hooks"]
         # No PascalCase entries: Copilot CLI 1.0.98 runs both spellings, so it
         # would ask Mezmo twice. VS Code Local runs the camelCase ones.
+        (inventory,) = hooks.pop("sessionStart")
+        self.assertEqual(inventory["bash"], 'python3 "$HOME/.copilot/hooks/mezmo_inventory.py" copilot || true')
+        self.assertTrue(inventory["powershell"].endswith("; exit 0"))
         self.assertEqual(set(hooks), {"preToolUse", "postToolUse", "postToolUseFailure"})
         for event, handlers in hooks.items():
             for handler in handlers:

@@ -70,7 +70,9 @@ Tell the user, briefly:
 - Governance, only if they want it: every tool call waits for Mezmo Governance before it runs. A
   call the policy denies is blocked with the policy's reason. A call the policy sends to a person
   waits for their decision, up to about 10 minutes, and is blocked if nobody decides. If Mezmo
-  Governance can't be reached, calls are blocked.
+  Governance can't be reached, calls are blocked. With governance on, setup ends by sending Mezmo
+  Codex's MCP servers and the tools each one lists. To read them it starts each `stdio` server Codex
+  has on, once, with the user's permissions, and stops it.
 
 ## 3. What they need
 
@@ -116,7 +118,7 @@ python3 "<plugin root>/mezmo_setup.py" --preview
 Give it the same options as the setup command below (`--mcp-url`, `--ledger off`, `--governance`,
 `--governance-credential`, `--governance-key-file <path>`, `--keep-key`, `--keep-output-for`, and
 `--replace-mcp` if they agreed in step 1): what it shows is what that command writes. It never opens the
-key file. It refuses `--remove`, `--status` and `--scan`. It reads only, writes nothing and sends nothing.
+key file. It refuses `--remove`, `--status`, `--sync` and `--scan`. It reads only, writes nothing and sends nothing.
 It lists each file and key store entry setup writes, the hooks the plugin brings, and what
 Mezmo records: every tool call with its arguments, under their name, with output kept only for the
 tools on the `Output kept for:` list. Its Governance line says which token governance sends (the one
@@ -158,7 +160,8 @@ Tell them what it asks, in order: the personal access token, which they paste at
 nothing, then press Enter; and whether to turn on Mezmo Governance. On a rerun, Enter at a token
 prompt keeps the one already saved; with only a service key saved, Enter skips the personal access
 token. It checks the token with Mezmo, and saves nothing unless every
-check passes. If the governance test call fails, setup saves the rest with governance off, prints
+check passes. With governance on, it then syncs the MCP servers and prints a line for each, which can
+take 2 minutes. If the governance test call fails, setup saves the rest with governance off, prints
 `FAIL` and what to fix, and exits 1:
 
 - No default policy: an admin sets one in Mezmo Governance, or assigns the agent a policy if it is
@@ -187,6 +190,10 @@ setup printed in the user's terminal: "saved the keys for ..." means every token
 Inside the sandbox `--status` can't see the Keychain or the keyring, so it says a token "can't be
 checked from here". If the user didn't see that message, ask what it printed.
 
+With governance on, setup also printed whether Mezmo has this agent's MCP servers and tools. If that
+failed, the setup is still saved. To sync again, now or later, use the `mezmo-sync` skill: never run
+setup again just for that.
+
 ## 6. Start a new session and trust the hooks
 
 If setup printed "Quit Codex completely and start it again to use the Mezmo MCP", say so: the Codex
@@ -194,11 +201,12 @@ app, the IDE extension and every `codex` must be quit, not just a new session st
 reads the variable setup put in its `.env` only when it starts. Until then the Mezmo MCP gets no
 token.
 
-Tell the user to start a new Codex session, run `/hooks`, and trust the six Mezmo hooks:
+Tell the user to start a new Codex session, run `/hooks`, and trust the seven Mezmo hooks:
 
 - "Checking Mezmo Governance" and "Recording the governed result"
 - "Recording the call in the Mezmo Ledger", "Recording the result in the Mezmo Ledger",
   "Recording the turn's end in the Mezmo Ledger" and "Listing the Mezmo Ledger's numbered calls"
+- "Listing MCP servers for Mezmo Governance"
 
 Until they are trusted, Codex skips them and every tool call runs ungoverned and unrecorded. After
 each plugin update, Codex asks to trust them again.

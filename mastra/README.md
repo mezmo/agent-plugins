@@ -210,6 +210,33 @@ The tool does not execute. The agent sees that string as the tool result.
 If Mezmo is down, JSON is malformed, or the deadline expires while the decision
 is still pending, the hook also skips the tool.
 
+## MCP inventory
+
+Give `createMezmoGovernanceHooks` the name you registered the app with, and it sends Mezmo the app's MCP servers and the tools each
+one lists, in the background: nothing waits for it, and a failure changes nothing.
+
+```ts
+import { createMezmoGovernanceHooks, syncInventory } from "./mezmo-governance.ts";
+
+const hooks = createMezmoGovernanceHooks({ appName: "billing", mcp: mcpClient });
+
+// Or when you choose, such as after the servers change:
+const outcome = await syncInventory(mcpClient, { appName: "billing" }); // outcome.result: "sent", "unchanged", ...
+```
+
+**Don't leave the name out.** Without `appName` or `MEZMO_GOVERNANCE_APP_NAME`, the inventory isn't sent and nothing
+says so: tool calls are still checked, but Mezmo shows the app with no MCP servers. The name must be the one you
+registered. To see why nothing arrives, call `await syncInventory(mcpClient)` yourself: its
+outcome has the `reason`, or the HTTP `status` when Mezmo refused it (404: no agent is registered under that name).
+
+`mcp` is an `MCPClient`, or the `servers` you give one. A server the app has connected is asked through its client,
+and any other only over Streamable HTTP. It never starts a server. An MCP call then tells Mezmo which of these servers it uses and the digest of its tool's definition.
+`MEZMO_GOVERNANCE_APP_NAME` can give the name instead, and `MEZMO_INVENTORY_SYNC=off` stops the background sync. What is
+sent, and what never is: [docs/protocol.md](../docs/protocol.md#mcp-inventory).
+
+Mastra names an MCP tool `<server>_<tool>` and the hooks don't learn which server it is from. So its calls stay in
+namespace `mastra` with that name, while the inventory names servers as `servers` does.
+
 ## Troubleshooting
 
 `doctor` does not check this library: its setup lives in app code. The

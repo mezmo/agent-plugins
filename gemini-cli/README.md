@@ -57,7 +57,7 @@ Run it from the repository root. Without `GEMINI_CLI_TRUST_WORKSPACE=true`,
 `--consent` also trusts the folder you run it from, without asking. With it,
 Gemini trusts nothing for this one command. Gemini copies the folder to
 `~/.gemini/extensions/mezmo-governance/`, and loads the extension's
-`hooks/hooks.json`, the same two hooks as `settings.example.json`.
+`hooks/hooks.json`, the same three hooks as `settings.example.json`.
 `gemini extensions uninstall mezmo-governance` removes it. Gemini keeps its
 own copy, so after you update this repository, run
 `./mezmo-governance uninstall gemini-cli`, then `install`.
@@ -69,7 +69,7 @@ Without the extension, run these steps from the repository root. With
 
 ```bash
 mkdir -p ~/.gemini/hooks
-cp gemini-cli/mezmo_governance_hook.py ~/.gemini/hooks/
+cp gemini-cli/mezmo_governance_hook.py gemini-cli/mezmo_inventory.py ~/.gemini/hooks/
 ```
 
 2. Merge [settings.example.json](settings.example.json) into
@@ -91,11 +91,13 @@ export MEZMO_GOVERNANCE_TOKEN="<personal access token>"
 ./mezmo-governance register gemini-cli
 ```
 
+   It ends by sending Mezmo the agent's MCP servers and tools, and starts each
+   `stdio` server once to read them: see [MCP inventory](#mcp-inventory).
    Use a personal access token made for Gemini CLI alone. With a service
    account token, an admin registers the agent instead. See
    [Register an agent](../README.md#register-an-agent).
 
-4. Run `/hooks panel` and check that both hooks are listed and enabled. Gemini
+4. Run `/hooks panel` and check that the three hooks are listed and enabled. Gemini
    CLI warns about a project hook whose name or command changed until you
    trust it again.
 
@@ -232,6 +234,30 @@ call's reason. The model writes it, so it is a claim, not proof
 `AfterTool` events only append the local JSONL audit log. A `tool_response`
 with an `error` field is recorded as `failed`. The audit log keeps up to 2000 characters of each tool result, which can hold
 secrets; the hook creates it readable by you alone (file 0600, folder 0700).
+
+## MCP inventory
+
+When a session starts, `mezmo_inventory.py` sends Mezmo the MCP servers in `~/.gemini/settings.json`, your extensions and, in a trusted folder, the project's `.gemini/settings.json`
+and the tools each one lists. It works in a process of its own, so Gemini CLI never waits for it, and a failure
+changes nothing. It asks Streamable HTTP servers for their tools, and a minute later starts each `stdio` server whose tools it
+doesn't have yet, or whose command changed, reads its tools and stops it. An MCP call then tells Mezmo which of these servers it uses and the digest of its tool's definition. An extension's servers are
+reported from its files and not contacted. To run it now and see the result, from the repository root, with
+`MEZMO_GOVERNANCE_URL` and `MEZMO_GOVERNANCE_TOKEN` exported:
+
+```bash
+./mezmo-governance sync gemini-cli
+```
+
+That one starts every `stdio` server at once, as configured, with your permissions, reads its tools and
+stops it.
+
+Without this repository, `python3 ~/.gemini/extensions/mezmo-governance/mezmo_inventory.py gemini_cli --now` does the same.
+
+`MEZMO_INVENTORY_SYNC=off` turns it off. What is sent, and what never is:
+[docs/protocol.md](../docs/protocol.md#mcp-inventory).
+
+MCP tool names are sent in a [normalized form](../docs/protocol.md#mcp-tool-names): a rule that names a tool as an
+earlier release sent it (`pods.list`) must be changed to the normalized name (`pods_list`), or it stops matching.
 
 ## Troubleshooting
 

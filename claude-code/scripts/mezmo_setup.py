@@ -51,6 +51,7 @@ import warnings
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple
 
 import mezmo_common as mc
+import mezmo_inventory
 import mezmo_pipeline
 import mezmo_scan
 import mezmo_settings as ms
@@ -1525,6 +1526,8 @@ def main(argv: Optional[Sequence[str]] = None, send: Transport = mc.http_request
             print(f"ok    {ms.keep_output_line()}")
             if args.keep_output_for is not None and ms.keeps_outside_default():
                 print(f"Warning: {ms.KEEP_OUTPUT_WARNING}")
+            if args.governance == "on":
+                mezmo_inventory.sync_after_setup("claude_code", str(cwd))
             return 0
         if args.command == "status":
             return status(claude, cwd, args.mcp_url, args.account)

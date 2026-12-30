@@ -24,6 +24,14 @@
         "powershell": "py -3 \"$env:PLUGIN_ROOT/mezmo_governance_hook.py\" postToolUseFailure",
         "timeoutSec": 15
       }
+    ],
+    "sessionStart": [
+      {
+        "type": "command",
+        "bash": "python3 \"${PLUGIN_ROOT}/mezmo_inventory.py\" copilot || true",
+        "powershell": "py -3 \"$env:PLUGIN_ROOT/mezmo_inventory.py\" copilot; exit 0",
+        "timeoutSec": 5
+      }
     ]
   }
 }

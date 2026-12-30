@@ -113,6 +113,17 @@ class PreToolUseTests(unittest.IsolatedAsyncioTestCase):
         )
 
     @patch.dict(os.environ, ENV)
+    async def test_an_mcp_tool_is_renamed_in_the_request_only(self) -> None:
+        http = FakeHttp([(200, {"approved": True})])
+        event = pre_event(tool_name="mcp__notes__notes.delete")
+        self.assertEqual(await create_pre_tool_use(http=http)(event, "toolu_01", {"signal": None}), {})
+        payload = http.calls[0][2]
+        assert payload is not None
+        self.assertEqual(payload["items"][0]["tool_name"], "notes_delete")
+        self.assertTrue(payload["request_id"].endswith("#" + call_digest("notes", "notes.delete", {"name": "todo"})))
+        self.assertEqual(event["tool_name"], "mcp__notes__notes.delete")
+
+    @patch.dict(os.environ, ENV)
     async def test_built_in_tools_use_the_agent_namespace(self) -> None:
         http = FakeHttp([(200, {"approved": True})])
         event = pre_event(tool_name="Bash", tool_input={"command": "ls"})

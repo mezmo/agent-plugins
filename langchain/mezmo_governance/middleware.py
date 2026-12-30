@@ -17,7 +17,9 @@ from langchain.messages import ToolMessage
 from langchain.tools.tool_node import ToolCallRequest
 from langgraph.types import Command
 
+from mezmo_governance import mezmo_inventory
 from mezmo_governance.client import (
+    AGENT,
     GovernanceError,
     HttpJson,
     approval_payload,
@@ -79,6 +81,18 @@ def refuse_provider_mcp(tools: list[Any]) -> None:
             )
 
 
+def inventory_servers(given: Any) -> Iterator[dict[str, Any]]:
+    """A MultiServerMCPClient's servers, or a dict of them, as mezmo_inventory takes them."""
+    connections = getattr(given, "connections", given)
+    if not isinstance(connections, Mapping):
+        raise mezmo_inventory.InventoryError("mcp_servers must be a MultiServerMCPClient or a dict of connections")
+    for name, connection in connections.items():
+        if hasattr(connection, "send_request"):
+            yield {"name": name, "evidence": "config", "session": connection}
+        else:
+            yield mezmo_inventory.configured_server(name, connection)
+
+
 def tool_result_text(result: ToolMessage | Command) -> str:
     if isinstance(result, ToolMessage):
         content = result.content
@@ -104,7 +118,11 @@ class MezmoGovernanceMiddleware(AgentMiddleware):
             Awaitable[tuple[int, dict[str, Any]]],
         ]
         | None = None,
+        app_name: str | None = None,
+        mcp_servers: Any = None,
     ) -> None:
+        """``app_name`` is the name the app is registered with, and ``mcp_servers`` its MultiServerMCPClient, or the
+        connections one takes. With both, Mezmo gets the servers and their tools in the background."""
         super().__init__()
         # Explicit arguments win over MEZMO_GOVERNANCE_URL and
         # MEZMO_GOVERNANCE_TOKEN, which are read per call when these are None.
@@ -117,6 +135,28 @@ class MezmoGovernanceMiddleware(AgentMiddleware):
         # Spans carry tool arguments and results only when asked: they may hold secrets.
         self.trace_payloads = trace_payloads
         self.http = http
+        self.app_name = app_name
+        self.mcp_servers = mcp_servers
+        # The servers the last sync found, for the calls to their tools.
+        self._known: mezmo_inventory.Known = {}
+        if mcp_servers is not None:
+            mezmo_inventory.start_app_sync(
+                lambda: inventory_servers(mcp_servers), AGENT, app_name, endpoint, access_key, known=self._known
+            )
+
+    async def sync_inventory(self, mcp_servers: Any = None, *, force: bool = False) -> dict[str, Any]:
+        """Send Mezmo the app's MCP servers with the tools each one lists.
+
+        ``mcp_servers`` is a MultiServerMCPClient, or a dict of connections or open ClientSessions by
+        server name; the middleware's own when it is None. A connection is asked only over
+        Streamable HTTP: nothing is ever started, so pass an open session for a stdio server. Never
+        raises: the outcome's ``result`` says what happened, such as ``sent`` or ``unchanged``.
+        """
+        given = self.mcp_servers if mcp_servers is None else mcp_servers
+        return await mezmo_inventory.sync_app(
+            lambda: inventory_servers(given), AGENT, self.app_name, self.endpoint, self.access_key,
+            force=force, known=self._known,
+        )
 
     async def __aenter__(self) -> MezmoGovernanceMiddleware:
         return self
@@ -138,7 +178,7 @@ class MezmoGovernanceMiddleware(AgentMiddleware):
         # A call without an id gets a random one, so it never reuses a decision.
         tool_call_id = str(call.get("id") or f"generated-{uuid.uuid4()}")
         intent = self.intent_provider(request) if self.intent_provider else None
-        return approval_payload(
+        payload = approval_payload(
             session_id=session_id,
             tool_call_id=tool_call_id,
             tool_name=str(call["name"]),
@@ -146,6 +186,10 @@ class MezmoGovernanceMiddleware(AgentMiddleware):
             matched_pattern=self.matched_pattern,
             intent=intent,
         )
+        # LangChain doesn't say which server a tool is from, so the tool's name has to.
+        [item] = payload["items"]
+        item.update(mezmo_inventory.call_fields_by_name(self._known, item["tool_name"]))
+        return payload
 
     def _transport(self) -> HttpJson:
         if self.http is not None:

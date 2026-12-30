@@ -206,6 +206,31 @@ governance = MezmoGovernance(
 The guardrail blocks a call from an MCP server or SDK namespace named
 `openai_agents`, in any case: its tools would pass as built-ins.
 
+## MCP inventory
+
+Give `MezmoGovernance` the name you registered the app with, and it sends Mezmo the app's MCP servers and the tools each
+one lists, in the background: nothing waits for it, and a failure changes nothing.
+
+```python
+governance = MezmoGovernance(app_name="billing")
+governance.govern(agent)  # starts the sync
+
+outcome = await governance.sync_inventory(agent)  # or when you choose; outcome["result"]: "sent", "unchanged", ...
+```
+
+**Don't leave the name out.** Without `app_name` or `MEZMO_GOVERNANCE_APP_NAME`, the inventory isn't sent and nothing
+says so: tool calls are still checked, but Mezmo shows the app with no MCP servers. The name must be the one you
+registered. To see why nothing arrives, call `await governance.sync_inventory(agent)` yourself: its
+outcome has the `reason`, or the HTTP `status` when Mezmo refused it (404: no agent is registered under that name).
+
+The agent's connected MCP servers are asked over the connection they have, and other Streamable HTTP servers
+directly. It never starts a server. An MCP call then tells Mezmo which of these servers it uses and the digest of its tool's definition.
+`MEZMO_GOVERNANCE_APP_NAME` can give the name instead, and `MEZMO_INVENTORY_SYNC=off` stops the background sync. What is
+sent, and what never is: [docs/protocol.md](../docs/protocol.md#mcp-inventory).
+
+MCP tool names are sent in a [normalized form](../docs/protocol.md#mcp-tool-names): a rule that names a tool as an
+earlier release sent it (`pods.list`) must be changed to the normalized name (`pods_list`), or it stops matching.
+
 ## Troubleshooting
 
 `doctor` does not check this library: its setup lives in app code. The

@@ -182,7 +182,7 @@ each agent at a scratch folder and install there:
 S=$(mktemp -d)
 CLAUDE_CONFIG_DIR="$S/claude" ./mezmo-governance install claude-code
 CODEX_HOME="$S/codex" ./mezmo-governance install codex
-CODEX_HOME="$S/codex" codex   # log in, trust the six Mezmo hook entries in /hooks, then /quit
+CODEX_HOME="$S/codex" codex   # log in, trust the seven Mezmo hook entries in /hooks, then /quit
 ```
 
 ```jsonc
@@ -437,14 +437,24 @@ A local HTTP server stands in for Mezmo. The tests confirm that:
   is finished by the next one; `--dry-run` changes nothing; the key is in no
   file or output (`tools/test_mezmo_governance_cli.py`, with fake `claude`,
   `gemini` and `pi` binaries);
+- the [MCP inventory](protocol.md#mcp-inventory) finds each agent's servers from its own configuration files, lists
+  tools from a local Streamable HTTP server, sends no secret, starts a `stdio` server once and stops it, asks
+  the port of one that is running already, gives each MCP call its server and tool digest, and never blocks or delays
+  the hook that starts it (`tools/test_inventory.py`, against `tools/mock_mcp.py` and `tools/mock_governance.py`);
 - the shared code is identical across the eight Python hook adapters, across the
-  four `client.ts` copies, and between the LangChain Python client and its
+  copies of `mezmo_inventory.py` and `inventory.ts`, across the four `client.ts` copies, and between the LangChain Python client and its
   OpenAI Agents SDK and Claude Agent SDK copies; the Python hooks import on
   Python 3.9;
 - the Claude Code hook matches the shared Python hook code in the definitions
   `CLAUDE_CODE_SHARED_DEFINITIONS` names (`codex/test_hook.py`).
 
 ## What they do not confirm
+
+No agent has run the inventory's session-start hook live yet: its entry in each example config follows the agent's
+documentation. To check one, start `tools/mock_governance.py`, start a session, and look for a `POST` to
+`/v3/governance/agent/<instance id>/inventory` in its output; or run `./mezmo-governance sync <agent>`, which prints
+what it found and whether Mezmo took it.
+
 
 The tests cannot show that a runtime calls the hook, or how it treats the
 answer. That was checked by hand, against `tools/mock_governance.py`, with

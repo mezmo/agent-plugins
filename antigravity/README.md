@@ -66,7 +66,7 @@ no override for the `~/.gemini/config` folder.
 
 ```bash
 mkdir -p ~/.gemini/config/hooks
-cp antigravity/mezmo_governance_hook.py ~/.gemini/config/hooks/
+cp antigravity/mezmo_governance_hook.py antigravity/mezmo_inventory.py ~/.gemini/config/hooks/
 ```
 
 2. Add the `mezmo-governance` entry from
@@ -95,11 +95,16 @@ export MEZMO_GOVERNANCE_TOKEN="<personal access token>"
 ./mezmo-governance register antigravity
 ```
 
+   It ends by sending Mezmo the agent's MCP servers and tools, and starts each
+   `stdio` server once to read them: see [MCP inventory](#mcp-inventory).
    Use a personal access token made for Antigravity CLI alone. With a service
    account token, an admin registers the agent instead. See
    [Register an agent](../README.md#register-an-agent).
 
-4. Run `agy -p /hooks` and check that it lists `mezmo-governance` with
+4. Turn `eager` off on your MCP servers, or policy can't match their calls:
+   see [Tool names in policy](#tool-names-in-policy).
+
+5. Run `agy -p /hooks` and check that it lists `mezmo-governance` with
    `PreToolUse` and `PostToolUse`, both `enabled`. It starts no agent turn.
 
 Antigravity inherits the environment of the shell that launches it, and runs
@@ -170,6 +175,12 @@ and `Arguments`. The hook sends it with the server as the namespace, the
 server's tool name, and the tool's own arguments. The hook denies a call to an
 MCP server named `antigravity`: its tools would pass as built-ins.
 
+**Turn `eager` off.** We recommend removing `"eager": true` from every server in `mcp_config.json`, both your own and
+the workspace's, when you use Mezmo Governance. Antigravity calls an eager server's tools directly, as
+`mcp_<server>_<tool>`, so the hook can't tell which server they belong to. Mezmo gets them as Antigravity's own tools,
+in namespace `antigravity`: a rule written for that server and tool doesn't match them, nothing says so, and the call
+carries no server or tool digest.
+
 ### Shell commands
 
 An `antigravity:run_command` call goes to Mezmo as one item per part of its
@@ -220,6 +231,30 @@ prints a deny and exits 2.
 The `PostToolUse` payload holds no tool result, only an `error` text when the
 tool failed. The record is `failed` with that text as its preview, else
 `observed` with an empty preview.
+
+## MCP inventory
+
+When a session starts, `mezmo_inventory.py` sends Mezmo the MCP servers in Antigravity's own `mcp_config.json` and the workspace's
+and the tools each one lists. It works in a process of its own, so Antigravity never waits for it, and a failure
+changes nothing. It asks Streamable HTTP servers for their tools, and a minute later starts each `stdio` server whose tools it
+doesn't have yet, or whose command changed, reads its tools and stops it. An MCP call then tells Mezmo which of these servers it uses and the digest of its tool's definition. The workspace's servers are reported from the file and not contacted. Calls to a server with `"eager": true`
+don't match its inventory name; [turn `eager` off](#tool-names-in-policy). To run it now and see the result, from the repository root, with
+`MEZMO_GOVERNANCE_URL` and `MEZMO_GOVERNANCE_TOKEN` exported:
+
+```bash
+./mezmo-governance sync antigravity
+```
+
+That one starts every `stdio` server at once, as configured, with your permissions, reads its tools and
+stops it.
+
+Without this repository, `python3 ~/.gemini/config/hooks/mezmo_inventory.py antigravity --now` does the same.
+
+`MEZMO_INVENTORY_SYNC=off` turns it off. What is sent, and what never is:
+[docs/protocol.md](../docs/protocol.md#mcp-inventory).
+
+MCP tool names are sent in a [normalized form](../docs/protocol.md#mcp-tool-names): a rule that names a tool as an
+earlier release sent it (`pods.list`) must be changed to the normalized name (`pods_list`), or it stops matching.
 
 ## Troubleshooting
 

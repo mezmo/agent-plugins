@@ -116,6 +116,32 @@ A receipt contains the event ID and submitted counts. HTTP 202 means accepted fo
 
 To connect Insights or Memory, use a separate [Strands MCP client](https://strandsagents.com/docs/api/python/strands.tools.mcp.mcp_client/index) for the [Mezmo MCP server](https://docs.mezmo.com/docs/mezmo-mcp). The plugin applies to tool executions routed through the agent's Strands middleware, including tools supplied by that MCP client.
 
+## MCP inventory
+
+With `governance=True` and the name you registered the app with, the plugin sends Mezmo the agent's MCP servers and the
+tools each one lists when Strands starts the agent, in the background: nothing waits for it, and a failure changes
+nothing.
+
+```python
+mezmo = MezmoStrands.from_env(governance=True, app_name="billing")
+agent = Agent(model=model, tools=tools, plugins=[*existing_plugins, mezmo])
+
+outcome = await mezmo.sync_inventory(agent)  # or when you choose; outcome["result"]: "sent", "unchanged", ...
+```
+
+**Don't leave the name out.** Without `app_name` or `MEZMO_GOVERNANCE_APP_NAME`, the inventory isn't sent and nothing
+says so: tool calls are still checked, but Mezmo shows the app with no MCP servers. The name must be the one you
+registered. To see why nothing arrives, call `await mezmo.sync_inventory(agent)` yourself: its
+outcome has the `reason`, or the HTTP `status` when Mezmo refused it (404: no agent is registered under that name).
+
+It asks the MCP clients the agent already has and starts none. An MCP call then tells Mezmo which of these servers it uses and the digest of its tool's definition. `MEZMO_GOVERNANCE_APP_NAME` can give the name instead,
+and `MEZMO_INVENTORY_SYNC=off` stops the background sync. What is sent, and what never is:
+[docs/protocol.md](../docs/protocol.md#mcp-inventory). It is separate from `sync_catalog` above, which publishes the
+names Strands uses, not the normalized ones.
+
+MCP tool names are sent in a [normalized form](../docs/protocol.md#mcp-tool-names): a rule that names a tool as an
+earlier release sent it (`pods.list`) must be changed to the normalized name (`pods_list`), or it stops matching.
+
 ## What the plugin covers
 
 - It wraps Strands' `ExecuteToolStage` after input transforms. Register it as the **last execution wrapper** so downstream middleware cannot replace the authorized tool or change its inputs. Each retry that enters this stage gets a new decision. Calls outside Strands, tools blocked by an earlier Strands hook, and side effects an allowed tool performs internally are not plugin enforcement or audit boundaries. Keep runtime permissions scoped independently.

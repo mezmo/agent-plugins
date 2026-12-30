@@ -40,6 +40,7 @@ Before this changes anything, what leaves this machine and why
   output only for the tools setup lists (the Mezmo MCP by default), each
   cut at 4,096 characters, so you can review what the agent did. Setup can
   turn it off.
+- MCP servers and their tools, with governance on: setup runs each once.
 - Telemetry goes only if you turn it on (/mezmo:setup telemetry).
 Keep secrets out of tool arguments: Mezmo sees every argument."""
 

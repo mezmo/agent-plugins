@@ -1484,8 +1484,8 @@ class NumberedCallTests(LedgerTestCase):
 
     def test_a_compaction_runs_the_ledger_hook(self) -> None:
         hooks = json.loads((SCRIPTS.parent / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
-        startup, compact = hooks["SessionStart"]
-        self.assertEqual((startup["matcher"], compact["matcher"]), ("startup", "compact"))
+        startup, compact, inventory = hooks["SessionStart"]
+        self.assertEqual((startup["matcher"], compact["matcher"], inventory["matcher"]), ("startup", "compact", "startup|resume"))
         (handler,) = compact["hooks"]
         self.assertEqual(handler["command"], 'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ledger_hook.py"')
 

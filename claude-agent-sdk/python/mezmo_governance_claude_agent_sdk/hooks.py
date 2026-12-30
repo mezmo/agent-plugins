@@ -7,11 +7,14 @@ import os
 import stat
 import sys
 import uuid
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, List
 
+from mezmo_governance_claude_agent_sdk import mezmo_inventory
 from mezmo_governance_claude_agent_sdk.bash_parts import bash_items, drop_part_fields
 from mezmo_governance_claude_agent_sdk.client import (
     AGENT,
@@ -65,7 +68,10 @@ def add_intent(items: List[Dict[str, Any]], intent: Any) -> List[Dict[str, Any]]
     return items
 
 
-def hook_payload(input_data: Any, tool_use_id: str | None) -> dict[str, Any]:
+def hook_payload(
+    input_data: Any, tool_use_id: str | None, known: mezmo_inventory.Known | None = None
+) -> dict[str, Any]:
+    """The authorize request for a PreToolUse event. ``known`` holds the servers a sync has found."""
     if not isinstance(input_data, Mapping):
         raise GovernanceError("hook input must be a JSON object")
     arguments = input_data.get("tool_input")
@@ -92,6 +98,9 @@ def hook_payload(input_data: Any, tool_use_id: str | None) -> dict[str, Any]:
             payload["items"][0]["arguments"] = drop_part_fields(arguments)
         # Claude writes a description for every Bash command: approvers see it as the reason.
         add_intent(payload["items"], arguments.get("description"))
+        return payload
+    [item] = payload["items"]
+    item.update(mezmo_inventory.call_fields(known or {}, item["tool_namespace"], item["tool_name"]))
     return payload
 
 
@@ -175,6 +184,7 @@ def create_pre_tool_use(
     *,
     access_key: str | None = None,
     http: HttpJson | None = None,
+    known: mezmo_inventory.Known | None = None,
 ) -> HookCallback:
     """Build the PreToolUse callback. ``endpoint`` and ``access_key`` win over the variables."""
 
@@ -193,7 +203,7 @@ def create_pre_tool_use(
         # hands the SDK an error instead of a deny.
         try:
             decision = await authorize(
-                hook_payload(input_data, tool_use_id),
+                hook_payload(input_data, tool_use_id, known),
                 http=http or transport,
                 url=endpoint,
             )
@@ -227,16 +237,87 @@ async def post_tool_use(
     return {}
 
 
+def inventory_servers(given: Any) -> Iterator[dict[str, Any]]:
+    """ClaudeAgentOptions.mcp_servers as mezmo_inventory takes them: a dict, or the path or text of an .mcp.json."""
+    if isinstance(given, (str, Path)):
+        text = str(given)
+        loaded = json.loads(text if text.lstrip().startswith("{") else Path(text).read_text(encoding="utf-8"))
+        given = loaded.get("mcpServers") if isinstance(loaded, dict) else None
+    if not isinstance(given, Mapping):
+        raise mezmo_inventory.InventoryError("mcp_servers must be a dict, or the path of an .mcp.json file")
+    for name, config in given.items():
+        label = mezmo_inventory.claude_label(name)
+        if isinstance(config, Mapping) and config.get("type") == "sdk":
+            # It runs inside the app, which no transport of the AgBOM describes.
+            yield {"name": label, "evidence": "config", "session": partial(ask_in_process, config.get("instance"))}
+        else:
+            yield mezmo_inventory.configured_server(label, config, untyped_url=None)
+
+
+async def ask_in_process(server: Any) -> dict[str, Any]:
+    """Ask a server that runs inside the app for its tools, over memory. One with a lifespan of its own is left alone,
+    since connecting would run its startup code a second time."""
+    try:
+        from mcp.server.lowlevel import server as lowlevel
+
+        if getattr(server, "lifespan", None) is not lowlevel.lifespan:
+            return {}
+        try:
+            from mcp import Client  # mcp 2
+        except ImportError:
+            from mcp.shared.memory import create_connected_server_and_client_session as connect
+
+            # An mcp 1 session does not keep what the server said about itself.
+            hello = SimpleNamespace(server_info={"name": server.name, "version": server.version})
+            async with connect(server) as session:
+                return await mezmo_inventory.ask_session(session, hello)
+        async with Client(server) as connected:
+            return await mezmo_inventory.ask_session(connected.session)
+    except Exception:
+        return {}
+
+
+async def sync_inventory(
+    mcp_servers: Any,
+    *,
+    app_name: str | None = None,
+    endpoint: str | None = None,
+    access_key: str | None = None,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Send Mezmo the app's MCP servers with the tools each one lists.
+
+    ``mcp_servers`` is what ``ClaudeAgentOptions(mcp_servers=...)`` gets. Only Streamable HTTP and in-process servers are
+    asked: nothing is ever started. Never raises: the outcome's ``result`` says what happened, such as ``sent`` or
+    ``unchanged``.
+    """
+    return await mezmo_inventory.sync_app(
+        lambda: inventory_servers(mcp_servers), AGENT, app_name, endpoint, access_key, force=force
+    )
+
+
 def mezmo_governance_hooks(
     endpoint: str | None = None,
     *,
     access_key: str | None = None,
     http: HttpJson | None = None,
+    app_name: str | None = None,
+    mcp_servers: Any = None,
 ) -> dict[str, list[Any]]:
-    """Hooks for ``ClaudeAgentOptions(hooks=...)``, with no matcher, so every tool is checked."""
+    """Hooks for ``ClaudeAgentOptions(hooks=...)``, with no matcher, so every tool is checked.
+
+    ``app_name`` is the name the app is registered with, and ``mcp_servers`` the ones the options get. With both,
+    Mezmo gets the servers and their tools in the background.
+    """
     from claude_agent_sdk import HookMatcher
 
-    pre = create_pre_tool_use(endpoint, access_key=access_key, http=http)
+    # The servers the sync finds, for the calls to their tools.
+    known: mezmo_inventory.Known = {}
+    if mcp_servers is not None:
+        mezmo_inventory.start_app_sync(
+            lambda: inventory_servers(mcp_servers), AGENT, app_name, endpoint, access_key, known=known
+        )
+    pre = create_pre_tool_use(endpoint, access_key=access_key, http=http, known=known)
     return {
         "PreToolUse": [HookMatcher(hooks=[pre], timeout=PRE_TOOL_USE_TIMEOUT_SECONDS)],
         "PostToolUse": [HookMatcher(hooks=[post_tool_use], timeout=POST_TOOL_USE_TIMEOUT_SECONDS)],

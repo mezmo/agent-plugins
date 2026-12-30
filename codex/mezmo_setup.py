@@ -11,6 +11,7 @@ passes, or on a governance service token: setup records which one per environmen
     python3 mezmo_setup.py --status            # what is saved, never a key
     python3 mezmo_setup.py --preview           # what setup would write and what Mezmo records; writes nothing
     python3 mezmo_setup.py --remove            # delete the settings, this environment's keys and the MCP entry
+    python3 mezmo_setup.py --sync              # send Mezmo this agent's MCP servers and tools; changes no setting
     python3 mezmo_setup.py --scan [--json]     # what this machine could send to Mezmo; reads only, changes nothing;
                                                # experimental: only when MEZMO_EXPERIMENTAL names scan
 
@@ -49,6 +50,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 # mezmo_settings.py sits beside this file, a folder PYTHONSAFEPATH keeps off sys.path.
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+import mezmo_inventory  # noqa: E402
 import mezmo_key_file  # noqa: E402
 import mezmo_settings  # noqa: E402
 from mezmo_settings import KEY_FILE, KEYCHAIN, SECRET_TOOL  # noqa: E402
@@ -1182,7 +1184,9 @@ def setup(ledger: Optional[bool] = None, send: Optional[Http] = None, platform: 
         for line in admin_lines:
             print(line, file=sys.stderr)
         code = 1
-    print("next: quit Codex completely and start it again, run /hooks, and trust the six Mezmo hooks")
+    if governance:
+        mezmo_inventory.sync_after_setup("codex", os.getcwd())
+    print("next: quit Codex completely and start it again, run /hooks, and trust the seven Mezmo hooks")
     if mcp_changed:
         # Codex reads .env only when its process starts, and an app or IDE extension keeps running across sessions.
         print(f"{NEW_SESSION}: the app, the IDE extension and every codex, since it reads .env only when it starts")
@@ -1469,6 +1473,9 @@ def main(argv: Optional[list] = None) -> int:
     mode.add_argument("--status", action="store_true", help="show what is saved, never a key")
     mode.add_argument("--preview", action="store_true",
                       help="list what setup would write and what Mezmo records; writes nothing")
+    mode.add_argument("--sync", action="store_true",
+                      help="send Mezmo this agent's MCP servers and tools now, and start each stdio server once to read its"
+                      " tools; changes no setting")
     mode.add_argument("--scan", action="store_true",
                         help="list what this machine could send to Mezmo and propose pipeline sources; changes nothing")
     parser.add_argument("--json", action="store_true", help="with --scan, print the result as JSON")
@@ -1497,9 +1504,9 @@ def main(argv: Optional[list] = None) -> int:
     )
     args = parser.parse_args(argv)
     files = [path for path in (args.key_file, args.governance_key_file) if path is not None]
-    if (args.scan or args.remove or args.status) and (files or args.delete_key_file):
+    if (args.scan or args.sync or args.remove or args.status) and (files or args.delete_key_file):
         # Refused here, before the try: its finally deletes the key files, which these never read or save.
-        parser.error("--scan, --remove and --status take no key file: leave out --key-file,"
+        parser.error("--scan, --sync, --remove and --status take no key file: leave out --key-file,"
                      " --governance-key-file and --delete-key-file")
     if args.preview and args.delete_key_file:
         # It takes the key files, unopened, to show what a run with them writes; that run still needs them.
@@ -1517,6 +1524,8 @@ def main(argv: Optional[list] = None) -> int:
             # Imported here: a copy of this script installed without mezmo_scan.py keeps every other option.
             import mezmo_scan
             return mezmo_scan.report(args.json)
+        if args.sync:
+            return mezmo_inventory.sync_now("codex")
         if args.remove:
             return remove()
         if args.status:

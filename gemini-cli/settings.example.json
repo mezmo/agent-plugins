@@ -27,6 +27,20 @@
           }
         ]
       }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "name": "mezmo-inventory",
+            "type": "command",
+            "command": "python3 \"$HOME/.gemini/hooks/mezmo_inventory.py\" gemini_cli || true",
+            "timeout": 5000,
+            "description": "Send Mezmo this agent's MCP servers and tools, in the background"
+          }
+        ]
+      }
     ]
   }
 }

@@ -54,7 +54,7 @@ Run them from the repository root.
 
 ```bash
 mkdir -p ~/.agents/plugins/mezmo-governance/hooks
-cp goose/plugin.json goose/mezmo_governance_hook.py ~/.agents/plugins/mezmo-governance/
+cp goose/plugin.json goose/mezmo_governance_hook.py goose/mezmo_inventory.py ~/.agents/plugins/mezmo-governance/
 cp goose/hooks/hooks.json ~/.agents/plugins/mezmo-governance/hooks/
 ```
 
@@ -75,6 +75,8 @@ export MEZMO_GOVERNANCE_TOKEN="<personal access token>"
 ./mezmo-governance register goose
 ```
 
+   It ends by sending Mezmo the agent's MCP servers and tools, and starts each
+   `stdio` server once to read them: see [MCP inventory](#mcp-inventory).
    Use a personal access token made for Goose alone. With a service
    account token, an admin registers the agent instead. See
    [Register an agent](../README.md#register-an-agent).
@@ -211,6 +213,29 @@ audit log, joined to the decision by `decision_id`. Goose 1.54.0 sends no tool
 result, so `result_preview` is `null`, and a `PostToolUseFailure` is recorded
 as `failed`. The audit log keeps up to 2000 characters of each tool result, which can hold
 secrets; the hook creates it readable by you alone (file 0600, folder 0700).
+
+## MCP inventory
+
+When a session starts, `mezmo_inventory.py` sends Mezmo the MCP servers in `~/.config/goose/config.yaml`
+and the tools each one lists. It works in a process of its own, so Goose never waits for it, and a failure
+changes nothing. It asks Streamable HTTP servers for their tools, and a minute later starts each `stdio` server whose tools it
+doesn't have yet, or whose command changed, reads its tools and stops it. An MCP call then tells Mezmo which of these servers it uses and the digest of its tool's definition. To run it now and see the result, from the repository root, with
+`MEZMO_GOVERNANCE_URL` and `MEZMO_GOVERNANCE_TOKEN` exported:
+
+```bash
+./mezmo-governance sync goose
+```
+
+That one starts every `stdio` server at once, as configured, with your permissions, reads its tools and
+stops it.
+
+Without this repository, `python3 ~/.agents/plugins/mezmo-governance/mezmo_inventory.py goose --now` does the same.
+
+`MEZMO_INVENTORY_SYNC=off` turns it off. What is sent, and what never is:
+[docs/protocol.md](../docs/protocol.md#mcp-inventory).
+
+MCP tool names are sent in a [normalized form](../docs/protocol.md#mcp-tool-names): a rule that names a tool as an
+earlier release sent it (`pods.list`) must be changed to the normalized name (`pods_list`), or it stops matching.
 
 ## Troubleshooting
 

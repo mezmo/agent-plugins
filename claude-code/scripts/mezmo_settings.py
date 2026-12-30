@@ -844,6 +844,10 @@ def privacy_summary(api: Optional[str], governed: str, config: Optional[dict], g
         "  In an investigation you join, what the agent writes between its calls too, in its own words, as the"
         " investigation's steps.",
         f"  {governance_line(api, governed, config, governance, scope, switches_only, accounts_on, named)}",
+        *([] if switches_only or not api else [
+            "  MCP inventory, while governance is on: this agent's MCP servers and the tools each one lists, with their"
+            " descriptions and schemas, when a session starts and at the end of setup, which starts each stdio server"
+            " once to read its tools. No header, key or argument."]),
         ("  Turning a switch off sends nothing to Mezmo." if switches_only
          else "  Checking a token for the ledger sends an empty batch, so nothing is recorded there."),
     ]

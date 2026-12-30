@@ -19,6 +19,12 @@
         "command": "python3 \"${MEZMO_GOVERNANCE_HOOK:-$HOME/.cursor/hooks/mezmo_governance_hook.py}\"",
         "timeout": 15
       }
+    ],
+    "sessionStart": [
+      {
+        "command": "python3 \"$HOME/.cursor/hooks/mezmo_inventory.py\" cursor || true",
+        "timeout": 5
+      }
     ]
   }
 }

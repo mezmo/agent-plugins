@@ -22,5 +22,17 @@
         }
       ]
     }
+  ],
+  "SessionStart": [
+    {
+      "matcher": "*",
+      "hooks": [
+        {
+          "type": "command",
+          "command": "python3 \"${DROID_PLUGIN_ROOT}/mezmo_inventory.py\" droid || true",
+          "timeout": 5
+        }
+      ]
+    }
   ]
 }

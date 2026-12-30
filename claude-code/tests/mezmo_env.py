@@ -116,6 +116,8 @@ def clean_environment(home: str, mcp_url: Optional[str] = MCP_URL, **values: str
     env["MEZMO_GOVERNANCE_STATE_DIR"] = os.path.join(home, ".mezmo", "governance", "sessions")
     env["MEZMO_GOVERNANCE_AUDIT_LOG"] = os.path.join(home, ".mezmo", "governance-audit.jsonl")
     env["MEZMO_LEDGER_SPOOL"] = os.path.join(home, ".mezmo", "ledger-spool.jsonl")
+    # Setup starts a sync in a process of its own, which would outlive the test and its HOME.
+    env["MEZMO_INVENTORY_SYNC"] = "off"
     if mcp_url is not None:
         env["MEZMO_MCP_URL"] = mcp_url
     env.update(values)

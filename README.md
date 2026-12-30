@@ -222,6 +222,12 @@ apps on one machine are two agents, and `Billing` and `billing` are one. The age
 stops and says what to ask an admin for. Running it again is safe: it passes
 only when Mezmo shows that the token runs this agent.
 
+It ends by sending Mezmo the agent's MCP servers and the tools each one lists, and prints what it found. To read them it
+starts each `stdio` server the agent has on once, as configured and with your permissions, and stops it. Pi, OpenCode
+and the libraries send theirs when a session or the app starts. After a change to your MCP servers,
+`./mezmo-governance sync cursor` sends them again, with the same two variables. Codex needs neither, and Claude Code
+has `/mezmo:sync`.
+
 A personal access token runs one agent, for good: `register` stops when the
 token already runs another one, so Cursor and Goose need a token each. Mezmo
 refuses policy changes from a token that runs an agent, but the token still
@@ -494,7 +500,7 @@ and the write is still replaced, unseen (see [SECURITY.md](SECURITY.md)).
 ### The mezmo-governance command
 
 `./mezmo-governance help` lists the commands: `agents`, `install`,
-`uninstall`, `setup`, `register`, `doctor`, `mock`, `smoke` and `policy`. It needs Python 3.9 or later, and
+`uninstall`, `setup`, `register`, `sync`, `doctor`, `mock`, `smoke` and `policy`. It needs Python 3.9 or later, and
 Node 22.18+ for the OpenCode and Pi smoke tests.
 
 Every stop prints what failed, what is needed, who can give it and the
@@ -578,7 +584,7 @@ exits 1.
 
 The Gemini CLI install runs with `GEMINI_CLI_TRUST_WORKSPACE=true` for that
 one command, so Gemini asks nothing and adds no folder to `trustedFolders.json`.
-Codex skips its six hook entries until you trust them in `/hooks`. Pi loads the extension
+Codex skips its seven hook entries until you trust them in `/hooks`. Pi loads the extension
 from this checkout, and Claude Code keeps it as the marketplace, so keep the
 checkout where it is. The
 libraries (LangChain, OpenAI Agents SDK, Claude Agent SDK, Strands and Mastra) are set
@@ -689,7 +695,7 @@ The same repository is a marketplace for each, and each reads its own manifest
 and gets its own adapter. Use this or `./mezmo-governance install`, not both:
 both run the hook twice. `smoke` checks only the file install; `doctor` also checks the native Codex plugin.
 
-- Codex CLI: `codex plugin marketplace add mezmo/agent-plugins`, then `codex plugin add mezmo@mezmo`, then trust all six hooks in `/hooks` (governance and ledger, for `PreToolUse` and `PostToolUse`, and the ledger for `Stop` and for `SessionStart` after a compaction).
+- Codex CLI: `codex plugin marketplace add mezmo/agent-plugins`, then `codex plugin add mezmo@mezmo`, then trust all seven hooks in `/hooks` (governance and ledger, for `PreToolUse` and `PostToolUse`, the ledger for `Stop` and for `SessionStart` after a compaction, and the MCP inventory for `SessionStart`).
   **Until you trust them, Codex skips the hooks without a warning and every tool runs ungoverned** (seen live on 0.163.0).
   `doctor` asks `codex app-server` for the trust state and fails when the PreToolUse hook is not trusted or changed since you trusted it.
   For a headless setup, `codex app-server` method `hooks/list` gives each hook's key and current hash; add a
@@ -774,6 +780,12 @@ ends first and returns a clear deny. Windsurf has no hook timeout. Antigravity C
 honored a 600 second timeout live: the hook's own 590 second deadline ended
 first and blocked the call with `approval still pending`.
 
+### Rules for MCP tools after an update
+
+Plugins now send MCP tool names in a [normalized form](docs/protocol.md#mcp-tool-names). A rule that names a
+tool as a plugin sent it before (`pods.list`) must be changed to the normalized name (`pods_list`), or it stops
+matching. Change such rules before you update the plugin.
+
 ## What leaves your machine
 
 Before each tool call it governs (for Claude Code, each Bash and MCP tool
@@ -792,6 +804,12 @@ Not every plugin sends only that, and not only to the Governance service:
   send Mezmo the agent's name, which holds your user name and host name, its
   Runtime Name and Instance ID, and your Mezmo user id. The Instance ID is a
   hash: the machine id in it is never sent.
+- With governance on, each plugin sends Mezmo the agent's MCP servers and the tools they list when a session or
+  app starts: names, addresses, descriptions, schemas and annotations, never a header, a key or an environment
+  value. It asks Streamable HTTP servers for their tools itself, and starts a `stdio` server to read its tools, then stops it. A session
+  does that only for one it has no current tools of; a sync you run yourself does it for all. A call to an MCP tool then names its server and the digest of the tool's
+  definition. Turn it off with
+  `MEZMO_INVENTORY_SYNC=off`. See [docs/protocol.md](docs/protocol.md#mcp-inventory).
 - Where the agent gives a reason for a call, it goes to Mezmo as
   `tool_call_intent`, which approvers see: Bash's `description` in Claude
   Code and the Claude Agent SDK, `run_shell_command`'s `description` in

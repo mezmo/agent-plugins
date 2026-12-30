@@ -826,6 +826,17 @@ class GovernanceOffTests(unittest.TestCase):
         self.assertEqual(self.body.count("!`"), 1)
         self.assertIn(f"!`{self.COMMAND}`", self.body)
 
+    def test_sync_runs_the_same_way(self) -> None:
+        text = (ROOT / "skills" / "sync" / "SKILL.md").read_text(encoding="utf-8")
+        _, front, body = text.split("---\n", 2)
+        command = 'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_inventory.py" claude_code --now'
+        self.assertIn("disable-model-invocation: true\n", front)
+        allowed = [line.strip()[2:] for line in front.splitlines() if line.strip().startswith("- ")]
+        self.assertEqual(allowed, [f"Bash({command})", "Bash(true)"])
+        self.assertEqual(body.count("!`"), 1)
+        self.assertIn(f"!`{command} || true`", body)
+        self.assertTrue((ROOT / "scripts" / "mezmo_inventory.py").is_file())
+
     def test_every_blocked_message_names_it(self) -> None:
         import os
         import sys

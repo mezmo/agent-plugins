@@ -23,6 +23,13 @@
           }
         ]
       }
+    ],
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 \"$HOME/.gemini/config/hooks/mezmo_inventory.py\" antigravity || true",
+        "timeout": 5
+      }
     ]
   }
 }

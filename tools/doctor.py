@@ -1290,7 +1290,7 @@ def check_codex_plugin(report: Report, plugins: list, hooks: Optional[list], why
     governance script is checked and smoked.
     """
     smokes: list = []
-    trust_fix = "start codex, run /hooks, and trust all six Mezmo hooks"
+    trust_fix = "start codex, run /hooks, and trust all seven Mezmo hooks"
     for plugin in plugins:
         report.line("ok", "Codex plugin", f"{plugin} is installed")
     old = [plugin for plugin in plugins if plugin.startswith("mezmo-governance@")]
@@ -1302,11 +1302,11 @@ def check_codex_plugin(report: Report, plugins: list, hooks: Optional[list], why
         remove = f"codex plugin remove {plugin}, and ask Codex to set up Mezmo again (your tokens stay)"
         if len(old) < len(plugins):
             report.line("warn", "Codex plugin name", f"{plugin}, the plugin's old name, is installed beside the new one:"
-                        " once you trust both, every Mezmo hook runs twice", f"trust all five hooks of {new} in /hooks, then run {remove}")
+                        " once you trust both, every Mezmo hook runs twice", f"trust every hook of {new} in /hooks, then run {remove}")
         else:
             report.line("warn", "Codex plugin name", f"{plugin} is the plugin's old name and gets no updates",
                         f"run codex plugin marketplace upgrade {new.partition('@')[2]}, then codex plugin add {new}, start"
-                        f" codex and trust all five hooks of {new} in /hooks, then run {remove}")
+                        f" codex and trust every hook of {new} in /hooks, then run {remove}")
     if hooks is None:
         report.line("info", "Codex plugin trust", f"not checked: {why}", trust_fix)
         return smokes
@@ -1341,7 +1341,7 @@ def check_codex(report: Report, version: Optional[tuple]) -> Optional[list]:
         )
     smokes = []
     hooks, why = codex_listed()
-    trust_fix = "start codex, run /hooks, and trust the six Mezmo hook entries"
+    trust_fix = "start codex, run /hooks, and trust the seven Mezmo hook entries"
     for g, h, _, handler in found:
         command = str(handler.get("command"))
         report.line("ok", "Codex hook", f"PreToolUse hook in {shown(path)}")
@@ -1413,7 +1413,7 @@ def check_codex_ledger(report: Report, hooks: Optional[list]) -> None:
         ledger_last_send(report, "Codex ledger last send", state_folder(CODEX_STATE_DIR), "Codex", fix)
     if hooks is None:
         return
-    fix = "start codex, run /hooks, and trust all six Mezmo hooks"
+    fix = "start codex, run /hooks, and trust all seven Mezmo hooks"
     listed = [
         item for item in hooks
         if item.get("eventName") in ("preToolUse", "postToolUse", "sessionStart", "stop")

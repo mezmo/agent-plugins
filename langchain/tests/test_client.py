@@ -113,6 +113,19 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["origin"]["matched_pattern"], "*")
         self.assertEqual(payload["items"][0]["tool_namespace"], "langchain")
 
+    def test_an_mcp_tool_is_renamed_in_the_request_item_only(self) -> None:
+        for given, options, sent in (
+            ("mcp__files__pods.list", {}, ("files", "pods_list")),
+            ("pods.list", {"tool_namespace": "files", "mcp_tool": True}, ("files", "pods_list")),
+            # Not known to be an MCP tool, so it goes as it is.
+            ("pods.list", {}, ("langchain", "pods.list")),
+        ):
+            with self.subTest(given=given, options=options):
+                payload = approval_payload(session_id="s", tool_call_id="c", tool_name=given, arguments={}, **options)
+                item = payload["items"][0]
+                self.assertEqual((item["tool_namespace"], item["tool_name"]), sent)
+                self.assertTrue(payload["request_id"].endswith("#" + call_digest(sent[0], "pods.list", {})))
+
     def test_default_payload_has_only_protocol_fields(self) -> None:
         payload = approval_payload(
             session_id="sess-1",

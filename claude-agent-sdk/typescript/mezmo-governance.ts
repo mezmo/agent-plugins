@@ -13,6 +13,8 @@ import {
   splitToolName,
   type FetchLike,
 } from "./client.ts";
+import { callFields, configuredServer, serverLabel, startSync, syncNow } from "./inventory.ts";
+import type { InventoryServer, Known, SyncOutcome } from "./inventory.ts";
 
 // Claude Code cancels a callback at its matcher timeout and skips the tool. The
 // client's 590 second deadline ends first, so the agent sees Mezmo's reason.
@@ -81,7 +83,61 @@ function deny(reason: string): PreToolUseDeny {
   };
 }
 
-export function createMezmoGovernanceHooks(options: { fetchImpl?: FetchLike } = {}) {
+type ListTools = (request: unknown, extra: unknown) => Promise<{ tools?: unknown[] }>;
+
+// A server from createSdkMcpServer() runs inside the app and has one connection, which the SDK takes. Its own
+// tools/list handler answers without one.
+async function toolsInProcess(instance: unknown): Promise<unknown[] | undefined> {
+  const server = isObject(instance) ? instance.server : undefined;
+  const handlers = isObject(server) ? server._requestHandlers : undefined;
+  const list = handlers instanceof Map ? (handlers.get("tools/list") as ListTools | undefined) : undefined;
+  try {
+    return (await list?.({ method: "tools/list", params: {} }, {}))?.tools;
+  } catch {
+    return undefined;
+  }
+}
+
+async function inventoryServers(mcpServers: Record<string, unknown>): Promise<InventoryServer[]> {
+  return await Promise.all(
+    Object.entries(mcpServers).map(async ([name, config]) => {
+      const label = serverLabel(name, /[^A-Za-z0-9_-]/g);
+      if (isObject(config) && config.type === "sdk") {
+        // No transport of the AgBOM describes a server inside the app.
+        const tools = await toolsInProcess(config.instance);
+        const server = isObject(config.instance) ? config.instance.server : undefined;
+        const serverInfo = isObject(server) ? server._serverInfo : undefined;
+        return { name: label, tools, serverInfo, ...(tools ? { evidence: "handshake", status: "connected" } : {}) };
+      }
+      return configuredServer(label, config, undefined);
+    }),
+  );
+}
+
+/** Send Mezmo the app's MCP servers with the tools each one lists. `mcpServers` is what the SDK's `query()` options get,
+ * and `appName` the name the app is registered with. Only Streamable HTTP and in-process servers are asked: nothing is
+ * ever started. It never rejects: the outcome's `result` says what happened, such as `sent` or `unchanged`. */
+export async function syncInventory(
+  mcpServers: Record<string, unknown>,
+  options: { appName?: string; force?: boolean } = {},
+): Promise<SyncOutcome> {
+  return await syncNow(() => inventoryServers(mcpServers), { runtime: AGENT, app: options.appName }, options.force);
+}
+
+export type MezmoGovernanceOptions = {
+  fetchImpl?: FetchLike;
+  // The name the app is registered with, and the mcpServers its options get. With both, Mezmo gets the servers and
+  // their tools in the background.
+  appName?: string;
+  mcpServers?: Record<string, unknown>;
+};
+
+export function createMezmoGovernanceHooks(options: MezmoGovernanceOptions = {}) {
+  const { mcpServers } = options;
+  const known: Known = new Map();
+  if (mcpServers) {
+    startSync(() => inventoryServers(mcpServers), { runtime: AGENT, app: options.appName }, known);
+  }
   const preToolUse: Callback<PreToolUseDeny | Record<string, never>> = async (input, toolUseID) => {
     // Any failure before a decision blocks the call: a callback that throws
     // hands the SDK an error instead of a deny.
@@ -103,6 +159,8 @@ export function createMezmoGovernanceHooks(options: { fetchImpl?: FetchLike } = 
         shellCommandField: isBash ? "command" : undefined,
         intent: isBash ? bashDescription(input.tool_input) : undefined,
       });
+      const [item] = payload.items;
+      Object.assign(item, callFields(known, String(item.tool_namespace), String(item.tool_name)));
       const decision = await authorize(payload, { fetchImpl: options.fetchImpl });
       if (decision.approved) {
         // Empty output: the SDK's own permission rules and mode still apply.

@@ -39,6 +39,11 @@
       {
         "command": "python3 \"${MEZMO_GOVERNANCE_HOOK:-$HOME/.codeium/windsurf/hooks/mezmo_governance_hook.py}\""
       }
+    ],
+    "pre_user_prompt": [
+      {
+        "command": "python3 \"$HOME/.codeium/windsurf/hooks/mezmo_inventory.py\" windsurf || true"
+      }
     ]
   }
 }

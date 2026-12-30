@@ -94,6 +94,22 @@ has the details and these exceptions:
   In an investigation, both also send what the agent writes between calls.
   See [claude-code/README.md](claude-code/README.md#ledger) and
   [codex/README.md](codex/README.md#ledger).
+- The [MCP inventory](docs/protocol.md#mcp-inventory): the names, addresses and tool definitions of the MCP
+  servers in the agent's configuration, sent when a session or app starts, with governance on. To list tools,
+  the plugin connects to each Streamable HTTP server with the headers the agent's configuration gives it, and
+  only to that server's own origin. The hook plugins also start `stdio` servers the agent has on and approved, as
+  configured and with your permissions, to read their tools, then stop them: a session starts one it has no
+  current tools of, and a sync you run yourself (`/mezmo:sync`, `./mezmo-governance sync <agent>` or
+  `mezmo-setup --sync`), or the one that ends `register` and governance setup, starts them all. When a server says
+  its port is taken, the plugin asks that port on 127.0.0.1 instead, without a header or key. For Claude Code and Codex, a server's headers command
+  (`headersHelper`, `http_headers_helper`) is run as the agent runs it, and what it prints goes to that server only,
+  never stored or shown; a project's command runs only where the folder is trusted. No other command in a
+  configuration is run, and no sign-in the agent holds is used. It contacts a server from a project's files only where the agent records that you
+  trust the project. Headers, environment values and command lines are not sent. Tool descriptions are sent as
+  the server wrote them. The Python plugins keep the servers and tool definitions they found in
+  `~/.mezmo/inventory/inventory.db` (0600), with no key, header, environment value or command line, and an MCP call
+  sends its server and its tool's digest from there. Deleting it is safe. `MEZMO_INVENTORY_SYNC=off`
+  turns all of it off.
 - Claude Code's opt-in telemetry and once-per-session ingestion key check.
 - The LangChain middleware's OpenTelemetry span.
 - Strands' ledger, when you enable it: tool identity, timestamps, the

@@ -209,6 +209,22 @@ def tool_use_id(event: Mapping[str, Any]) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
+def normalized_tool_name(name: str) -> str:
+    """The name Mezmo knows an MCP tool by, the same for every agent: Aura's rule. A character that is not a letter, a
+    digit, "_" or "-" becomes "_", then "_" goes from both ends, "tool_" goes before nothing or a digit, and 64 bytes
+    are kept. str.isalnum lacks some of what Unicode calls alphabetic, such as vowel signs, so those become "_" here."""
+    kept = "".join(letter if letter.isalnum() or letter in "_-" else "_" for letter in name).strip("_")
+    if not kept or kept[0] in "0123456789":
+        kept = f"tool_{kept}"
+    return kept.encode("utf-8")[:64].decode("utf-8", "ignore")
+
+
+def item_tool_name(tool_call: NormalizedToolCall) -> str:
+    """The tool_name an authorize item carries. Only an MCP tool's changes, and only there: the ids, the local records
+    and the messages keep the name the host sent."""
+    return tool_call.name if tool_call.namespace == AGENT else normalized_tool_name(tool_call.name)
+
+
 def call_digest(namespace: str, name: str, arguments: Mapping[str, Any]) -> str:
     """Hash the exact call, so an edited call never reuses an earlier decision."""
     canonical = json.dumps(
@@ -713,7 +729,7 @@ def approval_payload(event: Mapping[str, Any], event_name: str) -> dict[str, Any
         {
             "id": 0,
             "tool_namespace": tool_call.namespace,
-            "tool_name": tool_call.name,
+            "tool_name": item_tool_name(tool_call),
             # Split or whole, a shell call never takes the parser's field names from the input.
             "arguments": drop_part_fields(tool_call.arguments) if field else tool_call.arguments,
         }

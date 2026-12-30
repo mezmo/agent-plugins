@@ -30,7 +30,8 @@ from urllib.parse import parse_qs, quote, urlparse, urlunparse
 from urllib.request import Request, build_opener
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import doctor  # noqa: E402
+import doctor  # noqa: E402  # puts codex/ on sys.path
+import mezmo_inventory  # noqa: E402
 import mock_governance  # noqa: E402
 import policy_rules  # noqa: E402
 import setup_output  # noqa: E402
@@ -54,6 +55,8 @@ SDK_RUNTIMES = {
 # Codex's second script: its own handler in each group records the call in the Mezmo ledger. The two scripts
 # import each other, so it sits beside HOOK_FILE.
 LEDGER_FILE = "mezmo_ledger_hook.py"
+# The session-start hook that sends Mezmo the agent's MCP servers and tools, in an entry of its own.
+INVENTORY_FILE = "mezmo_inventory.py"
 # Codex's setup command, the settings loader both hooks and setup import, and the key-file, MCP header and
 # scan helpers setup uses, copied beside the hooks.
 SETUP_FILES = ("mezmo_settings.py", "mezmo_setup.py", "mezmo_key_file.py", "mezmo_mcp_headers.py", "mezmo_scan.py")
@@ -113,9 +116,15 @@ Commands:
                            --governance on|off and the key-file options go to it as they are
   register <agent>         register one agent in Mezmo for the personal access token in
                            MEZMO_GOVERNANCE_TOKEN, then send Mezmo one test call; each agent needs a token
-                           of its own. Not for claude-code and codex, whose setup registers them.
+                           of its own. Not for claude-code and codex, whose setup registers them. It ends
+                           with a sync, below, except for pi, opencode and the libraries, which send
+                           their own.
                            --name NAME names the app, for a library only, which needs it:
                            {', '.join(SDK_RUNTIMES)}
+  sync <agent>             send Mezmo one agent's MCP servers and tools now and print what it found; starts
+                           each stdio server the agent has on and approved, reads its tools and stops it.
+                           Run it by its path from a project's folder to include that project's servers.
+                           Claude Code has /mezmo:sync instead
   doctor [agent...]        check the settings, Mezmo and each agent; --probe sends Mezmo one test call;
                            --check GROUP|ID (repeatable) shows only those checks, --list-checks names
                            the groups, --json adds the lines shown as checks, --mws runs fabric doctor
@@ -156,6 +165,7 @@ Examples:
   ./mezmo-governance setup codex
   ./mezmo-governance register cursor
   ./mezmo-governance register langchain --name billing-agent
+  ./mezmo-governance sync cursor
   ./mezmo-governance doctor --probe
   ./mezmo-governance agents --json
   ./mezmo-governance smoke
@@ -355,16 +365,28 @@ def runs_hook(handler: Any, field: str, heads: frozenset) -> bool:
 
 
 def merged(config: dict, example: dict, field: str) -> dict:
-    """The config plus the example's entries for each event that lacks them."""
+    """The config plus each of the example's groups whose script the event doesn't run yet."""
     result = json.loads(json.dumps(config))
     for key, value in example.items():
         if key != "hooks":
             result.setdefault(key, value)
     hooks = result.setdefault("hooks", {})
     for event, groups in example["hooks"].items():
-        if not doctor.mezmo_handlers(hooks.get(event), field):
-            hooks[event] = as_list(hooks.get(event)) + groups
+        new = [group for group in groups if not doctor.mezmo_handlers(hooks.get(event), field, script=script_of(group, field))]
+        if new:
+            hooks[event] = as_list(hooks.get(event)) + new
     return result
+
+
+def script_of(group: dict, field: str) -> str:
+    """The Mezmo script a group of an example is there for: the first it runs."""
+    return next((name for name in (HOOK_FILE, LEDGER_FILE, INVENTORY_FILE) if doctor.mezmo_handlers([group], field, script=name)), HOOK_FILE)
+
+
+def inventory_only(hooks: dict, field: str) -> dict:
+    """The example's inventory entry alone."""
+    found = {event: [group for group in groups if script_of(group, field) == INVENTORY_FILE] for event, groups in hooks.items()}
+    return {event: groups for event, groups in found.items() if groups}
 
 
 def without_hook(config: dict, field: str, heads: frozenset) -> dict:
@@ -417,10 +439,14 @@ def moved_handlers(config: dict, field: str, heads: frozenset) -> list:
 
 
 def merge_steps(path: Path, example: dict, events: tuple, field: str = "command") -> list:
-    """A step to add the example's entries, unless every one of these events already runs the hook."""
-    hooks = as_dict(load_object(path).get("hooks"))
+    """A step to add the example's entries. Where every one of these events already runs the hook, only the inventory's
+    entry can be missing: an install from before it lacks it."""
+    config = load_object(path)
+    hooks = as_dict(config.get("hooks"))
     if all(doctor.mezmo_handlers(hooks.get(event), field) for event in events):
-        return []
+        example = {"hooks": inventory_only(example["hooks"], field)}
+        if merged(config, example, field) == config:
+            return []
     return [Step(f"add the Mezmo hook entries to {shown(path)}", (path,), lambda: write_json(path, merged(load_object(path), example, field)))]
 
 
@@ -465,7 +491,10 @@ def ledger_steps(example: dict, path: Path) -> list:
     hooks = as_dict(config.get("hooks"))
     # Only the ledger handlers are new to an install from before the ledger. Stop and SessionStart run only the ledger hook.
     governed = [event for event, groups in example["hooks"].items() if doctor.mezmo_handlers(groups)]
-    kind = "ledger hook" if all(doctor.mezmo_handlers(hooks.get(event)) for event in governed) else "hook"
+    kind = "hook"
+    if all(doctor.mezmo_handlers(hooks.get(event)) for event in governed):
+        inventory = all(doctor.mezmo_handlers(hooks.get(event), script=LEDGER_FILE) for event in example["hooks"])
+        kind = "inventory hook" if inventory else "ledger hook"
     return [Step(f"add the Mezmo {kind} entries to {shown(path)}", (path,), lambda: write_json(path, with_ledger(load_object(path), example)))]
 
 
@@ -527,7 +556,7 @@ def file_hook_agent(
     """
     events = gates or (event,)
     scripts = (HOOK_FILE, LEDGER_FILE) if ledger else (HOOK_FILE,)
-    copied = scripts + SETUP_FILES if ledger else scripts
+    copied = (*scripts, INVENTORY_FILE, *(SETUP_FILES if ledger else ()))
     retired = RETIRED_FILES if ledger else ()
 
     def home_folder() -> Path:
@@ -581,7 +610,7 @@ def copilot() -> Installer:
         script, config = files()
         default = doctor.home() / ".copilot"
         data = example("copilot", "hooks.example.json", doctor.copilot_dir(), default)
-        steps = hook_refresh(REPO / "copilot" / HOOK_FILE, script)
+        steps = hook_refresh(REPO / "copilot" / HOOK_FILE, script) + hook_refresh(REPO / "copilot" / INVENTORY_FILE, script.with_name(INVENTORY_FILE))
         if not config.is_file():
             return steps + [Step(f"write {shown(config)}", (), lambda: write_json(config, data))]
         heads = written("copilot", doctor.copilot_dir(), default, "bash")
@@ -598,18 +627,21 @@ def copilot() -> Installer:
         script, config = files()
         heads = written("copilot", doctor.copilot_dir(), doctor.home() / ".copilot", "bash")
         # The file is install's own, so it goes once only its version is left; the user's own handlers stay.
-        return unmerge_steps(config, heads, "bash", leftover=("version",)) + hook_removal(script, doctor.copilot_dir())
+        return unmerge_steps(config, heads, "bash", leftover=("version",)) + [
+            step for path in (script, script.with_name(INVENTORY_FILE)) for step in hook_removal(path, doctor.copilot_dir())
+        ]
 
     return Installer(installed, install, uninstall, "")
 
 
 def goose() -> Installer:
-    files = ("plugin.json", HOOK_FILE, "hooks/hooks.json")
+    files = ("plugin.json", HOOK_FILE, INVENTORY_FILE, "hooks/hooks.json")
 
     def installed() -> Optional[str]:
         folder = doctor.goose_dir()
         hooks = as_dict(load_object(folder / "hooks" / "hooks.json").get("hooks"))
-        complete = all((folder / name).is_file() for name in files)
+        # An install from before the inventory gates every call without its script.
+        complete = all((folder / name).is_file() for name in files if name != INVENTORY_FILE)
         return shown(folder) if complete and doctor.mezmo_handlers(hooks.get("PreToolUse")) else None
 
     def install() -> list:
@@ -815,7 +847,7 @@ def gemini_cli() -> Installer:
             return []
         return [Step("gemini extensions uninstall mezmo-governance", touched(), lambda: run_cli(need("gemini"), "extensions", "uninstall", "mezmo-governance"))]
 
-    return Installer(installed, install, uninstall, "In gemini, run /hooks panel and check that both Mezmo hooks are listed and enabled.")
+    return Installer(installed, install, uninstall, "In gemini, run /hooks panel and check that the three Mezmo hooks are listed and enabled.")
 
 
 def pi() -> Installer:
@@ -871,28 +903,40 @@ def droid() -> Installer:
 
     def install() -> list:
         path, script = paths()
-        source = REPO / "droid" / HOOK_FILE
+        copies = [step for name in (HOOK_FILE, INVENTORY_FILE) for step in hook_refresh(REPO / "droid" / name, script.with_name(name))]
+        data = example("droid", "hooks.example.json", doctor.droid_dir(), home_folder())
+        if path.is_file() and "SessionStart" in hidden({"SessionStart": data["SessionStart"]}):
+            # The inventory is no reason to turn a user's own hooks off, or to stop the install.
+            print(
+                f"warn  droid: {shown(doctor.droid_dir() / 'settings.json')} has SessionStart hooks, which Droid stops reading once"
+                f" {shown(path)} has that event, so the hook that sends Mezmo your MCP servers is left out",
+                flush=True,
+            )
+            del data["SessionStart"]
+
+        def add() -> None:
+            config = load_object(path)
+            write_json(path, {**config, **merged({"hooks": events(config)}, {"hooks": data}, "command")["hooks"]})
+
         if installed():
-            return hook_refresh(source, script)
+            data = inventory_only(data, "command")
+            hooks = {"hooks": events(load_object(path))}
+            if merged(hooks, {"hooks": data}, "command") == hooks:
+                return copies
+            return [*copies, Step(f"add the Mezmo inventory hook entry to {shown(path)}", (path,), add)]
         legacy = doctor.droid_dir() / "hooks" / "hooks.json"
         if not path.is_file() and legacy.is_file():
             raise Failure(
                 f"Droid reads {shown(legacy)} only while {shown(path)} is absent, so a new {path.name} would turn its hooks off."
                 f" Nothing changed. Start droid, run /hooks and save once to move it to {shown(path)}, then run this command again"
             )
-        data = example("droid", "hooks.example.json", doctor.droid_dir(), home_folder())
         lost = hidden(data)
         if lost:
             raise Failure(
                 f"{shown(doctor.droid_dir() / 'settings.json')} has {', '.join(lost)} hooks, which Droid stops reading once"
                 f" {shown(path)} has those events. Nothing changed. Move them into {shown(path)}, then run this command again"
             )
-
-        def add() -> None:
-            config = load_object(path)
-            write_json(path, {**config, **merged({"hooks": events(config)}, {"hooks": data}, "command")["hooks"]})
-
-        return [hook_copy(source, script), Step(f"add the Mezmo hook entries to {shown(path)}", (path,), add)]
+        return [*copies, Step(f"add the Mezmo hook entries to {shown(path)}", (path,), add)]
 
     def without(config: dict) -> dict:
         heads = written("droid", doctor.droid_dir(), home_folder())
@@ -912,9 +956,9 @@ def droid() -> Installer:
                     path.unlink()
 
             steps.append(Step(f"remove the Mezmo hook entries from {shown(path)}", (path,), run))
-        return steps + hook_removal(script, doctor.droid_dir())
+        return steps + [step for name in (HOOK_FILE, INVENTORY_FILE) for step in hook_removal(script.with_name(name), doctor.droid_dir())]
 
-    return Installer(installed, install, uninstall, "Start droid and run /hooks to check that both Mezmo hooks are listed: Droid reads hooks at startup.")
+    return Installer(installed, install, uninstall, "Start droid and run /hooks to check that the Mezmo hooks are listed: Droid reads hooks at startup.")
 
 
 def windsurf() -> Installer:
@@ -959,10 +1003,19 @@ def antigravity() -> Installer:
 
     def install() -> list:
         path, script = paths()
-        source = REPO / "antigravity" / HOOK_FILE
-        if installed():
-            return hook_refresh(source, script)
+        copies = [step for name in (HOOK_FILE, INVENTORY_FILE) for step in hook_refresh(REPO / "antigravity" / name, script.with_name(name))]
+        data = example("antigravity", "hooks.example.json", doctor.antigravity_dir(), home_folder())
         config = load_object(path)
+        if installed():
+            entry = {"hooks": inventory_only(data[name], "command")}
+
+            def with_inventory(config: dict) -> dict:
+                return {**config, name: merged({"hooks": as_dict(config.get(name))}, entry, "command")["hooks"]}
+
+            if any(doctor.mezmo_handlers(as_dict(spec).get("SessionStart"), script=INVENTORY_FILE) for spec in config.values()):
+                return copies
+            step = Step(f"add the Mezmo inventory hook entry to {shown(path)}", (path,), lambda: write_json(path, with_inventory(load_object(path))))
+            return [*copies, step]
         problem = doctor.antigravity_problem(config)
         if problem:
             raise Failure(
@@ -974,12 +1027,11 @@ def antigravity() -> Installer:
                 f"{shown(path)} already has a hook named {name}, and it does not run {HOOK_FILE}."
                 f" Nothing changed. Rename or remove it, then run this command again"
             )
-        data = example("antigravity", "hooks.example.json", doctor.antigravity_dir(), home_folder())
 
         def add() -> None:
             write_json(path, {**load_object(path), **data})
 
-        return [hook_copy(source, script), Step(f"add the Mezmo hook entries to {shown(path)}", (path,), add)]
+        return [*copies, Step(f"add the Mezmo hook entries to {shown(path)}", (path,), add)]
 
     def without(config: dict) -> dict:
         """The config with each handler that runs the hook taken out, and each named hook that held only those."""
@@ -1010,16 +1062,16 @@ def antigravity() -> Installer:
                     path.unlink()
 
             steps.append(Step(f"remove the Mezmo hook entries from {shown(path)}", (path,), run))
-        return steps + hook_removal(script, doctor.antigravity_dir())
+        return steps + [step for name in (HOOK_FILE, INVENTORY_FILE) for step in hook_removal(script.with_name(name), doctor.antigravity_dir())]
 
-    return Installer(installed, install, uninstall, "Run agy -p /hooks to check that mezmo-governance lists PreToolUse and PostToolUse.")
+    return Installer(installed, install, uninstall, "Run agy -p /hooks to check that mezmo-governance lists PreToolUse, PostToolUse and SessionStart.")
 
 
 INSTALLERS = {
     "claude-code": claude_code(),
     "codex": file_hook_agent(
         "codex", doctor.codex_dir, "PreToolUse",
-        "Start codex, run /hooks, and trust the six Mezmo hook entries, two for governance and four for the ledger:"
+        "Start codex, run /hooks, and trust the seven Mezmo hook entries, two for governance, four for the ledger and one for the inventory:"
         f" Codex skips a hook until you trust it. Run {LAUNCHER} setup codex to set up Mezmo.",
         trust_by_position=True, ledger=True,
     ),
@@ -2173,6 +2225,9 @@ def register(name: str, app: Optional[str]) -> int:
     else:
         print(f"ok    {name}: {result.detail}", flush=True)
     print(f"      Runtime Name {runtime}, Instance ID {identity[1]}", flush=True)
+    if name in AGENTS and (REPO / name / INVENTORY_FILE).is_file():
+        # Every plugin's copy is the same file. Pi, OpenCode and the libraries send their own.
+        mezmo_inventory.sync_after_setup(name.replace("-", "_"), os.getcwd())
     return 0
 
 
@@ -2195,6 +2250,48 @@ def same_agent(name: str, instance_id: str, decision_id: str, reply: tuple, agai
                   f" so the token may run another agent than {name}",
                   need=f"a personal access token with the workflow:read permission too, the one {name} was registered with",
                   who=setup_output.WHO_YOU, next_step=again)
+
+
+# --- sync ---------------------------------------------------------------------
+
+
+def sync_args(args: list) -> str:
+    """The agent named after `sync`. Raises Usage."""
+    for word in args:
+        if word.startswith("-"):
+            raise Usage(f"sync: unknown option {word}")
+    if len(args) != 1:
+        raise Usage("sync: name one agent; each has a token of its own")
+    name = args[0]
+    if name == "claude-code":
+        raise Usage("sync: in Claude Code, type /mezmo:sync")
+    if name in SDK_RUNTIMES:
+        raise Usage(f"sync: an app sends its own inventory: see {name}/README.md")
+    if name not in AGENTS:
+        raise Usage(f"unknown agent: {name}")
+    if not (REPO / name / INVENTORY_FILE).is_file():
+        raise Usage(f"sync: {name} sends its inventory itself when a session starts, and has no command for it")
+    url_inputs(None)
+    return name
+
+
+def run_sync(name: str) -> int:
+    """Run the agent's own mezmo_inventory.py, in this folder, and print what it says."""
+    command = [sys.executable, str(REPO / name / INVENTORY_FILE), name, "--now"]
+    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace") as process:
+        try:
+            out, _ = process.communicate()
+        except KeyboardInterrupt:
+            # Ctrl-C reached it too: it stops the servers it started, then says so.
+            out, _ = process.communicate()
+    if process.returncode == 0:
+        print(out, end="", flush=True)
+        return 0
+    said, _, servers = out.partition("\n")
+    print(servers, end="", flush=True)
+    setup_output.emit_stop(setup_output.Stop(said or "the sync stopped before it said why", "the cause above fixed",
+                                             setup_output.WHO_YOU, command_line("sync", name)), "sync", False)
+    return 1
 
 
 def doctor_checks(args: list) -> tuple:
@@ -2298,7 +2395,7 @@ def json_default(verb: str, args: Sequence[str] = ()) -> setup_output.Stop:
         need = "the cause the FAIL line names fixed" if plain else ASK_FOR_KEY
         return with_refill(setup_output.Stop("setup codex failed; its FAIL line is on stderr", need, setup_output.WHO_YOU,
                                              setup_line(options, keep)))
-    if verb in ("install", "uninstall", "doctor", "register"):
+    if verb in ("install", "uninstall", "doctor", "register", "sync"):
         again = command_line(verb, *args)
     else:
         # The doctor takes the agent names, not the command's own options: --all or --live would stop it.
@@ -2417,6 +2514,8 @@ def main(argv: Optional[list] = None) -> int:
             parsed = policy_args(args)
         elif verb == "register":
             registering = register_args(args)
+        elif verb == "sync":
+            syncing = sync_args(args)
         else:
             if verb not in FLAGS:
                 raise Usage(f"unknown command: {verb}")
@@ -2450,6 +2549,8 @@ def main(argv: Optional[list] = None) -> int:
         command, handler = f"policy {parsed[0]}", lambda: policy(*parsed)
     elif verb == "register":
         command, handler = verb, lambda: run_register(*registering)
+    elif verb == "sync":
+        command, handler = verb, lambda: run_sync(syncing)
     else:
         command = "setup codex" if verb == "setup" else verb
         handler = lambda: run_verb(verb, chosen, flags, checks, extra if as_json else None)  # noqa: E731

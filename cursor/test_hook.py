@@ -640,6 +640,8 @@ class HookConfigTests(unittest.TestCase):
 
         self.assertEqual(config["version"], 1)
         hooks = config["hooks"]
+        self.assertEqual(hooks.pop("sessionStart"),
+                         [{"command": 'python3 "$HOME/.cursor/hooks/mezmo_inventory.py" cursor || true', "timeout": 5}])
         self.assertEqual(
             set(hooks),
             {"preToolUse", "postToolUse", "postToolUseFailure"},

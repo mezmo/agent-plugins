@@ -500,6 +500,9 @@ class HookConfigTests(unittest.TestCase):
         with (ADAPTER_DIR / "hooks.example.json").open(encoding="utf-8") as handle:
             config = json.load(handle)
 
+        (start,) = config.pop("SessionStart")
+        (inventory,) = start["hooks"]
+        self.assertEqual(inventory["command"], 'python3 "$HOME/.factory/hooks/mezmo_inventory.py" droid || true')
         self.assertEqual(set(config), {"PreToolUse", "PostToolUse"})
         for event, groups in config.items():
             for group in groups:
@@ -521,7 +524,7 @@ class HookConfigTests(unittest.TestCase):
         example = example.replace(
             "${MEZMO_GOVERNANCE_HOOK:-$HOME/.factory/hooks/mezmo_governance_hook.py}",
             "${DROID_PLUGIN_ROOT}/mezmo_governance_hook.py",
-        )
+        ).replace("$HOME/.factory/hooks/mezmo_inventory.py", "${DROID_PLUGIN_ROOT}/mezmo_inventory.py")
         plugin = json.loads((ADAPTER_DIR / "hooks" / "hooks.json").read_text(encoding="utf-8"))
         self.assertEqual(plugin, json.loads(example))
         manifest = json.loads((ADAPTER_DIR / ".factory-plugin" / "plugin.json").read_text(encoding="utf-8"))

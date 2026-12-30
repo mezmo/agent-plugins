@@ -15,6 +15,7 @@ from fnmatch import fnmatchcase
 from functools import partial
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
+from weakref import WeakKeyDictionary
 
 import httpx
 from strands.hooks import MessageAddedEvent
@@ -23,7 +24,7 @@ from strands.plugins import Plugin
 from strands.tools.mcp import MCPAgentTool, MCPClient
 from strands.types.events import ToolResultEvent
 
-from . import client
+from . import client, mezmo_inventory
 from .catalog import CatalogSyncReceipt, publish_catalog
 from .investigation import (
     INVESTIGATION_ID,
@@ -41,7 +42,7 @@ from .outbox import Outbox, sort_reply
 from .references import read_references
 
 LOG = logging.getLogger(__name__)
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 # The application name on Ledger events, mezmo-<agent>-plugin as in the other plugins.
 LEDGER_APPLICATION = "mezmo-strands-plugin"
 DEFAULT_MCP_URL = "https://mcp.mezmo.com/mcp"
@@ -81,6 +82,28 @@ def _api_base(url: str) -> str:
     return urlunsplit((parts.scheme, netloc, "", "", ""))
 
 
+def _ask_client(source: MCPClient) -> dict[str, Any]:
+    """What an MCP client's server lists, unfiltered and under its own names. Never connects one."""
+    try:
+        session = source._background_thread_session
+        if session is None:
+            return {}
+        asked = source._invoke_on_background_thread(mezmo_inventory.ask_session(session))
+        return asked.result(mezmo_inventory.SERVER_SECONDS + 1)
+    except Exception:
+        # Another version of Strands keeps its session elsewhere: the public listing has every tool too.
+        try:
+            tools, token = [], None
+            while True:
+                page = source.list_tools_sync(token, prefix="", tool_filters={})
+                tools += [item.mcp_tool.model_dump(mode="json", by_alias=True, exclude_unset=True) for item in page]
+                token = page.pagination_token
+                if not token or len(tools) > mezmo_inventory.MAX_TOOLS:
+                    return {"status": "connected", "evidence": "handshake", "tools": tools}
+        except Exception:
+            return {"status": "failed"}
+
+
 @dataclass(frozen=True)
 class _Call:
     """One execution attempt, as every Ledger event about it names it."""
@@ -115,11 +138,14 @@ class MezmoStrands(Plugin):
         record_arguments: bool = False,
         keep_output_for: Iterable[str] = (),
         record_steps: bool = False,
+        app_name: str | None = None,
     ) -> None:
         """``mezmo_mcp`` is the agent's own client for the Mezmo MCP server: the plugin follows the
         investigation its tools open. ``record_arguments`` sends every tool's arguments to Ledger, and
         ``keep_output_for`` the results of the tools it names, as names or patterns such as ``get_*``.
-        ``record_steps`` sends what the agent writes while it holds an investigation."""
+        ``record_steps`` sends what the agent writes while it holds an investigation. ``app_name`` is the
+        name the app is registered with: with it and a Governance token, Mezmo gets each agent's MCP
+        servers and tools in the background."""
         if governance_token is None and ledger_token is None:
             raise ValueError("Configure a Mezmo Governance token, a Ledger token, or both")
         # Validate explicitly supplied tokens so an empty token never falls back to ambient settings.
@@ -142,6 +168,9 @@ class MezmoStrands(Plugin):
         self._record_arguments = record_arguments
         self._keep_output_for = tuple(keep_output_for)
         self._record_steps = record_steps
+        self._app_name = app_name
+        # For each MCP client a sync has asked: what that sync found, and the client's label in it.
+        self._asked: WeakKeyDictionary[MCPClient, tuple[mezmo_inventory.Known, str]] = WeakKeyDictionary()
         self._outbox = Outbox(self._post_again)
         super().__init__()
 
@@ -179,6 +208,69 @@ class MezmoStrands(Plugin):
                 await self._audit_step(session, event.agent.state, event.message)
 
             agent.add_hook(said, MessageAddedEvent)
+
+        if self._governance_token is not None and not mezmo_inventory.switched_off():
+            try:
+                # In a daemon thread: the MCP clients answer on event loops of their own.
+                known: mezmo_inventory.Known = {}
+                mezmo_inventory.sync(
+                    lambda: self._inventory_servers(agent, known), **self._inventory_target(), known=known
+                )
+            except mezmo_inventory.InventoryError:
+                pass  # The app's name isn't known.
+
+    def _inventory_target(self) -> dict[str, str]:
+        return mezmo_inventory.app_target(
+            client.AGENT, self._app_name, self._base + mezmo_inventory.AUTHORIZE_PATH, self._governance_token
+        )
+
+    async def sync_inventory(self, agent, *, force: bool = False) -> dict[str, Any]:
+        """Send Mezmo the agent's MCP servers with the tools each one lists. Call after tool discovery.
+
+        Only connected clients are asked: nothing is ever started. Never raises: the outcome's
+        ``result`` says what happened, such as ``sent`` or ``unchanged``. It needs the name the app is
+        registered with, from ``app_name`` or MEZMO_GOVERNANCE_APP_NAME.
+        """
+        if self._governance_token is None:
+            return {"result": "failed", "reason": "there is no Governance token"}
+        try:
+            target = self._inventory_target()
+        except mezmo_inventory.InventoryError as error:
+            return {"result": "failed", "reason": str(error)}
+        known: mezmo_inventory.Known = {}
+        return await asyncio.to_thread(
+            mezmo_inventory.sync, lambda: self._inventory_servers(agent, known), **target, background=False,
+            force=force, known=known,
+        ) or {}
+
+    def _inventory_servers(self, agent, known: mezmo_inventory.Known) -> list[dict[str, Any]]:
+        """One server for each MCP client behind the agent's tools, asked on the client's own thread."""
+        registry = agent.tool_registry
+        by_client: dict[int, tuple[MCPClient, set[str]]] = {}
+        for name, registered in {**registry.registry, **registry.dynamic_tools}.items():
+            if isinstance(registered, MCPAgentTool):
+                source = registered.mcp_client
+                namespaces = by_client.setdefault(id(source), (source, set()))[1]
+                namespaces.add(self._tool_namespace(name, registered))
+        servers: list[dict[str, Any]] = []
+        for source, namespaces in by_client.values():
+            answer = _ask_client(source)
+            # What the calls carry as tool_namespace, unless they carry only the agent's own name.
+            own = sorted(namespaces - {client.AGENT})
+            info = answer.get("server_info") or {}
+            label = own[0] if own else source.client_name or info.get("name") or "mcp"
+            taken = {server["name"] for server in servers}
+            unique = next(name for name in (label, *(f"{label}-{n}" for n in range(2, len(servers) + 3))) if name not in taken)
+            servers.append({"evidence": "config", **answer, "name": unique})
+            self._asked[source] = (known, unique)
+        return servers
+
+    def _known_server(self, tool) -> dict[str, Any]:
+        """An MCP tool's server and the digest of its definition, once a sync has found them."""
+        if not isinstance(tool, MCPAgentTool) or tool.mcp_client not in self._asked:
+            return {}
+        known, label = self._asked[tool.mcp_client]
+        return mezmo_inventory.call_fields(known, label, mezmo_inventory.normalized_tool_name(tool.mcp_tool.name))
 
     def _mezmo_tool(self, tool) -> str | None:
         """The Mezmo MCP server's own name for this tool, or None for any other tool."""
@@ -230,8 +322,10 @@ class MezmoStrands(Plugin):
                 payload = client.approval_payload(
                     session_id=session.id, tool_call_id=attempt,
                     tool_name=name, tool_namespace=namespace, arguments=args,
+                    mcp_tool=isinstance(context.tool, MCPAgentTool),
                 )
                 payload["origin"] = {"kind": "strands_middleware", "reason": "execute_tool"}
+                payload["items"][0].update(self._known_server(context.tool))
                 if investigation_id is not None:
                     payload["scope"]["investigation_id"] = investigation_id
                 decision_id = call_id = payload["decision_id"]

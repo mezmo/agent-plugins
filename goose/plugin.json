@@ -1,5 +1,5 @@
 {
   "name": "mezmo-governance",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Govern Goose's tool calls with your Mezmo policies, so they're allowed, blocked or sent for approval before they run."
 }

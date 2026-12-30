@@ -308,6 +308,7 @@ class FakeMCPServer(MCPServer):  # type: ignore[misc, valid-type]
     def __init__(self, name: str = "files") -> None:
         super().__init__()
         self.called: list[str] = []
+        self.tool = "delete_file"
         self._name = name
 
     @property
@@ -322,7 +323,7 @@ class FakeMCPServer(MCPServer):  # type: ignore[misc, valid-type]
 
     async def list_tools(self, run_context: Any = None, agent: Any = None) -> list[Any]:
         schema = {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}
-        return [MCPTool(name="delete_file", inputSchema=schema)]
+        return [MCPTool(name=self.tool, inputSchema=schema)]
 
     async def call_tool(self, tool_name: str, arguments: Any, meta: Any = None) -> Any:
         self.called.append(tool_name)
@@ -360,6 +361,28 @@ class GovernTests(unittest.TestCase):
         self.assertEqual(tool_outputs(result), ["Mezmo Governance denied this tool call: nope"])
         item = http.calls[0]["payload"]["items"][0]
         self.assertEqual((item["tool_namespace"], item["tool_name"]), ("files", "delete_file"))
+
+    def test_an_mcp_tool_is_renamed_in_the_request_only(self) -> None:
+        from mezmo_governance_openai_agents import MezmoGovernance
+        from mezmo_governance_openai_agents.client import call_digest
+
+        http = RecordingTransport((200, {"approved": True}))
+        server = FakeMCPServer()
+        server.tool = "files.delete"
+        model = ScriptedModel(
+            [
+                [function_call("files.delete", {"path": "/tmp/x"}, call_id="call-1")],
+                [assistant_message("done")],
+            ]
+        )
+        agent = MezmoGovernance(http=http).govern(Agent(name="files", model=model, mcp_servers=[server]))
+        result = Runner.run_sync(agent, "delete it", run_config=RUN_CONFIG)
+        payload = http.calls[0]["payload"]
+        self.assertEqual(payload["items"][0]["tool_name"], "files_delete")
+        self.assertTrue(payload["request_id"].endswith("#" + call_digest("files", "files.delete", {"path": "/tmp/x"})))
+        # The model's call and the tool that runs keep the server's name.
+        self.assertEqual(server.called, ["files.delete"])
+        self.assertEqual(len(tool_outputs(result)), 1)
 
     def test_an_mcp_server_named_like_the_agent_is_blocked(self) -> None:
         from mezmo_governance_openai_agents import MezmoGovernance
@@ -429,6 +452,28 @@ class GovernTests(unittest.TestCase):
         self.assertEqual(ran, ["read_note"])
         item = http.calls[0]["payload"]["items"][0]
         self.assertEqual((item["tool_namespace"], item["tool_name"]), ("notes_ns", "read_note"))
+
+    def test_a_function_tool_is_never_renamed(self) -> None:
+        from agents import tool_namespace
+        from mezmo_governance_openai_agents import MezmoGovernance
+
+        for namespace in (None, "notes_ns"):
+            with self.subTest(namespace=namespace):
+                http = RecordingTransport((200, {"approved": True}))
+                tools = [function_tool(read_note_impl, name_override="_read_note")]
+                extra = {}
+                if namespace:
+                    tools = tool_namespace(name=namespace, description="Note tools.", tools=tools)
+                    extra = {"namespace": namespace}
+                model = ScriptedModel(
+                    [
+                        [function_call("_read_note", {"name": "todo"}, call_id="call-1", **extra)],
+                        [assistant_message("done")],
+                    ]
+                )
+                agent = MezmoGovernance(http=http).govern(Agent(name="notes", model=model, tools=tools))
+                Runner.run_sync(agent, "read todo", run_config=RUN_CONFIG)
+                self.assertEqual(http.calls[0]["payload"]["items"][0]["tool_name"], "_read_note")
 
     def test_handoffs_and_agents_as_tools_are_governed(self) -> None:
         from mezmo_governance_openai_agents import MezmoGovernance

@@ -125,6 +125,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/mezmo_inventory.py\" claude_code || true",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "UserPromptSubmit": [

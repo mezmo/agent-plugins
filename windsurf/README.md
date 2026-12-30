@@ -86,7 +86,7 @@ folder.
 
 ```bash
 mkdir -p ~/.codeium/windsurf/hooks
-cp windsurf/mezmo_governance_hook.py ~/.codeium/windsurf/hooks/
+cp windsurf/mezmo_governance_hook.py windsurf/mezmo_inventory.py ~/.codeium/windsurf/hooks/
 ```
 
 2. Merge [hooks.example.json](hooks.example.json) into
@@ -121,6 +121,8 @@ export MEZMO_GOVERNANCE_TOKEN="<personal access token>"
 ./mezmo-governance register windsurf
 ```
 
+   It ends by sending Mezmo the agent's MCP servers and tools, and starts each
+   `stdio` server once to read them: see [MCP inventory](#mcp-inventory).
    Use a personal access token made for Windsurf alone. With a service
    account token, an admin registers the agent instead. See
    [Register an agent](../README.md#register-an-agent).
@@ -258,6 +260,30 @@ If Mezmo is down, JSON is malformed, a field the call needs is missing, or the
 deadline expires while the decision is still pending, the hook denies. It
 denies on input it cannot read too, such as broken or too deeply nested JSON,
 or an unsupported event.
+
+## MCP inventory
+
+When you send a prompt, at most once an hour, `mezmo_inventory.py` sends Mezmo the MCP servers in `~/.codeium/windsurf/mcp_config.json`
+and the tools each one lists. It works in a process of its own, so Windsurf never waits for it, and a failure
+changes nothing. It asks Streamable HTTP servers for their tools, and a minute later starts each `stdio` server whose tools it
+doesn't have yet, or whose command changed, reads its tools and stops it. An MCP call then tells Mezmo which of these servers it uses and the digest of its tool's definition. Windsurf has no session event, so the hook is on `pre_user_prompt`. It never reads or sends the prompt's text, and it
+can't block the prompt. To run it now and see the result, from the repository root, with
+`MEZMO_GOVERNANCE_URL` and `MEZMO_GOVERNANCE_TOKEN` exported:
+
+```bash
+./mezmo-governance sync windsurf
+```
+
+That one starts every `stdio` server at once, as configured, with your permissions, reads its tools and
+stops it.
+
+Without this repository, `python3 ~/.codeium/windsurf/hooks/mezmo_inventory.py windsurf --now` does the same.
+
+`MEZMO_INVENTORY_SYNC=off` turns it off. What is sent, and what never is:
+[docs/protocol.md](../docs/protocol.md#mcp-inventory).
+
+MCP tool names are sent in a [normalized form](../docs/protocol.md#mcp-tool-names): a rule that names a tool as an
+earlier release sent it (`pods.list`) must be changed to the normalized name (`pods_list`), or it stops matching.
 
 ## Troubleshooting
 

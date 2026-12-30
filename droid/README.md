@@ -69,7 +69,7 @@ the repository root.
 
 ```bash
 mkdir -p ~/.factory/hooks
-cp droid/mezmo_governance_hook.py ~/.factory/hooks/
+cp droid/mezmo_governance_hook.py droid/mezmo_inventory.py ~/.factory/hooks/
 ```
 
 2. Merge [hooks.example.json](hooks.example.json) into `~/.factory/hooks.json`.
@@ -99,6 +99,8 @@ export MEZMO_GOVERNANCE_TOKEN="<personal access token>"
 ./mezmo-governance register droid
 ```
 
+   It ends by sending Mezmo the agent's MCP servers and tools, and starts each
+   `stdio` server once to read them: see [MCP inventory](#mcp-inventory).
    Use a personal access token made for Droid alone. With a service
    account token, an admin registers the agent instead. See
    [Register an agent](../README.md#register-an-agent).
@@ -247,6 +249,31 @@ If Mezmo is down, JSON is malformed, or the deadline expires while the decision
 is still pending, the hook denies. On input it cannot read, such as broken or
 too deeply nested JSON, or an unsupported event, it prints a deny and exits 2;
 Droid treats exit 2 as a block.
+
+## MCP inventory
+
+When a session starts, `mezmo_inventory.py` sends Mezmo the MCP servers in `~/.factory/mcp.json` and the project's `.factory/mcp.json`
+and the tools each one lists. It works in a process of its own, so Droid never waits for it, and a failure
+changes nothing. It asks Streamable HTTP servers for their tools, and a minute later starts each `stdio` server whose tools it
+doesn't have yet, or whose command changed, reads its tools and stops it. An MCP call then tells Mezmo which of these servers it uses and the digest of its tool's definition. The project's servers are reported from the file and not contacted.
+Where `~/.factory/settings.json` has `SessionStart` hooks of your own, `install` leaves this hook out: Droid would stop
+reading yours. Move them to `~/.factory/hooks.json`, then run `install` again. To run it now and see the result, from the repository root, with
+`MEZMO_GOVERNANCE_URL` and `MEZMO_GOVERNANCE_TOKEN` exported:
+
+```bash
+./mezmo-governance sync droid
+```
+
+That one starts every `stdio` server at once, as configured, with your permissions, reads its tools and
+stops it.
+
+Without this repository, `python3 ~/.factory/hooks/mezmo_inventory.py droid --now` does the same.
+
+`MEZMO_INVENTORY_SYNC=off` turns it off. What is sent, and what never is:
+[docs/protocol.md](../docs/protocol.md#mcp-inventory).
+
+MCP tool names are sent in a [normalized form](../docs/protocol.md#mcp-tool-names): a rule that names a tool as an
+earlier release sent it (`pods.list`) must be changed to the normalized name (`pods_list`), or it stops matching.
 
 ## Troubleshooting
 

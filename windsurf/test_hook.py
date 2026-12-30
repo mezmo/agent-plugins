@@ -555,11 +555,15 @@ class HookConfigTests(unittest.TestCase):
             for entry in entries:
                 with self.subTest(event=event):
                     self.assertLessEqual(set(entry), WINDSURF_ENTRY_KEYS)
-                    self.assertIn("mezmo_governance_hook.py", entry["command"])
+                    script = "mezmo_inventory.py" if event == "pre_user_prompt" else "mezmo_governance_hook.py"
+                    self.assertIn(script, entry["command"])
 
     def test_example_config_gates_each_tool_event_and_observes_its_result(self) -> None:
         events = set(self.config()["hooks"])
 
+        # Windsurf has no session event, and an exit code of 2 would block the prompt.
+        self.assertTrue(self.config()["hooks"]["pre_user_prompt"][0]["command"].endswith("mezmo_inventory.py\" windsurf || true"))
+        events.remove("pre_user_prompt")
         self.assertEqual(events, GATED_EVENTS | {event.replace("pre_", "post_") for event in GATED_EVENTS})
 
     def commands(self) -> dict[str, str]:

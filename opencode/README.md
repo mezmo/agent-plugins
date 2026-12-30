@@ -222,6 +222,21 @@ On Windows the command goes whole, as one item, because the agent may run it in
 a shell the parser would misread, such as PowerShell or cmd. A non-bash shell
 on macOS or Linux, such as fish, isn't detected.
 
+## MCP inventory
+
+When OpenCode loads the plugin, it sends Mezmo the MCP servers in OpenCode's configuration, with the tools each one
+lists. On 2.x it does so again when the servers change. The sync runs in the background inside OpenCode: nothing waits for it, and a failure changes
+nothing. It asks Streamable HTTP servers only, with the headers your configuration gives them. A `stdio` server is
+reported without being started, and one that needs a sign-in without its tools.
+
+An MCP call then tells Mezmo which of these servers it uses and the digest of its tool's definition.
+
+`MEZMO_INVENTORY_SYNC=off` turns it off. What is sent, and what never is:
+[docs/protocol.md](../docs/protocol.md#mcp-inventory).
+
+OpenCode names an MCP tool `<server>_<tool>` and doesn't say which server it is from. So its calls stay in namespace
+`opencode` with the name OpenCode gives them, while the inventory names servers as the configuration does.
+
 ## Troubleshooting
 
 `doctor` does not check this library: its setup lives in app code. The

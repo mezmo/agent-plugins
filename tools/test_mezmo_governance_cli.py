@@ -28,6 +28,7 @@ import warnings
 from contextlib import redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 from unittest import mock
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
@@ -169,7 +170,7 @@ LEFTOVERS = {
 
 # What install copies beside Codex's governance hook: the ledger hook, the investigation CLI, and the setup command
 # with every module it imports (mezmo_scan.py for --scan).
-CODEX_COPIES = ("mezmo_ledger_hook.py", "mezmo_settings.py", "mezmo_setup.py",
+CODEX_COPIES = ("mezmo_ledger_hook.py", "mezmo_inventory.py", "mezmo_settings.py", "mezmo_setup.py",
                 "mezmo_key_file.py", "mezmo_mcp_headers.py", "mezmo_scan.py")
 
 
@@ -213,6 +214,7 @@ class CliTestCase(unittest.TestCase):
                 "PI_CODING_AGENT_DIR": str(self.tmp / "pi"),
                 "FACTORY_HOME_OVERRIDE": str(self.tmp / "factory"),
                 "MEZMO_GOVERNANCE_TOKEN": CANARY,
+                "MEZMO_INVENTORY_SYNC": "off",
             }
         )
 
@@ -333,17 +335,18 @@ class InstallTests(CliTestCase):
             "codex": (
                 "codex/hooks/mezmo_governance_hook.py", "codex/hooks/mezmo_ledger_hook.py",
                 "codex/hooks/mezmo_settings.py", "codex/hooks/mezmo_setup.py", "codex/hooks/mezmo_key_file.py",
-                "codex/hooks/mezmo_mcp_headers.py", "codex/hooks/mezmo_scan.py",
+                "codex/hooks/mezmo_mcp_headers.py", "codex/hooks/mezmo_scan.py", "codex/hooks/mezmo_inventory.py",
             ),
-            "cursor": ("home/.cursor/hooks/mezmo_governance_hook.py",),
-            "copilot": ("copilot/hooks/mezmo_governance_hook.py", "copilot/hooks/mezmo-governance.json"),
+            "cursor": ("home/.cursor/hooks/mezmo_governance_hook.py", "home/.cursor/hooks/mezmo_inventory.py"),
+            "copilot": ("copilot/hooks/mezmo_governance_hook.py", "copilot/hooks/mezmo_inventory.py", "copilot/hooks/mezmo-governance.json"),
             "goose": tuple(
-                f"goose/.agents/plugins/mezmo-governance/{name}" for name in ("plugin.json", "mezmo_governance_hook.py", "hooks/hooks.json")
+                f"goose/.agents/plugins/mezmo-governance/{name}" for name in
+                ("plugin.json", "mezmo_governance_hook.py", "mezmo_inventory.py", "hooks/hooks.json")
             ),
             "opencode": ("xdg/opencode/mezmo-governance/index.ts", "xdg/opencode/mezmo-governance/mezmo-governance/client.ts"),
-            "droid": ("factory/.factory/hooks/mezmo_governance_hook.py",),
-            "windsurf": ("home/.codeium/windsurf/hooks/mezmo_governance_hook.py",),
-            "antigravity": ("home/.gemini/config/hooks/mezmo_governance_hook.py",),
+            "droid": ("factory/.factory/hooks/mezmo_governance_hook.py", "factory/.factory/hooks/mezmo_inventory.py"),
+            "windsurf": ("home/.codeium/windsurf/hooks/mezmo_governance_hook.py", "home/.codeium/windsurf/hooks/mezmo_inventory.py"),
+            "antigravity": ("home/.gemini/config/hooks/mezmo_governance_hook.py", "home/.gemini/config/hooks/mezmo_inventory.py"),
         }
         for agent, names in copied.items():
             with self.subTest(agent=agent):
@@ -531,8 +534,9 @@ class InstallTests(CliTestCase):
         config = json.loads(path.read_text())
         for event, groups in list(config["hooks"].items()):
             for group in groups:
-                group["hooks"] = [handler for handler in group["hooks"] if "mezmo_ledger_hook.py" not in handler["command"]]
-            # Stop runs only the ledger hook, so a release before the ledger had none.
+                newer = ("mezmo_ledger_hook.py", "mezmo_inventory.py")
+                group["hooks"] = [handler for handler in group["hooks"] if not any(name in handler["command"] for name in newer)]
+            # Stop and SessionStart run only newer hooks, so a release before the ledger had neither.
             if not any(group["hooks"] for group in groups):
                 del config["hooks"][event]
         path.write_text(json.dumps(config, indent=2))
@@ -559,7 +563,7 @@ class InstallTests(CliTestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertRegex(result.stdout, r"copy codex/mezmo_ledger_hook\.py to \S*/hooks/mezmo_ledger_hook\.py\n")
                 self.assertRegex(result.stdout, r"backup: \S*hooks\.json\.mezmo-backup-\S+\n      add the Mezmo ledger hook entries to \S*hooks\.json\n")
-                self.assertIn("next: Start codex, run /hooks, and trust the six Mezmo hook entries", result.stdout)
+                self.assertIn("next: Start codex, run /hooks, and trust the seven Mezmo hook entries", result.stdout)
                 script = self.tmp / root / "hooks/mezmo_ledger_hook.py"
                 self.assertEqual(script.read_bytes(), (REPO / "codex/mezmo_ledger_hook.py").read_bytes())
                 now = json.loads(path.read_text())
@@ -569,7 +573,9 @@ class InstallTests(CliTestCase):
                                                                      "statusMessage": "Recording the turn's end in the Mezmo Ledger"}]}])
                 self.assertEqual(now["hooks"]["SessionStart"], [{"matcher": "compact", "hooks": [{
                     "command": f'python3 "{folder}/hooks/mezmo_ledger_hook.py" || true', "timeout": 10, "type": "command",
-                    "statusMessage": "Listing the Mezmo Ledger's numbered calls"}]}])
+                    "statusMessage": "Listing the Mezmo Ledger's numbered calls"}]}, {"matcher": "startup|resume", "hooks": [{
+                        "command": f'python3 "{folder}/hooks/mezmo_inventory.py" codex || true', "timeout": 5, "type": "command",
+                        "statusMessage": "Listing MCP servers for Mezmo Governance"}]}])
                 for event, groups in older["hooks"].items():
                     self.assertEqual(len(now["hooks"][event]), len(groups), event)
                     for g, group in enumerate(groups):
@@ -588,6 +594,50 @@ class InstallTests(CliTestCase):
 
                 self.assertIn("codex: already installed, nothing to change", again.stdout)
                 self.assertEqual(self.files(), installed)
+
+    def test_install_over_a_release_before_the_inventory_adds_only_its_entry(self) -> None:
+        self.write({name: value for files in ORIGINALS.values() for name, value in files.items()})
+        configs = {
+            "codex": "codex/hooks.json", "cursor": "home/.cursor/hooks.json", "copilot": "copilot/hooks/mezmo-governance.json",
+            "goose": "goose/.agents/plugins/mezmo-governance/hooks/hooks.json", "droid": "factory/.factory/hooks.json",
+            "windsurf": "home/.codeium/windsurf/hooks.json", "antigravity": "home/.gemini/config/hooks.json",
+        }
+
+        def without_inventory(value: Any) -> Any:
+            if isinstance(value, dict):
+                left = {key: without_inventory(item) for key, item in value.items()}
+                return {key: item for key, item in left.items() if item != [] or value[key] == []}
+            if isinstance(value, list):
+                return [without_inventory(item) for item in value if "mezmo_inventory.py" not in json.dumps(item)]
+            return value
+
+        for agent, name in configs.items():
+            with self.subTest(agent=agent):
+                self.assertEqual(self.cli("install", agent).returncode, 0)
+                path = self.tmp / name
+                fresh = json.loads(path.read_text())
+                older = without_inventory(fresh)
+                self.assertNotEqual(older, fresh)
+                path.write_text(json.dumps(older, indent=2))
+                for script in path.parent.parent.rglob("mezmo_inventory.py"):
+                    script.unlink()
+                self.assertIn("installed: yes", self.status(agent))
+
+                result = self.cli("install", agent)
+
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(json.loads(path.read_text()), fresh)
+                self.assertTrue(list(path.parent.parent.rglob("mezmo_inventory.py")))
+                self.assertIn(f"{agent}: already installed, nothing to change", self.cli("install", agent).stdout)
+
+    def test_droid_leaves_the_inventory_out_rather_than_hide_the_users_session_hooks(self) -> None:
+        own = [{"matcher": "", "hooks": [{"type": "command", "command": "other-hook"}]}]
+        self.write({"factory/.factory/settings.json": {"hooks": {"SessionStart": own}}, "factory/.factory/hooks.json": {"Notification": own}})
+        for _ in range(2):
+            result = self.cli("install", "droid")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("warn  droid:", result.stdout)
+            self.assertEqual(list(json.loads((self.tmp / "factory/.factory/hooks.json").read_text())), ["Notification", "PreToolUse", "PostToolUse"])
 
     def test_codex_install_adds_the_whole_group_to_an_event_without_the_governance_hook(self) -> None:
         # The ledger handler joins the governance handler's group; an event with no such group gets the example's.
@@ -680,7 +730,7 @@ class InstallTests(CliTestCase):
             example = json.loads((REPO / "codex/hooks.example.json").read_text())
         moved = f'python3 "{self.tmp}/codex/hooks/mezmo_ledger_hook.py"'
         self.assertLessEqual({cli.head(raw), moved}, heads)
-        self.assertEqual(len(heads), 4, heads)
+        self.assertEqual(len(heads), 6, heads)
         ledger = {"command": moved + " || true", "timeout": 10, "type": "command"}
         user = {"command": "python3 /home/me/bin/mezmo_ledger_hook.py || true", "type": "command"}
         self.assertTrue(cli.runs_hook(ledger, "command", heads))
@@ -720,7 +770,7 @@ class InstallTests(CliTestCase):
         own = {"type": "command", "bash": "other-hook", "timeoutSec": 5}
         edited = json.loads(config.read_text())
         edited["hooks"]["preToolUse"].insert(0, own)
-        edited["hooks"]["sessionStart"] = [own]
+        edited["hooks"]["sessionStart"].insert(0, own)
         config.write_text(json.dumps(edited, indent=2))
         (self.tmp / "copilot/hooks/mezmo_governance_hook.py").unlink()
 
@@ -781,7 +831,7 @@ class InstallTests(CliTestCase):
                          sorted(set(CODEX_COPIES) | {"mezmo_governance_hook.py"}))
         for name in CODEX_COPIES:
             self.assertEqual((self.tmp / "codex/hooks" / name).read_bytes(), (REPO / "codex" / name).read_bytes())
-        self.assertIn("next: Start codex, run /hooks, and trust the six Mezmo hook entries", result.stdout)
+        self.assertIn("next: Start codex, run /hooks, and trust the seven Mezmo hook entries", result.stdout)
         # No other agent has a ledger script.
         self.assertEqual([path for path in self.tmp.rglob("mezmo_ledger_hook.py") if "codex" not in path.parts], [])
         cursor = json.loads((self.tmp / "home/.cursor/hooks.json").read_text())
@@ -893,11 +943,12 @@ class InstallTests(CliTestCase):
         self.write({"gemini/.gemini/settings.json": gemini, "codex/hooks.json": codex, "factory/.factory/hooks.json": droid,
                     "home/.codeium/windsurf/hooks.json": windsurf, "home/.gemini/config/hooks.json": antigravity})
         shutil.copytree(REPO / "pi", self.tmp / "pi/extensions/mezmo-governance")
-        # Each README's first step copies the hook script; Codex's copies the ledger script and setup's files beside it.
+        # Each README's first step copies the hook script and the inventory's; Codex's copies the ledger script and setup's files beside it.
         for adapter, folder in (("codex", "codex"), ("droid", "factory/.factory"), ("windsurf", "home/.codeium/windsurf"),
                                 ("antigravity", "home/.gemini/config")):
             (self.tmp / folder / "hooks").mkdir(parents=True, exist_ok=True)
-            shutil.copy2(REPO / adapter / "mezmo_governance_hook.py", self.tmp / folder / "hooks")
+            for name in ("mezmo_governance_hook.py", "mezmo_inventory.py"):
+                shutil.copy2(REPO / adapter / name, self.tmp / folder / "hooks")
         for name in CODEX_COPIES:
             shutil.copy2(REPO / "codex" / name, self.tmp / "codex/hooks")
         before = self.files()
@@ -995,7 +1046,7 @@ class InstallTests(CliTestCase):
         self.write({"factory/.factory/hooks.json": original})
         self.assertEqual(self.cli("install", "droid").returncode, 0)
         installed = json.loads((self.tmp / "factory/.factory/hooks.json").read_text())
-        self.assertEqual(list(installed), ["showHookOutput", "PreToolUse", "PostToolUse"])
+        self.assertEqual(list(installed), ["showHookOutput", "PreToolUse", "PostToolUse", "SessionStart"])
         self.assertEqual(installed["PreToolUse"][0], own[0])
         result = self.cli("uninstall", "droid")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -2292,6 +2343,77 @@ class StarterDraftInterruptTests(unittest.TestCase):
         calls = self.run_write("PUT")
         self.assertEqual(calls[-1], ("DELETE", "/v3/governance/policy/p1/draft/d1"))
 
+class SyncTests(CliTestCase):
+    """sync, which runs each plugin's own mezmo_inventory.py."""
+
+    def test_it_runs_the_agents_inventory_and_says_what_it_printed(self) -> None:
+        governance = mock_governance.governance_state()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), mock_governance.make_handler([], [], governance))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        env = {"MEZMO_GOVERNANCE_URL": f"http://127.0.0.1:{server.server_port}{mock_governance.PATH}",
+               "MEZMO_GOVERNANCE_TOKEN": "cursor-token", "MEZMO_INVENTORY_SYNC": ""}
+        config = Path(self.env["HOME"]) / ".cursor" / "mcp.json"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"mcpServers": {"local": {"command": "/no/such/program"}}}), encoding="utf-8")
+        refused = self.cli("sync", "cursor", "--json", **env)
+        self.assertEqual(refused.returncode, 1, refused.stderr)
+        stop = json.loads(refused.stdout)
+        self.assertIn("HTTP 404", stop["failed"])
+        self.assertTrue(stop["nextStep"].endswith("mezmo-governance sync cursor"), stop["nextStep"])
+        self.assertEqual(self.cli("register", "cursor", **env).returncode, 0)
+        done = self.cli("sync", "cursor", **env)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("Mezmo has this agent's MCP servers", done.stdout)
+        self.assertIn("local: stdio, couldn't be started", done.stdout)
+
+    def test_register_syncs_once_and_the_first_session_does_not_repeat_it(self) -> None:
+        calls: list = []
+
+        class Handler(mock_governance.make_handler([], [], mock_governance.governance_state())):  # type: ignore[misc]
+            def do_POST(self) -> None:  # noqa: N802
+                if self.path.endswith("/inventory"):
+                    calls.append(self.path)
+                super().do_POST()
+
+        for file in ("home/.cursor/mcp.json", "gemini/.gemini/settings.json", "copilot/mcp-config.json", "factory/.factory/mcp.json",
+                     "home/.codeium/windsurf/mcp_config.json", "home/.gemini/config/mcp_config.json", "goose/config/config.yaml"):
+            path = self.tmp / file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("extensions:\n  local:\n    type: stdio\n    enabled: true\n    cmd: /no/such/program\n" if path.suffix == ".yaml"
+                            else json.dumps({"mcpServers": {"local": {"command": "/no/such/program"}}}), encoding="utf-8")
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        env = {"MEZMO_GOVERNANCE_URL": f"http://127.0.0.1:{server.server_port}{mock_governance.PATH}", "MEZMO_INVENTORY_SYNC": ""}
+        for name in cli.AGENTS:
+            if name in ("claude-code", "codex"):
+                continue
+            with self.subTest(name=name):
+                calls.clear()
+                one = {**env, "MEZMO_GOVERNANCE_TOKEN": f"{name}-token"}
+                result = self.cli("register", name, "--json", **one)
+                self.assertEqual((result.returncode, json.loads(result.stdout)["ok"]), (0, True), result.stderr)
+                script = REPO / name / "mezmo_inventory.py"
+                self.assertEqual(len(calls), int(script.is_file()))
+                self.assertEqual("Mezmo has this agent's MCP servers" in result.stderr, script.is_file())
+                if script.is_file():
+                    subprocess.run([sys.executable, str(script), name, "--run", "--cwd", str(self.tmp)], env={**self.env, **one},
+                                   timeout=60, check=True)
+                    self.assertEqual(len(calls), 1)
+
+    def test_an_agent_with_no_command_for_it_is_refused(self) -> None:
+        for words, said in ((["claude-code"], "type /mezmo:sync"), (["pi"], "when a session starts"),
+                            (["opencode"], "when a session starts"), (["mastra"], "see mastra/README.md"),
+                            ([], "name one agent"), (["cursor", "goose"], "name one agent"), (["cursor", "--all"], "unknown option")):
+            with self.subTest(words=words):
+                result = self.cli("sync", *words)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(said, result.stderr)
+
+
 class RegisterTests(CliTestCase):
     """register, for every plugin whose own setup does not register its agent."""
 
@@ -3211,12 +3333,16 @@ class ManifestTests(unittest.TestCase):
         # marketplace, plugin manifest, hook config, and the example's hook path the plugin swaps out.
         cases = (
             (".factory-plugin/marketplace.json", ".factory-plugin/plugin.json", "droid",
-             {'${MEZMO_GOVERNANCE_HOOK:-$HOME/.factory/hooks/mezmo_governance_hook.py}': "${DROID_PLUGIN_ROOT}/mezmo_governance_hook.py"}),
+             {'${MEZMO_GOVERNANCE_HOOK:-$HOME/.factory/hooks/mezmo_governance_hook.py}': "${DROID_PLUGIN_ROOT}/mezmo_governance_hook.py",
+              "$HOME/.factory/hooks/mezmo_inventory.py": "${DROID_PLUGIN_ROOT}/mezmo_inventory.py"}),
             (".agents/plugins/marketplace.json", ".codex-plugin/plugin.json", "codex",
              {'${MEZMO_GOVERNANCE_HOOK:-$HOME/.codex/hooks/mezmo_governance_hook.py}': "${PLUGIN_ROOT}/mezmo_governance_hook.py",
+              "$HOME/.codex/hooks/mezmo_inventory.py": "${PLUGIN_ROOT}/mezmo_inventory.py",
               "$HOME/.codex/hooks/mezmo_ledger_hook.py": "${PLUGIN_ROOT}/mezmo_ledger_hook.py"}),
             (".github/plugin/marketplace.json", "plugin.json", "copilot",
              {'${MEZMO_GOVERNANCE_HOOK:-$HOME/.copilot/hooks/mezmo_governance_hook.py}': "${PLUGIN_ROOT}/mezmo_governance_hook.py",
+              r'python3 \"$HOME/.copilot/hooks/mezmo_inventory.py': r'python3 \"${PLUGIN_ROOT}/mezmo_inventory.py',
+              "$HOME/.copilot/hooks/mezmo_inventory.py": "$env:PLUGIN_ROOT/mezmo_inventory.py",
               "$HOME/.copilot/hooks/mezmo_governance_hook.py": "$env:PLUGIN_ROOT/mezmo_governance_hook.py"}),
         )
         for marketplace, manifest, adapter, swaps in cases:

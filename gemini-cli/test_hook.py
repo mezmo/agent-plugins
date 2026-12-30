@@ -549,6 +549,10 @@ class HookConfigTests(unittest.TestCase):
         with (ADAPTER_DIR / "settings.example.json").open(encoding="utf-8") as handle:
             config = json.load(handle)["hooks"]
 
+        (start,) = config.pop("SessionStart")
+        (inventory,) = start["hooks"]
+        self.assertEqual(inventory["command"], 'python3 "$HOME/.gemini/hooks/mezmo_inventory.py" gemini_cli || true')
+        self.assertEqual(inventory["timeout"], 5000)
         self.assertEqual(set(config), {"BeforeTool", "AfterTool"})
         for event, groups in config.items():
             for group in groups:
@@ -571,7 +575,7 @@ class HookConfigTests(unittest.TestCase):
         example = example.replace(
             "${MEZMO_GOVERNANCE_HOOK:-$HOME/.gemini/hooks/mezmo_governance_hook.py}",
             "${extensionPath}${/}mezmo_governance_hook.py",
-        )
+        ).replace("$HOME/.gemini/hooks/mezmo_inventory.py", "${extensionPath}${/}mezmo_inventory.py")
         extension = json.loads((ADAPTER_DIR / "hooks" / "hooks.json").read_text(encoding="utf-8"))
         self.assertEqual(extension, json.loads(example))
         manifest = json.loads((ADAPTER_DIR / "gemini-extension.json").read_text(encoding="utf-8"))

@@ -28,6 +28,8 @@ that never blocks a call; for a call governance refuses, the governance hook sen
 record itself (see [claude-code/README.md](../claude-code/README.md#ledger)
 and [codex/README.md](../codex/README.md#ledger)).
 
+The plugins also send Mezmo the MCP servers and tools the agent has ([MCP inventory](#mcp-inventory)).
+
 The Strands plugin also publishes the MCP tools it can call. Its
 `sync_catalog` sends `POST /v3/governance/catalog` on the same API host, with
 the same `Authorization` header, a JSON envelope (`event: "mcp_catalog"`,
@@ -80,7 +82,15 @@ does the same for the other plugins, with the token in
       "id": 0,
       "tool_namespace": "kubernetes",
       "tool_name": "pods_delete",
-      "arguments": { "namespace": "staging", "name": "demo-pod" }
+      "arguments": { "namespace": "staging", "name": "demo-pod" },
+      "server": {
+        "id": "kubernetes",
+        "endpoint": "https://mcp.example.com/mcp",
+        "version": "1.2.0",
+        "evidence": "handshake",
+        "digest": { "algorithm": "sha-256", "value": "9c1f04be77d2..." }
+      },
+      "tool_digest": { "algorithm": "sha-256", "value": "525a0236b583..." }
     }
   ]
 }
@@ -102,6 +112,11 @@ Rules:
 - `origin.kind` names the plugin. `origin.reason` is the event name. Optional
   `matched_pattern` is included when the runtime supplies a matcher. Mezmo drops
   any other `origin` field without an error.
+- An MCP call's item also has `server` and `tool_digest` when the [MCP inventory](#mcp-inventory) found them. They
+  are the values it sent for the server and the tool: `server` has `id` (the server's label), `endpoint` or, for a
+  `stdio` server, `launch`, `evidence`, `version` when known, and `digest`, the hash of its whole tool list, when its
+  tools were read. Both digests are from the last sync, not from the server at the time of the call. Either field is
+  left out when it isn't known, and a call never waits for them. Mezmo drops both today, without an error.
 - Each item needs `tool_name`. Plugins always send `tool_namespace`. If you omit
   it, Mezmo treats it as `"default"`. `arguments` is the JSON object the tool will
   receive. `id` is `0` for the single-item requests these plugins send.
@@ -163,6 +178,38 @@ Rules:
   at most. A request over a limit gets HTTP 400, so the call is denied. Plugins
   cut a longer `request_id` to 128, keeping its `#<digest>` end, and a longer
   intent to 2048.
+
+### MCP tool names
+
+`tool_name` of an MCP tool is a normalized form of the name its server gives it, the same in every plugin and in
+the inventory:
+
+1. Each character that is not a letter, a digit, `_` or `-` becomes `_`. Letters and digits of every script count.
+2. `_` is removed from both ends.
+3. A name that is then empty, or starts with `0` to `9`, gets `tool_` in front.
+4. The name is cut to 64 bytes of UTF-8, never inside a character.
+
+So `pods.list` is sent as `pods_list`, and `2fa` as `tool_2fa`. Only what Mezmo gets changes: the agent, the tool
+that runs, the local audit log and the ledger keep the original name, and so do `request_id` and `decision_id`.
+Built-in tools and `tool_namespace` are never normalized.
+
+> **Changed in this release: check your rules.** Earlier plugins sent the name unchanged. A rule that names a tool
+> as a plugin sent it before (`pods.list`) must be changed to the normalized name (`pods_list`), or it stops
+> matching. Rules for names with only ASCII letters, digits, `_` and `-` need no change, unless the name starts
+> with a digit, starts or ends with `_`, or is longer than 64 bytes. Change the rules before you update: a deny
+> rule that no longer matches lets the policy's fallthrough decide.
+
+Some agents change a tool's name before a hook sees it. Then the name on the call can differ from the one in the
+inventory, and a rule must use the name on the call:
+
+- Codex and Pi turn every character that is not an ASCII letter, a digit or `_` into `_`, `-` too: `get-item`
+  arrives as `get_item`. Both also shorten long names and end them with a hash.
+- Claude Code and the Claude Agent SDK turn letters that are not ASCII into `_`.
+- GitHub Copilot, OpenCode, Mastra and LangChain send MCP tools under the agent's own namespace, with the name the
+  agent gives them. The plugin can't tell them from built-in tools, so it doesn't normalize them.
+
+Python knows fewer letters than the rule: it takes combining vowel signs (as in Hindi or Thai) and circled letters
+for other characters, and turns them into `_`. The TypeScript plugins keep them.
 
 ## Authorize response
 
@@ -272,7 +319,7 @@ The table lists the pieces before `#<digest>`.
 | Strands | `strands`, a `strands-<random>` session id, `<toolUseId>:<random>`: each execution attempt gets a new id, so a retry opens a new decision | `strands_middleware` | `strands`, `mezmo` for the tools of the client passed as `mezmo_mcp`, or the namespace you map the tool to in `tool_namespaces` |
 
 MCP tool names of the form `mcp__<server>__<tool>` split into namespace
-`<server>` and name `<tool>`. Arguments are never rewritten.
+`<server>` and name `<tool>`, which is then [normalized](#mcp-tool-names). Arguments are never rewritten.
 
 ## Environment
 
@@ -283,6 +330,9 @@ MCP tool names of the form `mcp__<server>__<tool>` split into namespace
 | `MEZMO_GOVERNANCE_TIMEOUT_SECONDS` | no | `590` | Overall deadline, under the 600s hook timeout. Capped at 590; `nan`, `inf` and values ≤ 0 are refused |
 | `MEZMO_GOVERNANCE_POLL_INTERVAL_SECONDS` | no | `5` | Status poll spacing, at least 1 second |
 | `MEZMO_GOVERNANCE_AUDIT_LOG` | no | `~/.mezmo/governance-audit.jsonl` | Local post-tool log |
+| `MEZMO_INVENTORY_SYNC` | no | on | `off` stops the [MCP inventory](#mcp-inventory) |
+| `MEZMO_GOVERNANCE_APP_NAME` | no | — | SDK adapters: the name the app is registered with, for the inventory |
+| `MEZMO_GOVERNANCE_INSTANCE_ID` | no | made from this machine, user and agent | The instance id, or agent id, the inventory goes to |
 
 OpenCode also takes these names as plugin options in `opencode.json`; an
 option wins over the variable. On 2.x options are the only way to reach the
@@ -290,6 +340,94 @@ background service that runs the tools.
 
 Both seconds values must be finite numbers greater than zero. Any other value
 makes the hook deny every call with an error that names the variable.
+
+## MCP inventory
+
+Besides the authorize call, a plugin tells Mezmo which MCP servers its agent has and which tools each one
+lists, so Mezmo can show them, and notice when a tool's definition changes. The body is an AgBOM: one
+component per server and one per tool.
+
+| Method | URL | Sends | Answer |
+| --- | --- | --- | --- |
+| `POST` | `/v3/governance/agent/<instance id>/inventory` on the API host of `MEZMO_GOVERNANCE_URL` | One server that is new or changed, with each of its tools: the name, the definition and the definition's digest | HTTP 201 |
+
+Mezmo takes a description of up to 8192 characters and a request of up to 1 MiB. A tool whose definition doesn't fit
+goes with its name and digest alone. An agent without MCP servers sends nothing.
+
+The credential is the one the plugin authorizes with. The instance id is the one `./mezmo-governance register`
+and the setup commands register the agent with; `MEZMO_GOVERNANCE_INSTANCE_ID` replaces it.
+
+When it runs:
+
+- The hook plugins run `mezmo_inventory.py <agent>` when a session starts. That hook starts a process of its
+  own and returns, so the session doesn't wait. Windsurf has no session event, so it runs on a prompt, at most
+  once an hour.
+- A person can run it at any time and see the result: `/mezmo:sync` in Claude Code, `~/.mezmo/bin/mezmo-setup --sync`
+  for Codex (its `mezmo-sync` skill says so), and `./mezmo-governance sync <agent>` for the other hook plugins. Each
+  runs `mezmo_inventory.py <agent> --now`. Claude Code's and Codex's setup ends with the same sync when governance is
+  on, and so does `./mezmo-governance register <agent>`. These start every `stdio` server.
+- Pi and OpenCode do it inside their own process, in the background.
+- The SDK adapters do it in the background when the app adds governance, once they know the name the app is
+  registered with: `app_name` (Python), `appName` (TypeScript) or `MEZMO_GOVERNANCE_APP_NAME`. App code can call
+  `sync_inventory` or `syncInventory` at any time.
+
+A server Mezmo already has is sent again only after a day, so the session after a setup or a sync sends nothing
+unless the configuration, or a remote server's tools, changed. A sync that fails says nothing, changes no
+decision and never delays a tool call. `MEZMO_INVENTORY_SYNC=off` turns it off everywhere.
+
+How the tools are found:
+
+- A plugin reads the agent's own MCP configuration and asks each Streamable HTTP server for `tools/list`, with
+  the headers that configuration gives it. A Python plugin asks one again when its configuration changed or its tools
+  were read over an hour ago. An SDK adapter asks through the connections the app has open.
+- For Claude Code and Codex, a server whose headers a command makes (`headersHelper`, `http_headers_helper`) is
+  asked too: the plugin runs the command as the agent does, with 10 seconds to print the headers, which go to that
+  server only and are never stored or shown. A command in a project's or a local configuration runs only once you
+  have trusted the folder. In other agents and SDK apps it isn't run. A sign-in the agent holds is never used.
+  A server left unasked is reported with its tools unknown.
+- A hook plugin starts a `stdio` server the agent has on and approved, sends it `initialize` and `tools/list`, and
+  stops it and anything it started. Starting one runs its code with your permissions, and can download it first. It
+  gets the variables its configuration names and basic ones such as `PATH` and `HOME`, not the rest of the
+  environment. Each has 30 seconds, and all of them 90. The sync a person runs starts them all.
+- A session starts only the ones it needs to, 60 seconds in, so that the agent's own copies are up first: a server it
+  has no tools of yet, or whose command or installed version changed. One that failed, or whose command doesn't
+  say which version runs (`docker run image`, `node server.js`), is started again after a day.
+- When a `stdio` server says its port is taken, it is most likely running already: the plugin asks
+  `http://127.0.0.1:<port>/mcp` for its tools, without a header. If that lists none, the server is reported from
+  the configuration alone.
+- Pi, OpenCode and the SDK adapters never start a server.
+- A server a project's own files configure is contacted only where the agent records that you trust the project
+  (Claude Code, Codex, Gemini CLI, Copilot CLI, Pi). Elsewhere it is reported from the configuration alone.
+- A server's name is the label its tool calls carry as `tool_namespace`, where the agent tells the plugin which
+  server a tool is from. GitHub Copilot, OpenCode, Mastra and LangChain don't, so there the name is the one in the
+  configuration, and `tool_namespace` is the agent's own.
+
+What is sent: each server's name, version, transport, address without its query, user or secret-looking parts,
+whether it asks for a sign-in, and, for a `stdio` server, the launcher and package (`npx`, `@scope/server`)
+instead of its command line. One started through `cmd /c`, `env` or a shell's `-c` is read too, when that command names
+its package plainly; else only the wrapper's name is sent. For a server run with `npx`, the version sent is the one in npx's own cache, so
+`@scope/server@latest` is reported as the version it last ran. For other launchers it is the one the command names,
+if any, or the one the server gives when it is asked. For each tool: its name, title, description, schemas and annotations. No header, key,
+environment variable's value or call argument is sent. A tool's description is sent as its server wrote it.
+
+What is kept: the Python plugins on a machine share a SQLite database, `~/.mezmo/inventory/inventory.db` (0600). It
+has two tables. `server` holds each server of an agent in a project's folder: what is sent of it, a hash of its URL or
+command, when its tools were last read, and what Mezmo was last sent and when. `tool` holds each tool's name, digest
+and definition. No key, header, environment variable's value or command line is in it. A sync uses it to find the
+servers that changed and those to read again, and a hook to fill in `server` and `tool_digest` of a call, which never
+waits for it.
+
+- Deleting it is safe, and resets the inventory: the next session reads and sends everything again. Mezmo merges that
+  into what it has, so nothing is there twice and no approval is lost. Until then calls go without the two fields.
+- A damaged database is replaced. Without one, as in a home folder that can't be written, a sync sends everything each
+  time, and a session starts no `stdio` server.
+- The `migrations` table holds the version it is at. A sync brings an older one up to date by itself.
+  `python3 mezmo_inventory.py --migrate <version>` moves it to another version, down to 0.
+
+The TypeScript plugins keep only a hash of each server they sent, in a JSON file in the same folder. SDK adapters, Pi
+and OpenCode have what a call says in memory. The agents that don't say which server a tool is
+from get them by name: `<server>_<tool>`, or in LangChain also the tool's own name, when exactly one server fits.
+GitHub Copilot's hook doesn't tell an MCP call from a built-in one, so its calls have neither.
 
 ## Post-tool log
 

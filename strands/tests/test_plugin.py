@@ -18,7 +18,7 @@ from strands.plugins import Plugin
 from strands.tools.mcp import MCPAgentTool
 from mcp.types import Tool as MCPTool
 
-from mezmo_strands import CatalogSyncError, MezmoStrands, outbox
+from mezmo_strands import CatalogSyncError, MezmoStrands, client, outbox
 
 
 def setUpModule():
@@ -330,6 +330,33 @@ class PluginTest(unittest.TestCase):
             self.assertEqual(len(requests), 2)
             item = requests[1][3]["items"][0]
             self.assertEqual((item["tool_namespace"], item["tool_name"]), deny_rules[0])
+
+    def test_an_mcp_tool_is_renamed_in_the_request_only(self):
+        class Call(OneCall):
+            async def stream(self, *args, **kwargs):
+                async for event in super().stream(*args, **kwargs):
+                    start = event.get("contentBlockStart", {}).get("start", {}).get("toolUse")
+                    if start:
+                        start["name"] = "_inspect"
+                    yield event
+
+        @tool(name="_inspect")
+        def native(target: str) -> str:
+            """A Python tool of the same name."""
+            return target
+
+        wire = Mock(call_tool_async=AsyncMock(return_value={"status": "success", "toolUseId": "call-1", "content": []}))
+        for given, sent in ((self.mcp_tool(wire, native_name="_inspect", exposed_name="_inspect"), "inspect"), (native, "_inspect")):
+            with self.subTest(sent=sent), server() as (url, requests):
+                plugin = MezmoStrands(mcp_url=url, governance_token="governance-key", ledger_token="ledger-key")
+                Agent(model=Call(), callback_handler=None, tools=[given], plugins=[plugin])("Try one harmless call")
+                payload = requests[0][3]
+                self.assertEqual(payload["items"][0]["tool_name"], sent)
+                digest = client.call_digest("strands", "_inspect", {"target": "sandbox"})
+                self.assertTrue(payload["request_id"].endswith("#" + digest))
+                records = self.audit(requests)
+                self.assertEqual([record["extra"]["tool_name"] for record in records], ["_inspect", "_inspect"])
+        self.assertEqual(wire.call_tool_async.await_args.kwargs["name"], "_inspect")
 
     def test_catalog_refuses_wrong_scope_and_propagates_http_failure(self):
         first = self.mcp_tool(Mock(call_tool_async=AsyncMock()))

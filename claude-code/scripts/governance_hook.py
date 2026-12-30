@@ -333,6 +333,22 @@ def normalize_tool_call(event: Mapping[str, Any]) -> NormalizedToolCall:
     return NormalizedToolCall(AGENT, canonical_name, dict(raw_input))
 
 
+def normalized_tool_name(name: str) -> str:
+    """The name Mezmo knows an MCP tool by, the same for every agent: Aura's rule. A character that is not a letter, a
+    digit, "_" or "-" becomes "_", then "_" goes from both ends, "tool_" goes before nothing or a digit, and 64 bytes
+    are kept. str.isalnum lacks some of what Unicode calls alphabetic, such as vowel signs, so those become "_" here."""
+    kept = "".join(letter if letter.isalnum() or letter in "_-" else "_" for letter in name).strip("_")
+    if not kept or kept[0] in "0123456789":
+        kept = f"tool_{kept}"
+    return kept.encode("utf-8")[:64].decode("utf-8", "ignore")
+
+
+def item_tool_name(tool_call: NormalizedToolCall) -> str:
+    """The tool_name an authorize item carries. Only an MCP tool's changes, and only there: the ids, the local records
+    and the messages keep the name the host sent."""
+    return tool_call.name if tool_call.namespace == AGENT else normalized_tool_name(tool_call.name)
+
+
 def call_digest(namespace: str, name: str, arguments: Mapping[str, Any]) -> str:
     """Hash the exact call, so an edited call never reuses an earlier decision."""
     canonical = json.dumps([namespace, name, dict(arguments)], sort_keys=True, separators=(",", ":"))
@@ -810,6 +826,19 @@ def stated_intent(tool_call: NormalizedToolCall) -> Optional[str]:
     return None
 
 
+def known_server(event: Mapping[str, Any], tool_call: NormalizedToolCall) -> Dict[str, Any]:
+    """An MCP call's server and the digest of its tool's definition, as the inventory's last sync found them. Empty when
+    it found none: a call never waits for this, or fails over it."""
+    if tool_call.namespace == AGENT:
+        return {}
+    try:
+        import mezmo_inventory
+
+        return mezmo_inventory.host_call_fields(AGENT, event, tool_call.namespace, item_tool_name(tool_call))
+    except Exception:  # noqa: BLE001 - a missing or damaged inventory is no reason to block a call
+        return {}
+
+
 def approval_payload(event: Mapping[str, Any]) -> Dict[str, Any]:
     tool_call = normalize_tool_call(event)
     identity = call_identity(event)
@@ -818,8 +847,9 @@ def approval_payload(event: Mapping[str, Any]) -> Dict[str, Any]:
         {
             "id": 0,
             "tool_namespace": tool_call.namespace,
-            "tool_name": tool_call.name,
+            "tool_name": item_tool_name(tool_call),
             "arguments": drop_part_fields(tool_call.arguments) if is_bash else tool_call.arguments,
+            **known_server(event, tool_call),
         }
     ]
     add_intent(items, stated_intent(tool_call))

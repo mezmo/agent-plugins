@@ -294,6 +294,13 @@ the user that other environments and accounts keep their own setting, and that t
 another one needs that environment's or account's token too. The switches are in `~/.mezmo/config.json`, which the Codex plugin shares,
 so they apply to Codex's environment of the same name too: tell the user.
 
+Once governance is on, `set` ends by sending Mezmo this agent's MCP servers and the tools each one
+lists. To read them it starts each `stdio` server the user has on and approved, once, as configured
+and with the user's permissions, and stops it: tell the user before you run `set --governance on`. It
+can take 2 minutes, so give that command a timeout of 5. Relay what it printed for each server. If the
+sync failed, governance is on all the same. To sync again the user types `/mezmo:sync`: never run
+setup again just for that.
+
 ## 6. Telemetry
 
 Skip this section if the user didn't choose telemetry. First run
@@ -388,7 +395,8 @@ Tell the user:
   apps log in the last hour?"
 - Telemetry, if set up: look for `service.name` = `claude-code` in Mezmo once a pipeline has an
   **OpenTelemetry** source.
-- `/mezmo:test` checks the setup, and `/mezmo:remove` undoes it.
+- `/mezmo:test` checks the setup, `/mezmo:sync` sends Mezmo the MCP servers and tools again after a
+  change, and `/mezmo:remove` undoes setup.
 
 ### Offer a first try
 

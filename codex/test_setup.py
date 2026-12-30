@@ -37,6 +37,8 @@ REAL_CODEX_VERSION = mezmo_setup.codex_version
 # Setup's test call reads the session state, whose default folder is bound from the real home at import.
 _STATE_DIR = tempfile.TemporaryDirectory()
 os.environ["MEZMO_GOVERNANCE_STATE_DIR"] = _STATE_DIR.name
+# Setup starts a sync in a process of its own, which would read this machine's settings.
+os.environ["MEZMO_INVENTORY_SYNC"] = "off"
 
 KEY = "canary-key-5d1c8e0a"
 GOVERNANCE_KEY = "canary-governance-7b2f"
@@ -542,6 +544,18 @@ class NonInteractiveTests(NonInteractiveCase):
         code, text = self.main("--keep-key", "--governance", "on", "--mcp-url", "https://mcp.example.test/mcp")
         self.assertEqual(code, 1)
         self.assertIn("no personal access token is saved for api.example.test", text)
+
+    def test_setup_ends_with_a_sync_when_governance_is_on(self) -> None:
+        for switch, times in (("off", 0), ("on", 1)):
+            with self.subTest(switch=switch), patch.dict(os.environ, {"MEZMO_INVENTORY_SYNC": ""}), patch.object(
+                    mezmo_setup.mezmo_inventory, "sync_host", return_value={"result": "failed", "reason": "x"}) as synced:
+                service = ("--governance-key-file", str(self.key_file(GOVERNANCE_KEY))) if times else ()
+                code, text = self.main("--key-file", str(self.key_file()), "--governance", switch, *service, "--delete-key-file")
+                self.assertEqual(code, 0, text)
+                self.assertEqual(synced.call_count, times)
+                self.assertEqual("The inventory was not sent: x." in text, bool(times))
+                self.assertIn("next: quit Codex completely", text)
+        synced.assert_called_once_with("codex", Path(os.getcwd()), force=True, stdio=True)
 
     def test_keep_key_uses_the_saved_token_without_writing_it_again(self) -> None:
         self.assertEqual(self.main("--key-file", str(self.key_file()), "--delete-key-file")[0], 0)
@@ -2902,12 +2916,26 @@ class ScanTests(unittest.TestCase):
                         removed.assert_not_called()
                         shown.assert_not_called()
 
+    def test_sync_only_syncs(self) -> None:
+        with patch.object(mezmo_setup.mezmo_inventory, "sync_now", return_value=0) as synced, \
+                patch.object(mezmo_setup, "setup") as ran:
+            self.assertEqual(mezmo_setup.main(["--sync"]), 0)
+        synced.assert_called_once_with("codex")
+        ran.assert_not_called()
+        with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+            mezmo_setup.main(["--sync", "--key-file", "x"])
+
     def test_json_needs_scan(self) -> None:
         with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
             mezmo_setup.main(["--json"])
 
 
 class SkillTests(unittest.TestCase):
+    def test_the_sync_skill_leaves_setup_alone(self) -> None:
+        skill = self.skills()["mezmo-sync"]
+        self.assertEqual(re.findall(r"```bash\n(.*?)\n```", skill, re.S), ["~/.mezmo/bin/mezmo-setup --sync"])
+        self.assertIn("`mezmo-sync` skill", self.skills()["mezmo-setup"])
+
     def skills(self) -> dict:
         manifest = json.loads((ADAPTER_DIR / ".codex-plugin" / "plugin.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["skills"], "./skills/")
@@ -2924,7 +2952,7 @@ class SkillTests(unittest.TestCase):
 
     def test_the_plugin_declares_the_setup_and_investigate_skills(self) -> None:
         skills = self.skills()
-        self.assertEqual(set(skills), {"mezmo-setup", "mezmo-investigate"})
+        self.assertEqual(set(skills), {"mezmo-setup", "mezmo-sync", "mezmo-investigate"})
         for name, text in skills.items():
             with self.subTest(skill=name):
                 # No install path or version in it.

@@ -9,7 +9,10 @@ answers an authorize call with 403 ENOAGENT when that state has no agent, and
 403 EPOLICYUNASSIGNED when its agent has no policy. For plugin setup it answers
 the token list (`GET /v3/auth/token`) and agent registration
 (`POST /v3/governance/agent`), which puts a personal access token's agent on
-its first policy, the stand-in for the account's default.
+its first policy, the stand-in for the account's default. It keeps the
+inventory a plugin sends for an agent (`PATCH` and `POST
+/v3/governance/agent/<id>/inventory`): `POST` adds servers and tools, and
+`PATCH` says which of them it does not have.
 
     python3 tools/mock_governance.py --deny Bash --deny 'mcp__*'
     export MEZMO_GOVERNANCE_URL=http://127.0.0.1:8787/governance/workflow/authorize
@@ -28,7 +31,7 @@ import sys
 import uuid
 from fnmatch import fnmatchcase
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 PATH = "/governance/workflow/authorize"
 LEDGER_PATH = "/v1/audit/events"
@@ -45,6 +48,35 @@ DRAFT_FIELDS = ("name", "description", "default_action", "approver_role_id", "hi
 # service_account_id optional, and refused for a user-bound agent.
 AGENT_FIELDS = {"name", "description", "version", "policy_id", "runtime_name", "endpoint_url", "healthcheck_url",
                 "documentation_url", "service_account_id"}
+
+
+def inventory_problem(method: str, agent_id: str, body: object, manifest: dict) -> str:
+    """Why Mezmo would refuse an inventory request, or "" when it would take it."""
+    if not isinstance(body, dict) or set(body) - {"agbom_version", "agent", "components", "agbom_hash"}:
+        return "an AgBOM holds agbom_version, agent, components and agbom_hash"
+    if body.get("agbom_version") != "0.1.0" or body.get("agent") != {"agent_id": agent_id}:
+        return "agbom_version must be 0.1.0, and agent.agent_id the id in the URL"
+    components = body.get("components")
+    if not isinstance(components, list) or not all(isinstance(item, dict) and item.get("id") and item.get("name")
+                                                   for item in components):
+        return "components must list components with an id and a name"
+    tools = {item["id"]: item for item in components if item.get("type") == "tool"}
+    listed = {name for item in components if item.get("type") == "mcp_server" for name in item["mcp_server_fields"]["tools"]}
+    held = {tool["tool_fields"]["digest"]["value"] for server in manifest.values() for tool in server["listed"]}
+    if not listed <= set(tools):
+        return "a server lists a tool that is not in the document"
+    for item in components:
+        if item.get("type") not in ("mcp_server", "tool"):
+            return f"{item.get('type')!r} is not a component this call takes"
+        fields = item.get("tool_fields") or {}
+        if "definition" in fields and method == "PATCH":
+            return "a definition goes in POST, and only there"
+        if len((fields.get("definition") or {}).get("description") or "") > 8192:
+            return f"{item['id']}: the description is too long"
+        if item["type"] == "tool" and item["id"] not in listed and (
+                method == "PATCH" or "definition" not in fields or fields["digest"]["value"] not in held):
+            return f"{item['id']} is on no server"
+    return ""
 
 
 def decide(item: dict, deny: list[str], hold: list[str]) -> str:
@@ -235,6 +267,8 @@ def make_handler(deny: list[str], hold: list[str], governance: dict | None = Non
                 return 200, {"meta": {"page": {"next": None}}, "data": state["channels"]}
             if parts[0] == "agent" and len(parts) == 2:
                 return self.agent(method, parts[1], body)
+            if parts[0] == "agent" and len(parts) == 3 and parts[2] == "inventory":
+                return self.inventory(method, unquote(parts[1]), body)
             if (method, parts) == ("POST", ["agent"]):
                 return self.register(body)
             if (method, parts) == ("POST", ["policy"]):
@@ -315,6 +349,39 @@ def make_handler(deny: list[str], hold: list[str], governance: dict | None = Non
             # and one it sends as null is cleared.
             found.update(body)
             return 200, {"data": found}
+
+        def inventory(self, method: str, agent_id: str, body: object) -> tuple:
+            """An agent's MCP servers and tools, as an AgBOM. Like Mezmo: POST adds servers, by their label, and the
+            definitions of their tools. PATCH only says what is missing: a server the account doesn't have with all of
+            its tools, else the tools without a definition."""
+            agent = next((item for item in state["agents"] if agent_id in (item["agent_id"], item.get("instance_id"))
+                          and item.get("status", "active") == "active"), None)
+            if agent is None or method not in ("PATCH", "POST"):
+                return 404, {"code": "ENOENT", "message": "agent not found"}
+            own = state.get("tokens", {}).get(self.headers.get("Authorization", ""))
+            if own is not None and own is not agent:
+                return 403, {"code": "EFORBIDDEN", "message": "this key may not update that agent"}
+            manifest = state.setdefault("inventory", {}).setdefault(agent["agent_id"], {})
+            definitions = state.setdefault("definitions", {})
+            problem = inventory_problem(method, agent_id, body, manifest)
+            if problem:
+                return 400, {"code": "EINVAL", "message": problem}
+            components = body["components"]
+            sent = {item["id"]: {**item, "listed": [tool for tool in components if tool.get("provider") == item["id"]]}
+                    for item in components if item["type"] == "mcp_server"}
+            if method == "POST":
+                manifest.update(sent)
+                definitions.update({item["tool_fields"]["digest"]["value"]: item["tool_fields"]["definition"]
+                                    for item in components if "definition" in item.get("tool_fields", {})})
+            missing = []
+            for label, server in (manifest if method == "POST" else sent).items():
+                if label not in manifest:
+                    missing.append({"type": "mcp_server", "name": label, "provider": label,
+                                    "digest": server["mcp_server_fields"].get("digest", {}).get("value")})
+                missing += [{"type": "tool", "name": tool["name"], "provider": label, "digest": tool["tool_fields"]["digest"]["value"]}
+                            for tool in server["listed"]
+                            if label not in manifest or tool["tool_fields"]["digest"]["value"] not in definitions]
+            return (200 if method == "PATCH" else 201), {"data": {"missing": missing}, "meta": {}}
 
         def register(self, body: object) -> tuple:
             """Setup's registration of a personal access token's agent. Like Mezmo: no policy_id means the account's

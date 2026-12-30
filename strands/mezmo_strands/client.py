@@ -158,6 +158,16 @@ def split_tool_name(tool_name: str) -> tuple[str, str]:
     return AGENT, tool_name
 
 
+def normalized_tool_name(name: str) -> str:
+    """The name Mezmo knows an MCP tool by, the same for every agent: Aura's rule. A character that is not a letter, a
+    digit, "_" or "-" becomes "_", then "_" goes from both ends, "tool_" goes before nothing or a digit, and 64 bytes
+    are kept. str.isalnum lacks some of what Unicode calls alphabetic, such as vowel signs, so those become "_" here."""
+    kept = "".join(letter if letter.isalnum() or letter in "_-" else "_" for letter in name).strip("_")
+    if not kept or kept[0] in "0123456789":
+        kept = f"tool_{kept}"
+    return kept.encode("utf-8")[:64].decode("utf-8", "ignore")
+
+
 def call_digest(namespace: str, name: str, arguments: Mapping[str, Any]) -> str:
     """Hash the exact call, so an edited call never reuses an earlier decision."""
     canonical = json.dumps(
@@ -204,8 +214,13 @@ def approval_payload(
     intent: str | None = None,
     decision_id: str | None = None,
     tool_namespace: str | None = None,
+    mcp_tool: bool = False,
 ) -> dict[str, Any]:
-    """Build one authorize request. ``tool_namespace`` wins over the one in ``tool_name``."""
+    """Build one authorize request. ``tool_namespace`` wins over the one in ``tool_name``.
+
+    An MCP tool, which ``mcp_tool`` or an ``mcp__`` name marks, goes to Mezmo under its normalized name.
+    Its ids still come from the name the caller gave.
+    """
     namespace, name = (tool_namespace, tool_name) if tool_namespace else split_tool_name(tool_name)
     generated_id, request_id = call_identity(session_id, tool_call_id, namespace, name, arguments)
     origin: dict[str, Any] = {
@@ -217,7 +232,7 @@ def approval_payload(
     item: dict[str, Any] = {
         "id": 0,
         "tool_namespace": namespace,
-        "tool_name": name,
+        "tool_name": normalized_tool_name(name) if mcp_tool or (not tool_namespace and tool_name.startswith(MCP_TOOL_PREFIX)) else name,
         "arguments": dict(arguments),
     }
     if intent:

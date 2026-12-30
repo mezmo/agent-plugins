@@ -12,6 +12,8 @@ import {
   splitToolName,
   type FetchLike,
 } from "./client.ts";
+import { askClient, callFieldsByName, configuredServer, startSync, syncNow } from "./inventory.ts";
+import type { InventoryServer, Known, McpClient, SyncOutcome } from "./inventory.ts";
 
 export type HookContext = {
   toolName: string;
@@ -105,10 +107,44 @@ export type MezmoGovernanceOptions = {
   // Opt-in: returns why the model made this call, which Mezmo shows approvers as
   // items[].tool_call_intent. One that throws skips the call.
   intentProvider?: (hook: HookContext) => string | null | undefined;
+  // The name the app is registered with, and its MCPClient or the `servers` one takes. With both, Mezmo gets the
+  // servers and their tools in the background.
+  appName?: string;
+  mcp?: unknown;
 };
+
+async function inventoryServers(mcp: unknown): Promise<InventoryServer[]> {
+  const client = asRecord(mcp);
+  // An MCPClient keeps what it was given in serverConfigs, and its open connections in mcpClientsById.
+  const configs = asRecord(client?.serverConfigs) ?? client ?? {};
+  const open = client?.mcpClientsById instanceof Map ? client.mcpClientsById : new Map<string, unknown>();
+  return await Promise.all(
+    Object.entries(configs).map(async ([name, config]) => {
+      const definition = asRecord(config) ?? {};
+      const given = asRecord(definition.requestInit)?.headers;
+      const headers = given ? Object.fromEntries(new Headers(given as HeadersInit)) : undefined;
+      const server = configuredServer(name, { ...definition, headers });
+      const connection = asRecord(asRecord(open.get(name))?.client);
+      // Asked only when the app has connected it: Mastra would otherwise start a stdio server.
+      return connection?.transport ? { ...server, ...(await askClient(connection as unknown as McpClient)) } : server;
+    }),
+  );
+}
+
+/** Send Mezmo the app's MCP servers with the tools each one lists. `mcp` is an MCPClient, or the `servers` one takes, and
+ * `appName` the name the app is registered with. A connected server is asked through its client, and another only over
+ * Streamable HTTP: nothing is ever started. It never rejects: the outcome's `result` says what happened, such as `sent`
+ * or `unchanged`. */
+export async function syncInventory(mcp: unknown, options: { appName?: string; force?: boolean } = {}): Promise<SyncOutcome> {
+  return await syncNow(() => inventoryServers(mcp), { runtime: AGENT, app: options.appName }, options.force);
+}
 
 export function createMezmoGovernanceHooks(options: MezmoGovernanceOptions = {}) {
   const ids = fallbackIds();
+  const known: Known = new Map();
+  if (options.mcp) {
+    startSync(() => inventoryServers(options.mcp), { runtime: AGENT, app: options.appName }, known);
+  }
   return {
     async beforeToolCall(hook: HookContext): Promise<BeforeHookResult | undefined> {
       try {
@@ -120,6 +156,8 @@ export function createMezmoGovernanceHooks(options: MezmoGovernanceOptions = {})
           eventName: "beforeToolCall",
           intent: options.intentProvider?.(hook),
         });
+        // Mastra doesn't say which server a tool is from, so the tool's name has to.
+        Object.assign(payload.items[0], callFieldsByName(known, hook.toolName));
         const decision = await authorize(payload, { fetchImpl: options.fetchImpl });
         if (decision.approved) {
           return undefined;

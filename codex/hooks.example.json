@@ -61,6 +61,17 @@
             "statusMessage": "Listing the Mezmo Ledger's numbered calls"
           }
         ]
+      },
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$HOME/.codex/hooks/mezmo_inventory.py\" codex || true",
+            "timeout": 5,
+            "statusMessage": "Listing MCP servers for Mezmo Governance"
+          }
+        ]
       }
     ]
   }

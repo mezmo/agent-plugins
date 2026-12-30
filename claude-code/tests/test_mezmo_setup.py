@@ -1022,6 +1022,24 @@ class OneKeyGovernanceTests(SetupTestCase):
                 self.assertNotIn(PAT, text, path)
                 self.assertNotIn(NEW_PAT, text, path)
 
+    def test_turning_governance_on_ends_with_a_sync_and_nothing_else_does(self) -> None:
+        found = {"result": "sent", "details": ["local: stdio, connected, 2 tools"]}
+        with patch.object(setup.mezmo_inventory, "sync_host", return_value=found) as synced:
+            self.assertEqual(self.run_setup("set", "--governance", "on", send=FakeApi())[0], 0)
+            synced.assert_not_called()  # MEZMO_INVENTORY_SYNC is off in tests.
+            with patch.dict(os.environ, {"MEZMO_INVENTORY_SYNC": ""}):
+                _, out, _ = self.run_setup("set", "--governance", "on", send=FakeApi())
+                synced.assert_called_once_with("claude_code", self.cwd, force=True, stdio=True)
+                self.assertIn("local: stdio, connected, 2 tools", out)
+                self.run_setup("set", "--governance", "off")
+                self.run_setup("set", "--ledger", "on")
+                synced.assert_called_once()
+                for failed in ({"return_value": {"result": "failed", "reason": "x"}}, {"side_effect": KeyboardInterrupt}):
+                    synced.configure_mock(**failed)
+                    code, out, _ = self.run_setup("set", "--governance", "on", send=FakeApi())
+                    self.assertEqual(code, 0)
+                    self.assertIn("The inventory was not sent", out)
+
     def test_on_registers_the_agent_on_the_personal_access_token(self) -> None:
         api = FakeApi()
         code, out, err = self.run_setup("set", "--governance", "on", send=api)

@@ -615,6 +615,10 @@ class HookConfigTests(unittest.TestCase):
 
         self.assertEqual(list(config), ["mezmo-governance"])
         spec = config["mezmo-governance"]
+        # SessionStart takes the handlers themselves, with no matcher group.
+        (inventory,) = spec.pop("SessionStart")
+        self.assertEqual(inventory["command"], 'python3 "$HOME/.gemini/config/hooks/mezmo_inventory.py" antigravity || true')
+        self.assertLessEqual(set(inventory), HANDLER_KEYS)
         self.assertEqual(set(spec), {"PreToolUse", "PostToolUse"})
         for event, groups in spec.items():
             (group,) = groups
