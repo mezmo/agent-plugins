@@ -4,9 +4,9 @@
 Off unless Mezmo setup turned it on: until then it allows every call and records nothing, and before
 setup has run at all it says so once a session. Once on, it fails closed: an MCP URL with no Mezmo API
 to derive, or no key saved for that API's host, blocks every call.
-mezmo_settings.py decides where to ask and with which key. An ended trial (401 EACCOUNT or 402 EPAYMENTREQUIRED)
-turns governance off for that environment: the call that got the answer is denied with why, once, and later
-calls run. A rejected token (401 EAUTH) still blocks.
+mezmo_settings.py decides where to ask and with which key. An ended trial (401 EACCOUNT, 402 EPAYMENTREQUIRED
+or 402 EAUTH) turns governance off for that environment: the call that got the answer is denied with why, once,
+and later calls run. A rejected token (401 EAUTH) still blocks.
 """
 
 from __future__ import annotations

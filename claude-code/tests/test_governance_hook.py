@@ -360,6 +360,8 @@ class ServiceProtocolTests(unittest.TestCase):
 
 EACCOUNT = {"code": "EACCOUNT", "status": 401, "message": "Unauthorized"}
 EPAYMENTREQUIRED = {"code": "EPAYMENTREQUIRED", "status": 402, "message": "Payment Required"}
+# The gateway's body for a free plan, under HTTP 402 (measured 2026-12-31).
+FREE_PLAN = {"code": "EAUTH", "status": 401, "message": "Unauthorized"}
 TRIAL = "Your Mezmo trial has ended"
 INACTIVE = "Your Mezmo account is no longer active (for example, its trial ended)"
 
@@ -389,7 +391,7 @@ class EndedAccountTests(unittest.TestCase):
         return json.loads((pathlib.Path(self.home) / ".mezmo" / "config.json").read_text())["governance"]
 
     def test_an_ended_account_turns_governance_off_and_says_so_once(self) -> None:
-        for answers in ([(402, EPAYMENTREQUIRED)], [(401, EACCOUNT)],
+        for answers in ([(402, EPAYMENTREQUIRED)], [(402, FREE_PLAN)], [(401, EACCOUNT)],
                         [(207, {"approved": False}), (401, EACCOUNT)]):
             with self.subTest(answers=answers):
                 self.fresh_home()

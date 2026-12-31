@@ -1588,7 +1588,9 @@ class EndToEndTests(unittest.TestCase):
         # LOG-25781: the bodies auth-provider-service and ai-governance-service send.
         eaccount = {"code": "EACCOUNT", "status": 401, "message": "Unauthorized"}
         payment = {"code": "EPAYMENTREQUIRED", "status": 402, "message": "Payment Required"}
-        for answers in ([(402, payment)], [(401, eaccount)], [(409, {}), (401, eaccount)]):
+        # The gateway's body for a free plan, under HTTP 402 (measured 2026-12-31).
+        free_plan = {"code": "EAUTH", "status": 401, "message": "Unauthorized"}
+        for answers in ([(402, payment)], [(402, free_plan)], [(401, eaccount)], [(409, {}), (401, eaccount)]):
             with self.subTest(answers=answers), StubGovernance(answers) as stub:
                 result = self.run_hook(hook_event(PRE_EVENT), stub.url, {"HOME": self.tmp.name})
                 host = urlparse(stub.url).netloc

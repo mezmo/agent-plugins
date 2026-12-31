@@ -1145,6 +1145,8 @@ class EndedAccountTests(unittest.TestCase):
         for status, body, ended in (
             (401, {"code": "EACCOUNT", "status": 401, "message": "Unauthorized"}, True),
             (402, {"code": "EPAYMENTREQUIRED", "status": 402, "message": "Payment Required"}, True),
+            # What the API gateway answers for a free plan, measured 2026-12-31.
+            (402, {"code": "EAUTH", "status": 401, "message": "Unauthorized"}, True),
             # Not Mezmo's answer: a proxy's HTML page or an empty body reaches the hooks as {}.
             (402, {}, False),
             (402, {"code": "EOTHER", "status": 402}, False),
