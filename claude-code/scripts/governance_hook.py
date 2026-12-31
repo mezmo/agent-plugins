@@ -23,8 +23,8 @@ plugins repo, with these changes:
   {status: ...} poll body is still accepted.
 - Deny messages carry the service's error code and message on a 4xx, one line each, plus a fixed
   local hint.
-- An ended trial (401 EACCOUNT or 402 EPAYMENTREQUIRED) turns governance off for that environment: the call that got
-  the answer is denied with why, once, and later calls run. A rejected token (401 EAUTH) still blocks.
+- An ended trial (401 EACCOUNT, 402 EPAYMENTREQUIRED or 402 EAUTH) turns governance off for that environment: the
+  call that got the answer is denied with why, once, and later calls run. A rejected token (401 EAUTH) still blocks.
 - Each session's counts, pending decisions and last result, never the tool's arguments, go to
   ~/.mezmo/governance/sessions/<session id>.json, for the status mod and /mezmo:test.
 - Ledger: `ledger_hook.py`, registered beside this hook, records each call. This hook only

@@ -451,6 +451,8 @@ def write_private(path: Path, text: str) -> None:
 # (auth-provider-service lib/tokens/verify.js), or 402 EPAYMENTREQUIRED for a free plan (that file, and
 # ai-governance-service lib/http/plugins/block-free-account-access.js). The hooks then turn governance
 # off for that API host, so later calls run, and say why once. A rejected token (401 EAUTH) still blocks.
+# The gateway in front of Governance also answers a free plan with HTTP 402, but with the body of a rejected
+# token, code EAUTH (measured on dev 2026-12-31), so for a 402 that code counts too.
 
 # Where someone whose trial or account ended continues with Mezmo. Not settled (LOG-25761): the web app's billing page,
 # which the web app opens for the account in use when the path names none.
@@ -467,14 +469,13 @@ class AccountEnded(Exception):
         self.status, self.code, self.host = status, code, host
 
 
-# The only answers that turn governance off: Mezmo's own JSON code with its status. The gateway passes
-# auth-provider-service's body on unchanged. Anything else, such as a proxy's HTML 402, which the hooks read as
-# {}, keeps blocking.
-ENDED_ACCOUNT_ANSWERS = frozenset({(401, "EACCOUNT"), (402, "EPAYMENTREQUIRED")})
+# The only answers that turn governance off: Mezmo's own JSON code with its status. Anything else, such as a
+# proxy's HTML 402, which the hooks read as {}, keeps blocking.
+ENDED_ACCOUNT_ANSWERS = frozenset({(401, "EACCOUNT"), (402, "EPAYMENTREQUIRED"), (402, "EAUTH")})
 
 
 def account_ended(status: int, body: object) -> bool:
-    """401 EACCOUNT or 402 EPAYMENTREQUIRED, the code read from the JSON body."""
+    """Whether the answer is in ENDED_ACCOUNT_ANSWERS, the code read from the JSON body."""
     code = body.get("code") if isinstance(body, dict) else None
     return isinstance(code, str) and (status, code) in ENDED_ACCOUNT_ANSWERS
 

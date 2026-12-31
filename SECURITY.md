@@ -24,8 +24,8 @@ Known limits, not vulnerabilities:
   cases, and have no setting that denies instead. An install with no
   governance setup (`/mezmo:setup governance`, `./mezmo-governance setup
   codex`) governs nothing and sends nothing to Governance. After a trial
-  ends, Mezmo answers HTTP 402 `EPAYMENTREQUIRED` or HTTP 401 `EACCOUNT`:
-  the plugin denies that one call, turns governance off for that
+  ends, Mezmo answers HTTP 402 (`EPAYMENTREQUIRED` or `EAUTH`) or HTTP 401
+  `EACCOUNT`: the plugin denies that one call, turns governance off for that
   environment and lets later calls run, until setup turns it on again. A
   rejected token (HTTP 401 `EAUTH`) still blocks.
 - Codex fires no hook for hosted tools such as `WebSearch`. It skips a hook

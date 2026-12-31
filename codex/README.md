@@ -324,9 +324,9 @@ Once governance is on, the hook fails closed: it denies the call when no
 token is saved for the environment in use, when it can't be read from
 its store, when Mezmo refuses it, or when Mezmo can't be reached.
 
-When the trial ends, Mezmo answers `HTTP 402 EPAYMENTREQUIRED`, or `HTTP 401
-EACCOUNT` for an account that is no longer active, each code in a JSON body.
-The hook then turns governance off for that
+When the trial ends, Mezmo answers `HTTP 402 EPAYMENTREQUIRED` or `HTTP 402
+EAUTH`, or `HTTP 401 EACCOUNT` for an account that is no longer active, each
+code in a JSON body. The hook then turns governance off for that
 environment, denies that one call with why ("Your Mezmo trial has ended", or
 "Your Mezmo account is no longer active") and a link to continue with Mezmo,
 and lets later calls run. A rejected token (`HTTP 401 EAUTH`) still blocks, as
